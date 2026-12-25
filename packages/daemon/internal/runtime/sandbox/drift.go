@@ -358,8 +358,37 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
 
+func (r *Runtime) issuePodSandbox(issue, podUID string) (string, bool, error) {
+	shared, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", false, err
+	}
+	if podUID == "" || r.holdsPod(shared, podUID) {
+		return shared, false, nil
+	}
+	token, _ := issueToken(r.project, issue)
+	for _, obj := range r.sandboxes.GetStore().List() {
+		u := obj.(*unstructured.Unstructured)
+		if name := u.GetName(); KeyedSandbox(token, name) && r.holdsPod(name, podUID) {
+			return name, true, nil
+		}
+	}
+	return shared, false, nil
+}
+
+func (r *Runtime) holdsPod(name, podUID string) bool {
+	u, err := r.storedObject(name)
+	if err != nil || u == nil {
+		return false
+	}
+	if pod := r.storedPod(name); ownedBy(pod, u.GetUID()) && string(pod.UID) == podUID {
+		return true
+	}
+	return u.GetAnnotations()[roundDisplacedAnnotation] == podUID
+}
+
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := r.issueSandbox(issue)
+	name, err := r.actSandbox(issue, act)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
@@ -373,6 +402,25 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
 	return decide(ctx, state)
+}
+
+func (r *Runtime) actSandbox(issue string, act runtime.RecordedAct) (string, error) {
+	if act.Takes != runtime.TakesVolume {
+		name, _, err := r.issuePodSandbox(issue, act.Target)
+		return name, err
+	}
+	shared, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", err
+	}
+	token, _ := issueToken(r.project, issue)
+	for _, obj := range r.sandboxes.GetStore().List() {
+		u := obj.(*unstructured.Unstructured)
+		if name := u.GetName(); string(u.GetUID()) == act.Target && KeyedSandbox(token, name) {
+			return name, nil
+		}
+	}
+	return shared, nil
 }
 
 func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {

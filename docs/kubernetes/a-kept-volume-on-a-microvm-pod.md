@@ -140,6 +140,8 @@ not cure:
   the repository cache, a cache request that refuses or does not answer, or a transfer or ref
   listing from GitHub that fails.
 
+- A task's revision that the shared clone does not hold after the fetch of the task's branch.
+
 Exit 2 is the usage error of every `legion` command.
 Every other failure exits 1.
 A failed init container in a pod that is being deleted keeps the volume: an eviction through the API, a drain or a preemption ends the container with SIGTERM or SIGKILL, and that move is the reason the volume is kept.

@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -340,6 +342,11 @@ func layoutWorkspace(dir string) (Workspace, error) {
 	return workspace, nil
 }
 
+// LocationOf derives a workspace and its clone from the path without opening either.
+func LocationOf(dir string) (Workspace, error) {
+	return layoutWorkspace(dir)
+}
+
 func located(workspace Workspace) bool {
 	want, err := locationOf(workspace.Dir)
 	return err == nil && want.Clone == workspace.Clone
@@ -352,6 +359,11 @@ func workspaceName(branch string) (string, error) {
 	}
 	return name, nil
 }
+
+const (
+	TaskCopyBranchEnv   = "LEGION_TASK_COPY_BRANCH"
+	TaskCopyRevisionEnv = "LEGION_TASK_COPY_REVISION"
+)
 
 func TaskDir(issueWorkspace, branch string) (string, error) {
 	issue, err := locationOf(issueWorkspace)
@@ -435,6 +447,20 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 }
 
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return ProvisionTaskAt(ctx, checkout, run, issueWorkspace, branch, "", log)
+}
+
+// ProvisionTaskAt finds the working copy of branch, or makes it at the commit at, which the clone
+// must hold once branch is fetched; with no at it makes it at the branch's head, as ProvisionTask.
+func ProvisionTaskAt(ctx, checkout context.Context, run Runner, issueWorkspace, branch, at string, log func(string)) (Workspace, error) {
+	return ProvisionTaskAtWithSource(ctx, checkout, run, issueWorkspace, branch, at, log, nil, nil)
+}
+
+// ProvisionTaskAtWithSource uses the caller's clone lock and provisions a credential only for the branch fetch.
+func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueWorkspace, branch, at string, log func(string), locker sync.Locker, source Source) (Workspace, error) {
+	if at != "" && !commitid.Valid(at) {
+		return Workspace{}, fmt.Errorf("the working copy of %s is made at a commit id, not %q", branch, at)
+	}
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -458,6 +484,9 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
+	}
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
 	if err != nil {
 		return Workspace{}, err
@@ -476,14 +505,18 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		}
 	}
 
-	lock := CloneLock(task.Clone)
-	if !lock.TryLock() {
-		log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
-		if err := lock.LockContext(ctx); err != nil {
-			return Workspace{}, err
+	store := &storeLock{locker: locker}
+	if locker == nil {
+		lock := CloneLock(task.Clone)
+		if !lock.TryLock() {
+			log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
+			if err := lock.LockContext(ctx); err != nil {
+				return Workspace{}, err
+			}
 		}
+		store.locker, store.held = lock, true
 	}
-	store := &storeLock{locker: lock, held: true}
+	store.lock()
 	defer store.unlock()
 	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
 	if err != nil {
@@ -497,10 +530,15 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 			return Workspace{}, err
 		}
 	} else {
-		if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
+		if err := fetchTaskBranch(ctx, run, task, source); err != nil {
 			return Workspace{}, err
 		}
-		if err := createWorkspace(ctx, run, task, log); err != nil {
+		if at == "" {
+			err = createWorkspace(ctx, run, task, log)
+		} else {
+			err = registerAt(ctx, run, task, at)
+		}
+		if err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -519,4 +557,44 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		}
 	}
 	return task, nil
+}
+
+func fetchTaskBranch(ctx context.Context, run Runner, task Workspace, source Source) error {
+	branch := exactName(task.Bookmark)
+	if source == nil {
+		_, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", branch)
+		return err
+	}
+	argv, err := onClone(task.Clone, "git", "fetch", "--remote", "origin", "--branch", branch)
+	if err != nil {
+		return err
+	}
+	if err := source.check(task.Repo); err != nil {
+		return err
+	}
+	credential, err := source.open(task.Repo, task.Bookmark, task.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	result, runErr := runCommand(ctx, run, argv, credential.env, task.Clone)
+	result.Stderr = credential.scrub(result.Stderr)
+	_, err = checkedResult(argv, result, runErr)
+	if err != nil && runErr == nil && (result.TimedOut || remoteFailure(result.Stderr)) {
+		err = OutsideVolume(err)
+	}
+	return errors.Join(err, credential.remove())
+}
+
+func registerAt(ctx context.Context, run Runner, task Workspace, at string) error {
+	if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "import"); err != nil {
+		return err
+	}
+	found, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "present("+byCommitID(at)+")", "--no-graph", "-T", "commit_id")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(found.Stdout) != at {
+		return OutsideVolume(fmt.Errorf("the working copy %s of %s is made at %s, which the shared clone %s does not hold after the fetch of %s", task.Dir, task.Bookmark, at, task.Clone, task.Bookmark))
+	}
+	return registerWorkspace(ctx, run, task, at, nil)
 }

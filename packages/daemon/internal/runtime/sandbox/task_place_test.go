@@ -1,0 +1,300 @@
+package sandbox
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const taskRevision = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+const taskCopyBranchEnv = "LEGION_TASK_COPY_BRANCH"
+const taskCopyRevisionEnv = "LEGION_TASK_COPY_REVISION"
+
+func withTaskPlace(spec runtime.SpawnSpec, kind runtime.PlaceKind, task string) runtime.SpawnSpec {
+	spec.Place = runtime.Place{Kind: kind, Task: task, Branch: "legion/" + spec.Issue + "." + task, At: taskRevision}
+	return spec
+}
+
+func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	review := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	first := g.spawn(review)
+	want := keyedPodName(review.Claim, review.Issue, review.Place.Task)
+	if first.Sandbox.Name != want {
+		t.Errorf("placed launch locator names %s, want its task's Sandbox %s", first.Sandbox.Name, want)
+	}
+	same := g.spawn(withTaskPlace(testSpec(t, otherToken, claim.RoleReviewer, testTree), runtime.PlacePod, "review"))
+	another := withTaskPlace(testSpec(t, claim.Token("legion-legion-legion-208-planner"), claim.RolePlanner, testTree), runtime.PlacePod, "plan")
+	other := g.spawn(another)
+	if first.Sandbox.PodUID == shared.Sandbox.PodUID {
+		t.Errorf("the task and the issue both run in pod %s", shared.Sandbox.PodUID)
+	}
+	if first.Sandbox.Name != same.Sandbox.Name || first.Sandbox.PodUID != same.Sandbox.PodUID {
+		t.Errorf("two launches of the same task use %s/%s and %s/%s", first.Sandbox.Name, first.Sandbox.PodUID, same.Sandbox.Name, same.Sandbox.PodUID)
+	}
+	if want := keyedPodName(another.Claim, another.Issue, another.Place.Task); other.Sandbox.Name != want || other.Sandbox.PodUID == first.Sandbox.PodUID {
+		t.Errorf("another task's locator is %+v, want a separate pod in %s", other.Sandbox, want)
+	}
+	for _, loc := range []runtime.Locator{first, other} {
+		s := g.sandbox(loc.Sandbox.Name)
+		if s == nil || s.Labels[labelProject] != testProject || s.Labels[labelIssue] != testTree || s.Labels[labelTree] != testTree {
+			t.Errorf("Sandbox %s is missing the issue and tree labels: %+v", loc.Sandbox.Name, s)
+		}
+	}
+	pod := g.pod(first.Sandbox.Name)
+	if pod == nil || len(pod.Spec.InitContainers) == 0 {
+		t.Fatal("the task pod has no workspace init")
+	}
+	init := pod.Spec.InitContainers[0].Command
+	if !slices.Contains(init, "--task-branch") || !slices.Contains(init, review.Place.Branch) || !slices.Contains(init, "--task-revision") || !slices.Contains(init, review.Place.At) {
+		t.Errorf("task-pod workspace-init received %v, want its branch and revision", init)
+	}
+	env := startEnv(lastStart(t, g, review.Claim))
+	if env[taskCopyBranchEnv] != review.Place.Branch || env[taskCopyRevisionEnv] != review.Place.At {
+		t.Errorf("the task pod's start frame did not name the task copy: branch %q, revision %q", env[taskCopyBranchEnv], env[taskCopyRevisionEnv])
+	}
+}
+
+func TestPlacedPodDoesNotAdoptAReadyWarmPod(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1, withWaitsToTheirSpan())
+	guest := g.awaitReadyGuests(1)[0]
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	loc := g.spawn(spec)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	if loc.Sandbox.Name != want || loc.Sandbox.Name == guest.Name {
+		t.Errorf("task ran in %s rather than its fresh Sandbox %s (warm pod %s)", loc.Sandbox.Name, want, guest.Name)
+	}
+	if virtual, err := g.r.VirtualWorkspaceOf(loc); virtual || err != nil {
+		t.Errorf("task pod's virtual workspace = %t, %v; want a nonvirtual workspace", virtual, err)
+	}
+	if len(g.adoptionsOf(guest.Name)) != 0 || g.sandbox(guest.Name).Labels[labelIssue] != "" {
+		t.Error("the task adopted a warm pod")
+	}
+}
+
+func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	loc := g.spawn(spec)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	if loc.Sandbox.Name != want {
+		t.Errorf("kept-volume task ran in %s, want %s", loc.Sandbox.Name, want)
+	}
+	for _, v := range g.pod(loc.Sandbox.Name).Spec.Volumes {
+		if v.Name != issueVolume {
+			continue
+		}
+		if pvc := v.PersistentVolumeClaim; pvc == nil || pvc.ClaimName != "issue-"+want || pvc.ClaimName == "issue-"+shared.Sandbox.Name {
+			t.Fatalf("task's persistent volume = %+v, want issue-%s and not the issue's volume", pvc, want)
+		}
+		return
+	}
+	t.Fatal("task pod has no work volume")
+}
+
+func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	issue := rootSpec(t)
+	issue.Place.Kind = runtime.PlaceIssue
+	shared := g.spawn(issue)
+	issueStart := lastStart(t, g, issue.Claim)
+	if startEnv(issueStart)[taskCopyBranchEnv] != "" || !slices.Contains(issueStart.Argv, "--warm-codegraph") {
+		t.Error("an issue placement no longer starts with only the shared workspace")
+	}
+	spec := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test")
+	loc := g.spawn(spec)
+	if loc.Sandbox.Name != shared.Sandbox.Name || loc.Sandbox.PodUID != shared.Sandbox.PodUID {
+		t.Fatalf("worktree uses %s/%s; want the issue pod %s/%s", loc.Sandbox.Name, loc.Sandbox.PodUID, shared.Sandbox.Name, shared.Sandbox.PodUID)
+	}
+	start := lastStart(t, g, spec.Claim)
+	env := startEnv(start)
+	if got := env["LEGION_WORKSPACE"]; got != "/legion/workspaces/sjawhar/legion-smoke/legion-208" {
+		t.Errorf("LEGION_WORKSPACE = %q, want the issue copy", got)
+	}
+	if env[taskCopyBranchEnv] != spec.Place.Branch || env[taskCopyRevisionEnv] != spec.Place.At {
+		t.Errorf("start frame task copy request = (%q, %q), want (%q, %q)", env[taskCopyBranchEnv], env[taskCopyRevisionEnv], spec.Place.Branch, spec.Place.At)
+	}
+	if slices.Contains(start.Argv, "--warm-codegraph") {
+		t.Error("the worktree launch still starts codegraph in the issue's working copy")
+	}
+}
+
+func TestLaunchCannotSupplyTheRuntimeTaskCopyRequest(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	for _, name := range []string{taskCopyBranchEnv, taskCopyRevisionEnv} {
+		spec := workerSpec(t)
+		spec.Env = map[string]string{name: "not-a-runtime-request"}
+		if _, err := g.r.prepare(spec); err == nil {
+			t.Errorf("a launch spec was allowed to set %s", name)
+		}
+	}
+}
+
+func keyedPodFixture(t *testing.T) (*rig, runtime.Locator) {
+	t.Helper()
+	spec := workerSpec(t)
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, spec)
+	l.name = keyedPodName(spec.Claim, spec.Issue, "test")
+	s := r.sandboxManifest(l)
+	s.UID, s.CreationTimestamp = "uid-sandbox-keyed", metav1.NewTime(rigNow)
+	s.Spec.PodTemplate, s.Spec.OperatingMode = r.podTemplate(l), modeRunning
+	u, err := encodeSandbox(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := podObject(s.Name, "uid-pod-keyed", string(s.UID), s.Spec.PodTemplate.Metadata.Labels, runningStatus())
+	pod.Spec = s.Spec.PodTemplate.Spec
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == runtime.IssuePodContainer {
+			pod.Spec.Containers[i].Image = nextImage
+		}
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: roleSecretName(s.Name, claim.RoleTester), Namespace: testNamespace,
+		Annotations:     map[string]string{launcherPodUIDAnnotation: string(pod.UID), annotationIssue: spec.Issue},
+		OwnerReferences: pod.OwnerReferences,
+	}, Data: map[string][]byte{LauncherTokenFile: []byte("keyed-launcher-token")}}
+	g := newRig(t, []k8sruntime.Object{u, pod, secret}, withWaitsToTheirSpan())
+	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	loc.Sandbox.Name = l.name
+	return g, loc
+}
+
+func TestKeyedPodAuthenticatesItsLauncherAndAcceptsItsLocator(t *testing.T) {
+	t.Parallel()
+	g, loc := keyedPodFixture(t)
+	hello := rigLauncherHello(g, loc.Sandbox.Name, loc.Sandbox.PodUID, claim.RoleTester)
+	accept := g.r.LauncherResolver()
+	if handler, _, reason := accept(hello); handler == nil {
+		t.Errorf("the keyed pod's correct launcher hello was refused: %s", reason)
+	}
+	wrong := hello
+	wrong.Token = "wrong-token"
+	if handler, _, _ := accept(wrong); handler != nil {
+		t.Error("the keyed pod accepted a wrong launcher token")
+	}
+	if err := g.r.checkLocator(loc); err != nil {
+		t.Errorf("a locator of the keyed Sandbox was refused: %v", err)
+	}
+	wrongLoc := loc
+	wrongLoc.Claim = childToken
+	if err := g.r.checkLocator(wrongLoc); err == nil {
+		t.Error("a keyed locator for another issue was accepted")
+	}
+}
+
+func TestKeyedPodLaunchersKeepBothConnections(t *testing.T) {
+	t.Parallel()
+	d := testLaunchers()
+	connect := func(uid string) *launcherSession {
+		s := d.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: uid})
+		close(s.ready)
+		t.Cleanup(s.close)
+		return s
+	}
+	first, second := connect("issue-pod"), connect("task-pod")
+	if !d.current(first) || !d.current(second) {
+		t.Fatal("connecting the same claim in a task pod displaced its issue pod's launcher")
+	}
+	for _, s := range []*launcherSession{first, second} {
+		if _, ok := d.state(workerToken, s.podUID); !ok {
+			t.Errorf("the claim's ready launcher in %s cannot be read", s.podUID)
+		}
+	}
+	if replacement := connect("task-pod"); !d.current(first) || d.current(second) || !d.current(replacement) {
+		t.Fatal("reconnecting did not replace just the task pod's connection")
+	}
+}
+
+func TestKeyedPodCredentialRefreshUsesRecordedSlot(t *testing.T) {
+	t.Parallel()
+	g, loc := keyedPodFixture(t)
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{{Project: testProject, Issue: testTree, Token: loc.Claim, Role: claim.RoleImplementer, Generation: loc.Sandbox.Generation, Locator: &loc}}
+	g.store.mu.Unlock()
+	holders, err := g.r.slotHolders(g.ctx, []string{testTree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, _ := loc.Claim.Slot()
+	if got := g.r.slotAppRole(holders, SandboxName(loc.Claim), slot, ""); got != claim.RoleTester {
+		t.Errorf("shared pod inherited the task pod's credential role: %s", got)
+	}
+	if got := g.r.slotAppRole(holders, loc.Sandbox.Name, slot, ""); got != claim.RoleImplementer {
+		t.Errorf("task pod lost its recorded credential role: got %s, want implementer", got)
+	}
+}
+
+func TestTreeCleanupDeletesTheTaskPodAndIssuePod(t *testing.T) {
+	t.Parallel()
+	testPlacedPodRemoval(t, func(g *rig) error { return g.r.CleanupTree(g.ctx, testTree) })
+}
+
+func TestOrphanSweepDeletesTheTaskPodAndIssuePodOfAClosedTree(t *testing.T) {
+	t.Parallel()
+	testPlacedPodRemoval(t, func(g *rig) error {
+		g.store.close(testTree)
+		return g.r.ReconcileOrphans(g.ctx, nil, 0)
+	})
+}
+
+func testPlacedPodRemoval(t *testing.T, remove func(*rig) error) {
+	t.Helper()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	g.spawn(spec)
+	other := childSpec(t)
+	other.Tree = other.Issue
+	kept := g.spawn(other)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	if g.sandbox(want) == nil || g.pod(want) == nil {
+		t.Errorf("before removal, the placed launch did not make its own Sandbox and pod %s", want)
+	}
+	if err := remove(g); err != nil {
+		t.Fatal(err)
+	}
+	deletes := map[string]metav1.DeletionPropagation{}
+	for _, action := range g.dyn.Actions() {
+		deletion, ok := action.(k8stesting.DeleteAction)
+		if !ok || deletion.GetResource() != sandboxGVR {
+			continue
+		}
+		policy := deletion.GetDeleteOptions().PropagationPolicy
+		if policy != nil {
+			deletes[deletion.GetName()] = *policy
+		}
+	}
+	for _, name := range []string{shared.Sandbox.Name, want} {
+		if g.sandbox(name) != nil {
+			t.Errorf("the tree's Sandbox %s survived removal", name)
+		}
+		if deletes[name] != metav1.DeletePropagationForeground {
+			t.Errorf("the delete of %s used %q propagation, want foreground to remove its pod", name, deletes[name])
+		}
+	}
+	if g.sandbox(kept.Sandbox.Name) == nil || g.pod(kept.Sandbox.Name) == nil {
+		t.Error("removing a tree deleted a pod of another tree")
+	}
+}

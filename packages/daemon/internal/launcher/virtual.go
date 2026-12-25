@@ -1,6 +1,8 @@
 package launcher
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,4 +38,13 @@ func fallbackCheckout(dir string) string {
 		return checkout
 	}
 	return dir
+}
+
+func linkTaskCopy(link, checkout string) error {
+	if err := os.Symlink(checkout, link); err != nil {
+		if target, read := os.Readlink(link); !errors.Is(err, fs.ErrExist) || read != nil || target != checkout {
+			return fmt.Errorf("link the task's working copy %s at %s, beside the issue's virtual workspace: %w", checkout, link, err)
+		}
+	}
+	return nil
 }

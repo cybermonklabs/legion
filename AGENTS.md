@@ -1,7 +1,7 @@
 # Legion
 
 Legion runs Oh My Pi coding agents on issues tracked in Dispatch and brings each one back as a pull request.
-The Go daemon (`packages/daemon`) admits issues and runs an architect for each issue tree and the phase workers (planner, implementer, tester, reviewer, merger), in tmux panes or in one Agent Sandbox pod per issue.
+The Go daemon (`packages/daemon`) admits issues and runs an architect for each issue tree and the phase workers (planner, implementer, tester, reviewer, merger), in tmux panes or in Agent Sandbox pods, one per issue and one for each task given a pod of its own.
 Issues live in Dispatch, never in GitHub issues; Dispatch's server and Envoy, the event bus over NATS JetStream, are in `packages/envoy`.
 `README.md` describes each part and has the commands that build and test the repository.
 

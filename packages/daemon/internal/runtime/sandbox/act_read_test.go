@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -61,4 +63,57 @@ func TestAReplacementsRecordIsReadUnderItsPodsTurnFromTheAPIServer(t *testing.T)
 			t.Fatalf("ReadAct answered %v, decided=%t, state %d; want the act not made", err, decided, state)
 		}
 	})
+}
+
+func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	if shared.Sandbox.PodUID == task.Sandbox.PodUID {
+		t.Fatal("the shared and task Sandbox hold the same pod")
+	}
+	refused := errors.New("test refuses suspension")
+	g.dyn.PrependReactor("patch", "sandboxes", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if patch := action.(k8stesting.PatchAction); patch.GetName() == task.Sandbox.Name && modePatched(t, string(patch.GetPatch()), modeSuspended) {
+			return true, nil, refused
+		}
+		return false, nil, nil
+	})
+	var recorded bool
+	err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: task.Claim, Locator: &task}, func(context.Context) error {
+		recorded = true
+		return nil
+	})
+	if !recorded || !errors.Is(err, refused) {
+		t.Fatalf("the round recorded its act = %t, replacement error = %v; want the record before suspension failed", recorded, err)
+	}
+	if s, pod := g.sandbox(task.Sandbox.Name), g.pod(task.Sandbox.Name); s == nil || s.mode() != modeRunning || pod == nil || string(pod.UID) != task.Sandbox.PodUID {
+		t.Fatal("the refused suspension did not leave the original task pod running")
+	}
+	for _, act := range []runtime.RecordedAct{runtime.PodAct(task.Sandbox.PodUID), runtime.VolumeAct(string(g.sandbox(task.Sandbox.Name).UID))} {
+		t.Run(string(act.Takes), func(t *testing.T) {
+			var state runtime.ActState
+			decided := false
+			err := g.r.ReadAct(g.ctx, testTree, act, func(_ context.Context, read runtime.ActState) error {
+				state, decided = read, true
+				return nil
+			})
+			if err != nil || !decided || state != runtime.ActNotMade {
+				t.Errorf("recovery of the task's %s act: state %d, decided %t, error %v; want ActNotMade", act.Takes, state, decided, err)
+			}
+			release, err := g.r.lockPod(g.ctx, task.Sandbox.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			err = g.r.ReadAct(g.ctx, testTree, act, func(context.Context, runtime.ActState) error {
+				t.Error("recovery decided while the task's turn was held")
+				return nil
+			})
+			if !errors.Is(err, runtime.ErrTurnBusy) {
+				t.Errorf("recovery under the task's held turn = %v, want ErrTurnBusy", err)
+			}
+		})
+	}
 }

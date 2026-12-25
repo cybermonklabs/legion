@@ -1083,15 +1083,16 @@ func outsideVolumeFailure(result Result) bool {
 	if result.TimedOut {
 		return true
 	}
-	if result.ExitCode != gitFatalExit {
-		return false
-	}
-	if containsAny(result.Stderr, gitHubRefusals) {
+	return result.ExitCode == gitFatalExit && remoteFailure(result.Stderr)
+}
+
+func remoteFailure(stderr string) bool {
+	if containsAny(stderr, gitHubRefusals) {
 		return true
 	}
-	cause := causeLine.FindStringSubmatch(result.Stderr)
+	cause := causeLine.FindStringSubmatch(stderr)
 	if cause == nil {
-		return containsAny(result.Stderr, streamCuts)
+		return containsAny(stderr, streamCuts)
 	}
 	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
 }
