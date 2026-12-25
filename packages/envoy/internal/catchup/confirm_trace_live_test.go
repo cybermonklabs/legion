@@ -251,11 +251,13 @@ func traceLines() []listenerwire.CatchupPassProject {
 
 // Case (u)'s copies at intervals from 1 second up to below L + M, four that change no line first,
 // with the raises of fanout_applied_revision, and H, a second after the newest of them, whose read
-// answers both replicas hold until 5 seconds after its store, less than this trace's read slack, as
-// in production. Each trace of (u) uses real elapsed time and two serving replicas, and each read,
-// publish and acknowledgement is recorded on this test host's clock and checked as it happens.
+// answers both replicas hold until 2 seconds after its store: the retry is below the hold, the hold
+// below the read period, and the read slack below L + M, as in production. Each trace of (u) uses
+// real elapsed time, whole-second values and two serving replicas, and each read, publish and
+// acknowledgement is recorded on this test host's clock and checked as it happens.
 func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: 5500 * time.Millisecond, retry: 500 * time.Millisecond})
+	const hold = 2 * time.Second
+	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: 3 * time.Second, retry: time.Second})
 	lines := traceLines()
 	start := time.Now()
 	for i := range 4 {
@@ -285,11 +287,11 @@ func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
 	c.mu.Unlock()
 	h := c.copy("H", lines)
 	hAt := time.Now()
-	c.until(hAt.Add(5*time.Second), "both read answers of H remain held for five seconds")
+	c.until(hAt.Add(hold), "both read answers of H remain held for the hold")
 	close(held)
 	readsH := c.bothRead(h)
 	for _, read := range readsH {
-		if read.at.Before(hAt.Add(5 * time.Second)) {
+		if read.at.Before(hAt.Add(hold)) {
 			t.Fatalf("H reached a replica before its held answer was released: %s", read.at.Sub(hAt))
 		}
 	}
@@ -299,11 +301,11 @@ func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
 }
 
 // Case (u)'s copy G, stored once every earlier renewal's witness has landed at the start of a span
-// of 3 seconds, more than the read slack plus the store time, in which no sending connection of
+// of 4 seconds, more than the read slack plus the store time, in which no sending connection of
 // either replica renews: L/4 is above the span, so such a span comes.
 func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
-	const span = 3 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 16 * time.Second, margin: time.Second, readEvery: time.Second, retry: 500 * time.Millisecond})
+	const span = 4 * time.Second
+	c := newConfirmationTrace(t, traceTimes{life: 18 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	testwait.Until(t, "both replicas to serve on witnessed connections with no sending renewal due in the span", func() (bool, bool) {
 		now := time.Now()
@@ -325,13 +327,13 @@ func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
 	c.complete()
 }
 
-// Case (u)'s span of 3 seconds, more than the read slack plus a second, beginning after both
+// Case (u)'s span of 4 seconds, more than the read slack plus the store time, beginning after both
 // replicas read a copy X and ending within L + M of X's store, in which both replicas' reads of the
 // pass subject fail, with X2 stored inside it; then ENVOY_CONTROL refuses stores until 2 seconds
 // past X2's bound at the later replica, when the test frees room.
 func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
-	const fails = 3 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: time.Second, retry: 500 * time.Millisecond})
+	const fails = 4 * time.Second
+	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	g := c.copy("G", lines)
 	c.until(time.Now().Add(time.Second), "X follows G by a second")
@@ -372,12 +374,12 @@ func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
 }
 
 // Case (u)'s held publish: A's record of K1, after its read of the newest record, waits until B's
-// record of K2 is acknowledged; A then makes no read and no store until 3 seconds, more than the
-// read slack plus a second, after its record lands, while B's reads of the pass subject fail from a
-// second before the release until then, and the test stores no copy.
+// record of K2 is acknowledged; A then makes no read and no store until 4 seconds, more than the
+// read slack plus the store time, after its record lands, while B's reads of the pass subject fail
+// from a second before the release until then, and the test stores no copy.
 func TestTheRecordFollowsAHeldPublishOfALowerRecord(t *testing.T) {
-	const quiet = 3 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: time.Second, retry: 500 * time.Millisecond})
+	const quiet = 4 * time.Second
+	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	c.noRecordB.Store(true)
 	k1 := c.copy("K1", lines)
@@ -435,7 +437,7 @@ func TestTheRecordFollowsAHeldPublishOfALowerRecord(t *testing.T) {
 // replica read under the old identity, and the trace goes on for L + M plus the read slack plus the
 // store time past each replica's first read under the new identity.
 func TestTheRecordFollowsAClockStepAndARestore(t *testing.T) {
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: time.Second, retry: 500 * time.Millisecond})
+	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	w := c.copy("W", lines)
 	readsW := c.bothRead(w)
