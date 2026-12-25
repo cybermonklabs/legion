@@ -313,7 +313,8 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
 		list, err := s.dispatch.Reviews(r.Context(), artifactID)
 		if err != nil {
-			return nil, &readFailure{what: fmt.Sprintf("the reviews of %s for version %d", artifactID, req.Version), err: err}
+			return nil, &readFailure{what: fmt.Sprintf("the reviews of %s for version %d", artifactID, req.Version),
+				err: err, artifact: artifactID, version: req.Version}
 		}
 		if len(list) > 0 {
 			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
@@ -472,7 +473,8 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return dispatch.Approval{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("the approval of %s for version %d", artifactID, version), operation, err)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("the approval of %s for version %d", artifactID, version), operation, err,
+			artifactVersionFields(artifactID, version)...)
 		return dispatch.Approval{}, false
 	}
 	return approval, true

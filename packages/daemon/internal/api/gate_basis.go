@@ -71,8 +71,10 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 }
 
 type readFailure struct {
-	what string
-	err  error
+	what     string
+	err      error
+	artifact string
+	version  int
 }
 
 func (f *readFailure) Error() string { return "read " + f.what + ": " + f.err.Error() }
@@ -80,9 +82,13 @@ func (f *readFailure) Unwrap() error { return f.err }
 
 func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err error) {
 	what, cause := "Dispatch", err
+	var fields []slog.Attr
 	var failure *readFailure
 	if errors.As(err, &failure) {
 		what, cause = failure.what, failure.err
+		if failure.artifact != "" {
+			fields = artifactVersionFields(failure.artifact, failure.version)
+		}
 	}
 	if errors.Is(cause, dispatch.ErrStoredFile) {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_STORED_FILE", fmt.Sprintf(
@@ -96,7 +102,11 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 			what, answer))
 		return
 	}
-	s.refuseDispatchRead(w, r, what, "register_gate", cause)
+	s.refuseDispatchRead(w, r, what, "register_gate", cause, fields...)
+}
+
+func artifactVersionFields(artifact string, version int) []slog.Attr {
+	return []slog.Attr{slog.String("artifact", artifact), slog.Int("version", version)}
 }
 
 func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error, fields ...slog.Attr) {
@@ -230,7 +240,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	case dispatch.Missing(err):
 		return refuse("BASIS_NOT_ON_CHAIN", "Dispatch has no document %s, so it belongs to no issue on %s's child_of chain", basisID, root.Key)
 	case err != nil:
-		return failed(&readFailure{what: basisID, err: err})
+		return failed(&readFailure{what: fmt.Sprintf("the approval of %s for basis version %d", basisID, req.BasisVersion),
+			err: err, artifact: basisID, version: req.BasisVersion})
 	}
 	intake.LogRefusedApproval(s.log, basisID, shown, "read", "ancestor")
 	var chain []dispatch.Issue
@@ -331,7 +342,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		basisReviews, err := s.dispatch.Reviews(ctx, basisID)
 		if err != nil {
-			return failed(&readFailure{what: fmt.Sprintf("the reviews of %s for basis version %d", basisID, req.BasisVersion), err: err})
+			return failed(&readFailure{what: fmt.Sprintf("the reviews of %s for basis version %d", basisID, req.BasisVersion),
+				err: err, artifact: basisID, version: req.BasisVersion})
 		}
 		for _, review := range basisReviews {
 			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
@@ -436,7 +448,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 func (s *server) requirementsOf(ctx context.Context, issue, document string, version int) ([]string, error) {
 	blocks, err := s.dispatch.VersionBlocks(ctx, document, version)
 	if err != nil {
-		return nil, &readFailure{what: versionNamed(issue, document, version), err: err}
+		return nil, &readFailure{what: versionNamed(issue, document, version), err: err, artifact: document, version: version}
 	}
 	return dispatch.RequirementIDs(blocks), nil
 }
@@ -474,7 +486,8 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		}
 		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
-			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion), err: err}
+			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion),
+				err: err, artifact: artifact.ID, version: artifact.LatestVersion}
 		}
 		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
 	}

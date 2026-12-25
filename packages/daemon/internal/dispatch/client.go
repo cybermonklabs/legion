@@ -246,12 +246,12 @@ func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRea
 	path := reads[0].path(escaped)
 	for _, next := range reads[1:] {
 		err := c.request(ctx, http.MethodGet, path, nil, into)
-		refusal, notServed := issueReadNotServed(err)
-		if !notServed {
+		if !issueReadNotServed(err) {
 			return path, err
 		}
-		path = next.path(escaped)
-		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+		nextPath := next.path(escaped)
+		c.log.Warn(fallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
+		path = nextPath
 	}
 	return path, c.request(ctx, http.MethodGet, path, nil, into)
 }
@@ -298,24 +298,17 @@ func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (Issu
 	return response, nil
 }
 
-func issueReadNotServed(err error) (*Error, bool) {
+func issueReadNotServed(err error) bool {
 	var refusal *Error
 	if !errors.As(err, &refusal) {
-		return nil, false
+		return false
 	}
 	switch {
 	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
 		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
-		return nil, false
+		return false
 	}
-	return refusal, true
-}
-
-func refusalName(refusal *Error) string {
-	if refusal.Code == "" {
-		return strconv.Itoa(refusal.Status)
-	}
-	return strconv.Itoa(refusal.Status) + " " + refusal.Code
+	return true
 }
 
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
