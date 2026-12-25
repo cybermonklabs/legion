@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -33,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -356,6 +359,13 @@ func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
 		map[string]any{"body": "A base tab's reply in the moved thread.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + s}}},
 		asReleaseOnePerson()), http.StatusCreated)
 	requireReleaseOneDeliveredOnce(t, roll, reply, s, releaseOneOnTime, "the base tab's reply")
+	// The listener records the send before the relay commits its outcome. Moving a live
+	// claim between the attempt and intent updates would make that settle lose its claim.
+	settled := awaitReleaseOneAttempt(t, roll.database, reply, 1, "the base tab's reply to commit its delivery outcome",
+		func(a releaseOneAttempt) bool { return a.State != model.DeliveryStatePending })
+	if settled.State != model.DeliveryStateSent {
+		t.Fatalf("the base tab's reply settled %+v, want sent", settled)
+	}
 	roll.markPhase(t, "the reply's send")
 	awaitReleaseOneClaimsLapsed(t, roll.database, "the base tab's reply", reply)
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the reply's claims lapsed")
@@ -1512,4 +1522,225 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 		return records, !slices.Contains(records, listenerwire.DispatchPostComment)
 	})
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// ───── (17) leg (v): a pair to a role no session holds ──────────────────────
+
+// TestAPairToAnUnheldRoleIsPublishedOnceUnderTheMessageKey: while release 1 holds the outbox and a
+// base process serves, a base message Retry of a release-1 reply in a moved issue thread opens an
+// attempt to a role R that no session holds, named by a message-kind intent M. After the last base
+// process has ended, with M's relay held, a release-1 comment Retry in the attempt's mode takes it
+// and commits a comment-kind intent C beside M; a base process then starts and the hold ends.
+// Though a base process is live, release 1 publishes M in message form under the message's send
+// key, and settles C with M's outcome and no send. The listener keeps the copy for R; a base
+// process holds the outbox when the keep ends, and its kept-role expiry pass settles the attempt
+// failed as main settles a message-kind copy, which the mirror carries to the comment side; once
+// release 1 holds the outbox again, C stays settled. Counted on R's topic by a core subscriber, M
+// is published once in all, nothing is published under C's key, and no build publishes the attempt
+// again.
+func TestAPairToAnUnheldRoleIsPublishedOnceUnderTheMessageKey(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	head := roll.startHead(t)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	base := roll.startBase(t)
+	issue := roll.makeIssue(t, base, "RPV")
+	role := "r-pv-" + strings.ToLower(uniqueProjectKey(t, "R"))
+	target := "role:" + role
+	published := subscribeReleaseOneRoleTopic(t, roll, role)
+
+	root := releaseOneIssueMessage(t, base, issue, "A moved issue thread for release 1's reply to the role.", "", nil)
+	// The reply's first attempt is in another mode than the Retries', so its publish is under
+	// neither M's key nor C's.
+	reply := releaseOneID(t, "release 1's reply to the role in the moved thread", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A reply to the role, which the base retries.", "reply_to": root, "delivery": "btw", "mentions": []map[string]string{{"target": target}}},
+		asReleaseOnePerson()), http.StatusCreated)
+	first := awaitReleaseOneKeptCopy(t, roll, releaseOneHeadSender, listenerwire.DispatchPostComment, reply, role, 1)
+	requireReleaseOneStatus(t, "the base's message Retry of the reply", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+reply+"/deliveries",
+		map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
+	attempts := releaseOneAttempts(t, roll.database, reply)
+	attempt := attempts[len(attempts)-1].Attempt
+	m := releaseOneIntentOf(t, roll.database, reply, model.IntentPostMessage, attempt)
+	// Release 1 leaves M to the base while a base process is live, and relays it at its first pass
+	// once the base has ended, which would claim the attempt before the Retry could take it. A
+	// back-off past the row's end holds that relay; the row ends it once C is committed, so one
+	// pass reads M and C together.
+	releaseOneExec(t, roll.database, "hold the relay of M", `
+		update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1::uuid`, m.ID)
+	roll.markPhase(t, "M committed")
+	stop(t, base)
+	lapseReleaseOneRegistrations(t, roll.database, roll.build.commit)
+	awaitReleaseOneClaimsLapsed(t, roll.database, "the claim the base's Retry took", reply)
+	retried := requireReleaseOneStatus(t, "release 1's comment Retry in the attempt's mode", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+reply+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target}, asReleaseOnePerson()), http.StatusCreated)
+	if took := releaseOneAnsweredAttempt(t, retried); took != attempt {
+		t.Fatalf("release 1's comment Retry answered attempt %d, want it to take attempt %d, which M names", took, attempt)
+	}
+	c := releaseOneIntentOf(t, roll.database, reply, model.IntentPostComment, attempt)
+	if m = releaseOneIntentOf(t, roll.database, reply, model.IntentPostMessage, attempt); m.State != model.IntentPending || c.State != model.IntentPending {
+		t.Fatalf("while the relay is held M reads %+v and C %+v, want both pending", m, c)
+	}
+	if m.Key != reply+":steer" || c.Key != reply+":"+target+":steer" {
+		t.Fatalf("the pair's keys are M=%q and C=%q, want the message and comment send keys for steer", m.Key, c.Key)
+	}
+	if now := releaseOneAttempts(t, roll.database, reply); len(now) != len(attempts) {
+		t.Fatalf("release 1's comment Retry changed the attempt count from %d to %d", len(attempts), len(now))
+	}
+	if first.key == c.Key || first.key == m.Key {
+		t.Fatalf("the reply's first attempt was published under %q, a key of the pair (M %q, C %q)", first.key, m.Key, c.Key)
+	}
+	roll.markPhase(t, "C committed")
+
+	base = roll.startBase(t)
+	releaseOneExec(t, roll.database, "end the hold of the pair's relay", `
+		update delivery_intents set next_attempt_at = null where post_id = $1::uuid and attempt = $2 and state = 'pending'`, reply, attempt)
+	releaseOneExec(t, roll.database, "wake the intent pass", `select pg_notify('dispatch_delivery_intents', '')`)
+	kept := awaitReleaseOneKeptCopy(t, roll, releaseOneHeadSender, listenerwire.DispatchPostMessage, reply, role, attempt)
+	if kept.key != m.Key {
+		t.Errorf("release 1 published the pair under %q, want M's key %q, the message's send key", kept.key, m.Key)
+	}
+	pair := testwait.Until(t, "release 1 to settle M, and C by the pass after M's settle", func() ([2]releaseOneIntent, bool) {
+		pair := [2]releaseOneIntent{
+			releaseOneIntentOf(t, roll.database, reply, model.IntentPostMessage, attempt),
+			releaseOneIntentOf(t, roll.database, reply, model.IntentPostComment, attempt),
+		}
+		return pair, pair[0].State != model.IntentPending && pair[1].State != model.IntentPending
+	})
+	if pair[0].State != model.IntentQueued || pair[1].State != pair[0].State {
+		t.Errorf("release 1 settled M as %+v and C as %+v, want M queued, as the listener kept its copy, and C with M's outcome", pair[0], pair[1])
+	}
+	roll.markPhase(t, "the pair's publish")
+
+	stop(t, head)
+	awaitReleaseOnePublisher(t, base, "the base")
+	endReleaseOneKeptCopy(t, roll, kept, false)
+	// A base write wakes the base's outbox, whose fallback pass runs the expiry pass right after it
+	// (outbox serve), rather than at the pass's own 30 s tick.
+	base.createIssueIn(t, roll.project, "Release one RPV wake", "# Spec\n\nA base write that wakes the base's outbox.\n")
+	failed := awaitReleaseOneAttempt(t, roll.database, reply, attempt, "the base's kept-role expiry pass to settle the pair's attempt, which the mirror carries to the comment side",
+		func(a releaseOneAttempt) bool { return a.State != model.DeliveryStateQueued })
+	if want := model.KeptDeliveryExpiredError(false); failed.State != model.DeliveryStateFailed || failed.Error == nil || *failed.Error != want {
+		t.Errorf("the pair's attempt reads %+v after its kept copy's end, want it failed with %q", failed, want)
+	}
+	roll.markPhase(t, "the base's expiry settle")
+
+	head = roll.startHead(t)
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1 again")
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps once release 1 holds the outbox again")
+	for _, settled := range pair {
+		if now := releaseOneIntentOf(t, roll.database, reply, settled.Kind, attempt); now.State != settled.State {
+			t.Errorf("the %s intent of the pair read %s once settled and %s once release 1 holds the outbox again", settled.Kind, settled.State, now.State)
+		}
+	}
+	if now := releaseOneAttemptOf(t, roll.database, reply, target, attempt); now.State != model.DeliveryStateFailed {
+		t.Errorf("the pair's attempt reads %+v once release 1 holds the outbox again, want it failed", now)
+	}
+	if sources := published.sourcesOf(m.Key); len(sources) == 0 || slices.ContainsFunc(sources, func(source string) bool {
+		return source != bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: reply})
+	}) {
+		t.Errorf("M's role-topic publishes name source events %v, want the message %s", sources, reply)
+	}
+	published.mu.Lock()
+	wireErrors := slices.Clone(published.errors)
+	published.mu.Unlock()
+	if len(wireErrors) != 0 {
+		t.Errorf("the role-topic publishes broke their wire contract: %v", wireErrors)
+	}
+	if info, err := roll.js.StreamInfo(published.stream); err != nil || info.State.Msgs != 2 {
+		t.Errorf("the role-topic stream reads %+v, %v, want two stored copies: the first attempt and M, with duplicate publishes dropped", info, err)
+	}
+	if keys, want := published.of(reply), map[string]int{first.key: 1, m.Key: 1}; !maps.Equal(keys, want) {
+		t.Errorf("role %s's topic took the reply's publishes %v, want %v: the first attempt's once, M's once in all, and nothing under C's key %q",
+			role, keys, want, c.Key)
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+type releaseOneIntent struct {
+	ID      string `json:"id"`
+	Kind    string `json:"post_kind"`
+	Attempt int    `json:"attempt"`
+	State   string `json:"state"`
+	Key     string `json:"dedupe_id"`
+}
+
+func releaseOneIntentOf(t *testing.T, database *store.Store, post, kind string, attempt int) releaseOneIntent {
+	t.Helper()
+	var raw []byte
+	releaseOneScan(t, database, fmt.Sprintf("read the %s intents of attempt %d of %s", kind, attempt, post), `
+		select coalesce(json_agg(json_build_object('id', id::text, 'post_kind', post_kind, 'attempt', attempt,
+		       'state', state, 'dedupe_id', dedupe_id) order by created_at, id), '[]')
+		from delivery_intents where post_id = $1::uuid and post_kind = $2 and attempt = $3`, []any{post, kind, attempt}, &raw)
+	var intents []releaseOneIntent
+	if err := json.Unmarshal(raw, &intents); err != nil {
+		t.Fatalf("decode the intents of %s: %v", post, err)
+	}
+	if len(intents) != 1 {
+		t.Fatalf("attempt %d of %s holds %d %s intents, want one: %+v", attempt, post, len(intents), kind, intents)
+	}
+	return intents[0]
+}
+
+// releaseOneRoleTopic counts, by key, the publishes a core subscriber to a role's topic receives:
+// every publish, a repeat under one key that a stream's duplicate window drops included.
+type releaseOneRoleTopic struct {
+	mu      sync.Mutex
+	keys    map[string]int
+	sources map[string][]string
+	errors  []string
+	stream  string
+}
+
+func subscribeReleaseOneRoleTopic(t *testing.T, roll *releaseOneRoll, role string) *releaseOneRoleTopic {
+	t.Helper()
+	conn := testnats.Connect(t, roll.nats)
+	t.Cleanup(conn.Close)
+	stream := "RELEASE_ONE_ROLE_PAIR"
+	if _, err := roll.js.AddStream(&natsgo.StreamConfig{
+		Name: stream, Subjects: []string{contracts.RoleTopicPrefix + role},
+		Storage: natsgo.MemoryStorage, Duplicates: time.Minute,
+	}); err != nil {
+		t.Fatalf("capture role %s's topic in a duplicate-dropping stream: %v", role, err)
+	}
+	topic := &releaseOneRoleTopic{keys: map[string]int{}, sources: map[string][]string{}, stream: stream}
+	if _, err := conn.Subscribe(contracts.RoleTopicPrefix+role, func(msg *natsgo.Msg) {
+		var item contracts.Envelope
+		err := json.Unmarshal(msg.Data, &item)
+		topic.mu.Lock()
+		defer topic.mu.Unlock()
+		if err != nil || msg.Header.Get(natsgo.MsgIdHdr) != bus.ForwardMsgID(item.DedupeKey, msg.Subject) {
+			topic.errors = append(topic.errors, fmt.Sprintf("decode=%v, Nats-Msg-Id=%q, dedupe key=%q, subject=%q",
+				err, msg.Header.Get(natsgo.MsgIdHdr), item.DedupeKey, msg.Subject))
+		}
+		key := strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+		topic.keys[key]++
+		topic.sources[key] = append(topic.sources[key], item.SourceEventID)
+	}); err != nil {
+		t.Fatalf("subscribe to role %s's topic: %v", role, err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the subscription to role %s's topic: %v", role, err)
+	}
+	return topic
+}
+
+func (r *releaseOneRoleTopic) of(post string) map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	of := map[string]int{}
+	for key, count := range r.keys {
+		if strings.HasPrefix(key, post+":") {
+			of[key] = count
+		}
+	}
+	return of
+}
+
+func (r *releaseOneRoleTopic) sourcesOf(key string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sources[key])
 }

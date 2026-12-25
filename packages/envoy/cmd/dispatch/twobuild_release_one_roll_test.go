@@ -291,14 +291,15 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 		requireEarlierBuildAlone(t, database, build.commit)
 	}
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
-	js, err := testnats.Connect(t, builds.nats).JetStream()
+	conn := testnats.Connect(t, builds.nats)
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream on the roll's NATS: %v", err)
 	}
 	declareClickHouseDurable(t, js)
 	return &releaseOneRoll{
 		twoBuilds: builds,
-		listener:  startReleaseOneListener(t, js, releaseOneBaseSender, releaseOneHeadSender),
+		listener:  startReleaseOneListener(t, conn, releaseOneBaseSender, releaseOneHeadSender),
 		js:        js,
 		model:     releaseOneModelEnv(t),
 		migrated:  migrated,

@@ -142,13 +142,17 @@ type releaseOneArrival struct {
 // duplicate, as the real listener answers a repeat inside contracts.DeliveryDuplicateWindow. A send
 // for a role with no live holder, and a role publish with none, is kept for the role's next holder
 // (202). Every answered send is also published onto the session's subject of the NATS stream where
-// the stand-in was given one, under the listener's keyed-send message id, so a row reads the frames
-// there as a session's host does; a row counts publishes from the record, since the stream's
-// duplicate window hides a repeat from the host. While a hold stands (hold) no matching send is
-// answered, and a held send whose caller goes away is never answered and never recorded: a send a
-// killed process made is one no session took.
+// the stand-in was given a connection, under the listener's keyed-send message id, so a row reads
+// the frames there as a session's host does; a row counts publishes from the record, since the
+// stream's duplicate window hides a repeat from the host. Every role publish it answers is also
+// published on the topic it names over that connection's core NATS, as the envelope the listener's
+// publish route mints, so a row's core subscriber to a role's topic counts each publish, a repeat
+// under one key included. While a hold stands (hold) no matching send is answered, and a held send
+// whose caller goes away is never answered and never recorded: a send a killed process made is one
+// no session took.
 type releaseOneListener struct {
 	js     natsgo.JetStreamContext
+	core   *natsgo.Conn
 	fronts map[string]string
 
 	mu       sync.Mutex
@@ -173,13 +177,18 @@ type releaseOneHold struct {
 // Release lets every send the hold keeps be answered, and ends the hold.
 func (h *releaseOneHold) Release() { h.once.Do(func() { close(h.release) }) }
 
-// startReleaseOneListener serves a front for each of senders until the test ends. js, where it is
-// set, is the stream every answered send is published to.
-func startReleaseOneListener(t *testing.T, js natsgo.JetStreamContext, senders ...string) *releaseOneListener {
+func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string) *releaseOneListener {
 	t.Helper()
 	l := &releaseOneListener{
-		js: js, fronts: map[string]string{}, arrival: make(chan struct{}),
+		core: conn, fronts: map[string]string{}, arrival: make(chan struct{}),
 		gone: map[string]bool{}, roles: map[string]string{},
+	}
+	if conn != nil {
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream for the listener stand-in: %v", err)
+		}
+		l.js = js
 	}
 	for _, sender := range senders {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(sender, w, r) }))
@@ -375,7 +384,7 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 			return
 		}
 		if send.Role != "" && l.holder(send.Role) != send.TargetSession {
-			l.answerKept(w, sender, send.MessageBody, send.TargetSession, send.Role)
+			l.answerKept(w, sender, send.MessageBody, send.TargetSession, send.Role, "")
 			return
 		}
 		l.answerSend(w, sender, send.MessageBody, send.TargetSession, "")
@@ -388,12 +397,18 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 		if !l.await(sender, publish.IdempotencyKey, r) {
 			return
 		}
-		role := strings.TrimPrefix(publish.Topic, "role.")
+		envelope, err := l.publishOnTopic(publish)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		role := strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix)
 		if holder := l.holder(role); holder != "" {
 			l.answerSend(w, sender, publish.MessageBody, holder, role)
 			return
 		}
-		l.answerKept(w, sender, publish.MessageBody, "", role)
+		l.answerKept(w, sender, publish.MessageBody, "", role, envelope)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -503,16 +518,44 @@ func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, bo
 	})
 }
 
-// answerKept records a send or publish of body for role as kept for the role's next holder, and
-// answers 202 as the listener answers a copy it kept.
-func (l *releaseOneListener) answerKept(w http.ResponseWriter, sender string, body listenerwire.MessageBody, session, role string) {
+// The core subscriber must see every publish, including one a capturing stream drops as a
+// duplicate. The post stamp and message id match the listener's publish route.
+func (l *releaseOneListener) publishOnTopic(publish listenerwire.PublishRequest) (string, error) {
+	if l.core == nil {
+		return "", nil
+	}
+	item := contracts.MessageEnvelope(contracts.Message{
+		Source: publish.Source, SourceSession: publish.SourceSession, Text: publish.Message, Payload: publish.Payload,
+	}, publish.Topic, bus.PublishDedupePrefix+publish.IdempotencyKey)
+	if publish.DispatchPost != nil {
+		item.SourceEventID = bus.DispatchPostEventID(*publish.DispatchPost)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return "", err
+	}
+	msg := natsgo.NewMsg(item.Topic)
+	msg.Data = data
+	msg.Header.Set(natsgo.MsgIdHdr, bus.ForwardMsgID(item.DedupeKey, item.Topic))
+	if err := l.core.PublishMsg(msg); err != nil {
+		return "", err
+	}
+	if err := l.core.Flush(); err != nil {
+		return "", err
+	}
+	return item.EventID, nil
+}
+
+func (l *releaseOneListener) answerKept(w http.ResponseWriter, sender string, body listenerwire.MessageBody, session, role, envelope string) {
 	l.mu.Lock()
 	send := releaseOneSend{sender: sender, key: body.IdempotencyKey, target: session, role: role, kept: true, at: time.Now()}
 	if body.Payload != nil {
 		send.frame = json.RawMessage(*body.Payload)
 	}
 	l.answered = append(l.answered, send)
-	envelope := fmt.Sprintf("release-one-kept-%d", len(l.answered))
+	if envelope == "" {
+		envelope = fmt.Sprintf("release-one-kept-%d", len(l.answered))
+	}
 	l.mu.Unlock()
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{

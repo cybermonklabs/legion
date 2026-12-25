@@ -2,8 +2,9 @@
 // twobuild_release_one_moved_test.go), c-rollout's step 17's expiry legs: the kept-role expiry
 // skip spec v37's guard gives the base, which release 1 replaces with a settle pass and a prune of
 // its own, run with the base as the earlier build and this tree as the later one. A failure of the
-// base's side names the skip that the base build RELEASE_ONE_BASE_COMMIT pins lacks. It carries no
-// build tag, so both inners hold it.
+// base's side names the skip that the base build RELEASE_ONE_BASE_COMMIT pins lacks. Step 17's leg
+// (v), beside that row, ends its pair's kept copy with them too. It carries no build tag, so both
+// inners hold it.
 
 package main
 
@@ -64,16 +65,23 @@ type releaseOneKeptCopy struct {
 
 // awaitReleaseOneKeptCopy waits until sender's build published attempt of post to role, the listener
 // kept it for the role's next holder, and the attempt reads queued under the kept copy's envelope,
-// and answers the copy; kind is the post's kind as that build's publish names it.
+// and answers the copy, keyed as that build's latest kept publish of post by then: an earlier
+// attempt's publish may be under another key. kind is the post's kind as that build's publish
+// names it.
 func awaitReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, sender, kind, post, role string, attempt int) releaseOneKeptCopy {
 	t.Helper()
-	send := testwait.Until(t, fmt.Sprintf("the %s build's publish of %s to role %s to be kept for its next holder", sender, post, role), func() (releaseOneSend, bool) {
+	kept := func() []releaseOneSend {
+		var kept []releaseOneSend
 		for _, send := range roll.listener.sendsOf(post, sender) {
 			if send.kept {
-				return send, true
+				kept = append(kept, send)
 			}
 		}
-		return releaseOneSend{}, false
+		return kept
+	}
+	testwait.Until(t, fmt.Sprintf("the %s build's publish of %s to role %s to be kept for its next holder", sender, post, role), func() ([]releaseOneSend, bool) {
+		sends := kept()
+		return sends, len(sends) > 0
 	})
 	envelope := testwait.Until(t, fmt.Sprintf("attempt %d of %s to role %s to read queued under its kept copy's envelope", attempt, post, role), func() (string, bool) {
 		var envelope string
@@ -83,7 +91,8 @@ func awaitReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, sender, kind, p
 			[]any{post, "role:" + role, attempt}, &envelope)
 		return envelope, envelope != ""
 	})
-	return releaseOneKeptCopy{post: listenerwire.DispatchPost{Kind: kind, ID: post}, role: role, attempt: attempt, envelope: envelope, key: send.key}
+	sends := kept()
+	return releaseOneKeptCopy{post: listenerwire.DispatchPost{Kind: kind, ID: post}, role: role, attempt: attempt, envelope: envelope, key: sends[len(sends)-1].key}
 }
 
 // endReleaseOneKeptCopy ends kept as a listener's walk ends a copy no session took: it stores the

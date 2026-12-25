@@ -1072,6 +1072,7 @@ _RELEASE_ONE_MOVED = [
     "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
     "TestAKeptRoleCopysEndIsSettledByReleaseOne",
     "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
+    "TestAPairToAnUnheldRoleIsPublishedOnceUnderTheMessageKey",
     "TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt",
     "TestEachWindowOfAMovedPostIsEmbeddedOnce",
     "TestReleaseOneHoldsABaseMessageUntilTheBaseEnds",
