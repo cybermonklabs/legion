@@ -60,6 +60,7 @@
 -- update issues set hold_reason = null where hold_reason in ('task-stopped', 'children') and split_part(key, '-', 1) = '<PROJECT>';
 -- delete from schema_version where version = 20261117034837;
 -- delete from schema_version where version = 20261124022547;
+-- delete from schema_version where version = 20261225201235;
 -- commit;
 create table issue_plans (
   issue text not null,

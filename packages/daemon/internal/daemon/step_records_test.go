@@ -274,8 +274,16 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
+	var vetoRecorded bool
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
 		t.Fatalf("after the way back of the owner's plan the store holds the table %v (%v), want none", left, err)
+	}
+	if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from schema_version where version = $1)`,
+		migrations.PlanMergeVeto).Scan(&vetoRecorded); err != nil {
+		t.Fatalf("read the veto migration's version after dropping plan_tasks: %v", err)
+	}
+	if vetoRecorded {
+		t.Fatal("the issue-plans way back kept the veto migration's version after dropping its column")
 	}
 	r.dispatch.start()
 	r.reboot()

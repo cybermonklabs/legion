@@ -76,6 +76,28 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 	}
 }
 
+const preparationWaitVersion = 20261225232622
+
+func TestThePreparationWaitRollsBackToTheSavedJoinStart(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, preparationWaitVersion)
+	execAll(t, st, planSQL("LEGION-1", "a:running:step:2")...)
+	execAll(t, st, `update plan_tasks set step_wait = 'preparation', step_wait_since = now(), start_reason = 'Add a preparer.',
+		step_wait_from = 'reviewing', start_task = 'Keep the saved review instructions.', start_report = 'Read the pinned input.',
+		start_pull_known = true where issue = 'LEGION-1' and task = 'a'`)
+	const savedStart = `select state || ':' || position || ':' || step_wait || ':' || step_wait_from || ':'
+		|| start_task || ':' || start_report || ':' || start_pull_known::text from plan_tasks where issue = 'LEGION-1' and task = 'a'`
+	const saved = ":reviewing:Keep the saved review instructions.:Read the pinned input.:true"
+	if got := rowsAsText(t, st, savedStart); !slices.Equal(got, []string{"running:2:preparation" + saved}) {
+		t.Fatalf("the fixture has saved start %v, want a preparation wait at step 2 with the saved instructions", got)
+	}
+	execAll(t, st, wayBackOf(t, preparationWaitVersion, "the release that waits for a preparation step"))
+	if got := rowsAsText(t, st, savedStart); !slices.Equal(got, []string{"running:2:join" + saved}) {
+		t.Fatalf("after rollback the saved start is %v, want the original instructions in a join wait at step 2", got)
+	}
+}
+
 func TestPlanMergeVetoDefaultsOnUpgradeAndSurvivesRollForward(t *testing.T) {
 	t.Parallel()
 	const version = migrations.PlanMergeVeto
@@ -95,17 +117,17 @@ func TestPlanMergeVetoDefaultsOnUpgradeAndSurvivesRollForward(t *testing.T) {
 	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"false"}) {
 		t.Fatalf("the old task's veto after migration = %v, want false", got)
 	}
-	execAll(t, st, `update plan_tasks set merge_veto = true, step_wait = 'preparation', step_wait_since = now(),
-		start_reason = 'Prepare the branch before review.' where issue = 'LEGION-1' and task = 'a'`,
-		wayBackOf(t, version, "the release that stores the plan's merge veto"))
-	if n := timesRecorded(t, st, version); n != 0 {
-		t.Fatalf("the way back left %d version records, want none", n)
+	applyVersion(t, st, preparationWaitVersion)
+	execAll(t, st, `update plan_tasks set merge_veto = true where issue = 'LEGION-1' and task = 'a'`,
+		wayBackOf(t, preparationWaitVersion, "the release that waits for a preparation step"))
+	if n := timesRecorded(t, st, version); n != 1 {
+		t.Fatalf("the way back left %d records for the retained veto column, want one", n)
 	}
-	if got := rowsAsText(t, st, `select step_wait || ':' || start_reason from plan_tasks`); !slices.Equal(got, []string{"join:"}) {
-		t.Fatalf("the way back should leave a join wait for the older daemon without the preparation reason, got %v", got)
+	if n := timesRecorded(t, st, preparationWaitVersion); n != 0 {
+		t.Fatalf("the way back left %d records for the preparation-wait migration, want none", n)
 	}
 	if n, err := st.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("the roll-forward applied %d migrations, %v, want the veto migration alone", n, err)
+		t.Fatalf("the roll-forward applied %d migrations, %v, want only the preparation-wait migration", n, err)
 	}
 	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"true"}) {
 		t.Fatalf("the old task's veto after roll-forward = %v, want true", got)
