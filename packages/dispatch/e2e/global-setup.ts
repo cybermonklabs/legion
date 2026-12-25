@@ -27,6 +27,7 @@ const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
   iphone: "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
+  webkit: "webkit",
 };
 
 function neededEngines(projects: readonly FullProject[]): readonly PlaywrightEngine[] {
