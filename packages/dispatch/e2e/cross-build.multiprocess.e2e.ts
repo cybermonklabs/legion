@@ -3133,8 +3133,6 @@ function answered(answers: readonly { status: number; code?: string }[]): string
 }
 
 async function ageEarlierPageReads(page: Page): Promise<void> {
-  // Build B's queries stay fresh for 30 s. Age the cache without firing timers:
-  // the actual online and focus events must cause the reads.
   await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31_000);
 }
 
@@ -3153,7 +3151,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
   const needsBAlone = !(await pageWritable("b", "b"));
   try {
-    // Both page and API are pinned to B; stop A only if its presence makes B's page read-only.
     if (needsBAlone) await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
@@ -3588,7 +3585,6 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
     const textReads: { at: number; status: number }[] = [];
     if (staleReconnect) {
-      // Model a tab that still sees its actual pre-delete response.
       let beforeDeleteText: APIResponse | undefined;
       await page.route(textRead, async (route) => {
         if (beforeDeleteText === undefined) {
@@ -3659,7 +3655,6 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       );
       return changedAt;
     };
-    // Only the stale variation queues a reconnect until after the restore.
     transport?.hold();
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
     const socketsDuringDelete = async () =>

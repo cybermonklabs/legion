@@ -1288,7 +1288,6 @@ _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store acros
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
 
-# The verification's Rollback, Pages and Unknown type rows use the original label.
 _CROSS_BUILD_MOVED = [
     (
         suffix,
