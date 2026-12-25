@@ -611,17 +611,18 @@ def _check_artifact(path, logical_name, data):
     return actual
 
 
-# A ClickHouse exception in a response body, where no header carried its code.
-BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)')
+# A ClickHouse exception in a response body, where no header carried its code. Only its
+# DB::Exception line gives a code: a gateway's own prose can also hold a number after "Code:".
+BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)\.\s*DB::Exception')
 
 
 def _raised(response_headers, body):
     """Whether the server raised an exception, and the ClickHouse code to name if it is readable.
 
     Any value in the exception header means the server raised; so does a body, which ClickHouse
-    sends only for an error. A code reaches the message when the header or the body gives one as
-    a number, so a caller does not retry an error the server will raise again. A header that is
-    not a number still refuses, with no code named.
+    sends only for an error. A code reaches the message when the header gives one as a number,
+    or the body carries a ClickHouse exception line, so a caller does not retry an error the
+    server will raise again. A header that is not a number still refuses, with no code named.
     """
     header = response_headers.get('X-ClickHouse-Exception-Code') if response_headers else None
     header = header.strip() if isinstance(header, str) else None

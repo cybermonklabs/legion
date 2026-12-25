@@ -338,6 +338,9 @@ class LoadedLedgerTest(unittest.TestCase):
             ((503, None, b''), f'{refused} (HTTP 503)'),
             ((502, '', b''), f'{refused} (HTTP 502)'),
             ((500, None, b'upstream said no'), f'{refused} (HTTP 500)'),
+            # A gateway's own prose names no ClickHouse code, whatever number follows "Code:".
+            ((502, None, b'<html>Bad Gateway Code: 502</html>'), f'{refused} (HTTP 502)'),
+            ((500, None, b'Code: 252 is a part count, not an error'), f'{refused} (HTTP 500)'),
         ]
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
             worker = Thread(target=server.serve_forever)
