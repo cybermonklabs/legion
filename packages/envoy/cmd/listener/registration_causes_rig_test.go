@@ -152,29 +152,57 @@ type causeRig struct {
 
 type causeRouteClock struct {
 	*heldBounds
-	mu       sync.Mutex
-	confirms []time.Time
+}
+
+type causeDeadlineObservationKey struct{}
+
+type causeDeadlineObservation struct {
+	mu          sync.Mutex
+	request     context.Context
+	initial     time.Time
+	initialSeen bool
+	confirms    []time.Time
 }
 
 func (c *causeRouteClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	if ctx.Done() == nil && bus.LockHeld(ctx) {
-		c.mu.Lock()
-		c.confirms = append(c.confirms, at)
-		c.mu.Unlock()
+	if observation, ok := ctx.Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.mu.Lock()
+		switch {
+		case ctx == observation.request:
+			if !observation.initialSeen {
+				observation.initial = at
+				observation.initialSeen = true
+			}
+		case ctx.Done() == nil && bus.LockHeld(ctx):
+			observation.confirms = append(observation.confirms, at)
+		}
+		observation.mu.Unlock()
 	}
 	return c.heldBounds.WithDeadline(ctx, at)
 }
 
-func (c *causeRouteClock) confirmCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.confirms)
-}
-
-func (c *causeRouteClock) confirmsSince(from int) []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.confirms[from:])
+func (o *causeDeadlineObservation) require(t *testing.T, sessionID, what string, want causeWant, ends time.Time, budget time.Duration) {
+	t.Helper()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.initialSeen {
+		if want.path == causeFull || want.path == causeUnchanged {
+			t.Errorf("%s recorded no initial registration deadline (session %s)", what, sessionID)
+		}
+	} else if !o.initial.Equal(ends) {
+		t.Errorf("%s armed its initial registration deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+			what, o.initial.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+	}
+	if want.path == causeFull && want.status == http.StatusOK && len(o.confirms) != 1 {
+		t.Errorf("%s recorded %d consumer confirm deadlines, want exactly one for a full-path consumer registration (session %s)",
+			what, len(o.confirms), sessionID)
+	}
+	for _, asked := range o.confirms {
+		if !asked.Equal(ends) {
+			t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+				what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+		}
+	}
 }
 
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
@@ -225,9 +253,16 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 }
 
 func (r *causeRig) send(method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	return r.sendWithContext(context.Background(), method, path, body, caller)
+}
+
+func (r *causeRig) sendWithContext(ctx context.Context, method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	if caller != nil {
 		request = request.WithContext(withBrokerCaller(request.Context(), *caller))
+	}
+	if observation, ok := request.Context().Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.request = request.Context()
 	}
 	recorder := httptest.NewRecorder()
 	r.mux.ServeHTTP(recorder, request)
@@ -298,7 +333,17 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	encoded := s.encoded(t, body)
 	rig := c.a
 	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
-		return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		route, recorded := rig.deps.clock.(*causeRouteClock)
+		if !recorded {
+			return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		}
+		observation := &causeDeadlineObservation{}
+		ctx := context.WithValue(context.Background(), causeDeadlineObservationKey{}, observation)
+		budget := rig.deps.registrationBudgetOr()
+		ends := route.Now().Add(budget)
+		recorder := rig.sendWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		observation.require(t, s.id, what, want, ends, budget)
+		return recorder
 	})
 	c.lastFrom = from
 	return answer
@@ -307,12 +352,6 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
 	t.Helper()
 	from := wire.syncRig(t, rig)
-	route, recorded := rig.deps.clock.(*causeRouteClock)
-	var confirmsFrom int
-	var ends time.Time
-	if recorded {
-		confirmsFrom, ends = route.confirmCount(), route.Now().Add(rig.deps.registrationBudgetOr())
-	}
 	fullBefore, unchangedBefore := registrationsOn(t, met)
 	recorder := send()
 	fullAfter, unchangedAfter := registrationsOn(t, met)
@@ -351,19 +390,6 @@ func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met 
 		if full != 0 || unchanged != 1 || infos != 0 {
 			t.Errorf("%s did not take the unchanged path by both oracles: envoy_listener_registrations_total moved unchanged by %d and full by %d (want unchanged by 1 and full by 0), and the wire carried %d CONSUMER.INFO of %s (want none)",
 				what, unchanged, full, infos, s.consumer)
-		}
-	}
-	if recorded {
-		confirms := route.confirmsSince(confirmsFrom)
-		if want.path == causeFull && want.status == http.StatusOK && len(confirms) != 1 {
-			t.Errorf("%s recorded %d consumer confirm deadlines, want exactly one for a full-path consumer registration (session %s)",
-				what, len(confirms), s.id)
-		}
-		for _, asked := range confirms {
-			if !asked.Equal(ends) {
-				t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
-					what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), rig.deps.registrationBudgetOr(), s.id)
-			}
 		}
 	}
 	return answer, from
