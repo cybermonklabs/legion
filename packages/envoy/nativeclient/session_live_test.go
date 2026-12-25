@@ -39,7 +39,7 @@ import (
 )
 
 // The Session on real NATS: a three-server catch-up cluster with the native path's two accounts
-// (testnats.StartCatchupCluster), whose session user also holds a native session's grant
+// (catchuptest.StartCatchupCluster), whose session user also holds a native session's grant
 // (testnats.NativeSession), every store the catch-up service reads, the presence bucket, and an
 // ENVOY_MAILBOXES that republishes each session copy to its context's live subject, as fan-out's
 // stream does. The real catch-up service answers the tail checks, the catch-up reads, the
@@ -103,7 +103,7 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: time.Minute,
 		SessionIDs:        []string{liveSession, peerSession},
 		NativeSessions: []testnats.NativeSession{
