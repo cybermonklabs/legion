@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,30 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 			t.Fatalf("the check of %s after a result while parked = %+v, want it open at look 2 with no look, owed by seq 50", waitChild, check)
 		}
 	})
+
+	for _, tc := range []struct {
+		name string
+		ends func(rig *waitRig, check record.ProductionCheck)
+		told func(rig *waitRig) string
+	}{
+		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
+		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
+	} {
+		t.Run("look 1 ends while parked: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			rig.controllerMoves("backlog", 2)
+			rig.stands(waitChild, phase.Verifying, "backlog")
+			check := rig.check(waitChild)
+			tc.ends(rig, check)
+			if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.Last || got.Looks != 1 {
+				t.Fatalf("the check of %s after look 1 ended while parked = %+v, want it open at look 1 with no look", waitChild, got)
+			}
+			if told := tc.told(rig); !strings.Contains(told, "resume") {
+				t.Fatalf("the notice of %s's look 1 that ended while parked = %q, want it to say the next look waits for the issue's resume", waitChild, told)
+			}
+		})
+	}
 }
 
 func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {

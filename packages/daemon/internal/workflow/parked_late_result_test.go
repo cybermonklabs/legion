@@ -98,21 +98,8 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 		{name: "its checker reports pending", ends: func(rig *waitRig, check record.ProductionCheck) {
 			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
 		}},
-		{name: "its checker's claim fails", ends: func(rig *waitRig, _ record.ProductionCheck) {
-			rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
-		}, told: func(rig *waitRig) string {
-			notices := noticesOfKind(rig.t, rig.pool, waitChild, "worker-died")
-			if len(notices) == 0 {
-				return ""
-			}
-			return notices[len(notices)-1].Reason
-		}},
-		{name: "its checker's start is held", ends: func(rig *waitRig, check record.ProductionCheck) {
-			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
-		}, told: func(rig *waitRig) string {
-			return strings.Join(outboxStrings(rig.t, rig.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
-				and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
-		}},
+		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
+		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,4 +144,27 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 			}
 		})
 	}
+}
+
+func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
+	rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
+}
+
+func checkerStartHeld(rig *waitRig, check record.ProductionCheck) {
+	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
+}
+
+func (r *waitRig) workerDied() string {
+	r.t.Helper()
+	notices := noticesOfKind(r.t, r.pool, waitChild, "worker-died")
+	if len(notices) == 0 {
+		return ""
+	}
+	return notices[len(notices)-1].Reason
+}
+
+func (r *waitRig) heldNotices() string {
+	r.t.Helper()
+	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
+		and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
 }
