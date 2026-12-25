@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -384,6 +385,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return githubReview{}, fmt.Errorf("%w: the submission has no pre-create review list", errAmbiguousReview)
 	}
+	body := reviewPostBody(*submitted, req.Body)
 	before := make(map[int64]struct{}, len(submitted.Before))
 	for _, id := range submitted.Before {
 		before[id] = struct{}{}
@@ -391,7 +393,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	path := fmt.Sprintf("/pulls/%d/reviews", submitted.Number)
 	var recovered githubReview
 	for _, review := range listed {
-		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, req, author) {
+		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, body, author) {
 			continue
 		}
 		var other *record.SubmittedReview
@@ -435,7 +437,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		return githubReview{}, err
 	}
 	var review githubReview
-	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
+	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: body,
 		Comments: req.Comments}, &review); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status >= 400 && answer.Status < 500 {
@@ -448,15 +450,36 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		}
 		return githubReview{}, err
 	}
-	if !matches(review, submitted, req, author) {
+	if !matches(review, submitted, body, author) {
 		return githubReview{}, fmt.Errorf("GitHub answered the review of %s#%d with a missing id or different author, head, event or body", submitted.Repo, submitted.Number)
 	}
 	return review, nil
 }
 
-func matches(review githubReview, submitted *record.SubmittedReview, req ReviewSubmitRequest, author string) bool {
+func matches(review githubReview, submitted *record.SubmittedReview, body, author string) bool {
 	return review.ID != 0 && strings.EqualFold(review.User.Login, author) && review.CommitID == submitted.Head &&
-		strings.EqualFold(review.State, githubReviewStates[submitted.Event]) && review.Body == req.Body
+		strings.EqualFold(review.State, githubReviewStates[submitted.Event]) && review.Body == body
+}
+
+func reviewPostBody(submitted record.SubmittedReview, body string) string {
+	var entry string
+	if submitted.Entry > 0 {
+		entry = strconv.FormatInt(submitted.Entry, 10)
+	}
+	encoded, err := json.Marshal(struct {
+		Session string `json:"session"`
+		Phase   string `json:"phase"`
+		Head    string `json:"head"`
+		Entry   string `json:"entry,omitempty"`
+	}{submitted.Session, "review", submitted.Head, entry})
+	if err != nil {
+		panic(fmt.Sprintf("api: encode a review's Legion footer: %v", err))
+	}
+	footer := "<!-- legion: " + string(encoded) + " -->"
+	if body == "" {
+		return footer
+	}
+	return body + "\n\n" + footer
 }
 
 func sameReviewComments(got, want []ReviewComment) bool {
