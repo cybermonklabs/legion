@@ -440,6 +440,10 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); err != nil {
 				t.Fatalf("the spawn inside the window answered %v, want it taken", err)
 			}
+			if stored := h.store.load(h.token); stored.State == StateLaunching || h.starts(h.token) != 0 {
+				t.Fatalf("the spawn inside the window left the row %s and %d processes started, want nothing written or started before the window's end",
+					stored.State, h.starts(h.token))
+			}
 
 			holds = tc.holds
 			h.advance(until.Sub(h.clock.Now()))
