@@ -25,7 +25,6 @@ import { PROCESS_WAIT_MS } from "./reopen-server"
 
 const { makeDirectory, startSharedAppServer } = sharedCodexFixture()
 const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
-const SECOND_CODEX = "CODEX_ENVOY_POD_REGISTRATION_PID names"
 
 function observeTwoLoadedThreads() {
   const directory = makeDirectory()
@@ -54,6 +53,18 @@ function observeTwoLoadedThreads() {
     `,
   )
   return { preload, scannedBy: () => readdirSync(scanned).map(Number) }
+}
+
+// toolCallError reads the message of a JSON-RPC error answer to a tool call.
+function toolCallError(answer: unknown): string {
+  if (answer !== null && typeof answer === "object" && "error" in answer) {
+    const { error } = answer
+    if (error !== null && typeof error === "object" && "message" in error) {
+      const { message } = error
+      if (typeof message === "string") return message
+    }
+  }
+  throw new Error(`the tool call answered no error: ${JSON.stringify(answer)}`)
 }
 
 function threadWhoami(serversDirectory: string, thread: string) {
@@ -237,12 +248,7 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
 test("the launched Codex can serve the pod through its embedded app server", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION, legacy: true })
   await run.record(A, "alpha")
-  await until(
-    run,
-    () => run.live(POD_SESSION) || run.stderr().includes(SECOND_CODEX),
-    "the main embedded app server to register or refuse",
-  )
-  expect(run.live(POD_SESSION)).toBe(true)
+  await until(run, () => run.live(POD_SESSION), "the main embedded app server to register")
   run.send(POD_SESSION, 1, "for the embedded app server", "_INBOX.embedded")
   await until(
     run,
@@ -261,14 +267,11 @@ test.each([true, false])(
     await second.record(B, "beta")
     const registeredSecond = () =>
       main.registrations.some(({ dir }) => dir === join(second.root, "beta"))
-    await until(
-      second,
-      () => registeredSecond() || second.stderr().includes(SECOND_CODEX),
-      "the second process to try or decline pod registration",
-    )
-    expect(await second.callTool("envoy_whoami", B)).toMatchObject({
-      error: { message: expect.stringContaining("Envoy is off in this Codex") },
-    })
+    const refusal = await second.callTool("envoy_whoami", B)
+    const said = toolCallError(refusal)
+    for (const pid of [main.app.pid, second.app.pid]) {
+      expect(said).toContain(`process ${pid}`)
+    }
     main.send(POD_SESSION, 1, "for the main process", "_INBOX.main")
     await until(
       main,
