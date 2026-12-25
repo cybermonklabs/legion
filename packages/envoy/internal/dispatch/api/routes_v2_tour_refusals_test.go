@@ -273,6 +273,11 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					contract.holdRefusal(t, route, response, apicode.NoIdentity)
 				})
 			}
+			t.Run("an undeclared query key", func(t *testing.T) {
+				request := setup
+				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+				contract.holdRefusal(t, route, tour.send(t, route, request, ""), apicode.QueryKeyUnknown)
+			})
 			// An authenticated request can bind a broker session even when its query is refused.
 			if route.ProjectScopedCallers && len(step.Missing) > 0 {
 				var tied bool
@@ -310,11 +315,6 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					contract.holdRefusal(t, route, response, missing.Code)
 				})
 			}
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				contract.holdRefusal(t, route, tour.send(t, route, request, ""), apicode.QueryKeyUnknown)
-			})
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
