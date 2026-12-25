@@ -580,6 +580,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 			commit := store.commits[entry.id]
 			for _, parent := range commit.parents {
+				if parent == left && entry.marks&reviewRight != 0 ||
+					parent == right && entry.marks&reviewLeft != 0 {
+					return []string{parent}, nil
+				}
 				mark(parent, entry.marks, commit.date, entry.depth+1)
 			}
 		}

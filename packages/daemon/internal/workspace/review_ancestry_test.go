@@ -664,6 +664,43 @@ func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...
 	return f.fixture.Run(f.ws.Clone, args...)
 }
 
+func TestReviewPreparationStopsWhenItReachesTheRecordedBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	hole := reviewFixtureCommitTree(f.at(2), tree, "older side commit", root)
+	side := hole
+	for date := 3; date < 12; date++ {
+		side = reviewFixtureCommitTree(f.at(date), tree, "side commit", side)
+	}
+	base := reviewFixtureCommitTree(f.at(20), tree, "recorded base", root)
+	train := reviewFixtureCommitTree(f.at(21), tree, "train commit", base)
+	head := reviewFixtureCommitTree(f.at(22), tree, "review merge", side, train)
+	f.checkout(head)
+	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head); got != base {
+		t.Fatalf("Git merge base = %s, want the recorded base %s", got, base)
+	}
+	if err := os.Remove(f.loose(hole)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(control.close)
+	if _, err := control.mergeBase(t.Context(), base, side); !errors.Is(err, errIncompleteReviewWalk) {
+		t.Errorf("merge base without the train path returned %v, want incomplete ancestry", err)
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatalf("prepare review with a verified path to the base and an unrelated hole: %v", err)
+	}
+}
+
 func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
