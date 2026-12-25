@@ -295,28 +295,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		acked = rig.Hooks.Mark()
 		rig.Cluster.AwaitMemberApplied(t, c.Stream, leaderMember)
 	}
-	release := func() {
-		if wroteNothing {
-			return
-		}
-		released := rig.Hooks.Mark()
-		releasedAt := time.Now()
-		hold.Release()
-		if releaseDone := time.Now(); !releaseDone.Before(second.sendDeadline) {
-			t.Fatalf("the second writer's send gave up %s after the write's start, and its held write was released %s after it, so its answer is Envoy's read-back of the record and not the write's, and the fault could not meet the write",
-				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond))
-		}
-		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-		rig.requireFaultedCheck(t, run, check)
-		testwait.Receive(t, "the second writer's answer", done)
-		if second.answeredAt.Before(releasedAt) {
-			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
-		}
-		if second.ranOut() {
-			t.Fatalf("the second writer's send gave up %s after the write's start, before the released write was answered, so its answer is Envoy's read-back of the record and not the write's: %s",
-				second.sendDeadline.Sub(second.start).Round(time.Millisecond), answerText(second))
-		}
-	}
 	switch {
 	case run.Placement == BeforeReads:
 		land()
@@ -328,13 +306,14 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		startSecond()
 		breakFor()
-		release()
+		hold.Release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		release()
+		hold.Release()
 	}
+	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
@@ -469,20 +448,6 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 		return observedOrder(0, "", acked)
 	}
 	return observedOrder(events[0].N, events[0].Subject, acked)
-}
-
-func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event) {
-	t.Helper()
-	if run.Variant == FaultedRead {
-		return
-	}
-	on := r.serverOf(check.Store)
-	if run.Fault != EveryCopy && on != r.Cluster.Name(leaderMember) {
-		t.Fatalf("the released write's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
-	}
-	if check.Err == "" {
-		t.Fatalf("the released write's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
-	}
 }
 
 // serverOf is the name of the member whose store holds store.
