@@ -279,6 +279,13 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 			after = expected
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
+			kind := kindDeadLetterAgain
+			if !valued {
+				kind = kindDeadLetter
+			}
+			if err := s.hooks.conditional(attempt, kind, subject, expected); err != nil {
+				return 0, err
+			}
 			seq, err := conn.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", expected)
 			failedAtOnce = attempt.Err() == nil
 			return seq, err
@@ -397,6 +404,13 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 			attempt, cancel := context.WithTimeout(ctx, noticeAttemptWait)
 			defer cancel()
 			var err error
+			kind := kindNoticeAgain
+			if read != keyFound {
+				kind = kindNotice
+			}
+			if err := s.hooks.conditional(attempt, kind, record.NoticeSubject, expected); err != nil {
+				return 0, err
+			}
 			ack, err = conn.PublishIfLastSubjectSequenceWithID(attempt, bus.Stream, write, "", expected, publication)
 			failedAtOnce = attempt.Err() == nil
 			return ack.Sequence, err

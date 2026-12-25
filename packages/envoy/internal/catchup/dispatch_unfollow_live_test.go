@@ -669,6 +669,49 @@ func TestDispatchsRemovalAtAFullBucketAnswersUnavailableAndCommitsOnRetry(t *tes
 	}
 }
 
+// Dispatch's removal whose one commit is refused unavailable once for a cause other than a full
+// bucket, here a read of the generation key that draws no answer, so that step 2 cannot classify the
+// context, answers unavailable with its retry and commits nothing, though nothing refuses the slot
+// record's validation write: a removal answers success only once each following context's commit
+// is done, and never takes a refused commit for a context with no follow in force. The context
+// still follows the topic, and the retry commits once and names that one context.
+func TestDispatchsRemovalWhoseCommitIsRefusedUnavailableAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key, err := listenerwire.CatchupGenerationKey(d.r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := "$KV." + native.ContextRecordsBucket + "." + key
+	var refused atomic.Bool
+	answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Subject == generation && refused.CompareAndSwap(false, true) {
+			return bus.SubjectMessage{}, fmt.Errorf("the read of %s drew no answer: %w", generation, context.DeadlineExceeded)
+		}
+		return leader()
+	})
+	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+	revision, before := d.r.writer.Head(c.sid, c.ctx).Revision, d.bucketLast()
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	refusedRemoval(t, "the removal whose commit is refused unavailable", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	if !refused.Load() {
+		t.Fatal("the removal read no generation key, so nothing refused its commit")
+	}
+	if !following(t, c, alphaTopic) {
+		t.Error("the removal whose commit is refused unavailable left the context not following T1")
+	}
+	committedNothing(t, d.r, c, "the removal whose commit is refused unavailable", revision, before)
+
+	writes := d.a.count(t, headKey)
+	retry := again(request)
+	removedFrom(t, "the retry", retry, d.remove(retry), 1,
+		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
+	if n := d.a.count(t, headKey) - writes; n != 1 {
+		t.Errorf("the retry wrote the head key %d times, want its one commit", n)
+	}
+}
+
 // A writer hold and restore of envoy_context_records between one context's step 2 read and its
 // commit of Dispatch's removal, on the replica's pinned connection (case 25k): the restore ends one
 // revision below the head and writes its loss mark at the reused revision. The held commit ends with
@@ -979,6 +1022,11 @@ func TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost(t *testing.T
 	fencedOff(t, d, "the removal once "+native.TransfersBucket+" is lost", request, d.remove(request), c, head, last, issueOldForm)
 }
 
+// A removal whose read of the session's heads is partial, its read of the second context's head or
+// its listing of the session's head keys held back, answers unavailable and unfollows nothing, and
+// its retry once the hold ends removes the topic from both contexts. The held part ends at the
+// replica's request timeout, well inside the removal's bound, so a build that went on from the heads
+// it read would still write and answer its result in time.
 func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T) {
 	runs := []struct {
 		name string
@@ -996,7 +1044,9 @@ func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T
 	for i := range runs {
 		sessions = append(sessions, fmt.Sprintf("ses_partial_read_%02d", i))
 	}
-	d := newDispatchCase(t, rigConfig{sessions: sessions}, unlandedReplicaConfig())
+	config := unlandedReplicaConfig()
+	config.hooks.RequestTimeout = 2 * time.Second
+	d := newDispatchCase(t, rigConfig{sessions: sessions}, config)
 	type partialRead struct {
 		c1, c2  *contextClient
 		held    *testnats.Withheld

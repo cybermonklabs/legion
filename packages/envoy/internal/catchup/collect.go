@@ -686,6 +686,9 @@ func (p *collectionPass) generationKey(ctx context.Context) error {
 		s.hooks.bucketWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindGeneration, subject, expected); err != nil {
+			return 0, err
+		}
 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, expected)
 	})
 	if err != nil && !errors.Is(err, bus.ErrSubjectExists) {
@@ -1108,6 +1111,9 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	write := bus.SubjectWrite{Subject: k.subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: msg.Data}
+	if err := s.hooks.conditional(attempt, kindCollectStoreAgain, k.subject, msg.Sequence); err != nil {
+		return err
+	}
 	if _, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, write, "", msg.Sequence); err != nil {
 		return err
 	}
@@ -1231,6 +1237,9 @@ func (p *collectionPass) storeIndexKey(ctx context.Context, conn *bus.Client, a 
 	}
 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
+	if err := s.hooks.conditional(attempt, kindCollectStoreAgain, subject, h.revision); err != nil {
+		return fmt.Errorf("store the index key %s: %w", key, err)
+	}
 	if _, err := conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, value, headKey, h.revision); err != nil {
 		return fmt.Errorf("store the index key %s: %w", key, err)
 	}
@@ -1607,7 +1616,9 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 		err = p.c.s.beforeBucketSend(ctx, k.subject, false)
 		if err == nil {
 			attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
-			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
+			if err = p.c.s.hooks.conditional(attempt, kindCollectDelete, k.subject, k.revision); err == nil {
+				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
+			}
 			cancel()
 		}
 		unlock()
@@ -1863,7 +1874,9 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		err = s.beforeBucketSend(ctx, key, false)
 		if err == nil {
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
+			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
+			}
 			cancel()
 		}
 		switch {
@@ -2007,7 +2020,9 @@ func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, 
 			p.c.slotWriting(ctx, keyPrefix()+key)
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-		_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, revision)
+		if err = s.hooks.conditional(attempt, kindSlotWrite, keyPrefix()+key, revision); err == nil {
+			_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, revision)
+		}
 		cancel()
 		switch {
 		case err == nil:
@@ -2123,7 +2138,10 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 	}
 	attempt, cancel := context.WithTimeout(ctx, c.s.hooks.recordAttemptWait())
 	defer cancel()
-	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	var revision uint64
+	if err = c.s.hooks.conditional(attempt, kindHeadCollection, keyPrefix()+key, h.revision); err == nil {
+		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	}
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}
