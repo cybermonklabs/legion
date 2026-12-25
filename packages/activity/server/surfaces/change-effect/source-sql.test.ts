@@ -29,6 +29,10 @@ const late = ".github/workflows/late.yaml";
 const afterCutoff = ".github/workflows/after-cutoff.yaml";
 const twin = ".github/workflows/twin.yaml";
 const tipped = ".github/workflows/tipped.yaml";
+const splitAb = ".github/workflows/split-ab.yaml";
+const splitBa = ".github/workflows/split-ba.yaml";
+const splitSame = ".github/workflows/split-same.yaml";
+const splitRef = ".github/workflows/split-ref.yaml";
 const workflow = ".github/workflows/check.yaml";
 const sparse = ".github/workflows/sparse.yaml";
 const branches = ".github/workflows/branches.yaml";
@@ -298,6 +302,10 @@ const nativeRows = [
       [afterCutoff, [[703, "2026-01-02 00:50:00", 45]]],
       [twin, [[704, "2026-01-02 00:55:00", 46]]],
       [tipped, [[705, "2026-01-02 00:45:00", 47]]],
+      [splitAb, [[706, "2026-01-02 00:30:00", 48]]],
+      [splitBa, [[707, "2026-01-02 00:30:00", 49]]],
+      [splitSame, [[708, "2026-01-02 00:30:00", 50]]],
+      [splitRef, [[709, "2026-01-02 00:30:00", 51]]],
     ] as const
   ).flatMap(([path, runs], index) =>
     [
@@ -403,6 +411,10 @@ const fixtureTables: Record<string, string> = {
     ${pull(45, "opened", "2026-01-01 12:00:00", undefined, "after-cutoff")},
     ${pull(46, "opened", "2026-01-01 12:00:00", undefined, "twin")},
     ${pull(47, "opened", "2026-01-01 12:00:00", undefined, "tipped")},
+    ${pull(48, "opened", "2026-01-01 12:00:00", undefined, "split-ab")},
+    ${pull(49, "opened", "2026-01-01 12:00:00", undefined, "split-ba")},
+    ${pull(50, "opened", "2026-01-01 12:00:00", undefined, "split-same")},
+    ${pull(51, "opened", "2026-01-01 12:00:00", undefined, "split-ref")},
     ${
       // Pushes to main after the 00:00 merge: on from the merged revision at 00:10, which closes
       // the merge's state, and on again at 07:00.
@@ -455,6 +467,34 @@ const fixtureTables: Record<string, string> = {
         pushed(26, "twin", earlier, holder, "2026-01-02 00:30:00"),
         pushed(27, "twin", holder, earlier, "2026-01-02 00:40:00", { timed: false }),
         pushed(28, "tipped", withoutChange, holder, "2026-01-02 00:20:00"),
+      ].join(",\n    ")
+    },
+    ${
+      // Each `split` branch holds the change from 00:10, and a push at 00:50 moves it on. That
+      // delivery is stored twice under one id: on `split-ab` and `split-ba` the copies disagree on
+      // `before` (one says the branch was at the holding revision, the other not), listed in
+      // opposite orders; on `split-same` they agree; on `split-ref` one copy names another branch.
+      [
+        pushed(30, "split-ab", withoutChange, holder, "2026-01-02 00:10:00"),
+        pushed(31, "split-ab", holder, earlier, "2026-01-02 00:50:00"),
+        pushed(31, "split-ab", withoutChange, earlier, "2026-01-02 00:50:00", {
+          received: "2026-01-02 00:52:00",
+        }),
+        pushed(32, "split-ba", withoutChange, holder, "2026-01-02 00:10:00"),
+        pushed(33, "split-ba", withoutChange, earlier, "2026-01-02 00:50:00", {
+          received: "2026-01-02 00:52:00",
+        }),
+        pushed(33, "split-ba", holder, earlier, "2026-01-02 00:50:00"),
+        pushed(34, "split-same", withoutChange, holder, "2026-01-02 00:10:00"),
+        pushed(35, "split-same", holder, earlier, "2026-01-02 00:50:00"),
+        pushed(35, "split-same", holder, earlier, "2026-01-02 00:50:00", {
+          received: "2026-01-02 00:52:00",
+        }),
+        pushed(36, "split-ref", withoutChange, holder, "2026-01-02 00:10:00"),
+        pushed(37, "split-ref", holder, earlier, "2026-01-02 00:50:00"),
+        pushed(37, "split-other", holder, earlier, "2026-01-02 00:50:00", {
+          received: "2026-01-02 00:52:00",
+        }),
       ].join(",\n    ")
     })`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
@@ -935,6 +975,35 @@ sqlTest(
         .filter((row) => row.branch === "twin" && row.untimed)
         .map((row) => new Date(Number(row.at)).toISOString())
     ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
+  }
+);
+
+sqlTest(
+  "a delivery whose stored copies disagree closes nothing, in either order; agreeing copies count once",
+  async () => {
+    // Each `split` branch holds the change from 00:10 and a run of its pull request is at 00:30;
+    // only the push at 00:50 can close the holding state.
+    // On `split-ref` the copies agree except that one names another branch.
+    for (const [path, branch] of [
+      [splitAb, "split-ab"],
+      [splitBa, "split-ba"],
+      [splitRef, "split-ref"],
+    ] as const) {
+      const { containment, pushes } = await readCase(path);
+      expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+      expect(pushes.filter((row) => row.conflict).map((row) => row.branch)).toEqual([branch]);
+    }
+    // Control: copies that agree are one delivery, and it closes the state.
+    const same = await readCase(splitSame);
+    expect(same.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+    expect(
+      same.pushes
+        .filter((row) => row.branch === "split-same")
+        .map((row) => [row.after, row.conflict])
+    ).toEqual([
+      [holder, false],
+      [earlier, false],
+    ]);
   }
 );
 

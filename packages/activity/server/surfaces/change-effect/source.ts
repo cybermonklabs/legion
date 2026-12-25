@@ -258,25 +258,31 @@ GROUP BY number`;
 // pushed. Every delivery the store received by the cutoff is read, one row per delivery id,
 // whatever the comparison window: a window chooses runs, never evidence. The read starts at the
 // baseline so it stays bounded; a state that started before then is unknown. One without a push
-// time is placed at its receipt and marked `untimed`.
+// time is placed at its receipt and marked `untimed`. Copies of one delivery id that agree count
+// once; copies that disagree on the branch, either revision or the push time are marked
+// `conflict`, placed at their earliest time, and listed on every read branch any copy names. All
+// the repository's pushes are grouped, so a copy that names another branch is seen too.
 const branchPushesSql = `/* change-effect: branch-pushes */
-SELECT branch, before, after, toUnixTimestamp64Milli(coalesce(pushed, received)) AS at_ms,
-    isNull(pushed) AS untimed, id
+WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
+    fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC') AS read_from
+SELECT substring(ref, 12) AS branch, copies[1].2 AS before, copies[1].3 AS after,
+    toUnixTimestamp64Milli(if(untimed, received, pushed)) AS at_ms, untimed,
+    length(copies) > 1 AS conflict, id
 FROM (
     SELECT delivery_id AS id,
-        substring(any(JSONExtractString(payload, 'ref')), 12) AS branch,
-        any(JSONExtractString(payload, 'before')) AS before,
-        any(JSONExtractString(payload, 'after')) AS after,
-        any(parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC')) AS pushed,
+        arraySort(groupUniqArray(tuple(JSONExtractString(payload, 'ref'),
+            JSONExtractString(payload, 'before'), JSONExtractString(payload, 'after'),
+            JSONExtractString(payload, 'pushed_at')))) AS copies,
+        minOrNull(parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC')) AS pushed,
+        countIf(isNull(parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC'))) > 0 AS untimed,
         min(received_at) AS received
     FROM events.github_deliveries_public
     WHERE repository = {repository:String} AND kind = 'push'
-        AND JSONExtractString(payload, 'ref') IN {refs:Array(String)}
-        AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-        AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
-        AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+        AND received_at >= read_from AND received_at <= cutoff AND written_at <= cutoff
     GROUP BY delivery_id
+    HAVING hasAny(copies.1, {refs:Array(String)})
 )
+ARRAY JOIN arrayDistinct(arrayFilter(r -> has({refs:Array(String)}, r), copies.1)) AS ref
 ORDER BY branch, at_ms, received, id`;
 
 const nonnegative = z
@@ -348,6 +354,7 @@ const branchPushRow = z
     after: z.string(),
     at_ms: nonnegative,
     untimed: flag.optional(),
+    conflict: flag.optional(),
     id: z.string().optional(),
   })
   .transform(({ at_ms, ...push }) => ({ ...push, at: at_ms }));
@@ -503,13 +510,15 @@ export function placeHead(head: string, change: ChangePoint, view: MirrorView | 
 }
 
 /** A push delivery: the branch moved from `before` to `after` at `at`; `untimed` when the store
- * has no push time, so `at` is its receipt. */
+ * has no push time, so `at` is its receipt; `conflict` when the store holds copies of the
+ * delivery that disagree, so it says nothing about the branch. */
 export type BranchPush = {
   branch: string;
   before: string;
   after: string;
   at: number;
   untimed?: boolean;
+  conflict?: boolean;
   id?: string;
 };
 /** The times a branch is known to have held the change: sorted, disjoint, closed ranges in
@@ -537,9 +546,10 @@ function union(ranges: readonly Range[]) {
  * tip for the branch, from a fetch that began after the interval started and ended by the cutoff,
  * is that revision, which closes it when the fetch began. A delivery without a push time could
  * stand for a push at any moment before the store received it, so the branch is unknown from the
- * read start up to its receipt, and its own interval is unknown. Deliveries before `since`, where
- * the read starts, are left out, so a state that started before then is unknown. Deliveries at
- * the same moment keep their given order. */
+ * read start up to its receipt, and its own interval is unknown. A delivery whose copies disagree
+ * closes nothing, and the branch is unknown from its time until a later state starts. Deliveries
+ * before `since`, where the read starts, are left out, so a state that started before then is
+ * unknown. Deliveries at the same moment keep their given order. */
 export function branchStates(
   change: ChangePoint,
   pushes: readonly BranchPush[],
@@ -583,7 +593,8 @@ export function branchStates(
         fetched <= cutoff;
       const closed =
         !state.push?.untimed &&
-        (closer ? !closer.untimed && closer.before === state.revision : byTip);
+        !state.push?.conflict &&
+        (closer ? !closer.untimed && !closer.conflict && closer.before === state.revision : byTip);
       // A closed interval runs to its closing evidence; one that no evidence closes is unknown
       // up to the next state that starts an interval.
       const range = closed

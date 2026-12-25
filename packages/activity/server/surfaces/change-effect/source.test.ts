@@ -709,6 +709,32 @@ test("a mirror tip closes the last interval when its fetch began", () => {
   expect(runAt(evidenceStates(last, withTip(holding, 5, 30)), 30)).toBe("unknown");
 });
 
+test("a delivery whose stored copies disagree closes nothing and starts nothing", () => {
+  // The push at 30 minutes moves main on from `holding` (to `holding` again, by one copy), but
+  // its copies disagree: it does not close `holding`'s interval, its own interval is unknown even
+  // though the next push starts from its revision, and the state from 50 minutes is known again.
+  const conflicting = { ...pushAt(holding, holding, 30), conflict: true };
+  const states = evidenceStates([
+    pushAt(revision, holding, 10),
+    conflicting,
+    pushAt(holding, holding, 50),
+    onward,
+  ]);
+  expect([20, 45, 56].map((offset) => runAt(states, offset))).toEqual([
+    "unknown",
+    "unknown",
+    "contains",
+  ]);
+  // Control: the same delivery with agreeing copies closes the interval and holds its own.
+  const agreeing = evidenceStates([
+    pushAt(revision, holding, 10),
+    pushAt(holding, holding, 30),
+    pushAt(holding, holding, 50),
+    onward,
+  ]);
+  expect([20, 45].map((offset) => runAt(agreeing, offset))).toEqual(["contains", "contains"]);
+});
+
 test("a delivery without a push time is unknown for its own interval", () => {
   // Even when the next push moves the branch on from its revision.
   expect(runAt(evidenceStates([pushAt(revision, holding, 20, true), onward]), 60)).toBe("unknown");
