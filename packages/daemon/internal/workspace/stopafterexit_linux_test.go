@@ -64,8 +64,6 @@ func runReapedPastBudget[T any](t *testing.T, budget time.Duration, name string,
 	fake, ctx := fakeBudget(t, budget)
 	held, signalled := make(chan error, 1), make(chan struct{})
 	var signalling sync.Once
-	// The stop reads its grace clock right after its SIGTERM reached the group, and only then. The runner's Wait is
-	// held until that read, so the stop peeks and signals while the command's own process is an exit awaiting its reap.
 	graceNow := func() time.Time {
 		signalling.Do(func() { close(signalled) })
 		return time.Now()
