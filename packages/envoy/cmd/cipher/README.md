@@ -397,7 +397,10 @@ A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names,
 account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
 `person`, and acts as above for the person its `agent-session/owner` label names, while the
 namespace's roster group lists them, under a session the broker names for the pod's UID
-(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+(`pod/<UID>`). Where the pod's cluster proves the session it runs
+(`BROKER_PERSON_POD_ATTESTED_AFTER`), the broker names it for that session's own id instead, and the
+pod takes the session's live grants from the person's dev box or from the session's earlier pod.
+The broker asks the pod's cluster about the pod at its login, its enrolment and each
 renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
 `PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
 which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
@@ -704,6 +707,17 @@ session's grants. For a secret behind the airlock, its placeholder goes in each 
 declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
+
+Such a run points the command's `HTTPS_PROXY` at the proxy URL the broker's release names. In an
+Agent Substrate actor, whose first process sets `CIPHER_AIRLOCK_TLS_URL` to the airlock's TLS port
+(`https://HOST` or `https://HOST:PORT`), it points there instead, a proxy the command speaks TLS
+to, and sets `GIT_PROXY_SSL_CAINFO` and `CURL_HOME` (whose `.curlrc` the run writes, so curl reads
+no curlrc of the command's own there) so that curl verifies that port by the release's airlock roots
+alone and git by those and the machine's CA directory, since git has no proxy CA directory setting
+(a Go program verifies it by those, its own trusted roots and its CA directories, since Go has one
+root set for the proxy and the origin); any other value of the
+variable refuses the release before the command starts (exit 2; `result-grant` exits 1). Python's
+`urllib` and GNU Wget cannot use a TLS proxy, so they do not reach the airlock from an actor.
 
 `agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
 Its JSON response marks that case with `session_id_escaped: true`.

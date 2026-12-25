@@ -166,8 +166,8 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest).
+// GitHub has not answered mergeable or conflicting. Takes can reuse a complete answer while
+// its digest stands (takeDigest) if no applicable issue check depends on CI evidence.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -191,7 +191,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
 	take, unread := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
-	if cached && unread == "" {
+	if cached && unread == "" && !results.DependsOnCI {
 		v.Takes.keep(key, digest, take)
 	}
 	return take, unread

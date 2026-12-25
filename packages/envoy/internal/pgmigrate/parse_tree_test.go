@@ -21,9 +21,9 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 		{"in a comment (control)", "select 1 -- c\xff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tree, err := parseTree(tc.sql)
+			tree, err := ParseTree(tc.sql)
 			if tree != nil || !errors.Is(err, errNotUTF8) || err.Error() != "the text is not valid UTF-8" {
-				t.Errorf("parseTree(%q) = %v, %v; want nil, errNotUTF8", tc.sql, tree, err)
+				t.Errorf("ParseTree(%q) = %v, %v; want nil, errNotUTF8", tc.sql, tree, err)
 			}
 			marked := "-- pgmigrate:non-transactional\n" + tc.sql
 			_, err = concurrentIndex(marked)

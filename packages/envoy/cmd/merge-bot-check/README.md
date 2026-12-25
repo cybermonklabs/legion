@@ -8,7 +8,7 @@ go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
-go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -76,9 +76,32 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The pull-request workflow must trigger on `pull_request` and may also trigger on
-  pushes to `main`. With a push trigger, `ci` runs only on pull requests and `main-cache`
-  runs only on pushes to `main`. Neither job may wait for the other or change its check name.
+  token. The pull-request workflow must trigger on `pull_request` and on pushes to
+  `automation/merge-bot/**`, with `branches: ['automation/merge-bot/**']` as the push trigger's
+  whole filter. The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`
+  and judging that push's run, so a workflow with no such trigger fails, and so does a push
+  trigger for any other branch, tag or path. GitHub lists a skipped job in a run, and the bot
+  judges a staging run only when it lists `ci` alone, so `ci` is the workflow's one job:
+  `main-cache` and `ci-ok` fail like any other job. `ci` waits for no job and runs on every staging
+  push and every pull request that is not a draft, at each of its heads:
+  - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
+    include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
+  - To skip a draft, it must be `main`'s job: the name
+    `${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}`,
+    which GitHub evaluates only when the job runs, with
+    `if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`.
+    Its `types` also include `ready_for_review`, since a draft marked ready with no new commit
+    starts only a `ready_for_review` run.
+
+  Any other `if` fails. GitHub reports a skipped job as a passing check, so the draft `if`
+  under the name `ci` fails, and so does the draft name with any other `if`. Other types
+  beside the required ones pass.
+
+  A `pull_request` filter applies to the whole workflow, and `ci` must run for every pull
+  request into `main`, so the trigger takes no branch or path filter: `branches`,
+  `branches-ignore`, `paths` or `paths-ignore` fails with any value, an empty list included.
+  The check does not read filter patterns. A `pull_request` trigger or `types` the check cannot
+  read gives UNKNOWN, and so does any other key under the trigger.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
@@ -324,6 +347,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   required at each run's time, at the heads it held, and
   Dispatch's event log, its writes of issues' plans and acceptance runs
   (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  For a live run, `--source-manifest` names a JSON object with `repo` (owner/repository), `day`
+  (the same UTC date), and an `events` array with every source event of the day. Capture that
+  list separately from GitHub and Dispatch; do not use the decision journal or the checker's
+  recording to make it. Each event has `source` (`github` or `dispatch`), `kind`, `source_id`
+  (the source identifier, or an empty string if none), `number` (the pull request number, or
+  `0` for `main_push`), `head` (the commit), and `at` (the source time in RFC 3339, preserving
+  fractional seconds). An absent, unreadable, empty, or incomplete capture gives UNKNOWN. A
+  captured event missing from the timing inputs fails the check. `--record` saves the capture
+  with the evidence so `--from-file` replays it without another capture.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
@@ -335,10 +367,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
-  source it could not read. A Dispatch change of an issue is checked for the one pull request
-  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
-  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
-  a pull request only its links name, the journal's rows of those go unchecked. The required
+  source it could not read. For an issue-scoped event, the checker reads all pull requests credited
+  to the issue from `GET /api/v2/issues/{key}/pull-requests` and rewinds later credit changes to
+  find which ones were credited at the event time. An external link alone does not credit a pull
+  request. Each page must give the same list `revision`; missing or different revisions give
+  UNKNOWN even when the count stays the same. The required
   checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
   written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
   GitHub App token may read. A ruleset written later is read from its history
@@ -392,7 +425,7 @@ environment; no flag takes a token, and none reaches the record:
 
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
   request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
-  broker, `GITHUB_APP_SJAWHAR_AGENT` releases such a token.
+  broker, the deployment’s proof App profile releases such a token.
 - `GH_REVIEWER_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
   pull request. GitHub refuses an author's approval of its own pull request, and counts this one
   because App 5341240 is not the author.

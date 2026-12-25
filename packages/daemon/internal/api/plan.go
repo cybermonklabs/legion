@@ -412,7 +412,7 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 		return plan.Plan{}, false
 	case err != nil:
 		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
-			"issue", issue, "elapsed", time.Since(started))
+			"artifact", artifactID, "version", version, "issue", issue, "elapsed", time.Since(started))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
