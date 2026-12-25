@@ -211,6 +211,7 @@ type cursorRace struct {
 	// marked none.
 	markedDrained uint64
 	answered      func()
+	slowed        bool
 }
 
 // newCursorRace opens the two listeners on the rig, has the holder claim the role, and keeps
@@ -226,6 +227,10 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	setTakeoverFaults(t, race.second, takeoverFaultSet{keptCursorWritten: func(string) {
 		if race.answered != nil {
 			race.answered()
+			if !race.slowed {
+				race.slowed = true
+				time.Sleep(2 * bus.PublishBound)
+			}
 		}
 	}})
 	for n := range lsfKeptCopies {
