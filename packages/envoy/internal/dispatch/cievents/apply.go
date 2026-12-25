@@ -351,10 +351,12 @@ func decodeRaw(raw Raw) decoded {
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
 // parks it poison with the error text: it is a message the server has delivered so often that its
 // apply is taken to fail every time (D6, a message delivered 5 times). A lock conflict is the
-// exception, a deadlock, a serialization failure, a lock timeout or a canceled statement (SQLSTATE
-// 40P01, 40001, 55P03, 57014), which a CI writer of another build holding a row it waits for can
-// cause during a roll: it is answered as an error, so the intake hands the message back for
-// redelivery. Before any row it takes the hold lock of the head the message names
+// exception, a deadlock, a serialization failure, a lock timeout (SQLSTATE 40P01, 40001, 55P03) or
+// a statement Postgres ended while the caller's context still lives (57014), which a CI writer of
+// another build holding a row it waits for can cause during a roll: it is answered as an error, so
+// the intake hands the message back for redelivery. A 57014 once the caller's context has ended is
+// the intake stopping, not a lock wait, and is no conflict. Before any row it takes the hold lock
+// of the head the message names
 // (lockHeads), so it waits for a batch that holds that head rather than lock a row the batch waits
 // for. An error is returned only where that lock, the apply for one of those causes, or the park
 // itself fails.
