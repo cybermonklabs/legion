@@ -4557,6 +4557,10 @@ func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
 // the samples of its down_for, longer than NodeLostAfter, each get the node's answer at its next
 // poll, with the container's memory.events, whose oom_kill the node's own SIGKILL leaves at 0, and
 // no GOMEMLIMIT while no server runs; the sample after the restart reads the server's again.
+// NodeLostAfter is 10 s, several times a loaded build node's read of the cgroup, which took over
+// 1 s in a builds Job: the test tells a planted kill from a lost node and measures no node's
+// latency, so only a node that does not answer at all may reach it. The down_for, three samples 4 s
+// apart, stays longer than it.
 func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -4593,7 +4597,7 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "planted-kill", "pod-1", time.Now().UTC(), ExecutorLoad)},
 		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
 	w.opts.Servers = []WorkloadServer{{Name: "nats-0", ControlDir: controlDir}}
-	w.opts.NodeLostAfter = time.Second
+	w.opts.NodeLostAfter = 10 * time.Second
 	sample := func(what, gomemlimit string) {
 		t.Helper()
 		if err := w.sampleProcesses(ctx); err != nil {
@@ -4611,7 +4615,7 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if err := workloadSleep(ctx, 600*time.Millisecond); err != nil {
+		if err := workloadSleep(ctx, w.opts.NodeLostAfter*2/5); err != nil {
 			t.Fatal(err)
 		}
 		sample("in the down_for", "")
