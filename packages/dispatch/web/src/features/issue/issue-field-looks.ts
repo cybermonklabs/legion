@@ -170,7 +170,9 @@ export function cachedLook(
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
   const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+    client.getQueryData<IssueDetails>(["issue", issueKey]) ??
+    client.getQueryData<IssueDetails>(["issue", issueKey, "full"]) ??
+    listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,
@@ -260,7 +262,9 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
-  if (head === "issue" && queryKey.length === 2) return "detail";
+  // The new issue page holds its issue under the whole-issue key, so a field shown before its
+  // write answers has to reach that read as well as the narrow one.
+  if (head === "issue" && (queryKey.length === 2 || queryKey[2] === "full")) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }

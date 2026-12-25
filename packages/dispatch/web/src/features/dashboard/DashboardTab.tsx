@@ -45,8 +45,8 @@ function threadReads(
 }
 
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  // The new page reads the whole issue and today's page reads its documents alone, so Dashboard
-  // reads the issue in its page's shape: the other shape is a second read of the same issue.
+  // Each shape of the issue read has a cache key of its own, so the shape the page does not read
+  // costs a second read of the same issue.
   const wholeIssue = page === "new";
   const issue = useQuery({ ...issueQuery(issueKey, wholeIssue), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
