@@ -338,6 +338,14 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	var selected *workflowstore.Plan
+	var cancelledWorkers []taskNoticeMessage
+	if len(reasons) != 0 && len(set) != 0 {
+		cancelledWorkers, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if taskForm && len(set) != 0 {
 		if graphWrite {
 			if err := assertPlanDependencyGraph(ctx, tx, &written); err != nil {
@@ -368,7 +376,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			writeError(w, r, apicode.PlanInput, "cancellations require a newly selected plan version")
 			return
 		}
-		s.commitPlanCancellation(w, r, tx, cancellationWrite, actor, set, record, selected, waiting)
+		s.commitPlanCancellation(w, r, tx, cancellationWrite, actor, set, record, selected, waiting, cancelledWorkers)
 		return
 	}
 	if len(waiting) != 0 && selected != nil && selected.ID == written.ID {
@@ -392,13 +400,14 @@ type planCancellationWrite struct {
 
 func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planCancellationWrite, release func()) bool {
 	const query = `
-		select saved->'body' = $4::jsonb, saved->'record', (saved->>'event_id')::bigint
+		select saved->'body' = $4::jsonb, saved->'record',
+		       coalesce(saved->'event_ids', jsonb_build_array(saved->'event_id'))
 		from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
 		where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`
 	var same bool
 	var record model.PlanRecord
-	var eventID int64
-	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventID)
+	var eventIDs []int64
+	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -411,14 +420,16 @@ func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Req
 	case !same:
 		writeError(w, r, apicode.PlanInput, "this plan version already recorded a different cancellation write")
 	default:
-		events.ObserveCommittedID(r.Context(), eventID)
+		for _, eventID := range eventIDs {
+			events.ObserveCommittedID(r.Context(), eventID)
+		}
 		WriteJSON(w, http.StatusOK, record)
 	}
 	return true
 }
 
 func (s *server) commitPlanCancellation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planCancellationWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits,
+	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers []taskNoticeMessage,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -428,10 +439,8 @@ func (s *server) commitPlanCancellation(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, `update workflow_nodes
-		set plan_cancellation_answers = plan_cancellation_answers ||
-		    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb, 'event_id', $5::bigint))
-		where kind = 'plan' and id = $1`, sent.id, sent.version, sent.body, record, event.ID); err != nil {
+	workerEvents, err := appendTaskNoticeMessages(ctx, tx, s.deps.Events, nil, event.ID, cancelledWorkers)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -440,11 +449,24 @@ func (s *server) commitPlanCancellation(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	var committed []model.Event
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		committed = append(append([]model.Event{event}, workerEvents...), appendedEvents(notices...)...)
+		ids := make([]int64, 0, len(committed))
+		for _, written := range committed {
+			ids = append(ids, written.ID)
+		}
+		_, err := tx.Exec(ctx, `update workflow_nodes
+			set plan_cancellation_answers = plan_cancellation_answers ||
+			    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
+			        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
+			where kind = 'plan' and id = $1`, sent.id, sent.version, sent.body, record, event.ID, ids)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, append([]model.Event{event}, appendedEvents(notices...)...)...)
+	s.publish(ctx, committed...)
 	WriteJSON(w, http.StatusOK, record)
 }
 

@@ -87,7 +87,20 @@ func (s *server) relayIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	message, taskFinding := attempt.(*messageRelay)
+	if taskFinding && strings.HasPrefix(intent.DedupeID, taskFixFindingIntentPrefix) {
+		send.beforeSend = message.validateFixFinding
+	}
 	outcome := s.sendResolvedDelivery(ctx, send)
+	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
+		return settle(relaySettle{
+			claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			failure: new(errStaleFixFinding.Error()), updateAttempt: true,
+		})
+	}
+	if outcome.beforeSendErr != nil {
+		return model.IntentOutcome{}, outcome.beforeSendErr
+	}
 	fence.Answered()
 
 	if intentMayRetry(outcome) {

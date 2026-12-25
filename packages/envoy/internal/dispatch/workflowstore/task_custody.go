@@ -72,7 +72,7 @@ type LaunchEnd struct {
 	Result  string `json:"result,omitempty" enum:"checkout_mismatch"`
 }
 
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake, authority TaskAuthority) (TaskGrant, bool, error) {
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake, authority TaskAuthority, authorizeGrant func() error) (TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return TaskGrant{}, false, ErrTaskMissing
@@ -114,6 +114,9 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
 		return TaskGrant{}, false, ErrTaskStale
+	}
+	if err := authorizeGrant(); err != nil {
+		return TaskGrant{}, false, err
 	}
 	if slot.Key == PlanningTaskKey {
 		if _, err := tx.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id)

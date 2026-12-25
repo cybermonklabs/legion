@@ -247,10 +247,9 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		if err := requireTaskSourceApproval(ctx, tx, workflow.Issue, *definition); err != nil {
-			return nil, false, err
-		}
-		return workflow.Take(ctx, tx, task, writer.callerProject, input, authority)
+		return workflow.Take(ctx, tx, task, writer.callerProject, input, authority, func() error {
+			return requireTaskSourceApproval(ctx, tx, workflow, *definition)
+		})
 	})
 }
 
@@ -417,8 +416,35 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, slot.LaunchReady, headers); err != nil {
 			return err
 		}
-		return requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
+		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+			return err
+		}
+		teamIssue := attempt.TeamIssue
+		if teamIssue == "" {
+			teamIssue = target.issue
+		}
+		return requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
 	})
+}
+
+func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {
+	var eligible bool
+	err := tx.QueryRow(ctx, `
+		select l.team_lifecycle_event_id is not null
+			and (team.closed_at is not null or coalesce((select not e.stops_work from workflow_task_issue_lifecycle e
+				where e.issue_key = team.key order by e.seq desc limit 1), true))
+			and not exists (select 1 from workflow_task_issue_lifecycle e
+				where e.issue_key = team.key and e.stops_work and e.id > l.team_lifecycle_event_id)
+		from workflow_run_launches l join issues team on team.key = $4
+		where l.issue_key = $1 and l.run_id = $2 and l.launch = $3`,
+		target.issue, target.run, number, teamIssue).Scan(&eligible)
+	if err != nil {
+		return err
+	}
+	if !eligible {
+		return errReportStale
+	}
+	return nil
 }
 
 func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, writer issueWriter,
@@ -508,7 +534,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := requireTaskSourceApproval(ctx, tx, workflow.Issue, attempt.Definition); err != nil {
+		if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -633,8 +659,12 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
 	}
-	if err := requireTaskSourceApproval(ctx, write.tx, write.issue, a.Definition); err != nil {
-		return nil, err
+	plan := workflow.Plan
+	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
+	if !hasBoundTaskSession(a, number) || changedPlan {
+		if err := requireTaskSourceApproval(ctx, write.tx, workflow, a.Definition); err != nil {
+			return nil, err
+		}
 	}
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {

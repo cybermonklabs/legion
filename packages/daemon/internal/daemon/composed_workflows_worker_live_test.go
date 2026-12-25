@@ -47,6 +47,7 @@ type composedWorkerStart struct {
 	Launch     uint64      `json:"launch"`
 	Session    string      `json:"session"`
 	Delivery   string      `json:"delivery"`
+	ChangedArchiveScope bool `json:"changed_archive_scope,omitempty"`
 }
 
 type composedWorker struct {
@@ -315,6 +316,7 @@ func composedWorkerProcess(t *testing.T) error {
 	start := composedWorkerStart{
 		PID: os.Getpid(), Session: setup.Session, Delivery: prompt.DeliveryID,
 		Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
+		ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
 	}
 	if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
 		return err

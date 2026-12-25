@@ -3,10 +3,12 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -71,5 +73,97 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			}), http.StatusOK)
 			assertReplay()
 		})
+	}
+}
+
+func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
+	testTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}}
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"), testTask)
+	join := f.take(t, "join", f.team)
+	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	reviewer := f.worker(t, tourRecipient)
+	tester := f.worker(t, "session-retained-tester")
+	architect := f.worker(t, "session-uninvolved-architect")
+	review, test := f.take(t, "review", f.team), f.take(t, "test", f.team)
+	reviewBinding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+	f.confirmAt(t, test, tester, taskWorkflowHead)
+	plan := uuid.NewString()
+	const reason = "Independent testing supplies the remaining evidence.\nRetire this review."
+	input := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{joinedTask(), testTask},
+		"cancellations": []map[string]string{{"task": "review", "reason": reason}}}
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return f.call(t, http.MethodPut, "/plans/"+plan, f.daemon, body)
+	}
+	countNotices := func() int {
+		t.Helper()
+		var count int
+		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from messages where strpos(body, $1) <> 0`, reason).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	wantStatus(t, "refuse a reason naming the retained tester", put(withFields(input, map[string]any{
+		"cancellations": []map[string]string{{"task": "test", "reason": reason}},
+	})), http.StatusBadRequest)
+	if count := countNotices(); count != 0 {
+		t.Fatalf("the refused cancellation wrote %d notices", count)
+	}
+	firstResponse := wantStatus(t, "select the plan cancelling the reviewer", put(input), http.StatusOK)
+	first := firstResponse.Body.String()
+	metadata := decodeBody[writeRecipientFields](t, firstResponse)
+	if replay := wantStatus(t, "replay the accepted cancellation", put(input), http.StatusOK).Body.String(); replay != first {
+		t.Fatalf("cancellation replay = %s, want original %s", replay, first)
+	}
+	if slot := taskSlotIn(t, f.workflow(t), "review"); !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason {
+		t.Fatalf("cancelled slot = %+v, want its exact reason", slot)
+	}
+	facts := report.Facts{Summary: "A review after cancellation", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"}
+	late := decodeBody[report.Receipt](t, wantStatus(t, "record the cancelled reviewer's late report",
+		f.submit(t, review, reviewBinding, reviewer, facts), http.StatusOK))
+	if late.Status != report.Historical {
+		t.Fatalf("late review = %+v, want a historical receipt", late)
+	}
+	if kept := taskAttemptIn(t, f.workflow(t), test); !kept.Current || kept.LatestLaunch() == nil ||
+		kept.LatestLaunch().Retired || kept.LatestLaunch().Session != tester.Token {
+		t.Fatalf("retained tester = %+v, want its original active launch", kept)
+	}
+	if count := countNotices(); count != 1 {
+		t.Fatalf("cancellation wrote %d reason notices, want one", count)
+	}
+	var messageID, target string
+	var original, cause, noticeEvent int64
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select m.id::text, m.target, g.source_event, e.id,
+		       (p.plan_cancellation_answers->'0'->>'event_id')::bigint
+		from messages m
+		join graph_nodes g on g.kind = 'message' and g.id = m.id::text
+		join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text
+		cross join workflow_nodes p
+		where p.kind = 'plan' and p.id = $1 and m.issue_key is null and strpos(m.body, $2) <> 0
+	`, plan, reason).Scan(&messageID, &target, &cause, &noticeEvent, &original); err != nil || original <= 0 || cause != original ||
+		target != "session:"+reviewer.Token {
+		t.Fatalf("notice = %s to %s, caused by event %d, want reviewer %s and cancellation event %d: %v",
+			messageID, target, cause, reviewer.Token, original, err)
+	}
+	if metadata.Recipients == nil || len(metadata.Recipients.EventIDs) != 2 ||
+		metadata.Recipients.EventIDs[0] != original || metadata.Recipients.EventIDs[1] != noticeEvent {
+		t.Errorf("cancellation-response-events: got %+v, want plan event %d and notice event %d", metadata.Recipients, original, noticeEvent)
+	}
+	route := f.requireMounted(t, http.MethodGet, "/messages/{id}")
+	read := func(caller tourCaller) *httptest.ResponseRecorder {
+		return f.serve(f.request(t, route, tourRequest{
+			Path: map[string]string{"id": messageID}, Query: url.Values{"session": {caller.Token}}, As: caller,
+		}, ""))
+	}
+	message := decodeBody[model.Message](t, wantStatus(t, "read the committed notice as the reviewer", read(reviewer), http.StatusOK))
+	if message.ID != messageID || message.Target == nil || *message.Target != target ||
+		message.Body != "Task `review` was cancelled. Reason: "+reason {
+		t.Fatalf("reviewer's direct notice = %+v", message)
+	}
+	for _, other := range []tourCaller{tester, architect} {
+		answer := read(other)
+		if answer.Code != http.StatusNotFound && answer.Code != http.StatusForbidden {
+			t.Fatalf("unaddressed session %s read the cancellation notice: %d %s", other.Token, answer.Code, answer.Body.String())
+		}
 	}
 }
