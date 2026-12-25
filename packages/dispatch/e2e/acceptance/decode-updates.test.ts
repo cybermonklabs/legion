@@ -721,15 +721,20 @@ for (const flag of ["on", "project:SDCHECK"] as const) {
   test(`staging smoke with flag ${flag} skips Kubernetes and never decodes database evidence`, async () => {
     const scenario = stagingSmoke(flag);
     const paths: string[] = [];
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      if (url.origin !== scenario.origin) throw new Error("wrong fixture origin");
-      paths.push(url.pathname);
-      if (url.pathname === "/healthz") return Response.json(scenario.deployment.health);
-      if (url.pathname === "/api/v1/whoami")
-        return Response.json({ kind: "agent", owner: "fixture-human", scopes: ["person"] });
-      throw new Error("unexpected fixture request");
-    });
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: Parameters<typeof globalThis.fetch>[0]) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          if (url.origin !== scenario.origin) throw new Error("wrong fixture origin");
+          paths.push(url.pathname);
+          if (url.pathname === "/healthz") return Response.json(scenario.deployment.health);
+          if (url.pathname === "/api/v1/whoami")
+            return Response.json({ kind: "agent", owner: "fixture-human", scopes: ["person"] });
+          throw new Error("unexpected fixture request");
+        },
+        { preconnect: globalThis.fetch.preconnect }
+      )
+    );
     try {
       const prepared = await prepareSafeDeleteRun(
         {
