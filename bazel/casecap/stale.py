@@ -35,12 +35,16 @@ def base_go_names(root, base, label, files=()):
     """The base's case names in the label's package and in its own census test files.
 
     A test can compile test files that another package exports, so its own package can hold none.
-    Those files are read by path: another target's test files can sit beside them.
+    Those files are read by path: another target's test files can sit beside them. Each is named
+    once, since every shard of a target repeats its files and git takes one command line.
     """
     package = label[2:].partition(":")[0]
+    exported = {
+        file for file in files if file.endswith("_test.go") and posixpath.dirname(file) != package
+    }
     paths = [
         f":(top,glob){package}/*_test.go" if package else ":(top,glob)*_test.go",
-        *(f":(top,literal){file}" for file in files if file.endswith("_test.go")),
+        *(f":(top,literal){file}" for file in sorted(exported)),
     ]
     pattern = r"^func[[:space:]]+((Test|Fuzz|Example)[[:alnum:]_]*)[[:space:]]*\("
     result = subprocess.run(

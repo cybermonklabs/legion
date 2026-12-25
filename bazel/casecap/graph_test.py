@@ -317,6 +317,28 @@ class CaseGraphTests(unittest.TestCase):
                 self.assertEqual(warnings, [])
                 self.assertEqual(len(problems), want, problems)
 
+    def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
+        exported = "b/" + "exported" * 25 + "_test.go"
+        retained = rows(row(case='["TestKept"]', limit=300))
+        owners = {f"{A}_shard_{i}": A for i in range(2, 20_000)}
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {exported: "package b\nfunc TestKept(t *testing.T) {}\n"})
+            problems, warnings = [], []
+            with (
+                mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),
+                mock.patch.object(
+                    stale.subprocess, "check_output",
+                    lambda argv, *, input, **kwargs: '["TestKept"]\n' * len(input.splitlines()),
+                ),
+            ):
+                stale.check_go(
+                    RuleGraph([test_rule(A)]), root, retained,
+                    {exported: "M"}, {A}, owners, problems, warnings,
+                    base=base, before=retained,
+                )
+        self.assertEqual((problems, warnings), ([], []))
+
     def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
         case = '["a/test.test.ts","example"]'
         retained = rows(row(case=case, runner="bun"))
