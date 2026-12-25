@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var populatedReadAt = time.Date(2126, 9, 22, 9, 18, 0, 0, time.UTC)
@@ -638,8 +637,8 @@ func seedPopulated(s *seeding) composition {
 
 func populatedPodHolds(s *seeding) {
 	for _, pass := range []time.Time{at(21, 22, 4, 0), at(22, 9, 17, 0)} {
-		s.must("a pass of the idle rule over LEGION-219's pod", s.st.RecordPodHold(s.ctx, store.PodHold{
-			Project: "legion", Issue: "LEGION-219", Reason: workflow.IdleHoldBackgroundWork.String(), Detail: "async-job", At: pass,
+		s.must("a stored pod hold for LEGION-219", s.st.RecordPodHold(s.ctx, store.PodHold{
+			Project: "legion", Issue: "LEGION-219", Reason: "background_work", Detail: "async-job", At: pass,
 		}))
 	}
 }

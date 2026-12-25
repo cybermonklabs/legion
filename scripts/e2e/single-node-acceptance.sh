@@ -67,6 +67,7 @@ if [ "$scenario" = release-episode ]; then
   mkdir -p "$evidence"
   cases=(TestReleaseEpisodeConsumerGap TestReleaseEpisodeOperatorStartsWithoutReboot
     TestReleaseEpisodeOperatorRecoversAtBootWithoutPublication TestReleaseEpisodeOperatorPauseAcrossMove
+    TestReleaseEpisodeOperatorContinuesAcrossReboot TestReleaseEpisodeOperatorPausesDuringRelease
     TestReleaseEpisodeDoneDeletesTheSandbox)
   selector=$(IFS='|'; printf '^(%s)$' "${cases[*]}")
   printf 'release-episode revision: %s\n' "$revision"

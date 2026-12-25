@@ -51,6 +51,24 @@ func wantReleased(t *testing.T, g *rig, what string, err error) {
 	}
 }
 
+func TestProjectReleaseHoldsWarmPoolCreation(t *testing.T) {
+	t.Parallel()
+	var held atomic.Bool
+	g := newWarmRig(t, 1, withOptions(func(o *Options) { o.ProjectReleaseHolds = held.Load }))
+	g.awaitReadyGuests(1)
+	held.Store(true)
+	g.clearActions()
+	err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{})
+	wantReleased(t, g, "creating a warm guest", err)
+	held.Store(false)
+	if err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{}); err != nil {
+		t.Fatalf("create a warm guest with the mark clear: %v", err)
+	}
+	if made := madePods(g); len(made) != 2 {
+		t.Fatalf("creating the warm guest made %v, want one Sandbox create and one Running patch", made)
+	}
+}
+
 func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch into an issue with no sandbox", func(t *testing.T) {

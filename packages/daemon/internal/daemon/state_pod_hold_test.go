@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type servedHold struct {
@@ -94,20 +93,20 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	}).Handler)
 	t.Cleanup(server.Close)
 
-	hold := func(t *testing.T, issue string, reason workflow.IdleHold, detail string, at time.Time) {
+	hold := func(t *testing.T, issue, reason, detail string, at time.Time) {
 		t.Helper()
-		if err := st.RecordPodHold(ctx, store.PodHold{Project: project, Issue: issue, Reason: reason.String(), Detail: detail, At: at}); err != nil {
+		if err := st.RecordPodHold(ctx, store.PodHold{Project: project, Issue: issue, Reason: reason, Detail: detail, At: at}); err != nil {
 			t.Fatalf("record a %s pass of %s: %v", reason, issue, err)
 		}
 	}
-	shown := func(t *testing.T, issue string, reason workflow.IdleHold) {
+	shown := func(t *testing.T, issue, reason string) {
 		t.Helper()
 		got := servedHolds(t, server, issue)[issue]
 		if got == nil {
 			t.Fatalf("the state carries no podHold for %s, whose pod is held for %s", issue, reason)
 		}
-		if got.Reason != reason.String() {
-			t.Fatalf("the state names %s's hold %q, want %q", issue, got.Reason, reason.String())
+		if got.Reason != reason {
+			t.Fatalf("the state names %s's hold %q, want %q", issue, got.Reason, reason)
 		}
 	}
 	first := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
@@ -115,8 +114,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	t.Run("held", func(t *testing.T) {
 		detail := strings.Repeat("async-job,é", 25)
 		last := first.Add(2 * time.Hour)
-		hold(t, held, workflow.IdleHoldBackgroundWork, detail, first)
-		hold(t, held, workflow.IdleHoldBackgroundWork, detail, last)
+		hold(t, held, "background_work", detail, first)
+		hold(t, held, "background_work", detail, last)
 
 		holds := servedHolds(t, server, held, quiet)
 		got := holds[held]
@@ -136,8 +135,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	})
 
 	t.Run("ended", func(t *testing.T) {
-		hold(t, ended, workflow.IdleHoldDelivery, "", first)
-		shown(t, ended, workflow.IdleHoldDelivery)
+		hold(t, ended, "delivery_waiting", "", first)
+		shown(t, ended, "delivery_waiting")
 		if err := st.EndPodHoldStreaks(ctx, project, ended); err != nil {
 			t.Fatalf("end the hold streaks of %s: %v", ended, err)
 		}
@@ -147,13 +146,13 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	})
 
 	t.Run("another_reason", func(t *testing.T) {
-		hold(t, moved, workflow.IdleHoldInTurn, "", first)
-		shown(t, moved, workflow.IdleHoldInTurn)
+		hold(t, moved, "in_turn", "", first)
+		shown(t, moved, "in_turn")
 		next := first.Add(30 * time.Minute)
-		hold(t, moved, workflow.IdleHoldBackgroundWork, "", next)
+		hold(t, moved, "background_work", "", next)
 
 		got := servedHolds(t, server, moved)[moved]
-		want := servedHold{Reason: workflow.IdleHoldBackgroundWork.String(), FirstAt: next, At: next}
+		want := servedHold{Reason: "background_work", FirstAt: next, At: next}
 		if got == nil || got.Reason != want.Reason || !got.FirstAt.Equal(want.FirstAt) || !got.At.Equal(want.At) || got.Detail != "" {
 			t.Fatalf("after a pass under another reason the state names %s's hold %+v, want the new one, %+v", moved, got, want)
 		}

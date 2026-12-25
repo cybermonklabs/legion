@@ -16,7 +16,8 @@ A second `POST` while a release runs answers the active release and starts no ot
 
 An existing [operator pause](pausing-a-project.md#pausing-a-project) does not prevent a release.
 The release does not end the pause.
-The daemon still refuses a new pause while a release is active.
+A pause taken while a release is active holds starts without stopping roles itself.
+The release continues to completion; the pause then keeps starts held until resume.
 
 The release does five things, in this order:
 
@@ -31,16 +32,15 @@ The release does five things, in this order:
      The daemon tries to record the release for a tenth of the bound, and for at least 2 seconds, and waits up to 2 seconds more for a commit it has already sent.
      A record whose commit the daemon has not sent by then, or that the store says did not commit, is refused as one that does not commit, above.
      A record whose commit the daemon has sent, and whose outcome the store has still not said by then, is refused too: the daemon clears the mark, and the command prints the daemon's refusal, which says `the store did not say whether the transaction committed`.
-     But that record may have committed, or may still commit, and a record that commits so has no release that runs it.
-     A later read of the committed episode decides whether the project is still held.
-     A restart suspends an active episode whose process did not finish.
+     If the record committed without an answer, the restarted daemon reads it and continues the same active episode with its original bound.
+     The restart does not end the episode or start new pods.
 
    - While the project's episode is active, the daemon starts no role process in that project and hands no claim a task.
      An operation that would start a role can receive `409 PROJECT_RELEASED`.
      Tasks, notices, messages and starts that come due remain in the database while the release holds them.
      A second project can continue to start work.
      `legion state --json` shows the release and its result as `projectRelease`.
-     The disposition change goes to the daemon's recovery path, not to the controller.
+     The completion notification goes to the daemon's recovery path, not to the controller.
 
 2. It lists the project's Sandboxes without inspecting their workspaces.
 

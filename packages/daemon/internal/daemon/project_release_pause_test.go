@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -59,9 +58,9 @@ func (r *idleWakeRig) roleStates() map[claim.Token]string {
 
 var stoppedByAPause = string(api.ClaimQueued)
 
-func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
+func TestReleaseEpisodeOperatorPausesDuringRelease(t *testing.T) {
 	t.Parallel()
-	const check = "E18"
+	const check = "pause during release"
 	implementer := []claim.Role{claim.RoleImplementer}
 	quiet := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
@@ -101,50 +100,45 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		return ok && line.Outcome == api.ReleaseWaiting && listed && cleanLine.Deleted()
 	})
 	running, _ := rig.readRelease()
-	before := rig.roleStates()
-	t.Logf("%s: release %d holds %s for its background work and has deleted %s; each role's state before the pause: %v", check, running.ID, waiting.pod, clean.pod, before)
-
-	const reason = "E18: a pause while the release runs"
-	refusedPause := rig.operatorCommand(check, legion, "project", "pause", "--reason", reason)
-	status, refused := rig.operatorPost(check, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: reason})
-	after := rig.roleStates()
-	t.Logf("%s: each role's state after the refused pause: %v", check, after)
-	if refusedPause.code != 1 || !strings.Contains(refusedPause.stderr, "409") ||
-		!strings.Contains(refusedPause.stderr, fmt.Sprintf("project release %d runs", running.ID)) {
-		t.Errorf("legion project pause while release %d runs exited %d with stderr %q, want 1 and the daemon's 409 naming the release",
-			running.ID, refusedPause.code, refusedPause.stderr)
+	registrations := func(issue idleRigIssue) int { return rig.agents.role(issue.key, string(issue.role)).Registered }
+	if registrations(waiting) != 1 || registrations(clean) != 1 || rig.kube.sandbox(waiting.pod) == nil || rig.kube.sandbox(clean.pod) != nil {
+		t.Fatal("setup: want both roles to have started once, with the release waiting on one Sandbox and the other deleted")
 	}
-	if status != http.StatusConflict || refused.Code != pause.CodeReleasing {
-		t.Errorf("a pause while release %d runs answered %d %+v, want 409 %s", running.ID, status, refused, pause.CodeReleasing)
-	}
-	for token, state := range after {
-		if state == stoppedByAPause && before[token] != stoppedByAPause {
-			t.Errorf("the claim %s is %s after the refused pause (it was %s), want no role stopped by a pause", token, state, before[token])
-		}
-	}
-	if !idleRigRunningWord(strings.Split(after[rig.token(waiting)], ":")[0]) {
-		t.Errorf("the role the release waits on is %s after the refused pause, want it running", after[rig.token(waiting)])
-	}
-	if n := rig.count(`select count(*) from project_pauses`) + rig.count(`select count(*) from project_pause_stops`); n != 0 {
-		t.Errorf("the refused pause left %d pause records, want none", n)
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-
-	rig.agents.setPlan(waiting.key, string(waiting.role), quiet)
-	rig.awaitReported(token, "")
-	ran, finished := awaitReleaseCommand(t, done)
-	if finished.FinishedAt == nil || finished.ID != running.ID {
-		t.Fatalf("legion project release exited %d printing %q (stderr %q), want release %d finished", ran.code, ran.stdout, ran.stderr, running.ID)
-	}
-
-	taken := rig.operatorCommand(check, legion, "project", "pause", "--reason", "E18: a pause once the release has finished")
+	taken := rig.operatorCommand(check, legion, "project", "pause", "--reason", "hold the project through its release")
 	if taken.code != 0 || !strings.HasPrefix(taken.stdout, "project paused: ") {
-		t.Fatalf("legion project pause once release %d finished exited %d (stdout %q, stderr %q), want the pause taken", finished.ID, taken.code, taken.stdout, taken.stderr)
+		t.Fatalf("legion project pause during active release %d: exit %d, stderr %q; want an accepted pause", running.ID, taken.code, taken.stderr)
 	}
+	if n := rig.count(`select count(*) from project_pause_stops`); n != 0 {
+		t.Fatalf("the pause queued %d stops during release %d, want none", n, running.ID)
+	}
+	if c := rig.api.claim(token); !idleRigWorking(c) || !rig.kube.pod(waiting.pod) {
+		t.Fatalf("the pause stopped the busy role or removed its pod before the release could: claim=%+v", c)
+	}
+	rig.agents.setPlan(waiting.key, string(waiting.role), quiet)
+	ran, finished := awaitReleaseCommand(t, done)
+	if ran.code != 0 || finished.FinishedAt == nil || finished.ID != running.ID ||
+		!releaseLine(t, finished, clean.pod).Deleted() || !releaseLine(t, finished, waiting.pod).Deleted() {
+		t.Fatalf("legion project release exited %d printing %q (stderr %q), want release %d finished with both Sandboxes deleted", ran.code, ran.stdout, ran.stderr, running.ID)
+	}
+	idleRigEventually(t, "the release completion to be processed while paused", func() bool {
+		return rig.count(`select count(*) from outbox where kind = 'release_completed'`) == 0
+	})
 	if n := rig.count(`select count(*) from project_pauses where ended_at is null`); n != 1 {
-		t.Fatalf("the store holds %d open pauses after the pause was taken, want one", n)
+		t.Fatalf("the store holds %d open pauses after release completion, want one", n)
+	}
+	if names, a, b := rig.kube.sandboxNames(), registrations(waiting), registrations(clean); len(names) != 0 || a != 1 || b != 1 {
+		t.Fatalf("after completion under pause: Sandboxes=%q registrations=(%d,%d); want none and no new launches", names, a, b)
+	}
+	resumed := rig.operatorCommand(check, legion, "project", "resume")
+	if resumed.code != 0 {
+		t.Fatalf("legion project resume: exit %d, stderr %q", resumed.code, resumed.stderr)
+	}
+	for _, issue := range []idleRigIssue{waiting, clean} {
+		rig.awaitResumed(issue, 2)
+		awaitReleaseStartsSettled(t, rig, issue)
+		if got := registrations(issue); got != 2 {
+			t.Errorf("%s registered %d times after resume, want one new process after its initial start", issue.key, got)
+		}
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -369,7 +368,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
-		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
+		{"restarting during an unfinished release continues it before starting roles again", m.restartDuringRelease},
 		{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
 	}
 	for _, step := range steps {
@@ -475,7 +474,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	m.leaveWork(t, "late")
 	rd := m.beginRelease(t, "late")
 	previous, _ := r.readRelease()
-	done := m.runRelease(10 * time.Minute)
+	done := m.runRelease(moveBound)
 	m.endBackground(t, previous.ID)
 	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.old, m.unstarted, m.restarting} {
 		m.awaitLine(t, issue.pod, api.ReleaseDeleted)
@@ -503,11 +502,34 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		t.Fatalf("the unfinished release had stopped %v and left running %v, want claims of both", stopped, unreached)
 	}
 	running, _ := r.readRelease()
+	hold := r.options.holdOutbox
+	r.options.holdOutbox = nil
+	defer func() { r.options.holdOutbox = hold }()
 	r.restart()
 	<-done
-	ended, _ := r.readRelease()
-	if ended.ID != running.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.FinishedAt != nil {
-		t.Errorf("the unfinished release reads %+v after the restart, want release %d ended by a boot before it finished", ended, running.ID)
+	recovered, _ := r.readRelease()
+	if recovered.ID != running.ID || !recovered.BoundAt.Equal(running.BoundAt) ||
+		recovered.EndedAt != nil || recovered.FinishedAt != nil {
+		t.Fatalf("the unfinished release reads %+v after the restart, want release %d still active at its original bound", recovered, running.ID)
+	}
+	if got := len(r.kube.createdNames()); got != rd.created {
+		t.Fatalf("the source made %d Sandboxes before the release completed, want the original %d", got, rd.created)
+	}
+	afterBoot := m.claimsNow()
+	for _, token := range rd.stopped {
+		if got, want := afterBoot[token].registered, now[token].registered; got != want {
+			t.Fatalf("during the active release after restart, %s registered %d times, want the %d it had before restart", token, got, want)
+		}
+	}
+	m.advanceReleaseToBound(t, rd.name, running.ID, []idleRigIssue{m.silent, m.turn})
+	finished, _ := r.awaitReleaseFinished()
+	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.old, m.unstarted, m.restarting, m.silent, m.turn} {
+		if line := releaseLine(t, finished, issue.pod); !line.Deleted() {
+			t.Errorf("the resumed release's line of %s = %+v, want its Sandbox deleted", issue.name, line)
+		}
+	}
+	if finished.ID != running.ID {
+		t.Fatalf("the completed release reads %d, want the original episode %d", finished.ID, running.ID)
 	}
 	defer func() {
 		if t.Failed() {
@@ -520,30 +542,24 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 			}
 		}
 	}()
-	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
-		now := m.claimsNow()
-		for token, was := range unreached {
-			if c := now[token]; !idleRigRunningWord(c.state) || c.pod != was.pod {
-				return false
-			}
-		}
-		for _, token := range stopped {
-			c := now[token]
-			if !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
+	moveEventually(t, "all of the release's stopped claims running again after its completion", func() bool {
+		current := m.claimsNow()
+		for _, token := range rd.stopped {
+			c := current[token]
+			if !idleRigRunningWord(c.state) || c.registered <= now[token].registered {
 				return false
 			}
 		}
 		return true
 	})
-	now = m.claimsNow()
-	for token, was := range unreached {
-		if c := now[token]; c.registered != was.registered || c.session != was.session {
-			t.Errorf("the claim %s of a pod the release had not reached reads %+v after the restart, want the process it had adopted, %+v", token, c, was)
+	after := m.claimsNow()
+	for _, token := range rd.stopped {
+		c, before := after[token], now[token]
+		if c.registered != before.registered+1 || c.session == "" || before.session != "" && c.session != before.session {
+			t.Errorf("after the release completed, %s has %+v; want one new process on the same session as %+v", token, c, before)
 		}
-	}
-	for _, token := range stopped {
-		if now[token].session != rd.before[token].session {
-			t.Errorf("the stopped claim %s runs on session %q, want %q", token, now[token].session, rd.before[token].session)
+		if was, ok := unreached[token]; ok && c.pod == was.pod {
+			t.Errorf("after the release completed, %s still runs in its original pod %q", token, was.pod)
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart during the unfinished release")
