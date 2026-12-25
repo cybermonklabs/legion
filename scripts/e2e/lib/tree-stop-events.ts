@@ -1,10 +1,18 @@
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { connect, headers, type JsMsg, type NatsConnection } from "nats";
+import {
+  connect,
+  headers,
+  type JetStreamManager,
+  type JsMsg,
+  type NatsConnection,
+  NatsError,
+} from "nats";
 
 const stream = "ENVOY_NOTIFICATIONS";
 
 const usage =
-  "usage: tree-stop-events.ts events --nats URL --project KEY --issue KEY | redeliver --nats URL --seq N | consumers --nats URL --project KEY";
+  "usage: tree-stop-events.ts events --nats URL --project KEY --issue KEY | withhold --nats URL --seq N | deliver --nats URL --held FILE | consumers --nats URL --project KEY";
 
 type IssueEvent = {
   stream_seq: number;
@@ -81,33 +89,134 @@ async function events(nc: NatsConnection, project: string, issue: string): Promi
   return found.sort((left, right) => left.stream_seq - right.stream_seq);
 }
 
-async function redeliver(nc: NatsConnection, seq: number) {
+type HeldMessage = {
+  from_seq: number;
+  subject: string;
+  event_id: string;
+  original_msg_id: string;
+  header: [string, string][];
+  data: string;
+  withheld: boolean;
+  stream_answer: string;
+};
+
+function envelopeID(data: Uint8Array): string {
+  try {
+    const envelope = objectOf(JSON.parse(new TextDecoder().decode(data)));
+    return typeof envelope?.event_id === "string" ? envelope.event_id : "";
+  } catch {
+    return "";
+  }
+}
+
+async function storedAnswer(jsm: JetStreamManager, seq: number): Promise<string> {
+  try {
+    await jsm.streams.getMessage(stream, { seq });
+  } catch (error) {
+    const code = error instanceof NatsError ? error.api_error?.err_code : undefined;
+    const said = error instanceof Error ? error.message : String(error);
+    if (code === 10_037 || /no message/i.test(said)) return said;
+    throw error;
+  }
+  return "";
+}
+
+async function withhold(nc: NatsConnection, seq: number): Promise<HeldMessage> {
   const jsm = await nc.jetstreamManager();
   const stored = await jsm.streams.getMessage(stream, { seq });
-  const copied = headers();
+  const eventID = envelopeID(stored.data);
+  if (eventID === "")
+    throw new Error(
+      `${stream} message ${seq} carries no event_id, so it is no Dispatch event to withhold`
+    );
+  const header: [string, string][] = [];
   let original = "";
   for (const key of stored.header.keys()) {
     const name = key.toLowerCase();
     if (name === "nats-msg-id") original = stored.header.get(key);
     if (name.startsWith("nats-")) continue;
-    for (const value of stored.header.values(key)) copied.append(key, value);
+    for (const value of stored.header.values(key)) header.push([key, value]);
   }
-  const msgID = `${original || `seq-${seq}`}.late.${Date.now()}`;
-  const options = { msgID, headers: copied };
-  const ack = await nc.jetstream().publish(stored.subject, stored.data, options);
-  const back = await jsm.streams.getMessage(stream, { seq: ack.seq });
+  if (!(await jsm.streams.deleteMessage(stream, seq)))
+    throw new Error(`${stream} kept message ${seq}, which a consumer can still take`);
+  const answer = await storedAnswer(jsm, seq);
   return {
     from_seq: seq,
     subject: stored.subject,
+    event_id: eventID,
     original_msg_id: original,
+    header,
+    data: Buffer.from(stored.data).toString("base64"),
+    withheld: answer !== "",
+    stream_answer: answer,
+  };
+}
+
+function heldOf(path: string): HeldMessage {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    refuse(
+      `--held ${path} is no readable JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const held = objectOf(parsed);
+  if (
+    held === undefined ||
+    held.withheld !== true ||
+    typeof held.from_seq !== "number" ||
+    typeof held.subject !== "string" ||
+    held.subject === "" ||
+    typeof held.event_id !== "string" ||
+    typeof held.original_msg_id !== "string" ||
+    typeof held.data !== "string" ||
+    !Array.isArray(held.header)
+  )
+    refuse(`--held ${path} is no answer of withhold that took its message out of the stream`);
+  const header: [string, string][] = [];
+  for (const entry of held.header) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== "string" ||
+      typeof entry[1] !== "string"
+    )
+      refuse(`--held ${path} holds a header that is no pair of a name and a value`);
+    header.push([entry[0], entry[1]]);
+  }
+  return {
+    from_seq: held.from_seq,
+    subject: held.subject,
+    event_id: held.event_id,
+    original_msg_id: held.original_msg_id,
+    header,
+    data: held.data,
+    withheld: true,
+    stream_answer: typeof held.stream_answer === "string" ? held.stream_answer : "",
+  };
+}
+
+async function deliver(nc: NatsConnection, held: HeldMessage) {
+  const jsm = await nc.jetstreamManager();
+  const copied = headers();
+  for (const [key, value] of held.header) copied.append(key, value);
+  const msgID = `${held.original_msg_id || `seq-${held.from_seq}`}.late.${Date.now()}`;
+  const data = Uint8Array.from(Buffer.from(held.data, "base64"));
+  const ack = await nc.jetstream().publish(held.subject, data, { msgID, headers: copied });
+  const back = await jsm.streams.getMessage(stream, { seq: ack.seq });
+  return {
+    from_seq: held.from_seq,
+    subject: held.subject,
+    event_id: held.event_id,
+    original_msg_id: held.original_msg_id,
     msg_id: msgID,
     stream: ack.stream,
     seq: ack.seq,
     duplicate: ack.duplicate,
-    same_subject: back.subject === stored.subject,
+    same_subject: back.subject === held.subject,
     same_data:
-      back.data.length === stored.data.length &&
-      back.data.every((byte, index) => byte === stored.data[index]),
+      back.data.length === data.length && back.data.every((byte, index) => byte === data[index]),
   };
 }
 
@@ -162,6 +271,7 @@ async function main(): Promise<void> {
           project: { type: "string" },
           issue: { type: "string" },
           seq: { type: "string" },
+          held: { type: "string" },
         },
       });
     } catch (error) {
@@ -169,16 +279,21 @@ async function main(): Promise<void> {
     }
   })();
   const [command] = positionals;
-  if (positionals.length !== 1 || !["events", "redeliver", "consumers"].includes(command ?? ""))
+  if (
+    positionals.length !== 1 ||
+    !["events", "withhold", "deliver", "consumers"].includes(command ?? "")
+  )
     refuse(usage);
   const url = required(values.nats, "--nats");
   let seq = 0;
-  if (command === "redeliver") {
+  if (command === "withhold") {
     seq = Number(required(values.seq, "--seq"));
     if (!Number.isSafeInteger(seq) || seq < 1)
       refuse(`--seq must be a stream sequence, not ${values.seq}`);
   }
-  const project = command === "redeliver" ? "" : required(values.project, "--project");
+  const held = command === "deliver" ? heldOf(required(values.held, "--held")) : undefined;
+  const project =
+    command === "events" || command === "consumers" ? required(values.project, "--project") : "";
   const issue = command === "events" ? required(values.issue, "--issue") : "";
   const nc = await connect({
     servers: url,
@@ -188,8 +303,10 @@ async function main(): Promise<void> {
   try {
     if (command === "events") {
       for (const event of await events(nc, project, issue)) console.log(JSON.stringify(event));
-    } else if (command === "redeliver") {
-      console.log(JSON.stringify(await redeliver(nc, seq)));
+    } else if (command === "withhold") {
+      console.log(JSON.stringify(await withhold(nc, seq)));
+    } else if (held !== undefined) {
+      console.log(JSON.stringify(await deliver(nc, held)));
     } else {
       console.log(JSON.stringify(await consumers(nc, project)));
     }

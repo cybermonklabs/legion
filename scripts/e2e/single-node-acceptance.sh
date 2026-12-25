@@ -1272,21 +1272,21 @@ tree_stop_watch_stop() {
 }
 
 tree_stop_schema() {
-  local catalog entry line
+  local label=$1 catalog entry line
   local -a found=()
   if ! catalog=$(docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -c "
     select 'column ' || table_name || '.' || column_name from information_schema.columns where table_schema = 'public'
     union all select 'table ' || table_name from information_schema.tables where table_schema = 'public'
     union all select 'function ' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
     union all select 'trigger ' || tgname from pg_trigger where not tgisinternal
-    union all select distinct 'outbox-kind ' || kind from outbox" 2>"$tree_stop_dir/schema.err"); then
-    tree_stop_unknowns+=("psql could not read the rig database's catalog: $(head -c 300 "$tree_stop_dir/schema.err")")
+    union all select distinct 'outbox-kind ' || kind from outbox" 2>"$tree_stop_dir/schema-$label.err"); then
+    tree_stop_unknowns+=("psql could not read the rig database's catalog $label: $(head -c 300 "$tree_stop_dir/schema-$label.err")")
     return 0
   fi
-  printf '%s\n' "$catalog" >"$tree_stop_dir/schema.txt"
+  printf '%s\n' "$catalog" >"$tree_stop_dir/schema-$label.txt"
   if ! grep -qxF 'column issues.key' <<<"$catalog" || ! grep -qxF 'table outbox' <<<"$catalog" ||
     ! grep -q '^function ' <<<"$catalog" || ! grep -q '^trigger ' <<<"$catalog"; then
-    tree_stop_unknowns+=("the catalog read listed no issues.key column, no outbox table, no function or no trigger, which every daemon store holds, so its silence on the removed ones proves nothing (schema.txt)")
+    tree_stop_unknowns+=("the catalog read $label listed no issues.key column, no outbox table, no function or no trigger, which every daemon store holds, so its silence on the removed ones proves nothing (schema-$label.txt)")
     return 0
   fi
   for entry in "${tree_stop_removed[@]}"; do
@@ -1298,10 +1298,21 @@ tree_stop_schema() {
     done <<<"$catalog"
   done
   if ((${#found[@]} > 0)); then
-    tree_stop_failures+=("the rig database still holds $(tree_stop_join "${found[@]}")")
+    tree_stop_failures+=("the rig database $label still holds $(tree_stop_join "${found[@]}")")
   else
-    note "the catalog read lists $(wc -l <<<"$catalog") entries, none of the ${#tree_stop_removed[@]} removed ones"
+    note "the catalog read $label lists $(wc -l <<<"$catalog") entries, none of the ${#tree_stop_removed[@]} removed ones"
   fi
+}
+
+tree_stop_applied() {
+  printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
+    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+}
+
+tree_stop_applied_late() {
+  local answer
+  answer=$(tree_stop_applied "$1") || return 1
+  [[ $answer =~ ^[1-9][0-9]*\|[0-9]+$ ]]
 }
 
 tree_stop_verdict() {
@@ -1322,7 +1333,7 @@ tree_stop_verdict() {
 }
 
 run_tree_stop() {
-  local p q c p_dir q_dir c_dir dir reparent reparent_seq move move_seq late late_seq claims p_status c_parent stop_at
+  local p q c p_dir q_dir c_dir dir reparent reparent_seq reparent_event withheld move move_seq late late_seq applied claims p_status c_parent stop_at
   tree_stop_dir=$evidence/tree-stop
   mkdir -p "$tree_stop_dir"
   [ -z "$tree_stop_control" ] ||
@@ -1339,13 +1350,24 @@ run_tree_stop() {
   new_run tree-stop-c "$work/tree-stop-c.md"
   c=$issue c_dir=$run_dir
   printf 'P %s\nQ %s\nC %s\n' "$p" "$q" "$c" >"$tree_stop_dir/issues.txt"
+  note "stopping the daemon $daemon_pid, so its Dispatch consumer takes no event of C's move under P"
+  stop_pid "$daemon_pid"
+  daemon_pid=
   tree_stop_patch "$c" "$(jq -cn --arg parent "$p" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c under $p (above)"
   [ "$(dispatch_get "issues/$c" | jq -r .parent)" = "$p" ] || fail "Dispatch does not show $c under $p after the person's move"
   until_true 120 "Dispatch's issue.updated naming $p as $c's new parent on the stream" tree_stop_reparent_event "$c" "$p"
   reparent=$(tree_stop_reparent_event "$c" "$p")
   printf '%s\n' "$reparent" >"$tree_stop_dir/reparent-event.json"
   reparent_seq=$(jq -er .stream_seq <<<"$reparent")
-  note "P $p, Q $q, C $c; a person put C under P, and Dispatch's event of it is stream sequence $reparent_seq"
+  withheld=$(tree_stop_events withhold --seq "$reparent_seq") ||
+    fail "Dispatch's event of C's move under P (stream sequence $reparent_seq) could not be held out of the stream (above)"
+  printf '%s\n' "$withheld" >"$tree_stop_dir/withheld-event.json"
+  jq -e '.withheld and (.event_id | length > 0)' <<<"$withheld" >/dev/null ||
+    fail "the stream still holds Dispatch's event of C's move under P, so the daemon would take it before C moves to Q: $withheld"
+  reparent_event=$(jq -er .event_id <<<"$withheld")
+  launch_daemon
+  note "P $p, Q $q, C $c; a person put C under P while the daemon was stopped, and Dispatch's event of it ($reparent_event, stream sequence $reparent_seq) is held out of the stream for a late delivery"
+  note "the daemon $daemon_pid serves again on port $port_daemon"
   pass
 
   begin tree-stop-start
@@ -1379,16 +1401,34 @@ run_tree_stop() {
   until_true 300 "a live session of C on the restarted daemon" tree_stop_has_live "$c"
   pass
 
+  begin tree-stop-schema-before-late-event
+  tree_stop_schema before-the-late-event
+  pass
+
   begin tree-stop-late-event
-  late=$(tree_stop_events redeliver --seq "$reparent_seq") || fail "the old event of C's move under P could not be delivered again (above)"
+  if ! applied=$(tree_stop_applied "$reparent_event"); then
+    tree_stop_unknowns+=("psql could not read whether the daemon applied $reparent_event before its late delivery: ${applied:0:300}")
+  elif [[ ! $applied =~ ^[0-9]+\|[0-9]+$ ]]; then
+    tree_stop_unknowns+=("the read of the daemon's applied Dispatch facts answered ${applied:0:300}, which is no pair of counts")
+  elif [ "${applied##*|}" = 0 ]; then
+    tree_stop_unknowns+=("the daemon's store holds no applied Dispatch fact at all, so its silence on $reparent_event proves nothing")
+  elif [ "${applied%%|*}" != 0 ]; then
+    tree_stop_unknowns+=("the daemon applied $reparent_event before its late delivery (${applied%%|*} of ${applied##*|} Dispatch facts), so intake takes that delivery as a duplicate and the workflow never sees it")
+  else
+    note "before the late delivery the daemon's store holds none of $reparent_event among its ${applied##*|} applied Dispatch facts"
+  fi
+  late=$(tree_stop_events deliver --held "$tree_stop_dir/withheld-event.json") ||
+    fail "the held event of C's move under P could not be delivered (above)"
   printf '%s\n' "$late" >"$tree_stop_dir/late-event.json"
   late_seq=$(jq -er .seq <<<"$late")
   if ! jq -e '.duplicate == false and .same_subject and .same_data' <<<"$late" >/dev/null; then
-    tree_stop_unknowns+=("the stream did not store the late copy of C's move under P as a new message with the old one's subject and bytes: $late")
-  elif tree_stop_within 300 "the daemon's Dispatch consumer to acknowledge the late copy (stream sequence $late_seq)" tree_stop_taken "$late_seq"; then
-    note "the daemon acknowledged stream sequence $late_seq, a byte-for-byte copy of $reparent_seq, Dispatch's event of C's move under P"
+    tree_stop_unknowns+=("the stream did not store the held event of C's move under P with its own subject and bytes: $late")
+  elif ! tree_stop_within 300 "the daemon's Dispatch consumer to acknowledge the late event (stream sequence $late_seq)" tree_stop_taken "$late_seq"; then
+    tree_stop_unknowns+=("the daemon's Dispatch consumer did not acknowledge the late event of C's move under P (stream sequence $late_seq) within 300s")
+  elif tree_stop_within 60 "the daemon to apply $reparent_event" tree_stop_applied_late "$reparent_event"; then
+    note "the daemon took stream sequence $late_seq, the first delivery of $reparent_event, Dispatch's event of C's move under P, and applied it after C's move to Q"
   else
-    tree_stop_unknowns+=("the daemon's Dispatch consumer did not acknowledge the late copy of C's move under P (stream sequence $late_seq) within 300s")
+    tree_stop_unknowns+=("the daemon acknowledged the late event (stream sequence $late_seq) but applied no fact of $reparent_event, so the workflow did not see the stale parent")
   fi
   tree_stop_events consumers --project "$project" >"$tree_stop_dir/consumers-after-late-event.json" 2>&1 || true
   pass
@@ -1429,8 +1469,8 @@ run_tree_stop() {
   agent_turns >"$tree_stop_dir/agent-turns.txt" || note "the agents' turns could not all be read"
   pass
 
-  begin tree-stop-schema
-  tree_stop_schema
+  begin tree-stop-schema-after-stop
+  tree_stop_schema after-the-stop
   pass
 
   begin tree-stop-verdict
