@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +66,10 @@ func TestMarksVMail1(t *testing.T) {
 	t.Parallel()
 	const second = "never-resumes"
 	r := StartRig(t, RigOptions{Owners: []string{second}})
-	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	var keepCopies atomic.Bool
+	opts := r.FanoutOptions("fanout-a")
+	opts.LagReadHooks.KeepCopies = func(uint32) bool { return keepCopies.Load() }
+	f := r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
 	s := r.Settings
 	alert := unhandledHour(t, s)
@@ -105,14 +109,16 @@ func TestMarksVMail1(t *testing.T) {
 		}
 		m.mail(t, r, "waiting 1")
 	}
-	// The second waiting copies and the marks go out right after a commit passes the first copies,
-	// so the answer is made while each context keeps both copies below P unpruned (a commit keeps only
-	// each context's last copy at or below it): the answer must name the second.
+	// A commit keeps only each context's last copy at or below its checkpoint, so partition 0 keeps
+	// every copy it stored (scan.MarksHooks.KeepCopies) from a checkpoint past the first waiting
+	// copies until every owner's freeze: each answer is made while both copies below P stand, and
+	// must name the second.
 	firsts := max(inProject.sources[0], noProject.sources[0])
 	testwait.Until(t, "partition 0's checkpoint to pass the first waiting copies' sources, at "+strconv.FormatUint(firsts, 10), func() (uint64, bool) {
 		at := r.Checkpoint(t, 0)
 		return at, at >= firsts
 	})
+	keepCopies.Store(true)
 	for _, m := range sessions {
 		seq, err := m.send(testnats.Context(t), []byte(`{"test":"waiting 2"}`))
 		if err != nil {
@@ -167,6 +173,7 @@ func TestMarksVMail1(t *testing.T) {
 		}
 		requireAppliedPositions(t, r, nativeaccounts.RigOwner, m)
 	}
+	keepCopies.Store(false)
 
 	var firstUnhandled time.Time
 	for _, m := range sessions {
@@ -279,7 +286,7 @@ func unhandledHour(t *testing.T, s fanouttest.MarkSettings) float64 {
 			continue
 		}
 		seconds, ok := rule.Params["seconds"]
-		if !ok || !strings.Contains(rule.Expr, "max("+service.CopyUnhandledAgeSeries+") > ${seconds}") {
+		if !ok || !strings.HasPrefix(rule.Expr, "max("+service.CopyUnhandledAgeSeries) || !strings.Contains(rule.Expr, ") > ${seconds}") {
 			t.Fatalf("the rule %s is %q with the parameters %+v, want it to fire where max(%s) passes its seconds", name, rule.Expr, rule.Params, service.CopyUnhandledAgeSeries)
 		}
 		return seconds.Value * s.UnhandledAlert.Seconds() / time.Hour.Seconds()
