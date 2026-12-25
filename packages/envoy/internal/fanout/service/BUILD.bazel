@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "fault_envoyfanoutfault.go",
         "hooks.go",
+        "moveback.go",
         "service.go",
         "settings.go",
         "visibility.go",
@@ -37,6 +38,7 @@ go_library(
 go_test(
     name = "service_test",
     srcs = [
+        "moveback_test.go",
         "ops_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
