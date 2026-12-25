@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Envoy waits for a fresh broker token before sending NATS CONNECT after its previous token
+  expires. A failed trade reports the reason with credentials removed. The dial loop keeps
+  retrying and preserves the existing subscriptions.
+time: 2026-12-25T13:33:27Z
+custom:
+  Issue: INFRA-6429
