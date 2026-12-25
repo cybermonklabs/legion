@@ -78,7 +78,7 @@ var registryTargets = []string{registryTestTarget, registryFoldTarget, registryF
 func registryTargetOf(m manifest.Manifest) string {
 	switch {
 	case m.BazelFormat:
-		return registryFormatTarget
+		return "" // PLANT reg-7: a map that sets bazel_format goes to no target.
 	case m.Kind == manifest.ModuleMerge:
 		return registryFoldTarget
 	}
