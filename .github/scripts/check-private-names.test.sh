@@ -521,25 +521,22 @@ PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" tree
 check "without the opt-in, the links are still skipped: exits 0" "$(is "$status" 0)"
 check "and reads no file" "$(contains "$out" '(0 files under tree)')"
 
-echo "case: a run that follows links and finds no regular file exits 2"
-root=$(fixture follow-links-none)
+echo "case: a run that follows links refuses a tree with no regular file, then links that reach no file"
+root=$(fixture follow-links-unread)
 mkdir -p "$root/tree/docs"
 ln -s ../../missing.md "$root/tree/docs/gone.md"
+ln -s ../../missing.md "$root/tree/docs/gone.md"$'\n'
 PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_FOLLOW_LINKS=yes run_check_as pull_request '' "$root" tree
-check "a tree of a dangling link: exits 2" "$(is "$status" 2)"
+check "a tree of links that reach no file: exits 2" "$(is "$status" 2)"
 check "says there is nothing to scan" \
   "$(contains "$out" '^check-private-names: no regular file under tree, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan$')"
-
-echo "case: a run that follows links refuses a link that reaches no file beside a clean file"
-root=$(fixture follow-links-dangling)
-mkdir -p "$root/tree/docs"
 printf 'Nothing private here.\n' > "$root/tree/docs/notes.md"
-ln -s ../../missing.md "$root/tree/docs/gone.md"
 PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_FOLLOW_LINKS=yes run_check_as pull_request '' "$root" tree
-check "exits 2" "$(is "$status" 2)"
+check "beside a clean file: exits 2" "$(is "$status" 2)"
 check "counts the links that reach no file" \
-  "$(contains "$out" '^check-private-names: 1 link(s) under tree reach no file, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:$')"
+  "$(contains "$out" '^check-private-names: 2 link(s) under tree reach no file, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:$')"
 check "names each" "$(contains "$out" '^  tree/docs/gone\.md$')"
+check "escapes a newline in a link's name" "$(contains "$out" '^  tree/docs/gone\.md%0A$')"
 
 echo "case: PRIVATE_NAME_FOLLOW_LINKS takes yes or no, with named paths alone"
 root=$(fixture follow-links-refused)

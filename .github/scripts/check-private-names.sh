@@ -113,7 +113,7 @@
 # With PRIVATE_NAME_FOLLOW_LINKS=yes, a scan of named paths follows links (find -L), since every
 # file of a Bazel runfiles tree is a link: it lists a linked directory's entries, and reads a link
 # to a regular file as that file. Such a run exits 2 when it finds no regular file, or a link that
-# reaches none, and the variable with no named path is refused.
+# reaches no file, and a run that follows links with no named path is refused.
 # Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
@@ -499,6 +499,23 @@ mask() {
   printf '%s' "$masked_text"
 }
 
+# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
+# reads them.
+escape_data() {
+  local text=${1//'%'/%25}
+  text=${text//$'\r'/%0D}
+  printf '%s' "${text//$'\n'/%0A}"
+}
+
+# escape_property <text>: text as a workflow command's property value: escaped as a message is,
+# and its ":" and "," too.
+escape_property() {
+  local text
+  text=$(escape_data "$1")
+  text=${text//:/%3A}
+  printf '%s' "${text//,/%2C}"
+}
+
 for target in "${targets[@]}"; do
   if [ ! -e "$target" ]; then
     echo "check-private-names: $(mask "$target") does not exist, so there is nothing to scan there" >&2
@@ -584,11 +601,11 @@ if [ ${#targets[@]} -eq 0 ]; then
   done < "$paths" > "$files"
   scanned="$entries files in the repository"
 else
-  # Path rules read every entry; content rules read regular files.
-  if ! sanitized find "$links" "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches" ||
-     { [ "$follow_links" = yes ] &&
-       ! sanitized find -L "${targets[@]}" -type l -print0 > "$unresolved"; }; then
+  # Path rules read every entry; content rules read regular files. Under -L, find types an entry
+  # as a link only where the link reaches no file, so -type l lists those links; under -P it
+  # matches every link, and only a run that follows links reads that list.
+  if ! sanitized find "$links" "${targets[@]}" -fprint0 "$paths" \
+       \( -type f -fprint0 "$matches" -o -type l -fprint0 "$unresolved" \); then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
@@ -610,18 +627,22 @@ else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
-  if [ "$follow_links" = yes ] && [ "$regular" -eq 0 ]; then
-    echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
-      "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
-    exit 2
-  fi
-  # find -L types an entry as a link only where the link reaches no file, which no rule can read.
-  unread=$(tr -cd '\000' < "$unresolved" | wc -c)
-  if [ "$unread" -gt 0 ]; then
-    echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
-      "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
-    while IFS= read -r -d '' link; do echo "  $(mask "$link")" >&2; done < "$unresolved"
-    exit 2
+  if [ "$follow_links" = yes ]; then
+    if [ "$regular" -eq 0 ]; then
+      echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
+        "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
+      exit 2
+    fi
+    unread=$(tr -cd '\000' < "$unresolved" | wc -c)
+    if [ "$unread" -gt 0 ]; then
+      echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
+        "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
+      while IFS= read -r -d '' link; do
+        shown_link=$(mask "$link"; printf x)
+        printf '  %s\n' "$(escape_data "${shown_link%x}")" >&2
+      done < "$unresolved"
+      exit 2
+    fi
   fi
 fi
 if [ "$include_binary" = yes ] && [ ! -s "$files" ]; then
@@ -727,23 +748,6 @@ if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
-
-# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
-# reads them.
-escape_data() {
-  local text=${1//'%'/%25}
-  text=${text//$'\r'/%0D}
-  printf '%s' "${text//$'\n'/%0A}"
-}
-
-# escape_property <text>: text as a workflow command's property value: escaped as a message is,
-# and its ":" and "," too.
-escape_property() {
-  local text
-  text=$(escape_data "$1")
-  text=${text//:/%3A}
-  printf '%s' "${text//,/%2C}"
-}
 
 # The records name each file by its own path, so they are made unique by file and line before any
 # path is masked: two files that print alike once masked count as two findings.
