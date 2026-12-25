@@ -229,7 +229,7 @@ const mnwPerson = "smoke"
 
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: mnwRank(key),
-		HandedOver: true, ResolvedRepo: liveRepo}
+		HandedOver: true, ResolvedRepo: liveRepo, Eligible: new(true)}
 	switch who {
 	case "person":
 		fact.PersonActor = mnwPerson
