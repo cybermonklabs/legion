@@ -39,8 +39,9 @@ type LeakCheckReader interface {
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*launcherSession
+	mu                sync.Mutex
+	sessions          map[claim.Token]*launcherSession
+	podComparesOrigin map[string]bool
 
 	leakCheckSetting leakguard.Setting
 	leakCheck        LeakCheckReader
@@ -78,8 +79,9 @@ type launcherSession struct {
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
-	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
+	return &launchers{sessions: map[claim.Token]*launcherSession{}, podComparesOrigin: map[string]bool{},
+		leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound, keptStart: keptStart,
+		memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
@@ -90,6 +92,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
+	d.podComparesOrigin[hello.PodUID] = d.podComparesOrigin[hello.PodUID] || hello.ComparesOrigin
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -193,6 +196,19 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	}
 }
 
+func (d *launchers) forgetPod(podUID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.podComparesOrigin, podUID)
+}
+
+func (d *launchers) knownLegacyPod(podUID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	compares, known := d.podComparesOrigin[podUID]
+	return known && !compares
+}
+
 func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
@@ -285,6 +301,9 @@ func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, 
 }
 
 func (r *Runtime) readLauncherWorkspace(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
+	if session.comparesOrigin && r.originTips != nil {
+		return r.compareLauncherOrigin(ctx, issue, pod, session, allHeads, mergedHeads)
+	}
 	work, err := r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads, nil)
 	if errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads {
 		allHeads = true
@@ -293,10 +312,8 @@ func (r *Runtime) readLauncherWorkspace(ctx context.Context, issue, pod string, 
 	if err != nil || reread == nil {
 		return work, err
 	}
-	if session.comparesOrigin {
-		return r.compareLauncherOrigin(ctx, issue, session, allHeads, mergedHeads, work), nil
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread), nil
+	work = r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+	return r.workspaceReadWithoutComparison(issue, work)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -343,7 +360,7 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 	if result.OK && allHeads && !result.AllHeads {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
-	if result.OK && result.OriginCompared != (len(originTips) > 0) {
+	if result.OK && result.OriginCompared != (originTips != nil) {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: its reply did not match the requested origin comparison", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)

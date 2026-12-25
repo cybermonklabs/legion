@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -188,6 +190,24 @@ var depthFetchCases = []depthFetchCase{
 type depthFetchCase struct {
 	name                       string
 	depth, unshallow, unpushed bool
+}
+
+func TestLiveOriginReadHonorsMergedGitAncestry(t *testing.T) {
+	t.Parallel()
+	f := newDepthFetchFixture(t, depthFetchCase{depth: true})
+	merged := f.git(f.clone, "rev-parse", "refs/remotes/origin/main")
+	parent := f.git(f.clone, "--shallow-file", "", "rev-parse", merged+"^")
+	base := f.git(f.clone, "--shallow-file", "", "rev-list", "--max-parents=0", parent)
+	f.git(f.remote, "update-ref", "refs/heads/main", base)
+	g := newRig(t, nil, withOriginTips(f), withOriginComparison(), withWorkspaceReading(f.readLauncherWork))
+	g.spawn(workerSpec(t))
+
+	for _, allHeads := range []bool{false, true} {
+		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads, []string{merged})
+		if err != nil || work.HoldsWork() || len(work.Commits) != 0 || len(work.OriginHeld) != 0 {
+			t.Errorf("read %s = %+v, %v, want the Git ancestry of merged commit %s left out of work and the origin-held sample", shimwire.ReadScope(allHeads), work, err, merged)
+		}
+	}
 }
 
 func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
@@ -362,25 +382,7 @@ func TestAPausedWorkspaceIsReleasableWhenOriginTagsHoldItsWork(t *testing.T) {
 		t.Fatalf("merged heads = %q, want two distinct commits", merged)
 	}
 
-	g := newRig(t, nil, withOriginTips(f), withOriginComparison(), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-		var held []string
-		answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
-			head, changed, work, err := f.readAllWork(request.MergedHeads...)
-			if err != nil {
-				return "", false, nil, err
-			}
-			changed, work, held, err = workspace.ExcludeOriginHeld(func(input []byte, args ...string) (string, error) {
-				return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, input, args)
-			}, f.ws, head, changed, work, request.OriginTips)
-			return head, changed, work, err
-		})
-		answer.AllHeads = request.AllHeads && answer.OK
-		if answer.OK && len(request.OriginTips) > 0 {
-			answer.OriginCompared = true
-			answer.OriginHeld = held[:min(len(held), shimwire.MaxWorkspaceWorkCommits)]
-		}
-		return answer
-	}))
+	g := newRig(t, nil, withOriginTips(f), withOriginComparison(), withWorkspaceReading(f.readLauncherWork))
 	loc := g.spawn(workerSpec(t))
 	check := func(t *testing.T, want ...string) {
 		t.Helper()
@@ -411,6 +413,165 @@ func TestAPausedWorkspaceIsReleasableWhenOriginTagsHoldItsWork(t *testing.T) {
 	t.Run("one unpushed commit keeps the workspace", func(t *testing.T) { check(t, unpushed) })
 	f.run.Run(f.ws, "jj", "abandon", "-R", f.ws, unpushed)
 	t.Run("origin tags alone release the workspace", func(t *testing.T) { check(t) })
+}
+
+func TestPodWorkspaceChecksLiveOrigin(t *testing.T) {
+	t.Parallel()
+	const branch = "refs/heads/topic"
+	const tracking = "refs/remotes/origin/topic"
+	deleteBranch := func(f *originFixture, _ string) string {
+		f.git(f.seed, "push", "--quiet", f.remote, ":"+branch)
+		return ""
+	}
+	moveBranch := func(f *originFixture, base string) string {
+		f.git(f.seed, "reset", "--hard", base)
+		f.commitMain("replacement.txt")
+		replacement := f.git(f.seed, "rev-parse", "HEAD")
+		f.git(f.seed, "push", "--quiet", "--force", f.remote, replacement+":"+branch)
+		return replacement
+	}
+	for _, tc := range []struct {
+		name              string
+		update            func(*originFixture, string) string
+		unreachable       bool
+		legacy            bool
+		checkDisconnected bool
+	}{
+		{name: "deleted", update: deleteBranch, checkDisconnected: true},
+		{name: "force-moved", update: moveBranch},
+		{name: "unreachable", unreachable: true},
+		{name: "published"},
+		{name: "legacy-deleted", update: deleteBranch, legacy: true, checkDisconnected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOriginFixture(t)
+			base := f.git(f.seed, "rev-parse", "HEAD")
+			f.commitMain("branch-only.txt")
+			old := f.git(f.seed, "rev-parse", "HEAD")
+			f.git(f.seed, "push", "--quiet", f.remote, old+":"+branch)
+			f.git(f.clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", branch+":"+tracking)
+
+			wantTip := old
+			if tc.update != nil {
+				wantTip = tc.update(f, base)
+			}
+			if tip := f.git(f.remote, "for-each-ref", "--format=%(objectname)", branch); tip != wantTip {
+				t.Fatalf("live branch points to %q, want %q", tip, wantTip)
+			}
+			live := strings.Fields(f.git(f.remote, "rev-list", "--all"))
+			if !slices.Contains(live, base) || slices.Contains(live, old) != (tc.update == nil) {
+				t.Fatalf("live origin reaches %v, want base %s and reachability of %s to be %t", live, base, old, tc.update == nil)
+			}
+			if tip := f.git(f.clone, "rev-parse", tracking); tip != old {
+				t.Fatalf("pod tracking ref points to %s, want %s", tip, old)
+			}
+			holders := strings.Fields(f.git(f.clone, "for-each-ref", "--format=%(refname)", "--contains="+old))
+			if !slices.Equal(holders, []string{tracking}) {
+				t.Fatalf("pod refs reaching %s = %q, want only %s", old, holders, tracking)
+			}
+			gitHead := strings.Fields(f.git(f.clone, "rev-list", "HEAD"))
+			jjLocal := strings.Fields(f.run.Out(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "--no-graph",
+				"-r", "::(working_copies() | bookmarks() | tags())", "-T", `commit_id ++ "\n"`))
+			if !slices.Contains(gitHead, base) || slices.Contains(gitHead, old) || !slices.Contains(jjLocal, base) || slices.Contains(jjLocal, old) {
+				t.Fatalf("pod HEAD reaches %v and jj local roots reach %v, want both to reach base %s without reaching %s", gitHead, jjLocal, base, old)
+			}
+
+			var failedOriginRead atomic.Bool
+			opts := []rigOption{withOriginTips(f), withWorkspaceReading(f.readLauncherWork)}
+			if tc.unreachable {
+				f.origin.Base = "https://" + testport.Refused(t)
+				opts = append(opts, withOptions(func(o *Options) {
+					read := o.OriginTips
+					o.OriginTips = func(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
+						tips, err := read(ctx, repo)
+						if err != nil {
+							failedOriginRead.Store(true)
+						}
+						return tips, err
+					}
+				}))
+			}
+			if !tc.legacy {
+				opts = append(opts, withOriginComparison())
+			}
+			g := newRig(t, nil, opts...)
+			loc := g.spawn(workerSpec(t))
+			for _, allHeads := range []bool{false, true} {
+				t.Run(shimwire.ReadScope(allHeads), func(t *testing.T) {
+					work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads, nil)
+					if work.PodUID != loc.Sandbox.PodUID {
+						t.Errorf("workspace read identified pod %q, want %q", work.PodUID, loc.Sandbox.PodUID)
+					}
+					if tc.unreachable {
+						if err == nil || work.HoldsWork() {
+							t.Fatalf("workspace read returned %+v, %v, want a failed read", work, err)
+						}
+						if !failedOriginRead.Swap(false) {
+							t.Fatalf("workspace read failed with %v without an origin read failure", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("workspace read: %v", err)
+					}
+					var want []string
+					if !tc.legacy && !slices.Contains(live, old) {
+						want = []string{old}
+					}
+					if work.Changed || work.Count != len(want) || !slices.Equal(work.Commits, want) || work.HoldsWork() != (len(want) > 0) {
+						t.Errorf("workspace read = %+v, want exactly %q and a clean working copy", work, want)
+					}
+				})
+			}
+			if tc.checkDisconnected {
+				t.Run("disconnected-launcher", func(t *testing.T) {
+					recordClaims(t, g, loc)
+					shim := &readingConn{Conn: fake.NewConn(), read: f.read}
+					g.conns.Register(workerToken, shim)
+					launcherSessionOf(g, workerToken).close()
+					if reader, _ := g.r.launchers.podLaunchers(testTree, loc.Sandbox.PodUID); reader != nil {
+						t.Fatal("the pod still has a connected workspace launcher")
+					}
+					if cached := f.read(nil); cached.HoldsWork() {
+						t.Fatalf("the shim's cached read = %+v, want it to appear clean after the deletion", cached)
+					}
+					work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+					if len(shim.asked()) != 1 || work.PodUID != loc.Sandbox.PodUID || work.HoldsWork() {
+						t.Fatalf("workspace read = %+v, %v after %d shim reads; want the cached answer tested for pod %s", work, err, len(shim.asked()), loc.Sandbox.PodUID)
+					}
+					if tc.legacy {
+						if err != nil {
+							t.Fatalf("a known legacy pod could no longer use its shim's clean read: %v", err)
+						}
+					} else if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) {
+						t.Fatalf("comparison-capable pod was reported as %+v, %v; want an ordinary failed read to keep it", work, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func (f *originFixture) readLauncherWork(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+	var held []string
+	answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
+		budget := time.Duration(request.TimeoutMs) * time.Millisecond
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		started := time.Now()
+		head, changed, work, originHeld, err := workspace.ReadWorkWithOrigin(func(input []byte, args ...string) (string, error) {
+			return workspace.RunCommand(ctx, procgroup.NoReaper, budget, started, f.env, f.ws, input, args)
+		}, "jj", f.ws, f.t.TempDir(), request.AllHeads, request.MergedHeads, request.OriginTips, shimwire.MaxWorkspaceWorkCommits)
+		held = originHeld
+		return head, changed, work, err
+	})
+	answer.AllHeads = request.AllHeads && answer.OK
+	if answer.OK && request.OriginTips != nil {
+		answer.OriginCompared = true
+		answer.OriginHeld = held
+	}
+	return answer
 }
 
 func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
@@ -805,21 +966,21 @@ func TestAnOriginSizeLimitStaysWithTheWork(t *testing.T) {
 			read := tc.read(t)
 			g := newRig(t, nil, withOriginComparison(), withOptions(func(o *Options) {
 				o.OriginTips = read
-			}), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-				if len(request.OriginTips) != 0 {
-					t.Error("the launcher received an origin comparison despite the size limit")
-				}
-				return shimwire.WorkspaceWorkResult{OK: true, AllHeads: request.AllHeads, Head: local, Count: 1, Commits: []string{local}}
+			}), withWorkspaceReading(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				t.Error("the launcher received a workspace read before it could receive a verified snapshot")
+				return shimwire.WorkspaceWorkResult{Error: "unexpected read"}
 			}))
 			loc := g.spawn(workerSpec(t))
 			got, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, nil)
-			if err != nil || got.PodUID != loc.Sandbox.PodUID || got.Count != 1 || !slices.Equal(got.Commits, []string{local}) {
-				t.Fatalf("workspace read = %+v, %v, want the original work from pod %s", got, err, loc.Sandbox.PodUID)
+			if err == nil || got.PodUID != loc.Sandbox.PodUID || got.HoldsWork() {
+				t.Fatalf("workspace read = %+v, %v, want a failed read for pod %s", got, err, loc.Sandbox.PodUID)
 			}
-			attrs := fmt.Sprint(runtime.ReadAttrs("launcher", true, got.PodUID, got, nil))
-			found := strings.Contains(attrs, "workspaceOriginComparisonLimit")
-			if found != (tc.size != "") || (found && !strings.Contains(attrs, tc.size)) {
-				t.Errorf("workspace read attributes = %s, want origin comparison limit %q", attrs, tc.size)
+			if tc.size == "" {
+				if got.OriginComparisonLimit != "" || !strings.Contains(err.Error(), "before its flush") {
+					t.Fatalf("workspace read = %+v, %v, want a truncated listing error without a size limit", got, err)
+				}
+			} else if !strings.Contains(got.OriginComparisonLimit, tc.size) || !strings.Contains(err.Error(), tc.size) {
+				t.Errorf("workspace read = %+v, %v, want the %s origin comparison limit", got, err, tc.size)
 			}
 		})
 	}
@@ -853,87 +1014,93 @@ func TestTheSandboxRequiresAnAffirmedOriginComparison(t *testing.T) {
 	head, published, merged := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	for _, tc := range []struct {
 		name          string
-		viaShim       bool
-		sideHeads     bool
-		affirmsOrigin bool
-		originFailed  bool
-		noVerified    bool
-		alreadyClean  bool
-		wantWork      bool
+		roleRead      string
+		emptyOrigin   bool
+		listingFailed bool
+		notesFailed   bool
+		unaffirmed    bool
+		differentHead bool
+		wantError     string
 	}{
-		{name: "launcher", affirmsOrigin: true},
-		{name: "role fallback", viaShim: true, sideHeads: true, affirmsOrigin: true},
-		{name: "role follow-up", viaShim: true, affirmsOrigin: true},
-		{name: "missing affirmation", wantWork: true},
-		{name: "notes failed after refs", affirmsOrigin: true, originFailed: true},
-		{name: "remote failed before refs", originFailed: true, noVerified: true, wantWork: true},
-		{name: "independently clean", originFailed: true, alreadyClean: true},
+		{name: "launcher"},
+		{name: "role fallback", roleRead: "older shim"},
+		{name: "role follow-up", roleRead: "work"},
+		{name: "clean role follow-up", roleRead: "clean"},
+		{name: "missing affirmation", unaffirmed: true, wantError: "did not match the requested origin comparison"},
+		{name: "notes failed after refs", notesFailed: true},
+		{name: "remote listing failed despite a returned map", listingFailed: true, wantError: "origin unavailable"},
+		{name: "remote listing failed after a clean role read", roleRead: "clean", listingFailed: true, wantError: "origin unavailable"},
+		{name: "verified empty origin", emptyOrigin: true},
+		{name: "role and launcher read different heads", roleRead: "clean", differentHead: true, wantError: "the role read head"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withOriginComparison(), withOptions(func(o *Options) {
 				o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
-					if tc.alreadyClean {
-						t.Error("origin was queried after a clean workspace read")
-					}
-					if tc.noVerified {
-						return nil, errors.New("origin unavailable")
-					}
 					tips := map[string]bool{published: true, merged: false}
-					if tc.originFailed {
+					switch {
+					case tc.listingFailed:
 						return tips, errors.New("origin unavailable")
+					case tc.notesFailed:
+						return tips, fmt.Errorf("%w: origin disconnected", workspace.ErrOriginNotes)
+					case tc.emptyOrigin:
+						return map[string]bool{}, nil
+					default:
+						return tips, nil
 					}
-					return tips, nil
 				}
 			}), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
 				answer := shimwire.WorkspaceWorkResult{OK: true, Head: head, AllHeads: request.AllHeads, SideHeads: true}
-				if len(request.OriginTips) > 0 {
-					answer.OriginCompared = tc.affirmsOrigin
-				} else if !tc.alreadyClean {
-					answer.Count, answer.Commits = 1, []string{published}
+				answer.OriginCompared = request.OriginTips != nil && !tc.unaffirmed
+				if tc.differentHead {
+					answer.Head = merged
 				}
 				return answer
 			}))
 			loc := g.spawn(workerSpec(t))
 			var got runtime.WorkspaceWork
 			var err error
-			if tc.viaShim {
+			if tc.roleRead != "" {
 				recordClaims(t, g, loc)
 				shim := fake.NewConn()
-				if tc.sideHeads {
+				switch tc.roleRead {
+				case "older shim":
 					shim.FailWorkspaceWork(runtime.ErrWorkspaceSideHeadsNotRead)
-				} else {
+				case "work":
 					shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: head, Count: 1, Commits: []string{published}})
+				case "clean":
+					shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: head})
 				}
 				g.conns.Register(workerToken, shim)
 				got, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, []string{merged})
 			} else {
 				got, err = g.r.PodWorkspaceWork(g.ctx, testTree, true, []string{merged})
 			}
-			var want []string
-			if tc.wantWork {
-				want = []string{published}
+			if got.PodUID != loc.Sandbox.PodUID || got.HoldsWork() {
+				t.Fatalf("read = %+v, %v, want no work reported for pod %s", got, err, loc.Sandbox.PodUID)
 			}
-			if err != nil || got.PodUID != loc.Sandbox.PodUID || got.Head != head || got.Changed ||
-				got.Count != len(want) || !slices.Equal(got.Commits, want) {
-				t.Fatalf("read = %+v, %v, want %v in the workspace at %s in pod %s", got, err, want, head, loc.Sandbox.PodUID)
+			if tc.wantError == "" {
+				if err != nil || got.Head != head {
+					t.Fatalf("read = %+v, %v, want a clean read at %s", got, err, head)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("read = %+v, %v, want a failed read naming %q", got, err, tc.wantError)
 			}
 			sent := g.workspaceReadsSent()
-			var wantSnapshots [][]string
-			if !tc.viaShim || tc.sideHeads {
-				wantSnapshots = append(wantSnapshots, nil)
-			}
-			if !tc.alreadyClean && !tc.noVerified {
-				wantSnapshots = append(wantSnapshots, []string{published})
-			}
-			if len(sent) != len(wantSnapshots) {
-				t.Fatalf("sent %+v, want workspace reads carrying these snapshots: %v", sent, wantSnapshots)
-			}
-			for i, read := range sent {
-				if read.AllHeads != (!tc.viaShim || tc.sideHeads) || !slices.Equal(read.MergedHeads, []string{merged}) ||
-					!slices.Equal(read.OriginTips, wantSnapshots[i]) {
-					t.Fatalf("sent read %d = %+v, want merged head %s and origin tips %v", i, read, merged, wantSnapshots[i])
+			if tc.listingFailed {
+				if len(sent) != 0 {
+					t.Fatalf("a failed listing sent %+v, want no launcher read", sent)
 				}
+				return
+			}
+			wantSnapshot := []string{published}
+			if tc.emptyOrigin {
+				wantSnapshot = []string{}
+			}
+			allHeads := tc.roleRead == "" || tc.roleRead == "older shim"
+			if len(sent) != 1 || sent[0].OriginTips == nil || !slices.Equal(sent[0].OriginTips, wantSnapshot) ||
+				sent[0].AllHeads != allHeads || !slices.Equal(sent[0].MergedHeads, []string{merged}) {
+				t.Fatalf("sent %+v, want one read with allHeads=%t, merged head %s and origin tips %v", sent, allHeads, merged, wantSnapshot)
 			}
 		})
 	}
@@ -947,7 +1114,7 @@ func TestAnOlderReviewersWorkStaysWithItsWorkspaceReader(t *testing.T) {
 			return map[string]bool{published: true}, nil
 		}
 	}), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-		return shimwire.WorkspaceWorkResult{OK: true, Head: head, SideHeads: true, OriginCompared: len(request.OriginTips) > 0}
+		return shimwire.WorkspaceWorkResult{OK: true, Head: head, SideHeads: true, OriginCompared: request.OriginTips != nil}
 	}))
 	loc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	recordClaims(t, g, loc)

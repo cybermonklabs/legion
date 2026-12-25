@@ -610,6 +610,9 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
+	if pod != nil && gone {
+		r.launchers.forgetPod(string(pod.UID))
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
@@ -1027,24 +1030,35 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		}
 		if reread != nil {
 			work = r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+			return r.workspaceReadWithoutComparison(issue, work)
 		}
 		return work, nil
 	}
-	return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread), nil
+	return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread)
 }
 
-func (r *Runtime) roleWorkspaceWork(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, reread workspaceReread) runtime.WorkspaceWork {
-	if reread == nil || r.originTips == nil || !work.HoldsWork() {
-		return work
+func (r *Runtime) roleWorkspaceWork(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, reread workspaceReread) (runtime.WorkspaceWork, error) {
+	if reread == nil || r.originTips == nil {
+		return work, nil
 	}
 	if session, _ := r.launchers.podLaunchers(issue, work.PodUID); session != nil && session.comparesOrigin {
-		compared := r.compareLauncherOrigin(ctx, issue, session, false, mergedHeads, work)
-		if compared.Head == work.Head {
-			return compared
+		compared, err := r.compareLauncherOrigin(ctx, issue, work.PodUID, session, false, mergedHeads)
+		if err == nil && compared.Head != work.Head {
+			return runtime.WorkspaceWork{PodUID: work.PodUID},
+				fmt.Errorf("read %s's workspace in pod %s: the launcher read head %s and the role read head %s", issue, work.PodUID, compared.Head, work.Head)
 		}
-		return work
+		return compared, err
 	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+	work = r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+	return r.workspaceReadWithoutComparison(issue, work)
+}
+
+func (r *Runtime) workspaceReadWithoutComparison(issue string, work runtime.WorkspaceWork) (runtime.WorkspaceWork, error) {
+	if r.originTips == nil || work.HoldsWork() || r.launchers.knownLegacyPod(work.PodUID) {
+		return work, nil
+	}
+	return runtime.WorkspaceWork{PodUID: work.PodUID},
+		fmt.Errorf("read %s's workspace in pod %s: the daemon could neither compare the clean read with origin nor confirm that the pod predates origin comparison", issue, work.PodUID)
 }
 
 func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
@@ -1071,7 +1085,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
 			}
 			work.PodUID = pod
-			return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread), nil
+			return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread)
 		}
 	}
 	return none, noLauncherRead(issue, pod, silent, shims, unasked)

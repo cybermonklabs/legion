@@ -464,7 +464,7 @@ type WorkspaceWork struct {
 	TimeoutMs   int      `json:"timeoutMs"`
 	AllHeads    bool     `json:"allHeads,omitempty"`
 	MergedHeads []string `json:"mergedHeads,omitempty"`
-	OriginTips  []string `json:"originTips,omitempty"`
+	OriginTips  []string `json:"originTips,omitzero"`
 }
 
 const MaxWorkspaceWorkMergedHeads = 100
