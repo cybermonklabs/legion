@@ -12,6 +12,12 @@ import collections, json, math, re, statistics, sys
 # analyze_v29.py: analyze.py with the save gate of Verification v29 (INFRA-7290 verification-md v29, block #c-page) and
 # v29's pooled judgement of an act after three noisy Jobs (its save and today's click time). Every other gate is
 # analyze.py's, unchanged; analyze_v29.md maps each v29 clause to the code that implements it.
+# The status move's first-save mean is decided only by a log with the line "CPF-JUDGES first-save" (cpagefz.sh's JUDGES;
+# Verification v33): the mean is over every timed first save of the Job's 100 turns, whatever its other gates say, and
+# none of those gates decides anything there, nor counts any run of that log in a pool, a set-aside or another log's
+# request gate. A Job with no timed first save is "no reading", never a pass, a re-run too, since each such log is read by
+# itself. So is one with fewer than 100 timed turns, unless its first saves already sum to more than 1,500 ms, which
+# fails. In every other log the first-save mean is recorded and decides nothing.
 
 def p(values, q):
     v = sorted(values)
@@ -23,7 +29,8 @@ pid_of = {}                                   # (label, side, run) -> the backen
 paid = collections.defaultdict(set)           # (pair label, backend pid) -> mark functions the tenth control slowed on it
 groups, rows, failed_req, meta = [], [], collections.Counter(), collections.defaultdict(list)
 pair_status = {}
-pool_idle = {}                                # log -> harness|production
+pool_idle = {}                                # log -> harness|production|<n>s
+judges = {}                                   # log -> all|first-save
 for path in sys.argv[1:]:
     job = path
     for line in open(path, encoding="utf-8", errors="replace"):
@@ -45,6 +52,8 @@ for path in sys.argv[1:]:
                 pid_of[(m.group(1), m.group(2), int(m.group(3)))] = m.group(4)
         elif line.startswith("CPF-POOL-IDLE "):
             pool_idle[job] = line.split()[1]
+        elif line.startswith("CPF-JUDGES "):
+            judges[job] = line.split()[1]
         elif line.startswith("CPF-CTL10-PAID "):
             m = re.match(r"CPF-CTL10-PAID (\S+) .*?\[(\d+)\].*zz_ctl10 first call of (\S+)", line)
             if m:
@@ -103,17 +112,32 @@ for job, lines in sorted(meta.items()):
             say(f"META {job.rsplit('/', 1)[-1]} | {l[:400]}")
 for path in sys.argv[1:]:
     say(f"pool idle: {pool_idle.get(path, 'not logged')}" + (f" | {path.rsplit('/', 1)[-1]}" if len(sys.argv) > 2 else ""))
+    if judges.get(path) == "first-save":
+        say(f"judges: the first-save bound alone | {path.rsplit('/', 1)[-1]}")
+
+# A Job that decides the first-save bound alone runs under another pool setting than the rest, so none of its runs
+# joins another Job's gate or pool, and each is judged by itself.
+first_only = {}
+for label, rs in runs.items():
+    jobs = sorted({job for _, _, job in rs})
+    first_only[label] = any(judges.get(job) == "first-save" for job in jobs)
+    if first_only[label] and len(jobs) > 1:
+        sys.exit(f"analyze_v29.py: {label} is in {len(jobs)} logs, one of them a Job that decides the first-save bound alone: read each by itself")
 
 # Main's timed runs of each act at each width, over every Job (the request gate's pool).
 def width_act(label):
     return label[0], re.sub(r"^[ci]_", "", label)
+# A log that decides the first-save bound alone has a pool of its own: its figures are read against its own main, and
+# no other log's gate sees its runs.
+def pool_key(label, page, act):
+    return label if first_only[label] else label[0], page, act
 pool_main = collections.defaultdict(list)       # (width, act record name) -> main counted runs
 pool_warm = collections.defaultdict(list)
 for label, rs in runs.items():
     for side, r, job in rs:
         if side != "main":
             continue
-        key = (label[0], r.get("page"), r.get("act"))
+        key = pool_key(label, r.get("page"), r.get("act"))
         if r.get("set") in ("paired", "spread-1", "spread-2"):
             pool_main[key].append(r)
         elif r.get("set") == "warm":
@@ -184,8 +208,9 @@ def v29_save(label):
 save_v29 = {label: v29_save(label) for label in runs}
 # v29: "after three such Jobs for one act and width, the act goes to INFRA-7172's architect with them, and no result of
 # that act is recorded until that architect rules." The count runs over the Jobs (logs) given to this run.
-new_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in save_v29.values() if s and s["verdict"] == "new-job")
-noisy_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in save_v29.values() if s and s["verdict"] == "noisy")
+counted = [s for label, s in save_v29.items() if s and not first_only[label]]
+new_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "new-job")
+noisy_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "noisy")
 for s in save_v29.values():
     if s and s["verdict"] == "new-job" and new_jobs[(s["page"], s["width"], s["act"])] >= 3:
         s["verdict"] = "architect"
@@ -248,6 +273,8 @@ for label in sorted(runs):
                 later.append((run, pid, ms, sms))
             elif f == "yes":
                 firsts.append((run, pid, ms, sms))
+        if first_only[label]:
+            firsts = [(run, pid, ms, sms) for run, f, pid, ms, sms in ordered[:100] if f == "yes"]
         lv = [ms for _, _, ms, _ in later]
         lself = [sms for _, _, _, sms in later]
         fv = [ms for _, _, ms, _ in firsts]
@@ -257,8 +284,16 @@ for label in sorted(runs):
         reach = "pass" if complete else ("fail" if len(sampled) == 100 else "short")
         p90_verdict = ("pass" if mark_p90 <= 15 else "fail") if complete else reach
         fmean = statistics.mean(fv) if fv else None
-        first_verdict = ("judges nothing (no timed first save)" if fmean is None else ("pass" if fmean <= 15 else "fail")) if complete else reach
-        unnamed = [run for run, f, _, _, _ in sampled if f not in ("yes", "no")]
+        if not first_only[label]:
+            first_verdict = "recorded, decides nothing"
+        elif len(ordered) < 100:
+            # The mean of at most 100 first saves is above 15 ms once they sum to more than 1,500 ms.
+            first_verdict = "fail" if sum(fv) > 1500 else f"no reading ({len(ordered)} of the 100 timed turns)"
+        elif fmean is None:
+            first_verdict = "no reading (no timed first save in the 100 turns)"
+        else:
+            first_verdict = "pass" if fmean <= 15 else "fail"
+        unnamed = [run for run, f, *_ in (ordered[:100] if first_only[label] else sampled) if f not in ("yes", "no")]
         paired_main = [(x.get("run"), first.get((label, "main", x.get("run"))),
                         pid_of.get((label, "main", x.get("run")))) for x in mp]
         lines.append(f"  marks (v24, per Job): non-first-save p90={mark_p90} self_time p90={self_p90}"
@@ -282,7 +317,8 @@ for label in sorted(runs):
             lines.append(f"  tenth control retained first-call LOG evidence: {log_paid}")
         verdicts[(label, "marks")] = v
         verdicts[(label, "marks_v25_p90")] = p90_verdict
-        verdicts[(label, "marks_v25_first")] = first_verdict
+        if first_only[label]:
+            verdicts[(label, "marks_v25_first")] = first_verdict
         verdicts[(label, "marks_v25_reach")] = reach
     elif mp:
         sv = save_v29[label]
@@ -329,11 +365,11 @@ for label in sorted(runs):
         verdicts[(label, "first_v24")] = fv24
     # Today's page: requests and click.
     if page == "today" and mp:
-        pool = pool_main[(label[0], page, act)]
+        pool = pool_main[pool_key(label, page, act)]
         hc, mc = [counts(r) for r in hp], [counts(r) for r in pool]
         dist = lambda xs: "{" + ", ".join(f"{v}x{xs.count(v)}" for v in sorted(set(xs))) + "}"
         failing, shares, dropped, parts, never = [], [], [], [], []
-        warm = pool_warm[(label[0], page, act)]
+        warm = pool_warm[pool_key(label, page, act)]
         for k in sorted(set().union(*hc, *mc)):
             hv, mv = [c.get(k, 0) for c in hc], [c.get(k, 0) for c in mc]
             most = max(mv)
@@ -434,6 +470,10 @@ for label in sorted(runs):
                 part += f" (backend logged for {len(keys)})"
             parts.append(part)
         lines.append(f"  churn {side}: " + "; ".join(parts))
+    if first_only[label]:
+        for key in [k for k in verdicts if k[0] == label and k[1] != "marks_v25_first"]:
+            del verdicts[key]
+        lines.append("  this Job decides the first-save bound alone: every other verdict above is recorded and decides nothing")
     for l in lines:
         say(l)
 
@@ -445,7 +485,7 @@ def three_noisy(readings):
     """Per act and width with three or more noisy Jobs among the logs read: those Jobs, in the order the logs were given."""
     by_act = collections.defaultdict(list)
     for label, r in readings.items():
-        if r and r["verdict"] == "noisy":
+        if r and r["verdict"] == "noisy" and not first_only[label]:
             by_act[r["key"]].append((log_order.get(r["job"], len(log_order)), label, r))
     return {key: sorted(xs, key=lambda x: (x[0], x[1])) for key, xs in by_act.items() if len(xs) >= 3}
 
