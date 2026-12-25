@@ -23,14 +23,13 @@ const (
 	CatchupVerbUnfollow   CatchupVerb = "unfollow"
 	CatchupVerbRetire     CatchupVerb = "retire"
 	CatchupVerbDeadLetter CatchupVerb = "deadletter"
-	CatchupVerbReserve    CatchupVerb = "reserve"
-	CatchupVerbSettle     CatchupVerb = "settle"
+	CatchupVerbCharge     CatchupVerb = "charge"
 	CatchupVerbRead       CatchupVerb = "read"
 	CatchupVerbTexts      CatchupVerb = "texts"
 )
 
 // AllCatchupVerbs is every CatchupVerb, in its list's order.
-var AllCatchupVerbs = []CatchupVerb{CatchupVerbTail, CatchupVerbCatchup, CatchupVerbInherited, CatchupVerbRegister, CatchupVerbFollow, CatchupVerbUnfollow, CatchupVerbRetire, CatchupVerbDeadLetter, CatchupVerbReserve, CatchupVerbSettle, CatchupVerbRead, CatchupVerbTexts}
+var AllCatchupVerbs = []CatchupVerb{CatchupVerbTail, CatchupVerbCatchup, CatchupVerbInherited, CatchupVerbRegister, CatchupVerbFollow, CatchupVerbUnfollow, CatchupVerbRetire, CatchupVerbDeadLetter, CatchupVerbCharge, CatchupVerbRead, CatchupVerbTexts}
 
 // CatchupRefusalCode is why the service refuses a request, each cause once; CATCHUP_REFUSAL_CODES's
 // comment gives each one's cause. Generated from CATCHUP_REFUSAL_CODES.
@@ -91,21 +90,6 @@ const (
 
 // AllCatchupStoredReadKinds is every CatchupStoredReadKind, in its list's order.
 var AllCatchupStoredReadKinds = []CatchupStoredReadKind{CatchupStoredReadSession}
-
-// CatchupSettleOutcome is what a settle reports of its publish: stored and uncertain keep the
-// charge, refused, not_captured and duplicate give it back. Generated from CATCHUP_SETTLE_OUTCOMES.
-type CatchupSettleOutcome string
-
-const (
-	CatchupSettleStored      CatchupSettleOutcome = "stored"
-	CatchupSettleUncertain   CatchupSettleOutcome = "uncertain"
-	CatchupSettleRefused     CatchupSettleOutcome = "refused"
-	CatchupSettleNotCaptured CatchupSettleOutcome = "not_captured"
-	CatchupSettleDuplicate   CatchupSettleOutcome = "duplicate"
-)
-
-// AllCatchupSettleOutcomes is every CatchupSettleOutcome, in its list's order.
-var AllCatchupSettleOutcomes = []CatchupSettleOutcome{CatchupSettleStored, CatchupSettleUncertain, CatchupSettleRefused, CatchupSettleNotCaptured, CatchupSettleDuplicate}
 
 // CatchupPassOutcome is how a project's read of one authority pass ended. Generated from
 // CATCHUP_PASS_OUTCOMES.
@@ -242,7 +226,7 @@ const (
 // CATCHUP_BUDGET_RECORD_MAX_BYTES and CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each
 // derivation; catchup_live_test.go measures each. The context record states none.
 const (
-	CatchupBudgetRecordMaxBytes  = 966050
+	CatchupBudgetRecordMaxBytes  = 50
 	CatchupQueuedRequestMaxBytes = 12139
 )
 
@@ -272,20 +256,6 @@ const (
 	CatchupDispatchFollowsFormsMax       = 2
 	CatchupDispatchFollowsTopicsMax      = 8
 	CatchupDispatchFollowsAnswerMaxBytes = 524288
-)
-
-// The sender budget's bounds: the largest effective burst, which every writer refuses a setting
-// past at start; the most entries a budget record holds; the bytes one entry and the record's own
-// fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
-// of CatchupBudgetKeyDigest. Generated from CATCHUP_SENDER_BURST_MAX, CATCHUP_BUDGET_ENTRIES_MAX,
-// CATCHUP_BUDGET_ENTRY_MAX_BYTES, CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES and
-// CATCHUP_BUDGET_KEY_DIGEST_TAG, whose comments give each derivation.
-const (
-	CatchupSenderBurstMax             = 2000
-	CatchupBudgetEntriesMax           = 7000
-	CatchupBudgetEntryMaxBytes        = 137
-	CatchupBudgetRecordFieldsMaxBytes = 50
-	CatchupBudgetKeyDigestTag         = "envoy-budget-key-v1"
 )
 
 // The restore metadata prefix, recovery-id UTF-8 bound and largest canonical encodings of the
@@ -472,8 +442,7 @@ var CatchupVerbTypes = map[CatchupVerb][]string{
 	CatchupVerbUnfollow:   {"CatchupUnfollowRequest"},
 	CatchupVerbRetire:     {"CatchupRetireRequest"},
 	CatchupVerbDeadLetter: {"CatchupDeadLetterRequest", "CatchupDeadLetterAnswer"},
-	CatchupVerbReserve:    {"CatchupReserveRequest", "CatchupReserveAnswer"},
-	CatchupVerbSettle:     {"CatchupSettleRequest", "CatchupSettleAnswer"},
+	CatchupVerbCharge:     {"CatchupChargeRequest", "CatchupChargeAnswer"},
 	CatchupVerbRead:       {"CatchupStoredReadRequest", "CatchupStoredReadAnswer"},
 	CatchupVerbTexts:      {"CatchupTextsRequest", "CatchupTextsAnswer"},
 }
@@ -526,9 +495,9 @@ type CatchupRefusal struct {
 	// For unavailable and transfer_pending, and only for them: the interval after which the same
 	// request is sent again.
 	RetryAfterMs *uint64 `json:"retry_after_ms,omitempty"`
-	// For unavailable, and only for it, where a word names its cause: sender_rate_limited for a
-	// reservation the sender's empty budget refuses, whose retry_after_ms is the wait until the budget
-	// holds one message again.
+	// For unavailable, and only for it, where a word names its cause: sender_rate_limited for a charge
+	// the sender's empty budget refuses, whose retry_after_ms is the wait until the budget holds one
+	// message again.
 	Reason CatchupRefusalReason `json:"reason,omitempty"`
 	// For retired, and only for it: the sequence of the retirement record in force, from which the
 	// library reports its context_retired gap.
@@ -941,79 +910,36 @@ type CatchupDeadLetterAnswer struct {
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
 
-// CatchupReserveRequest is a sender reservation, envoy.catchup.v1.reserve.session.<sid>.<ctx>, for
-// the session of its subject: one logical publication and its source. Compatibility: a field added
-// later is optional, and a decoder ignores a field it does not know, as native's receipt answer and
-// catch-up gap decoders do, so a client already deployed reads a later service's body.
-type CatchupReserveRequest struct {
+// CatchupChargeRequest is a charge of the sender budget,
+// envoy.catchup.v1.charge.session.<sid>.<ctx>, for the session of its subject: the source of the
+// one message it charges. Compatibility: a field added later is optional, and a decoder ignores a
+// field it does not know, as native's receipt answer and catch-up gap decoders do, so a client
+// already deployed reads a later service's body.
+type CatchupChargeRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
-	// The logical publication's id, which its retries keep.
-	PublicationID string `json:"publication_id"`
 	// The message's envelope source; only agent is counted.
 	Source string `json:"source"`
 }
 
-// CatchupReserveResult is what a reservation answers: whether it is counted, and for a counted one
-// the instance its settle names. Compatibility: a field added later is optional, and a decoder
-// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
-// client already deployed reads a later service's body.
-type CatchupReserveResult struct {
-	// Whether the reservation charges the sender's budget: false for an uncounted message or no rate.
+// CatchupChargeResult is what a charge answers: whether it is counted. Compatibility: a field added
+// later is optional, and a decoder ignores a field it does not know, as native's receipt answer and
+// catch-up gap decoders do, so a client already deployed reads a later service's body.
+type CatchupChargeResult struct {
+	// Whether the charge took one message from the sender's budget: false for an uncounted message or
+	// no rate.
 	Counted bool `json:"counted"`
-	// For a counted reservation, and only for it: the reservation's instance, 128 random bits its
-	// writer drew, which the settle names. A duplicate reservation within one refill time of the
-	// reservation's making answers the same instance; one after it is charged again under a new
-	// instance.
-	Instance string `json:"instance,omitempty"`
 }
 
-// CatchupReserveAnswer is the answer to a reserve request: the request id of the attempt it
-// answers, then its result or one refusal. Compatibility: a field added later is optional, and a
-// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
-// do, so a client already deployed reads a later service's body.
-type CatchupReserveAnswer struct {
-	// The request id of the attempt this answers.
-	RequestID string `json:"request_id"`
-	// The result.
-	Result *CatchupReserveResult `json:"result,omitempty"`
-	// The refusal, in place of a result.
-	Refusal *CatchupRefusal `json:"refusal,omitempty"`
-}
-
-// CatchupSettleRequest is a settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>,
-// from the publish acknowledgement. A settle whose instance the sender's record does not hold open
-// refunds nothing. Compatibility: a field added later is optional, and a decoder ignores a field it
-// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
-// deployed reads a later service's body.
-type CatchupSettleRequest struct {
-	// The attempt's request id: 128 random bits the library draws for each attempt.
-	RequestID string `json:"request_id"`
-	// The logical publication's id, as its reservation named it.
-	PublicationID string `json:"publication_id"`
-	// The reservation's instance, as the counted reservation answered it.
-	Instance string `json:"instance"`
-	// What the publish's acknowledgement said.
-	Outcome CatchupSettleOutcome `json:"outcome"`
-}
-
-// CatchupSettleResult is what a settle answers. Compatibility: a field added later is optional, and
-// a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
-// do, so a client already deployed reads a later service's body.
-type CatchupSettleResult struct {
-	// Whether the charge was given back.
-	Refunded bool `json:"refunded"`
-}
-
-// CatchupSettleAnswer is the answer to a settle request: the request id of the attempt it answers,
+// CatchupChargeAnswer is the answer to a charge request: the request id of the attempt it answers,
 // then its result or one refusal. Compatibility: a field added later is optional, and a decoder
 // ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
 // client already deployed reads a later service's body.
-type CatchupSettleAnswer struct {
+type CatchupChargeAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
 	// The result.
-	Result *CatchupSettleResult `json:"result,omitempty"`
+	Result *CatchupChargeResult `json:"result,omitempty"`
 	// The refusal, in place of a result.
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
@@ -1383,8 +1309,8 @@ type CatchupContextHead struct {
 // CatchupHeadRegistration is the registration in force that a head names: its commit's position in
 // ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its
 // accepted set, its watermark triple and the transfer it activated with that transfer's place.
-// Compatibility: that of the record, context value, budget record or slot record that holds it,
-// which refuses a field it does not know.
+// Compatibility: that of the record, context value or slot record that holds it, which refuses a
+// field it does not know.
 type CatchupHeadRegistration struct {
 	// The fields seq and stream, held flat as native.ContextRetirementPair, nil where they are null.
 	// seq: The registration's registration_seq: the sequence at which its commit's sourced record
@@ -1413,8 +1339,8 @@ type CatchupHeadRegistration struct {
 }
 
 // CatchupHeadWatermark is a registration's watermark triple: the identity of the mailbox stream,
-// its tail and the service's clock just before it. Compatibility: that of the record, context
-// value, budget record or slot record that holds it, which refuses a field it does not know.
+// its tail and the service's clock just before it. Compatibility: that of the record, context value
+// or slot record that holds it, which refuses a field it does not know.
 type CatchupHeadWatermark struct {
 	// The identity of ENVOY_MAILBOXES under which the service captured seq and at.
 	MailboxStreamID string `json:"mailbox_stream_id"`
@@ -1427,8 +1353,8 @@ type CatchupHeadWatermark struct {
 // CatchupHeadTransfer is a head's activation member: the transfer a registration activated, by the
 // transfer id, start and floor_unknown it copied from the open transfer key. A registration's
 // answer and its context record carry the same member, which refuses a field it does not know there
-// as in a head. Compatibility: that of the record, context value, budget record or slot record that
-// holds it, which refuses a field it does not know.
+// as in a head. Compatibility: that of the record, context value or slot record that holds it,
+// which refuses a field it does not know.
 type CatchupHeadTransfer struct {
 	// The transfer id.
 	ID string `json:"id"`
@@ -1439,8 +1365,8 @@ type CatchupHeadTransfer struct {
 }
 
 // CatchupHeadChange is a context's change: its id, its identity, its kind and each topic it
-// touched. Compatibility: that of the record, context value, budget record or slot record that
-// holds it, which refuses a field it does not know.
+// touched. Compatibility: that of the record, context value or slot record that holds it, which
+// refuses a field it does not know.
 type CatchupHeadChange struct {
 	// The change id: 128 random bits the library draws and keeps for every retry of the change.
 	ID string `json:"id"`
@@ -1457,8 +1383,7 @@ type CatchupHeadChange struct {
 
 // CatchupHeadIdentity is the identity of an accepted logical commit: the logical generation of the
 // context bucket that wrote it and the revision of its first record. Compatibility: that of the
-// record, context value, budget record or slot record that holds it, which refuses a field it does
-// not know.
+// record, context value or slot record that holds it, which refuses a field it does not know.
 type CatchupHeadIdentity struct {
 	// The context bucket's logical generation: the stream identity in the metadata of
 	// KV_envoy_context_records, which the commit's writer read at the bucket's leader.
@@ -1470,8 +1395,8 @@ type CatchupHeadIdentity struct {
 
 // CatchupHeadWitness is a registration's witness: the registration identity it is for and one pair,
 // the position at which the registration's commit applies in a selected history. Compatibility:
-// that of the record, context value, budget record or slot record that holds it, which refuses a
-// field it does not know.
+// that of the record, context value or slot record that holds it, which refuses a field it does not
+// know.
 type CatchupHeadWitness struct {
 	// The identity of the registration the witness is for.
 	Identity CatchupHeadIdentity `json:"identity"`
@@ -1481,8 +1406,8 @@ type CatchupHeadWitness struct {
 	native.ContextRetirementPair
 }
 
-// CatchupHeadTouch is one topic a change touched. Compatibility: that of the record, context value,
-// budget record or slot record that holds it, which refuses a field it does not know.
+// CatchupHeadTouch is one topic a change touched. Compatibility: that of the record, context value
+// or slot record that holds it, which refuses a field it does not know.
 type CatchupHeadTouch struct {
 	// The fields t and f, held flat as native.ContextManifestTopic. t: The topic's digest. f: Whether
 	// the context follows the topic after the change.
@@ -1493,8 +1418,7 @@ type CatchupHeadTouch struct {
 }
 
 // CatchupHeadRetirement is what a partition owner's retirement names. Compatibility: that of the
-// record, context value, budget record or slot record that holds it, which refuses a field it does
-// not know.
+// record, context value or slot record that holds it, which refuses a field it does not know.
 type CatchupHeadRetirement struct {
 	// The owner's term.
 	Term uint64 `json:"term"`
@@ -1503,8 +1427,8 @@ type CatchupHeadRetirement struct {
 }
 
 // CatchupHeadCollect is what a collection record adds to the value it replaces. Compatibility: that
-// of the record, context value, budget record or slot record that holds it, which refuses a field
-// it does not know.
+// of the record, context value or slot record that holds it, which refuses a field it does not
+// know.
 type CatchupHeadCollect struct {
 	// The number of keys the catch-up service is about to delete.
 	Keys uint64 `json:"keys"`
@@ -1561,8 +1485,8 @@ type CatchupOwnerRetirementRequest struct {
 // (CatchupServedKey), which each replica stores, expecting the key empty, once its start check
 // passes and before it answers any request, and Dispatch reads (CatchupServedDirectGetSubject). It
 // is a JSON object of its one field, with no protocol, and a decoder refuses any other field. Its
-// encoding is at most CatchupServedMarkerMaxBytes. Compatibility: that of the record, context
-// value, budget record or slot record that holds it, which refuses a field it does not know.
+// encoding is at most CatchupServedMarkerMaxBytes. Compatibility: that of the record, context value
+// or slot record that holds it, which refuses a field it does not know.
 type CatchupServedMarker struct {
 	// The store's time, in canonical RFC 3339 UTC.
 	ServedAt time.Time `json:"served_at"`
@@ -1603,8 +1527,8 @@ type CatchupVisibilityConfirmation struct {
 // replica stores on its pinned connection, expecting the last sequence of ENVOY_CONTROL's pass
 // subject (ControlPassSubject) it read, before that connection sends. It is a JSON object of its
 // fields, with no protocol, and a decoder refuses any other field. Its encoding is at most
-// CatchupClosingRecordMaxBytes. Compatibility: that of the record, context value, budget record or
-// slot record that holds it, which refuses a field it does not know.
+// CatchupClosingRecordMaxBytes. Compatibility: that of the record, context value or slot record
+// that holds it, which refuses a field it does not know.
 type CatchupWitness struct {
 	// The identity of ENVOY_CONTROL the replica read before the witness.
 	StreamID string `json:"stream_id"`
@@ -1618,8 +1542,8 @@ type CatchupWitness struct {
 }
 
 // CatchupContextHold is the collector's conditional, TTL-bound hold of one context. Compatibility:
-// that of the record, context value, budget record or slot record that holds it, which refuses a
-// field it does not know.
+// that of the record, context value or slot record that holds it, which refuses a field it does not
+// know.
 type CatchupContextHold struct {
 	// The replica's 64-bit nonce.
 	Replica string `json:"r"`
@@ -1628,8 +1552,8 @@ type CatchupContextHold struct {
 }
 
 // CatchupContextByteBudget is the byte budget shared by every writer of one context. Compatibility:
-// that of the record, context value, budget record or slot record that holds it, which refuses a
-// field it does not know.
+// that of the record, context value or slot record that holds it, which refuses a field it does not
+// know.
 type CatchupContextByteBudget struct {
 	// The available bytes after this write.
 	Balance int64 `json:"b"`
@@ -1641,8 +1565,8 @@ type CatchupContextByteBudget struct {
 
 // CatchupAuthorityRepository is one repository of an authority record's key, its owner and name as
 // Dispatch answers them, with the projects whose last successful answer names it. Compatibility:
-// that of the record, context value, budget record or slot record that holds it, which refuses a
-// field it does not know.
+// that of the record, context value or slot record that holds it, which refuses a field it does not
+// know.
 type CatchupAuthorityRepository struct {
 	// The repository's owner, in lower case.
 	Owner string `json:"owner"`
@@ -1673,8 +1597,7 @@ type CatchupRepositoryAuthorityRecord struct {
 }
 
 // CatchupPassProject is one project's line of an authority pass. Compatibility: that of the record,
-// context value, budget record or slot record that holds it, which refuses a field it does not
-// know.
+// context value or slot record that holds it, which refuses a field it does not know.
 type CatchupPassProject struct {
 	// The project.
 	Project string `json:"project"`
@@ -1734,8 +1657,8 @@ type CatchupPassRecord struct {
 }
 
 // CatchupAuthorityIndexKey is one key of the authority index and the sequence of its newest
-// authority record. Compatibility: that of the record, context value, budget record or slot record
-// that holds it, which refuses a field it does not know.
+// authority record. Compatibility: that of the record, context value or slot record that holds it,
+// which refuses a field it does not know.
 type CatchupAuthorityIndexKey struct {
 	// The key, <owner>.<repo> as its authority records' subject
 	// notifications.envoy.authority.repository.<owner>.<repo> ends: the owner and the name in lower
@@ -1822,51 +1745,25 @@ type CatchupDeadLetterNotice struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// CatchupBudgetEntry is one reservation that holds a charge of its sender's budget, open or
-// charged, made within the last refill time: its key's digest, its instance and the time it was
-// made, under o while it is open, under r in place of o once a duplicate logical send has reused it
-// while open, and under c once it is charged. Each time is microseconds since 1970 UTC on the
-// balance's own clock. Compatibility: that of the record, context value, budget record or slot
-// record that holds it, which refuses a field it does not know.
-type CatchupBudgetEntry struct {
-	// The digest of its reservation key, the sending session and the logical publication's id
-	// (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.
-	KeyDigest string `json:"k"`
-	// Its instance, 128 random bits the writer that made it drew, which a settle names.
-	Instance string `json:"i"`
-	// While it is open and no duplicate logical send has reused it, and only then: the time it was
-	// made. Its charge counts toward the burst until it is settled or one refill time after this time.
-	OpenMadeMicros *uint64 `json:"o,omitempty"`
-	// While it is open and a duplicate logical send has reused it, and only then: the time it was
-	// made, which the mark keeps. Its charge counts toward the burst as an open one's does, and a
-	// settle of it by any outcome keeps it charged and gives nothing back, since the earlier send may
-	// have stored the message.
-	ReusedMadeMicros *uint64 `json:"r,omitempty"`
-	// Once it is charged, and only then: the time it was made. Its charge is used up.
-	ChargedMadeMicros *uint64 `json:"c,omitempty"`
-}
-
-// CatchupBudgetRecord is one sender's budget, the key <sid> of envoy_sender_budget: its balance,
-// when it was last refilled, and one entry for each reservation that holds a charge taken within
-// the last refill time. Restart reads it and never refills. Its encoding is at most
-// CatchupBudgetRecordMaxBytes. Compatibility: it carries v, CatchupBudgetRecordVersion, first, and
-// a decoder refuses another v and a field it does not know; a field added before the first budget
-// record is stored in production stays in v 1, whose readers merge before or with its writers, and
-// after that first record a record that gains a field, which is optional, takes a new v.
+// CatchupBudgetRecord is one sender's budget, the key <sid> of envoy_sender_budget: its balance and
+// when it was last refilled, and nothing else. Restart reads it and never refills. Its encoding is
+// at most CatchupBudgetRecordMaxBytes. Compatibility: it carries v, CatchupBudgetRecordVersion,
+// first, and a decoder refuses another v and a field it does not know; a field added before the
+// first budget record is stored in production stays in v 1, whose readers merge before or with its
+// writers, and after that first record a record that gains a field, which is optional, takes a new
+// v.
 type CatchupBudgetRecord struct {
-	// The messages the budget holds: with the open entries, at most its burst.
+	// The messages the budget holds: at most its burst, and at most JSON_SEQUENCE_MAX.
 	Balance uint64 `json:"b"`
 	// The time up to which the balance is refilled, in microseconds since 1970 UTC on the balance's
 	// own clock.
 	RefilledMicros uint64 `json:"t"`
-	// The entries, each reservation key once, at most CatchupBudgetEntriesMax.
-	Entries []CatchupBudgetEntry `json:"e"`
 }
 
 // CatchupSlot is one context of the session that may hold a slot, with the change id of the
 // registration whose commit wrote this entry: one that took the slot and one that replaced the
-// registration of a context already listed alike. Compatibility: that of the record, context value,
-// budget record or slot record that holds it, which refuses a field it does not know.
+// registration of a context already listed alike. Compatibility: that of the record, context value
+// or slot record that holds it, which refuses a field it does not know.
 type CatchupSlot struct {
 	// The context.
 	Context string `json:"ctx"`
@@ -1876,8 +1773,8 @@ type CatchupSlot struct {
 
 // CatchupSlotLatch is the session's activation latch: the newest transfer the session activated, by
 // its transfer id and the Cipher transition's place (TransitionIdentity.Place). Only a later
-// activation replaces it. Compatibility: that of the record, context value, budget record or slot
-// record that holds it, which refuses a field it does not know.
+// activation replaces it. Compatibility: that of the record, context value or slot record that
+// holds it, which refuses a field it does not know.
 type CatchupSlotLatch struct {
 	// The transfer id.
 	Transfer string `json:"transfer"`
@@ -1901,8 +1798,8 @@ type CatchupSlotRecord struct {
 }
 
 // CatchupUnsentRange is one range of a predecessor progress's unsent sequences: first through last,
-// both in it. Compatibility: that of the record, context value, budget record or slot record that
-// holds it, which refuses a field it does not know.
+// both in it. Compatibility: that of the record, context value or slot record that holds it, which
+// refuses a field it does not know.
 type CatchupUnsentRange struct {
 	// The range's first sequence.
 	First uint64 `json:"first"`
@@ -1939,8 +1836,7 @@ type CatchupPredecessorProgress struct {
 
 // CatchupResolutionHistory is the selected history a resolution reads: ENVOY_NOTIFICATIONS's
 // current identity and the recovery records in its metadata. Compatibility: that of the record,
-// context value, budget record or slot record that holds it, which refuses a field it does not
-// know.
+// context value or slot record that holds it, which refuses a field it does not know.
 type CatchupResolutionHistory struct {
 	// ENVOY_NOTIFICATIONS's current identity.
 	Identity string `json:"identity"`
@@ -1950,8 +1846,8 @@ type CatchupResolutionHistory struct {
 }
 
 // CatchupResolutionRecord is one retained record of the context's head subject in the current
-// ENVOY_NOTIFICATIONS. Compatibility: that of the record, context value, budget record or slot
-// record that holds it, which refuses a field it does not know.
+// ENVOY_NOTIFICATIONS. Compatibility: that of the record, context value or slot record that holds
+// it, which refuses a field it does not know.
 type CatchupResolutionRecord struct {
 	// The record's sequence.
 	Seq uint64 `json:"seq"`
@@ -1965,8 +1861,8 @@ type CatchupResolutionRecord struct {
 }
 
 // CatchupResolutionAgain is what a resolution reads again after its evidence reads, each the same
-// as before for a consistent read. Compatibility: that of the record, context value, budget record
-// or slot record that holds it, which refuses a field it does not know.
+// as before for a consistent read. Compatibility: that of the record, context value or slot record
+// that holds it, which refuses a field it does not know.
 type CatchupResolutionAgain struct {
 	// The head key's revision read again.
 	HeadRevision uint64 `json:"head_revision"`
@@ -1979,8 +1875,8 @@ type CatchupResolutionAgain struct {
 // CatchupResolutionEvidence is the evidence ResolveRegistration takes: the head key, the selected
 // history, the retained records of the head subject, the stream's first sequence and the stored
 // time of the record there, the source's first current record, the service's clock and S, and the
-// reads again. Compatibility: that of the record, context value, budget record or slot record that
-// holds it, which refuses a field it does not know.
+// reads again. Compatibility: that of the record, context value or slot record that holds it, which
+// refuses a field it does not know.
 type CatchupResolutionEvidence struct {
 	// The head key's value, null for no value or a creation record, which Go holds as nil.
 	Head *CatchupContextHead `json:"head"`
@@ -2015,8 +1911,8 @@ type CatchupResolutionEvidence struct {
 }
 
 // CatchupResolutionResult is what ResolveRegistration gives: its outcome, the row that decided it,
-// and the pair for outcome pair alone. Compatibility: that of the record, context value, budget
-// record or slot record that holds it, which refuses a field it does not know.
+// and the pair for outcome pair alone. Compatibility: that of the record, context value or slot
+// record that holds it, which refuses a field it does not know.
 type CatchupResolutionResult struct {
 	// A pair, unknown or unavailable.
 	Outcome CatchupResolutionOutcome `json:"outcome"`
@@ -2030,8 +1926,8 @@ type CatchupResolutionResult struct {
 
 // CatchupResolutionVector is one shared vector of ResolveRegistration, test-written: a descriptor,
 // its registration identity, the evidence, and the result the resolver gives. Only tests read it.
-// Compatibility: that of the record, context value, budget record or slot record that holds it,
-// which refuses a field it does not know.
+// Compatibility: that of the record, context value or slot record that holds it, which refuses a
+// field it does not know.
 type CatchupResolutionVector struct {
 	// The case the vector holds.
 	Name string `json:"name"`
@@ -2047,7 +1943,7 @@ type CatchupResolutionVector struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupTextsRequest", "CatchupTextsAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult", "CatchupServedMarker", "CatchupDispatchFollowsRequest", "CatchupDispatchFollowsAnswer", "CatchupVisibilityConfirmation", "CatchupWitness", "CatchupSlotRecord", "CatchupContextHold", "CatchupContextByteBudget"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupChargeRequest", "CatchupChargeAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupTextsRequest", "CatchupTextsAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult", "CatchupServedMarker", "CatchupDispatchFollowsRequest", "CatchupDispatchFollowsAnswer", "CatchupVisibilityConfirmation", "CatchupWitness", "CatchupSlotRecord", "CatchupContextHold", "CatchupContextByteBudget"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -2055,17 +1951,16 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupTextsRequest | CatchupTextsAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult | CatchupServedMarker | CatchupDispatchFollowsRequest | CatchupDispatchFollowsAnswer | CatchupVisibilityConfirmation | CatchupWitness | CatchupSlotRecord | CatchupContextHold | CatchupContextByteBudget
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupChargeRequest | CatchupChargeAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupTextsRequest | CatchupTextsAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult | CatchupServedMarker | CatchupDispatchFollowsRequest | CatchupDispatchFollowsAnswer | CatchupVisibilityConfirmation | CatchupWitness | CatchupSlotRecord | CatchupContextHold | CatchupContextByteBudget
 }
 
 // catchupClosedLists is the words of each closed list a field names.
 var catchupClosedLists = map[string][]string{
-	"verb":                []string{"tail", "catchup", "inherited", "register", "follow", "unfollow", "retire", "deadletter", "reserve", "settle", "read", "texts"},
+	"verb":                []string{"tail", "catchup", "inherited", "register", "follow", "unfollow", "retire", "deadletter", "charge", "read", "texts"},
 	"refusal_code":        []string{"unavailable", "transfer_pending", "retired", "unknown", "restricted_lane", "subject_not_visible", "other_project", "copy_not_found", "bad_request", "not_native"},
 	"refusal_reason":      []string{"sender_rate_limited"},
 	"context_record_kind": []string{"registration", "follow", "unfollow", "retirement", "owner_retirement"},
 	"stored_read_kind":    []string{"session"},
-	"settle_outcome":      []string{"stored", "uncertain", "refused", "not_captured", "duplicate"},
 	"pass_outcome":        []string{"succeeded", "failed"},
 	"project_visibility":  []string{"public", "private"},
 	"context_status":      []string{"registered", "retired", "unknown"},
@@ -2250,32 +2145,16 @@ var catchupShapes = map[string]catchupShape{
 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupRecordResult", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
-	"CatchupReserveRequest": {kind: catchupBody, fields: []catchupField{
+	"CatchupChargeRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "publication_id", goName: "PublicationID", kind: catchupRandomID},
 		{json: "source", goName: "Source", kind: catchupWord, maxBytes: 32},
 	}},
-	"CatchupReserveResult": {kind: catchupBody, fields: []catchupField{
+	"CatchupChargeResult": {kind: catchupBody, fields: []catchupField{
 		{json: "counted", goName: "Counted", kind: catchupBool},
-		{json: "instance", goName: "Instance", kind: catchupRandomID, optional: true},
 	}},
-	"CatchupReserveAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
+	"CatchupChargeAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupReserveResult", optional: true},
-		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
-	}},
-	"CatchupSettleRequest": {kind: catchupBody, fields: []catchupField{
-		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "publication_id", goName: "PublicationID", kind: catchupRandomID},
-		{json: "instance", goName: "Instance", kind: catchupRandomID},
-		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "settle_outcome"},
-	}},
-	"CatchupSettleResult": {kind: catchupBody, fields: []catchupField{
-		{json: "refunded", goName: "Refunded", kind: catchupBool},
-	}},
-	"CatchupSettleAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
-		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupSettleResult", optional: true},
+		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupChargeResult", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
 	"CatchupStoredReadRequest": {kind: catchupBody, fields: []catchupField{
@@ -2549,17 +2428,9 @@ var catchupShapes = map[string]catchupShape{
 		{json: "reason", goName: "Reason", kind: catchupWord, maxBytes: 64},
 		{json: "detail", goName: "Detail", kind: catchupText, maxBytes: 1024, optional: true},
 	}},
-	"CatchupBudgetEntry": {kind: catchupRecordPart, fields: []catchupField{
-		{json: "k", goName: "KeyDigest", kind: catchupDigest},
-		{json: "i", goName: "Instance", kind: catchupRandomID},
-		{json: "o", goName: "OpenMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
-		{json: "r", goName: "ReusedMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
-		{json: "c", goName: "ChargedMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
-	}},
-	"CatchupBudgetRecord": {kind: catchupBudgetRecord, maxBytes: 966050, fields: []catchupField{
-		{json: "b", goName: "Balance", kind: catchupCount, min: 0, max: 2000},
+	"CatchupBudgetRecord": {kind: catchupBudgetRecord, maxBytes: 50, fields: []catchupField{
+		{json: "b", goName: "Balance", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "t", goName: "RefilledMicros", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "e", goName: "Entries", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetEntry"}, minItems: 0, maxItems: 7000, unique: true, by: "k"},
 	}},
 	"CatchupSlot": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "ctx", goName: "Context", kind: catchupContext},

@@ -55,8 +55,7 @@ export const CATCHUP_VERBS = [
   "unfollow",
   "retire",
   "deadletter",
-  "reserve",
-  "settle",
+  "charge",
   "read",
   "texts",
 ] as const;
@@ -67,11 +66,11 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  * - `unavailable`: the service cannot answer now (a full queue, a context that already has a
  *   request queued, a duplicate or unconfirmed store, a request queued longer than its bound, a
  *   history read that failed or could not be verified, a read of the session's chain of
- *   predecessors that failed or that no reader serves, a reservation the sender's empty budget
+ *   predecessors that failed or that no reader serves, a charge the sender's empty budget
  *   refuses, a texts read of a context that has one in flight on the replica or has spent its
  *   rate bucket there); it carries `retry_after_ms`, and `reason` where CATCHUP_REFUSAL_REASONS
  *   names its cause.
- * - `transfer_pending`: a sender reservation whose verified current profile is `legacy`; it carries
+ * - `transfer_pending`: a sender's charge whose verified current profile is `legacy`; it carries
  *   `retry_after_ms`.
  * - `retired`: the context's record in force is a retirement; it carries `retirement_seq`.
  * - `unknown`: the context's subject holds no record.
@@ -116,9 +115,9 @@ export const CATCHUP_RETRY_REFUSALS = [
 /**
  * Why an `unavailable` refusal is answered, where its cause has a word of its own: the refusal's
  * `reason`, which only `unavailable` carries.
- * - `sender_rate_limited`: a reservation the sender's empty budget refuses. Its `retry_after_ms` is
- *   the wait until the budget holds one message again, and the service records nothing for the
- *   publication, so a send again after the wait is decided again.
+ * - `sender_rate_limited`: a charge the sender's empty budget refuses. Its `retry_after_ms` is the
+ *   wait until the budget holds one message again, and the service writes nothing, so a charge
+ *   sent again after the wait is decided again.
  */
 export const CATCHUP_REFUSAL_REASONS = ["sender_rate_limited"] as const;
 export type CatchupRefusalReason = (typeof CATCHUP_REFUSAL_REASONS)[number];
@@ -159,25 +158,6 @@ export const CATCHUP_OPERATOR_KIND = "operator" as const;
  *  credential proves it. */
 export const CATCHUP_DISPATCH_ASKER_KINDS = ["person", "session"] as const;
 export type CatchupDispatchAskerKind = (typeof CATCHUP_DISPATCH_ASKER_KINDS)[number];
-
-/**
- * What a settle reports of the publish its reservation covered:
- * - `stored`: the stream stored the message; the charge stays.
- * - `uncertain`: the publish may have stored it (no acknowledgement, or a duplicate answer to the
- *   sender's own resend); the charge stays.
- * - `refused`: a refusal before or at the server; the charge is given back.
- * - `not_captured`: no stream subject captures the subject; the charge is given back.
- * - `duplicate`: a duplicate answer that does not answer the sender's own resend; the charge is
- *   given back.
- */
-export const CATCHUP_SETTLE_OUTCOMES = [
-  "stored",
-  "uncertain",
-  "refused",
-  "not_captured",
-  "duplicate",
-] as const;
-export type CatchupSettleOutcome = (typeof CATCHUP_SETTLE_OUTCOMES)[number];
 
 /** How a project's read of one authority pass ended. */
 export const CATCHUP_PASS_OUTCOMES = ["succeeded", "failed"] as const;
@@ -467,50 +447,19 @@ export const CATCHUP_LIMITS = {
   reason_bytes: 64,
   /** A dead letter's detail, text a person reads, in UTF-8 bytes. */
   detail_bytes: 1024,
-  /** A reservation's message source, one lowercase word such as `agent`, in bytes. */
+  /** A charge's message source, one lowercase word such as `agent`, in bytes. */
   source_bytes: 32,
 } as const;
-
-/**
- * The largest effective burst of the sender budget, in messages at once. An unset burst is the rate
- * per minute, so a rate above 2,000 a minute with no burst set is past it too. Catch-up, the role
- * service and the listener refuse such a setting at start, naming `ENVOY_SENDER_MESSAGES_PER_MINUTE`
- * and `ENVOY_SENDER_MESSAGE_BURST`, and clamp no value. A budget record's balance is at most it.
- */
-export const CATCHUP_SENDER_BURST_MAX = 2000;
 
 /** The version `v` the budget record carries first; a decoder refuses any other. */
 export const CATCHUP_BUDGET_RECORD_VERSION = 1;
 
 /**
- * The most entries a budget record holds. A record holds one entry for each reservation that holds
- * a charge taken within the last refill time T = max(1, ⌈B/r⌉) seconds, for a burst B and a rate
- * of r messages a second: at most B open ones, since the balance never falls below 0, and at most
- * B + ⌈r·T⌉ charged ones, the charges used up in one refill time. So at most 2B + ⌈r·T⌉, which is
- * less than 3B + ⌈r⌉: 7,000 at the largest burst, CATCHUP_SENDER_BURST_MAX, and the rate's
- * largest, 60,000 a minute.
+ * The bytes of a sender's budget record: `{"v":1,"b":…,"t":…}`, with `b` and `t` each at most
+ * JSON_SEQUENCE_MAX, 16 digits, encodes in at most 49 bytes. A decoder refuses an encoding longer
+ * than this.
  */
-export const CATCHUP_BUDGET_ENTRIES_MAX = 7000;
-
-/**
- * The bytes the sender budget's sizes are stated in: one entry encodes in at most
- * CATCHUP_BUDGET_ENTRY_MAX_BYTES and a separating comma, and the record's own fields, its entry
- * list empty, in at most CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES. So the largest record is
- * CATCHUP_BUDGET_RECORD_MAX_BYTES, 7,000 entries in 966,050 bytes, inside NATS's 1 MiB max
- * payload, and a decoder refuses a longer encoding. The encodings these codecs write are shorter:
- * an entry of a 64-character digest, a 32-character instance and a time of 16 digits is 132
- * bytes, and the record's own fields are 44.
- * `TestTheLargestBudgetRecordEncodesWithinItsStatedBytes` in
- * packages/envoy/listenerwire/catchup_live_test.go builds the largest record.
- */
-export const CATCHUP_BUDGET_ENTRY_MAX_BYTES = 137;
-export const CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES = 50;
-export const CATCHUP_BUDGET_RECORD_MAX_BYTES =
-  CATCHUP_BUDGET_ENTRIES_MAX * (CATCHUP_BUDGET_ENTRY_MAX_BYTES + 1) +
-  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES;
-
-/** The domain tag of `catchupBudgetKeyDigest`. */
-export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
+export const CATCHUP_BUDGET_RECORD_MAX_BYTES = 50;
 
 /** The domain tag of `catchupDispatchUnfollowChangeId`. */
 export const CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG = "envoy.catchup.dispatch-unfollow.v1" as const;
@@ -892,20 +841,6 @@ export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: str
   if (!isContextId(ctx)) refuse("not a context id", ctx);
   if (!isDigestHex(digest)) refuse("not a publication digest", digest);
   return `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}${sid}.${ctx}.${digest}`;
-}
-
-/**
- * The digest a budget record's entry holds for its reservation key, the sending session `sid` and
- * the logical publication's id, so a long publication id cannot make the record larger: native's
- * `textDigest` of CATCHUP_BUDGET_KEY_DIGEST_TAG over `sid` and `publicationId`. It refuses a session
- * id that is not one of the native path and an empty publication id.
- */
-export function catchupBudgetKeyDigest(sid: string, publicationId: string): string {
-  if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
-  if (publicationId === "" || !isWellFormedText(publicationId)) {
-    refuse("not a publication id", publicationId);
-  }
-  return textDigest(CATCHUP_BUDGET_KEY_DIGEST_TAG, [sid, publicationId]);
 }
 
 /**

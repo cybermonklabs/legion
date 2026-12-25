@@ -25,7 +25,6 @@ import {
   CATCHUP_REPOSITORY_OWNER_PATTERN,
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
-  CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TOPIC_REFUSALS,
@@ -39,7 +38,6 @@ import {
   type CatchupRefusalCode,
   type CatchupRefusalReason,
   type CatchupResolutionOutcome,
-  type CatchupSettleOutcome,
   isCatchupDispatchSessionId,
   parseCatchupIndexKey,
 } from "./envoy-catchup";
@@ -280,32 +278,16 @@ export interface CatchupDeadLetterRequest {
 
 export type CatchupDeadLetterAnswer = CatchupAnswer<CatchupRecordResult>;
 
-export interface CatchupReserveRequest {
+export interface CatchupChargeRequest {
   readonly request_id: string;
-  readonly publication_id: string;
   readonly source: string;
 }
 
-export interface CatchupReserveResult {
+export interface CatchupChargeResult {
   readonly counted: boolean;
-  /** The reservation's instance, which its settle names: a counted reservation's alone. */
-  readonly instance?: string;
 }
 
-export type CatchupReserveAnswer = CatchupAnswer<CatchupReserveResult>;
-
-export interface CatchupSettleRequest {
-  readonly request_id: string;
-  readonly publication_id: string;
-  readonly instance: string;
-  readonly outcome: CatchupSettleOutcome;
-}
-
-export interface CatchupSettleResult {
-  readonly refunded: boolean;
-}
-
-export type CatchupSettleAnswer = CatchupAnswer<CatchupSettleResult>;
+export type CatchupChargeAnswer = CatchupAnswer<CatchupChargeResult>;
 
 /** A read's start: a time, or a sequence of a stream. */
 export type CatchupReadStart =
@@ -494,22 +476,11 @@ export interface CatchupDeadLetterNotice {
   readonly detail?: string;
 }
 
-/** One entry of a budget record: `o` (open), `r` (open and reused by a duplicate logical send) or
- *  `c` (charged), exactly one, holds the time it was made in microseconds since 1970 UTC. */
-export interface CatchupBudgetEntry {
-  readonly k: string;
-  readonly i: string;
-  readonly o?: number;
-  readonly r?: number;
-  readonly c?: number;
-}
-
-/** A sender's budget record: its balance `b`, the time `t` its balance is refilled to in
- *  microseconds since 1970 UTC, and its entries `e`. */
+/** A sender's budget record: its balance `b` and the time `t` its balance is refilled to in
+ *  microseconds since 1970 UTC. */
 export interface CatchupBudgetRecord {
   readonly b: number;
   readonly t: number;
-  readonly e: readonly CatchupBudgetEntry[];
 }
 
 /** One entry of a session's slot record: a context that may hold a slot, and the change id of the
@@ -747,10 +718,8 @@ export interface CatchupWireTypes {
   CatchupRetireRequest: CatchupRetireRequest;
   CatchupDeadLetterRequest: CatchupDeadLetterRequest;
   CatchupDeadLetterAnswer: CatchupDeadLetterAnswer;
-  CatchupReserveRequest: CatchupReserveRequest;
-  CatchupReserveAnswer: CatchupReserveAnswer;
-  CatchupSettleRequest: CatchupSettleRequest;
-  CatchupSettleAnswer: CatchupSettleAnswer;
+  CatchupChargeRequest: CatchupChargeRequest;
+  CatchupChargeAnswer: CatchupChargeAnswer;
   CatchupStoredReadRequest: CatchupStoredReadRequest;
   CatchupStoredReadAnswer: CatchupStoredReadAnswer;
   CatchupTextsRequest: CatchupTextsRequest;
@@ -795,7 +764,6 @@ export const CATCHUP_CLOSED_LISTS: Record<CatchupClosedListName, readonly string
   refusal_reason: CATCHUP_REFUSAL_REASONS,
   context_record_kind: CATCHUP_CONTEXT_RECORD_KINDS,
   stored_read_kind: CATCHUP_STORED_READ_KINDS,
-  settle_outcome: CATCHUP_SETTLE_OUTCOMES,
   pass_outcome: CATCHUP_PASS_OUTCOMES,
   project_visibility: PROJECT_VISIBILITIES,
   context_status: CATCHUP_CONTEXT_STATUSES,
@@ -1271,13 +1239,6 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
     onlyWhen(what, out, "retirement_seq", code === "retired", code === "retired");
     const topic = (CATCHUP_TOPIC_REFUSALS as readonly string[]).includes(code);
     onlyWhen(what, out, "subject", topic, false);
-  },
-  CatchupReserveResult(what, out) {
-    const { counted } = out as Named<"counted">;
-    onlyWhen(what, out, "instance", counted === true, counted === true);
-  },
-  CatchupBudgetEntry(what, out) {
-    exactlyOne(what, out, [["o"], ["r"], ["c"]]);
   },
   CatchupCatchupRequest(what, out) {
     exactlyOne(what, out, [["mailbox_seq"], ["mailbox_stream_id", "read_seq"]]);
