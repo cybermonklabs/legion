@@ -6,12 +6,6 @@ import (
 	"go/types"
 )
 
-// writtenVars returns the uses of package-level variables in root that write the variable
-// directly: it, or a field, element or pointee reached from it, is assigned or incremented, has
-// its address taken, receives or sends on a channel, is the first argument of delete, clear,
-// close, copy or append, or is the receiver of a method whose pointer receiver takes its address.
-// With inFuncLit, only uses inside function literals count, as the rest of a variable's
-// initializer runs at init.
 func writtenVars(info *types.Info, root ast.Node, inFuncLit bool) map[*ast.Ident]bool {
 	out := map[*ast.Ident]bool{}
 	if root == nil {
@@ -46,7 +40,6 @@ func insideFuncLit(stack []ast.Node) bool {
 	return false
 }
 
-// writes reports whether the use id, whose ancestors are stack, writes its variable directly.
 func writes(info *types.Info, id *ast.Ident, stack []ast.Node) bool {
 	var path ast.Expr = id
 	i := len(stack) - 1
@@ -92,8 +85,6 @@ func base(n ast.Node) ast.Expr {
 	return nil
 }
 
-// takesAddress reports whether calling or taking the method sel of path takes path's address: a
-// pointer receiver on a value that is not a pointer.
 func takesAddress(info *types.Info, path ast.Expr, sel *types.Selection) bool {
 	fn, ok := sel.Obj().(*types.Func)
 	if !ok {
@@ -110,7 +101,6 @@ func takesAddress(info *types.Info, path ast.Expr, sel *types.Selection) bool {
 	return !isPtr
 }
 
-// writesIn reports whether the path, used as a part of parent, writes its variable directly.
 func writesIn(info *types.Info, path ast.Expr, parent ast.Node) bool {
 	switch p := parent.(type) {
 	case *ast.AssignStmt:

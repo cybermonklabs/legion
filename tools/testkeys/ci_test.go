@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,7 +193,10 @@ func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
 		rule("//pkg/sub:sub_test_inner", "go_test_binary", "", []string{"//pkg/sub:sub_test.go"}, []string{"//pkg/sub:sub"},
 			map[string]any{"name": "x_defs", "stringDictValue": []map[string]string{{"key": "example.com/sub.Version", "value": "1"}}}),
 		rule("//dep:dep", "go_library", "example.com/dep", []string{"//dep:dep.go", "//dep:gen_go"}, nil),
-		rule("//same:same", "go_library", "example.com/same", []string{"//same:same.go", "//same:same_windows.go", "//same:same_amd64.s", "//same:same_arm64.s"}, nil),
+		rule("//same:same", "go_library", "example.com/same", []string{"//same:same.go", "//same:same_windows.go", "//same:same_amd64.s", "//same:same_arm64.s"}, nil,
+			map[string]any{"name": "cgo", "booleanValue": true, "explicitlySpecified": true}),
+		rule("//opt:opt", "go_library", "example.com/opt", []string{"//opt:opt.go"}, nil,
+			map[string]any{"name": "gc_goopts", "stringListValue": []string{"-N", "-l"}, "explicitlySpecified": true}),
 		rule("@@gazelle++go_deps+com_example_third//:third", "go_library", "example.com/third", []string{"@@gazelle++go_deps+com_example_third//:a.go"}, nil),
 	}
 	file := filepath.Join(t.TempDir(), "query.json")
@@ -210,6 +214,7 @@ func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
 		{ID: "example.com/dep", Path: "example.com/dep", GoFiles: []string{"/r/dep/dep.go"}},
 		{ID: "example.com/same", Path: "example.com/same", GoFiles: []string{"/r/same/same.go"}, Others: []string{"/r/same/same_amd64.s"}, Ignored: []string{"same_windows.go", "same_arm64.s"}},
 		{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go", "/m/third/b.go"}},
+		{ID: "example.com/opt", Path: "example.com/opt", GoFiles: []string{"/r/opt/opt.go"}},
 		{ID: "example.com/sub [example.com/sub.test]", Path: "example.com/sub", GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
 		{ID: "example.com/fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
 	}}
@@ -217,9 +222,10 @@ func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
 	want := map[string]string{
 		"example.com/dep":   "Bazel compiles gen_go into example.com/dep, which the go command does not list",
 		"example.com/third": "Bazel does not compile b.go of example.com/third",
+		"example.com/opt":   `Bazel builds //opt:opt with gc_goopts = "-N -l", which testkeys does not model`,
 	}
-	if len(differ) != len(want) || differ["example.com/dep"] != want["example.com/dep"] || differ["example.com/third"] != want["example.com/third"] {
-		t.Fatalf("differences %v, want %v", differ, want)
+	if !maps.Equal(differ, want) {
+		t.Fatalf("differences %v, want %v: cgo = True is the go command's cgo listing, which golist compares with the pure one", differ, want)
 	}
 	view.mark(bin, differ)
 	for _, p := range bin.Packages {

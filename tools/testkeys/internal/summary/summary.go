@@ -48,8 +48,12 @@ type Summary struct {
 // dynamic call matches, and Elems, the named types of its signature, which a call through
 // reflection reaches.
 //
-// Writes are the IDs of the package-level variables the declaration's code writes directly (see
-// writtenVars); for a variable, only the code of the function literals in its initializer counts.
+// Writes are the IDs of the package-level variables the declaration's code writes directly: the
+// variable, or a field, element or pointee reached from it, is assigned or incremented, has its
+// address taken, receives or sends on a channel, is the first argument of delete, clear, close,
+// copy or append, or is the receiver of a method whose pointer receiver takes its address. For a
+// variable, only the code of the function literals in its initializer counts, as the rest of it
+// runs at init.
 //
 // The declaration $files hashes the package's other source files, and refers to what its assembly
 // names: the package's own symbols, the symbols of other packages outside the standard library

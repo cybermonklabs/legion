@@ -16,7 +16,7 @@ import (
 
 var unmodelledAttrs = map[string]string{
 	"race": "auto", "msan": "auto", "pure": "auto", "static": "auto", "linkmode": "auto",
-	"gc_goopts": "", "gc_linkopts": "", "cgo": "false", "cdeps": "", "copts": "", "cppopts": "", "cxxopts": "", "clinkopts": "",
+	"gc_goopts": "", "gc_linkopts": "", "cdeps": "", "copts": "", "cppopts": "", "cxxopts": "", "clinkopts": "",
 }
 
 type bazelView struct {
@@ -70,11 +70,8 @@ func (r *queryRule) unmodelled() string {
 			continue
 		}
 		value := a.StringValue
-		switch {
-		case len(a.StringListValue) > 0:
+		if len(a.StringListValue) > 0 {
 			value = strings.Join(a.StringListValue, " ")
-		case a.Name == "cgo":
-			value = fmt.Sprint(a.BooleanValue)
 		}
 		if value != def {
 			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", strings.TrimPrefix(r.Name, "@@"), a.Name, value)

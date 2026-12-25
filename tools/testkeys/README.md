@@ -35,9 +35,10 @@ A key covers:
 - each declaration the test reaches, by the hash of its syntax without comments or positions, with the compiler directives that apply to it and the bytes of the files it embeds;
 - each type whose values reach an interface, with the hash of its value and pointer method sets;
 - the code the test can call through an interface, and, when it reaches a call of a method chosen by reflection, every exported method of each type that reaches an interface and the types of their signatures, as Go's linker keeps them;
-- for a subtest, its parent's own code and the subtests that run before it.
+- for a subtest, its parent's own code and the subtests that run before it;
+- the bytes of each package's non-Go source files, and what its assembly names: the package's own functions, the symbols of other packages outside the standard library (the Go version decides the standard library's), and, when it includes `go_asm.h`, the package's types and constants.
 
-A test has no key, and so is never reusable, when the binary or a declaration it reaches is outside what the analysis can follow: Go files only a cgo build compiles, assembly that includes `go_asm.h` or names another package's symbols, a `//go:linkname` to a declaration no package of the binary has, a package that does not type-check, or a package whose files differ from the files Bazel compiles.
+A test has no key, and so is never reusable, when the binary or a declaration it reaches is outside what the analysis can follow: Go files only a cgo build compiles, a `//go:linkname` or an assembly reference to a declaration no package of the binary has, a package that does not type-check, or a package whose files differ from the files Bazel compiles.
 
 ## Tests that share state
 

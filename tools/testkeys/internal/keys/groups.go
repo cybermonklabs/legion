@@ -9,7 +9,10 @@ import (
 
 // Group is top-level tests of one binary that share state: each reaches a package-level variable
 // of the repository's own modules that the code of some top-level test writes directly (Vars,
-// summary.Decl's Writes). Groups are a report only and change no key: the tests of one binary run
+// summary.Decl's Writes). The code a test runs is what the walk reaches from the test's own
+// declaration, without what the binary's init code reaches; the walk starts with the types that
+// init code put in interfaces, so the test's dynamic calls reach their methods. Groups are a
+// report only and change no key: the tests of one binary run
 // one after another in one process, so a test can leave state that changes another's result, and
 // the full run of main after a merge, which runs all tests together, is where that shows.
 type Group struct {
@@ -23,9 +26,6 @@ type Join struct {
 	Tests int    `json:"tests"`
 }
 
-// ownWalk is what a test's own code reaches, without what its binary's init code reaches. It
-// starts with the types that init code put in interfaces, so the test's dynamic calls reach their
-// methods.
 func (g *Graph) ownWalk(node testNode) *walk {
 	w := g.newWalk()
 	copy(w.types, g.baseWalk().types)
