@@ -542,18 +542,18 @@ what is missing as the list above does (`migration <version>_<name>` for each op
 yet built), or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
-connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
+connection within one second and the outbox's reply path is ready, and `503` otherwise, with
+`missing` naming each part that is not: `database`, `outbox_inbox` or both. It does not
 check the release prerequisites again, and the file store does not decide readiness.
 NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. `/readyz` reads the reply path's last settled outcome directly, with
 no cache, so it answers without waiting on NATS. A subscription the NATS server confirmed is
-ready; while the server's refusal is the last settled outcome, `/readyz` answers `503` with
-`"missing":["outbox_inbox"]` and the outbox sends nothing. Before any outcome has settled, a
-subscription sent and not yet confirmed is not ready, and one not yet sent, as while NATS is
-down, is ready. After a refusal, the outbox's connection reconnects by itself once the grant
-admits the inbox, and the outbox sends again once the subscription is confirmed after that
-reconnect.
+ready; while the server's refusal is the last settled outcome, `missing` names `outbox_inbox`
+and the outbox sends nothing. Before any outcome has settled, a subscription sent and not yet
+confirmed is not ready, and one not yet sent, as while NATS is down, is ready. After a refusal,
+the outbox's connection reconnects by itself once the grant admits the inbox, and the outbox
+sends again once the subscription is confirmed after that reconnect.
 A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
 readiness at the last settled outcome, so an outage takes no confirmed server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the

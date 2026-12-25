@@ -1052,12 +1052,8 @@ func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []bus.
 			if _, legacy, _ := contracts.IssueEventKey(item.Item.Topic); legacy {
 				continue
 			}
-			var err error
-			if i >= answered.Stored {
-				err = answered.Err
-			}
 			select {
-			case w.result <- topicAnswer{topic: item.Item.Topic, err: err}:
+			case w.result <- topicAnswer{topic: item.Item.Topic, err: bus.BatchItemAnswer(i, answered)}:
 			default:
 			}
 		}

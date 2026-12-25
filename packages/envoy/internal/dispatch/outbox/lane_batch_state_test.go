@@ -114,14 +114,7 @@ func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []bus.Batch
 		ended := <-batch.answer
 		s.mu.Lock()
 		for i, slot := range batch.slots {
-			switch {
-			case i < ended.Stored:
-				s.giveLocked(slot, nil)
-			case ended.Err != nil:
-				s.giveLocked(slot, ended.Err)
-			default:
-				s.giveLocked(slot, bus.ErrBatchStopped)
-			}
+			s.giveLocked(slot, bus.BatchItemAnswer(i, ended))
 		}
 		s.mu.Unlock()
 		outcome <- ended
