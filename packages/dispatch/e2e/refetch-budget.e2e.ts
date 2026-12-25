@@ -877,8 +877,10 @@ async function projectBoard(
     await expect(shown(last.key, `${last.title} renamed`)).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
     console.log(`REFETCH-BOARD [${testInfo.project.name}] counted reads: ${cellReads}`);
-    expect(cellReads, "reads of the path this row counts").toBeGreaterThan(0);
-    expect(cellReads, "reads of the path this row counts").toBeLessThanOrEqual(BOARD_CELL_READS);
+    expect(cellReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(cellReads, "the counted path's reads against the budget").toBeLessThanOrEqual(
+      BOARD_CELL_READS
+    );
   } finally {
     await alice.close();
   }
@@ -916,8 +918,12 @@ for (const { counted, drawsBoard, what } of [
       `REFETCH-BOARD-CONTROL [${testInfo.project.name}] ${what}: ${message.replaceAll("\n", " | ")}`
     );
     expect(failure, "the project board row fails").toBeInstanceOf(Error);
-    expect(message, "the row fails at its floor").toContain("reads of the path this row counts");
-    expect(message, "the row fails at its floor").toMatch(/Expected: > 0\s+Received: +0/);
+    // The floor alone carries this label, and `toBeGreaterThan(0)` can fail on no other count,
+    // so a message holding it says the counter saw nothing where the row needs a read.
+    expect(message, "the row fails at its floor").toContain(
+      "reads of the counted path in the window"
+    );
+    expect(message, "the row fails at its floor").toContain("> 0");
   });
 }
 
@@ -995,8 +1001,8 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     ).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
     console.log(`REFETCH-TABLE [${testInfo.project.name}] project reads: ${projectReads}`);
-    expect(projectReads, "reads of the path this row counts").toBeGreaterThan(0);
-    expect(projectReads, "reads of the path this row counts").toBeLessThanOrEqual(7);
+    expect(projectReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(projectReads, "the counted path's reads against the budget").toBeLessThanOrEqual(7);
   } finally {
     await alice.close();
   }
