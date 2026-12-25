@@ -364,6 +364,7 @@ func serveGCP(t *testing.T, f *fakeGCP) string {
 		"GOOGLE_OAUTH_ACCESS_TOKEN": gcpToken,
 	}
 	f.dialOpts = []option.ClientOption{
+		option.WithUniverseDomain("googleapis.com"),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: gcpRoots}))),
 	}
 	return addr

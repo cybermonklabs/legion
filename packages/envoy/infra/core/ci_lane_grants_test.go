@@ -1,11 +1,13 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -49,17 +51,18 @@ func TestRenderedCILaneGrants(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
+	ctx := testnats.Context(t)
+	admin, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	t.Run("only Dispatch and the webhook listener host publish on the CI lane", func(t *testing.T) {
-		makeCIEventsStream(t, js)
+		makeCIEventsStream(t, ctx, js)
 		t.Cleanup(func() {
-			require.NoError(t, js.DeleteStream(topology.CIEventsStream, natsgo.Context(testnats.Context(t))))
+			require.NoError(t, js.DeleteStream(topology.CIEventsStream, natsgo.Context(ctx)))
 		})
 		checkCILanePublishes(t, uri, js, users)
 	})
 	t.Run("the host cannot republish onto the CI lane", func(t *testing.T) {
-		makeCIEventsStream(t, js)
-		checkCILaneRepublish(t, uri, js, host.seed, listener.seed)
+		makeCIEventsStream(t, ctx, js)
+		checkCILaneRepublish(t, uri, admin, js, host.seed, listener.seed)
 	})
 }
 
@@ -82,7 +85,7 @@ func checkCILanePublishes(t *testing.T, uri string, js natsgo.JetStreamContext, 
 		require.NoError(t, conns[u.name].FlushWithContext(ctx), "%s: flush", u.name)
 	}
 	held := testwait.Until(t, "the CI events stream to hold Dispatch's and the webhook listener host's messages", func() ([]string, bool) {
-		held, read := ciEventsBodies(js)
+		held, read := ciEventsBodies(ctx, js)
 		if !read {
 			return nil, false
 		}
@@ -114,13 +117,13 @@ func checkCILanePublishes(t *testing.T, uri string, js natsgo.JetStreamContext, 
 	requireSubscribeRefused(t, refusals["example-host-a"], contracts.CITopicPrefix+">")
 }
 
-func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
+func makeCIEventsStream(t *testing.T, ctx context.Context, js natsgo.JetStreamContext) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			stream := store.Config()
 			stream.Replicas, stream.MaxBytes = 1, 1<<20
-			_, err := js.AddStream(&stream)
+			_, err := js.AddStream(&stream, natsgo.Context(ctx))
 			require.NoError(t, err, "make %s", topology.CIEventsStream)
 			return
 		}
@@ -128,26 +131,32 @@ func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Fatalf("topology.Declared() holds no row of %s", topology.CIEventsStream)
 }
 
-func ciEventsBodies(js natsgo.JetStreamContext) ([]string, bool) {
-	stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
-	if err != nil {
-		return nil, false
+func ciEventsBodies(ctx context.Context, js natsgo.JetStreamContext) ([]string, bool) {
+	info, err := js.StreamInfo(topology.CIEventsStream, natsgo.Context(ctx))
+	if err != nil || info.State.Msgs == 0 {
+		return nil, err == nil
 	}
-	var held []string
-	for _, msg := range stored {
+	held := make([]string, 0, info.State.Msgs)
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+		msg, err := js.GetMsg(topology.CIEventsStream, seq, natsgo.Context(ctx))
+		if err != nil {
+			return nil, false
+		}
 		held = append(held, string(msg.Data))
 	}
 	return held, true
 }
 
-func checkCILaneRepublish(t *testing.T, uri string, admin natsgo.JetStreamContext, hostSeed, listenerSeed string) {
+func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admin natsgo.JetStreamContext, hostSeed, listenerSeed string) {
 	t.Helper()
 	ctx := testnats.Context(t)
 	interests := "KV_" + bus.InterestBucket
 	keys := "$KV." + bus.InterestBucket + "."
-	_, err := admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
+	buckets, err := jetstream.New(adminConn)
+	require.NoError(t, err)
+	_, err = buckets.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err, "make the interest bucket")
-	info, err := admin.StreamInfo(interests)
+	info, err := admin.StreamInfo(interests, natsgo.Context(ctx))
 	require.NoError(t, err)
 	republishing := info.Config
 	republishing.RePublish = &natsgo.RePublish{Source: keys + ">", Destination: contracts.CITopicPrefix + "workflow_job.>"}
@@ -162,18 +171,18 @@ func checkCILaneRepublish(t *testing.T, uri string, admin natsgo.JetStreamContex
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.FlushWithContext(ctx))
 	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
-		_, err := admin.GetLastMsg(interests, keys+"host")
+		_, err := admin.GetLastMsg(interests, keys+"host", natsgo.Context(ctx))
 		return struct{}{}, err == nil
 	})
 
 	listenerConn, listenerJS, _ := connectGrantedWith(t, uri, listenerSeed, testnats.MaxWait(t))
-	_, err = listenerJS.UpdateStream(&republishing)
+	_, err = listenerJS.UpdateStream(&republishing, natsgo.Context(ctx))
 	require.NoError(t, err, "the listener's own user updates a bucket its listener raises")
 	const control = "written-by-listener"
 	require.NoError(t, listenerConn.Publish(keys+"listener", []byte(control)))
 	require.NoError(t, listenerConn.FlushWithContext(ctx))
 	held := testwait.Until(t, "the CI events stream to store the listener's republished key", func() ([]string, bool) {
-		held, read := ciEventsBodies(admin)
+		held, read := ciEventsBodies(ctx, admin)
 		return held, read && slices.Contains(held, control)
 	})
 	require.Equal(t, []string{control}, held, "the CI events stream holds a republish of a user its rendered grant should refuse")

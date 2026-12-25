@@ -3,6 +3,7 @@
 package natsgrant_test
 
 import (
+	"context"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -70,7 +71,9 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	require.NoError(t, err)
 	changed := stream.Config
 	changed.Description = "writer must not change the topology"
-	_, err = writer.JS().UpdateStream(&changed, natsgo.Context(ctx))
+	updateCtx, cancelUpdate := context.WithCancel(ctx)
+	_, err = writer.JS().UpdateStream(&changed, natsgo.Context(updateCtx))
+	cancelUpdate()
 	requireRefused(t, err, "$JS.API.STREAM.UPDATE."+changed.Name, "Dispatch's grant")
 	unchanged, err := adminJS.StreamInfo(changed.Name)
 	require.NoError(t, err)

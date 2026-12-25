@@ -150,11 +150,13 @@ func checkEdgeDirectGet(t *testing.T, uri, edgeSeed, listenerSeed, adminSeed str
 	for _, name := range append([]string{"SCRATCH_DG_CONTROL", "SCRATCH_DG_GONE"}, streams...) {
 		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, admin.DeleteStream(name, natsgo.Context(ctx))) })
 		_, err = admin.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"), natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
 	_, err = adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, adminStreams.DeleteKeyValue(ctx, bus.InterestBucket)) })
 	state := func(name string) string {
 		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
@@ -418,6 +420,7 @@ func checkPushConsumerHeartbeat(t *testing.T, uri, edgeSeed, adminSeed string) {
 	for _, name := range []string{"SCRATCH_HB", "SCRATCH_HB_UNSUBSCRIBED"} {
 		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, admin.DeleteStream(name, natsgo.Context(ctx))) })
 	}
 	const target = "$JS.API.STREAM.DELETE.SCRATCH_HB"
 	_, err = adminConn.SubscribeSync(target)
@@ -438,6 +441,7 @@ func checkPushConsumerHeartbeat(t *testing.T, uri, edgeSeed, adminSeed string) {
 	require.NoError(t, adminConn.FlushWithContext(ctx))
 	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "edge-hb-plain", FilterSubject: "notifications.agent.ses_edge_hb_edge-hb-plain", DeliverSubject: plain, AckPolicy: natsgo.AckNonePolicy, Heartbeat: heartbeat}, natsgo.Context(ctx))
 	require.NoError(t, err, "the edge creates a push consumer with a heartbeat delivering on %s", plain)
+	t.Cleanup(func() { require.NoError(t, admin.DeleteConsumer(bus.Stream, "edge-hb-plain", natsgo.Context(ctx))) })
 	beat := nextMsg(t, plainBeats, "a heartbeat at the client subscribed to "+plain)
 	require.Equal(t, "100", beat.Header.Get("Status"), "the heartbeat's status")
 	require.True(t, present(t, ctx, admin, "SCRATCH_HB"), "SCRATCH_HB, whose delete the server refused a consumer to deliver on")

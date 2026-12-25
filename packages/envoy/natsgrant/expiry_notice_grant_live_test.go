@@ -74,7 +74,6 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 func TestExpiryNoticeGrants(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	subject := expiryNoticeSubject
-	reader, _ := grantedConnection(t, hub.uri, hub.reader)
 	ctx := testnats.Context(t)
 
 	t.Run("the listener's user stores a message on the subject and Dispatch's user reads it back", func(t *testing.T) {
@@ -93,6 +92,7 @@ func TestExpiryNoticeGrants(t *testing.T) {
 	})
 
 	t.Run("only the listener's, Dispatch's, a listener host's and a host's users publish on the subject", func(t *testing.T) {
+		reader, _ := grantedConnection(t, hub.uri, hub.reader)
 		received, err := reader.SubscribeSync("notifications.>")
 		require.NoError(t, err)
 		require.NoError(t, reader.FlushWithContext(ctx))

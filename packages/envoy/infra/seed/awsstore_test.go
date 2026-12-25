@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -46,6 +47,10 @@ func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
 	require.Equal(t, awsRegion, cfg.Region)
 	require.Equal(t, logging.Nop{}, cfg.Logger, "the SDK's logger, which can print request bodies, is off")
 	require.Zero(t, cfg.ClientLogMode)
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:1", nil)
+	require.NoError(t, err)
+	_, err = cfg.HTTPClient.Do(req)
+	require.ErrorContains(t, err, "AWS fixture refused a request outside its test server")
 }
 
 func TestAWSCheck(t *testing.T) {
@@ -610,6 +615,7 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		want  string
 		clean string
 		reach bool
+		path  string
 	}{
 		{name: "AWS_REGION", setup: func(c configCase, v string) { c.env("AWS_REGION", v) }, want: "AWS_REGION", clean: awsRegion, reach: true},
 		{name: "AWS_REGION, lowercase", setup: func(c configCase, v string) { c.env("AWS_REGION", strings.ToLower(v)) },
@@ -785,14 +791,15 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		{name: "endpoint_url's path", setup: func(c configCase, v string) {
 			c.env("AWS_ENDPOINT_URL", "")
 			c.config("[default]\nendpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "endpoint_url"), clean: "clean-path", reach: true},
+		}, want: profile("default", "endpoint_url"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's Secrets Manager endpoint_url", setup: func(c configCase, v string) {
+			c.env("AWS_ENDPOINT_URL", "")
 			c.config("[default]\nservices = example\n\n[services example]\nsecrets_manager =\n  endpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "the secrets_manager endpoint_url of its services section"), clean: "clean-path", reach: true},
+		}, want: profile("default", "the secrets_manager endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's STS endpoint_url", args: []string{"--expect-account", awsAccount}, setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL_STS", "")
+			c.env("AWS_ENDPOINT_URL", "", "AWS_ENDPOINT_URL_STS", "", "AWS_ENDPOINT_URL_SECRETS_MANAGER", c.url)
 			c.config("[default]\nservices = example\n\n[services example]\nsts =\n  endpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "the sts endpoint_url of its services section"), clean: "clean-path", reach: true},
+		}, want: profile("default", "the sts endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "aws_access_key_id", setup: func(c configCase, v string) {
 			c.noEnvCredentials()
 			c.credentials("[default]\naws_access_key_id = " + v + "\naws_secret_access_key = example-signing-key\n")
@@ -830,6 +837,9 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 						require.NotContains(t, errs.String(), notEchoed, "a clean configuration is not refused as a seed")
 						if row.reach {
 							require.True(t, f.requests() > 0 || ran, "the clean configuration reaches the request; stderr %q", errs.String())
+						}
+						if row.path != "" {
+							require.True(t, f.sawPath(row.path), "the clean endpoint must receive a request at %s", row.path)
 						}
 						f.forgetUnexpected()
 						return

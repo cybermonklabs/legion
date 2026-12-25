@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,10 +20,12 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
@@ -52,9 +56,11 @@ type fakeAWS struct {
 
 	env        map[string]string
 	baseConfig string
+	client     *awshttp.BuildableClient
 
 	calls      []string
 	tokens     []string
+	paths      []string
 	unexpected []string
 
 	failures                               map[string]awsFailure
@@ -99,6 +105,7 @@ func (f *fakeAWS) written() bool { return len(f.tokens) > 0 }
 func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.paths = append(f.paths, r.URL.Path)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		f.reject(w, "unreadable body: "+err.Error())
@@ -380,10 +387,27 @@ func (f *fakeAWS) forgetUnexpected() {
 	f.unexpected = nil
 }
 
+func (f *fakeAWS) sawPath(path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.paths, path)
+}
+
 func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
+	host := server.Listener.Addr().String()
+	f.client = awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
+		dial := transport.DialContext
+		transport.Proxy = nil
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address != host {
+				return nil, errors.New("AWS fixture refused a request outside its test server")
+			}
+			return dial(ctx, network, address)
+		}
+	})
 	dir := t.TempDir()
 	f.baseConfig = filepath.Join(dir, "default-config")
 	require.NoError(t, os.WriteFile(f.baseConfig, []byte("[default]\noutput = json\n"), 0o600))
@@ -415,10 +439,16 @@ func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) 
 func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 	env := f.env
 	profile, configFiles, credentialsFiles := f.profile()
+	metadata := imds.ClientDisabled
+	if env["AWS_EC2_METADATA_SERVICE_ENDPOINT"] != "" {
+		metadata = imds.ClientEnabled
+	}
 	options := []func(*config.LoadOptions) error{
 		config.WithSharedConfigProfile(profile),
 		config.WithSharedConfigFiles(configFiles),
 		config.WithSharedCredentialsFiles(credentialsFiles),
+		config.WithHTTPClient(f.client),
+		config.WithEC2IMDSClientEnableState(metadata),
 		config.WithBaseEndpoint(env["AWS_ENDPOINT_URL"]),
 		config.WithAppID(env["AWS_SDK_UA_APP_ID"]),
 		config.WithEC2IMDSEndpoint(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"]),
@@ -455,6 +485,7 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 			key, env["AWS_SECRET_ACCESS_KEY"], env["AWS_SESSION_TOKEN"])))
 	} else if endpoint := env["AWS_CONTAINER_CREDENTIALS_FULL_URI"]; endpoint != "" {
 		provider := endpointcreds.New(endpoint, func(o *endpointcreds.Options) {
+			o.HTTPClient = f.client
 			o.AuthorizationToken = env["AWS_CONTAINER_AUTHORIZATION_TOKEN"]
 		})
 		options = append(options, config.WithCredentialsProvider(provider))
@@ -464,12 +495,22 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 	if err != nil {
 		return aws.Config{}, err
 	}
-	if region == "" {
-		for _, source := range cfg.ConfigSources {
-			if shared, ok := source.(config.SharedConfig); ok {
-				cfg.Region = shared.Region
-			}
+	var shared config.SharedConfig
+	cfg.ConfigSources = slices.DeleteFunc(cfg.ConfigSources, func(source any) bool {
+		switch local := source.(type) {
+		case config.EnvConfig:
+			return true
+		case config.SharedConfig:
+			shared = local
 		}
+		return false
+	})
+	cfg.BaseEndpoint = nil
+	if endpoint := firstSet(env["AWS_ENDPOINT_URL"], shared.BaseEndpoint); endpoint != "" {
+		cfg.BaseEndpoint = aws.String(endpoint)
+	}
+	if region == "" {
+		cfg.Region = shared.Region
 	}
 	if path := env["AWS_WEB_IDENTITY_TOKEN_FILE"]; path != "" {
 		cfg.Credentials = aws.NewCredentialsCache(stscreds.NewWebIdentityRoleProvider(
