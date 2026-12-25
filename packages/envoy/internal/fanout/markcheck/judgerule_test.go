@@ -8,9 +8,10 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-// JudgeRule judges a rule's hold to the step: envoy_marks_reconcile_held, rendered at for: 30s, fires
-// over a reconcile hold whose series has read 1 for 31 seconds, and not over one that has read 1 for
-// 29, nor over a series that has read 0 throughout.
+// JudgeRule judges a rule's hold to the step: envoy_marks_reconcile_held, rendered for the judge's
+// stack at for: 30s, whose selectors take the stack's labels the rig's scrapes lack, fires over a
+// reconcile hold whose series has read 1 for 31 seconds, and not over one that has read 1 for 29,
+// nor over a series that has read 0 throughout.
 func TestJudgeRuleFiresAfterItsHold(t *testing.T) {
 	t.Parallel()
 	const name = "envoy_marks_reconcile_held"

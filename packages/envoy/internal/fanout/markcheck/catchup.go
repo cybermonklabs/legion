@@ -80,9 +80,12 @@ const catchupReadBound = 30 * time.Second
 // step on (catchuptest.DispatchStepOn) and the entry (putFanoutReadiness). Its /readyz answering 200
 // does not show that it serves: a replica that waits at its start check answers 200 there. It is
 // built with the natslive tag, under which catch-up reads catchupCopyTTLSetting: its retention rules
-// take a copy to live the rig's CopyTTL, as fan-out's copies do.
+// take a copy to live the rig's CopyTTL, as fan-out's copies do. It first hands catch-up's two kinds
+// Cipher's own grants (testnats.UseCatchupKindGrants), which the rig's callout gives each of their
+// CONNECTs and without which it refuses them.
 func (r *Rig) StartCatchup(t *testing.T) *Catchup {
 	t.Helper()
+	testnats.UseCatchupKindGrants(catchuptest.StorageGrant(), catchuptest.AnswerGrant(t))
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup-markcheck", Target: "./catchupmain", Flags: []string{"-tags", "natslive"}})
 	var urls []string
 	for _, s := range r.Servers {
