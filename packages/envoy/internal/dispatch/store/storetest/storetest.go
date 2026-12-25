@@ -1213,11 +1213,9 @@ func cloneStatement(name, template string) string {
 }
 
 func productionSettings(end time.Time, bounded bool, name, what string, timing *cloneTiming) error {
-	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), timing); err != nil {
-		return fmt.Errorf("turn JIT off on %s: %w", what, err)
-	}
-	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout), timing); err != nil {
-		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	statement := testdb.WithoutJIT(name) + "; " + testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)
+	if err := adminExecUntil(end, bounded, statement, timing); err != nil {
+		return fmt.Errorf("set the clone's JIT and role statement_timeout on %s: %w", what, err)
 	}
 	return nil
 }
