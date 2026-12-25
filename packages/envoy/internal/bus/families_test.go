@@ -10,13 +10,13 @@ import (
 )
 
 // Every subject the stream carries has a family of eventline's table of its own, in each of its
-// forms: each subject the notification subjects name (StreamSubjects) and each of the listener's
-// own lanes (ListenerOwnLanes), read from those lists, so a subject or a lane added to the stream
-// without a row of the table fails here, naming it. Each pattern is tried with tails that give its
-// subjects their project form where its family has one (an agent subject, an issue's topic, a kept
-// role lane, and the failed-delivery report of an agent subject), and every form
-// contracts.TopicForms gives a subject must land on the subject's family. The test fails unless
-// those four families were each tried in two forms.
+// forms: each pattern the stream stores (StreamCarriedSubjects), the notification subjects, the
+// listener's own lanes and a reader's own lanes among them, read from that list, so a subject or a
+// lane added to the stream without a row of the table fails here, naming it. Each pattern is tried
+// with tails that give its subjects their project form where its family has one (an agent subject,
+// an issue's topic, a kept role lane, and the failed-delivery report of an agent subject), and
+// every form contracts.TopicForms gives a subject must land on the subject's family. The test fails
+// unless those four families were each tried in two forms.
 //
 // eventline imports no package of this module, so its table writes each prefix as a literal; each
 // one that a constant here names is that constant: a subject one token past the constant is the
@@ -30,10 +30,7 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 		"role.INFRA.legion-infra-infra-12-tester",
 		"deploy-squad",
 	}
-	patterns := bus.StreamSubjects()
-	for _, lane := range bus.ListenerOwnLanes() {
-		patterns = append(patterns, lane+">")
-	}
+	patterns := bus.StreamCarriedSubjects()
 	twoForms := map[string]bool{}
 	for _, pattern := range patterns {
 		prefix, wildcard := strings.CutSuffix(pattern, ">")
@@ -79,6 +76,7 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 		{"envoy_resume", bus.SessionResumeSubjectPrefix},
 		{"envoy_takeover", bus.TakeoverSubjectPrefix},
 		{"envoy_direct_send", bus.DirectSendReceiptPrefix},
+		{"envoy_github_rate", contracts.GithubRateTopicPrefix},
 	} {
 		if got := eventline.SubjectFamily(row.constant + "x"); got != row.family {
 			t.Errorf("SubjectFamily(%q) = %q, want %q: the table's %s prefix is not %q", row.constant+"x", got, row.family, row.family, row.constant)
