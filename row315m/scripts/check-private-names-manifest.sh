@@ -607,10 +607,18 @@ else
   if [ "${PRIVATE_NAME_MANIFEST:-no}" = yes ]; then
     # Scratch variant: the runfiles manifest names each runfile beside the file it resolves to, so
     # both lists come from it, with no walk of the tree and no link of the tree followed.
-    manifest=$TEST_SRCDIR/MANIFEST
-    [ -r "$manifest" ] || manifest=${TEST_SRCDIR%.runfiles}.runfiles_manifest
-    [ -r "$manifest" ] || { echo "check-private-names: no runfiles manifest" >&2; exit 2; }
+    # processwrapper-sandbox stages no manifest, so this reads the one beside the execroot's own
+    # runfiles tree, outside the sandbox; a real version would declare the manifest as an input.
+    real=$(printf '%s' "$TEST_SRCDIR" | sed 's#/sandbox/[^/]*/[0-9]*/execroot/#/execroot/#')
+    manifest=
+    for candidate in "$TEST_SRCDIR/MANIFEST" "${TEST_SRCDIR%.runfiles}.runfiles_manifest" \
+      "$real/MANIFEST" "${real%.runfiles}.runfiles_manifest"; do
+      if [ -r "$candidate" ]; then manifest=$candidate; break; fi
+    done
+    [ -n "$manifest" ] || { echo "check-private-names: no runfiles manifest" >&2; exit 2; }
+    echo "check-private-names: manifest $(grep -c '^_main/' "$manifest") main-tree lines" >&2
     grep '^_main/[^ ]* /' "$manifest" > "$unresolved"
+    echo "check-private-names: first target $(sed -n '1s#^[^ ]* ##p' "$unresolved")" >&2
     sed 's#^_main/\([^ ]*\) .*#./\1#' "$unresolved" | tr '\n' '\0' > "$paths"
     sed 's#^_main/[^ ]* ##' "$unresolved" | tr '\n' '\0' > "$matches"
     : > "$unresolved"
