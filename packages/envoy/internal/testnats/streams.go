@@ -593,6 +593,7 @@ func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context
 	}
 	shows := func(answer infoRead[T]) bool { return answer.err == nil && done(answer.info) }
 	extra := make(chan infoRead[T])
+	var seen *T
 	return until(t, boundOf(t), what, func() (infoRead[T], bool) {
 		turn := make(chan infoRead[T])
 		send(turn)
@@ -601,10 +602,17 @@ func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context
 		for {
 			select {
 			case answer := <-turn:
+				if answer.err != nil {
+					answer.info = seen
+				}
+				seen = answer.info
 				return answer, shows(answer)
 			case answer := <-extra:
 				if shows(answer) {
 					return answer, true
+				}
+				if answer.err == nil {
+					seen = answer.info
 				}
 			case <-pace.C:
 				send(extra)

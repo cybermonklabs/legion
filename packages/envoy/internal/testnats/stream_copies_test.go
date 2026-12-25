@@ -2,6 +2,9 @@ package testnats_test
 
 import (
 	"context"
+	"fmt"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -130,6 +133,45 @@ func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
 		}}
 		if info := testnats.AwaitStreamCopies(t, js, "COPIES", 3); info == nil || !info.Cluster.Replicas[0].Current {
 			t.Errorf("the wait returned %+v, want the answer that shows three settled copies", info)
+		}
+	})
+}
+
+type waitThatFails struct {
+	testing.TB
+	deadline time.Time
+	failure  string
+}
+
+func (w *waitThatFails) Deadline() (time.Time, bool) { return w.deadline, true }
+
+func (w *waitThatFails) Fatalf(format string, args ...any) {
+	w.failure = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
+		js := &scriptedCopies{began: time.Now(), answer: func(read int, _ time.Duration) copiesAnswer {
+			if read == 2 {
+				return copiesAnswer{info: threeCopies("n1", false)}
+			}
+			return copiesAnswer{}
+		}}
+		wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			testnats.AwaitStreamCopies(wait, js, "COPIES", 3)
+		}()
+		<-ended
+		for _, want := range []string{"3 copies configured", context.DeadlineExceeded.Error()} {
+			if !strings.Contains(wait.failure, want) {
+				t.Errorf("the wait failed with %q, want it to hold %q", wait.failure, want)
+			}
+		}
+		if open := js.open.Load(); open != 0 {
+			t.Errorf("%d reads were still open when the wait gave up", open)
 		}
 	})
 }
