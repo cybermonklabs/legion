@@ -106,6 +106,8 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 A Go case's measured time includes both its subtests' work and their wait for a parallel slot.
+An ordinary Go test writes `casecap/go-cases.jsonl` under its own undeclared outputs.
+Runs through the native Go adapter write `casecap/go-<pid>.jsonl` so several runs can report into one output directory without overwriting each other.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
