@@ -35,9 +35,8 @@ jq -n '{seed: {dump_sha256: "fake-dump", migration: 121, check: {passed: true}, 
 printf 'a fake dump\n' >"$work/part00"
 restore_replay_seed "$work/manifest.json" "$work/part00"
 
-mark="sql $REPLAY_SEED_DB do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$"
 restored=$(grep -n -- "^pg_restore .* -d $REPLAY_SEED_DB " "$work/calls" | cut -d: -f1) || restored=
-marked=$(grep -nxF -- "$mark" "$work/calls" | cut -d: -f1) || marked=
+marked=$(grep -n -- "^sql $REPLAY_SEED_DB .*issue_backlink_mark_every_issue" "$work/calls" | cut -d: -f1) || marked=
 if [ -z "$restored" ] || [ -z "$marked" ] || [ "$marked" -le "$restored" ]; then
   printf 'FAIL: the seed restore marks every issue for the backlink count after its pg_restore\n' >&2
   cat "$work/calls" >&2

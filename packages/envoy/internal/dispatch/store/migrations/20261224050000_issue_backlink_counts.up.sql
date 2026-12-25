@@ -79,13 +79,11 @@
 --     inserts one raw mark naming every issue, read before a truncate of issues itself empties
 --     it, so the worker counts every issue again with no sweep.
 --
--- What each relation's rows name is refs.backlinkMarkedRelations, the Go table each
--- issue_backlink_mark_<relation>() is written from (refs.backlinkMarkFunction), and the worker
--- turns a node into its issues in its own snapshot, after the write committed: a lookup inside the
--- writer's transaction could miss a link another transaction adds at the same moment.
+-- The worker turns a node into its issues in its own snapshot, after the write committed: a lookup
+-- inside the writer's transaction could miss a link another transaction adds at the same moment.
 -- refs' TestTriggerInventoryFromIssueStatement reads the relations, columns and functions the
 -- statement reads from Postgres itself (pg_depend) and holds every relation, and each of its
--- partitions, to its four triggers and its function to that text, and
+-- partitions, to its four triggers, and
 -- TestEveryCountedWriteLeavesItsMark holds each mark to what its write changed.
 --
 -- The two functions that write a raw mark outside a trigger, relation '' and op the reason they
@@ -306,13 +304,13 @@ create table public.issue_backlink_count_reports (
   primary key (definition_id, process, reported_at)
 );
 
--- Each relation's mark, as refs.backlinkMarkFunction writes it from refs.backlinkMarkedRelations.
+-- Each relation's mark.
 -- Each branch reads the transition tables its trigger names; plpgsql plans a statement only when
 -- it first runs it, so a branch another trigger takes is never planned against tables it lacks.
 -- A statement trigger fires for a statement that changed no row, so each branch first returns
 -- where the statement changed nothing the count reads: an insert or a delete with no transition
 -- row, or an update whose old rows, over the counted columns, leave nothing once its new rows are
--- taken away (refs.backlinkMarkFunction says why that one direction is enough).
+-- taken away; an update has as many old rows as new ones, so that one direction is enough.
 -- The mark's two lists, the issues and the node pairs, are each read in a pass of their own over
 -- the changed rows. An update's marked rows are the old and the new rows of each value of the
 -- counted columns whose number of rows the update changed, found as `except all` both ways over
@@ -1100,7 +1098,7 @@ begin
 end $$;
 
 -- A truncate of a marked relation, before it empties the relation: one mark naming every issue,
--- read before a truncate of issues itself empties it (refs.backlinkMarkTruncateSource). Postgres
+-- read before a truncate of issues itself empties it. Postgres
 -- runs every before truncate trigger of a statement, a cascade's included, before it empties any
 -- table.
 create function public.issue_backlink_mark_truncate() returns trigger

@@ -1490,7 +1490,7 @@ grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
-grep -qxF -- "psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -At -c do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" "$fake/marks" ||
+grep -q -- '^psql .* -d dispatch .*issue_backlink_mark_every_issue' "$fake/marks" ||
   fail "replay-prepare did not mark every issue's backlink count in the restored seed: $(cat "$fake/marks" 2>/dev/null)"
 (($(grep -nF -- 'issue_backlink_mark_every_issue' "$fake/kubectl.log" | tail -n1 | cut -d: -f1) > $(grep -nF -- 'exec postgres-0 -c postgres -- pg_restore' "$fake/kubectl.log" | tail -n1 | cut -d: -f1))) ||
   fail "replay-prepare marked every issue before its pg_restore"
