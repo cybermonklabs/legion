@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/service"
@@ -28,6 +29,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// mail8Within bounds a case (8) wait on one step of fan-out or the listener: retire's done once
+// its hook can decide, and a message's delivery through the session consumer; each takes fan-out
+// or the listener seconds, so a wait past it fails at the step rather than at the test's deadline.
+const mail8Within = 3 * time.Minute
 
 // mail8Retire is what the move tool's stand-in's retire of a session came to, and when it returned.
 type mail8Retire struct {
@@ -51,14 +57,19 @@ func mail8StartRetire(t *testing.T, r *Rig, sid string) <-chan mail8Retire {
 	return done
 }
 
-// mail8AwaitDone waits until retire of sid answers done.
+// mail8AwaitDone waits up to mail8Within until retire of sid answers done.
 func mail8AwaitDone(t *testing.T, what, sid string, done <-chan mail8Retire) mail8Retire {
 	t.Helper()
-	got := testwait.Receive(t, what+": the move tool's retire of "+sid+" to answer done", done)
-	if got.err != nil {
-		t.Fatalf("%s: the move tool's retire of %s answered %+v, %v; want done", what, sid, got.replies, got.err)
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("%s: the move tool's retire of %s answered %+v, %v; want done", what, sid, got.replies, got.err)
+		}
+		return got
+	case <-time.After(mail8Within):
+		t.Fatalf("%s: the move tool's retire of %s answered no done within %s", what, sid, mail8Within)
+		return mail8Retire{}
 	}
-	return got
 }
 
 // mail8NotDone fails the test where retire of sid has already answered.
@@ -193,10 +204,11 @@ func mail8Contexts(t *testing.T, r *Rig, sid string) ([]*fanouttest.HeadContext,
 }
 
 // mail8Register registers session sid with l the legacy way, as cmd/listener's own tests do: a
-// consumer registration on /v1/interests/subscribe, self-subscribed, with no topic.
+// consumer registration on /v1/interests/subscribe, self-subscribed, following its own agent
+// subject in every project, where the rig's senders store its direct mail.
 func mail8Register(t *testing.T, l *Listener, sid string) {
 	t.Helper()
-	body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: sid, Topics: []string{}, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-" + freshID(t)}})
+	body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: sid, Topics: []string{contracts.AgentSubject("*", sid)}, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-" + freshID(t)}})
 	if err != nil {
 		t.Fatalf("encode the registration of %s: %v", sid, err)
 	}
@@ -218,9 +230,9 @@ func mail8Register(t *testing.T, l *Listener, sid string) {
 	}
 }
 
-// mail8Yielded waits until sid's session consumer on ENVOY_NOTIFICATIONS, which the listener made
-// at its registration, yields the message at seq to a pull, as it yields it to the session through
-// the listener.
+// mail8Yielded waits up to mail8Within until sid's session consumer on ENVOY_NOTIFICATIONS, which
+// the listener made at its registration, yields the message at seq to a pull, as it yields it to
+// the session through the listener.
 func mail8Yielded(t *testing.T, r *Rig, sid string, seq uint64) {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sid)
@@ -228,23 +240,39 @@ func mail8Yielded(t *testing.T, r *Rig, sid string, seq uint64) {
 		t.Fatalf("no session consumer can be named after %s", sid)
 	}
 	js := r.Ops.JetStream(bus.Stream)
-	consumer := testwait.Until(t, "the listener to make "+sid+"'s session consumer "+name, func() (jetstream.Consumer, bool) {
-		c, err := js.Consumer(testnats.Context(t), bus.Stream, name)
-		return c, err == nil
-	})
 	var yielded []uint64
-	testwait.Until(t, fmt.Sprintf("%s's session consumer %s to yield the message at %d", sid, name, seq), func() ([]uint64, bool) {
+	last := "no read yet"
+	for until := time.Now().Add(mail8Within); time.Now().Before(until); {
+		consumer, err := js.Consumer(testnats.Context(t), bus.Stream, name)
+		if err != nil {
+			last = "the consumer: " + err.Error()
+			time.Sleep(time.Second)
+			continue
+		}
+		info, err := consumer.Info(testnats.Context(t))
+		if err != nil {
+			last = "the consumer's info: " + err.Error()
+			time.Sleep(time.Second)
+			continue
+		}
+		state := fmt.Sprintf("filters %q from %d, delivered through %d, %d pending", info.Config.FilterSubjects, info.Config.OptStartSeq, info.Delivered.Stream, info.NumPending)
 		batch, err := consumer.Fetch(32, jetstream.FetchMaxWait(time.Second))
 		if err != nil {
-			return yielded, false
+			last = fmt.Sprintf("yielded %v; %s; fetch: %v", yielded, state, err)
+			time.Sleep(time.Second)
+			continue
 		}
 		for msg := range batch.Messages() {
 			if meta, err := msg.Metadata(); err == nil {
 				yielded = append(yielded, meta.Sequence.Stream)
 			}
 		}
-		return yielded, slices.Contains(yielded, seq)
-	})
+		if slices.Contains(yielded, seq) {
+			return
+		}
+		last = fmt.Sprintf("yielded %v; %s; batch: %v", yielded, state, batch.Error())
+	}
+	t.Fatalf("within %s %s's session consumer %s yielded no message at %d; last read: %s", mail8Within, sid, name, seq, last)
 }
 
 // mail8HeldHook takes over, or restarts in its place, the deposed owner of d's partition 0 with the
