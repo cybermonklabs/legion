@@ -1,4 +1,4 @@
-package censusfixture
+package censusfixturetest
 
 import (
 	"bytes"

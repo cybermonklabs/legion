@@ -59,7 +59,7 @@ func EncodeEnvelope(provenance Provenance, result Result) (string, error) {
 	return string(append(encoded, '\n')), nil
 }
 func encodeOversize(provenance Provenance) (string, error) {
-	value := envelope{SchemaVersion: 1, RunID: provenance.RunID, Attempt: provenance.Attempt, Commit: provenance.Commit, Reason: &Reason{Code: "census_output", Message: "census envelope exceeds the bounded output size"}}
+	value := envelope{SchemaVersion: 1, RunID: provenance.RunID, Attempt: provenance.Attempt, Commit: provenance.Commit, Reason: &Reason{Code: ReasonCensusOutput, Message: "census envelope exceeds the bounded output size"}}
 	raw, _ := json.Marshal(value)
 	raw = asciiJSON(raw)
 	if len(raw)+1 > maxEnvelopeBytes {

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/layoutstep"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/natsversion"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -38,16 +40,20 @@ func Start(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return start(ctx, req, dependencies{kube: client, http: http.DefaultClient, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
+	return start(ctx, req, dependencies{kube: client, http: &http.Client{}, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
 }
+
 func requestRefusal(req Request) *Reason {
 	for _, value := range []string{req.Kubeconfig, req.HubNamespace, req.CensusNamespace, req.StatefulSetName, req.BrokerURL} {
 		if strings.TrimSpace(value) == "" {
-			return &Reason{Code: "invalid_input", Message: "census requires explicit kubeconfig, namespaces, StatefulSet and broker URL"}
+			return &Reason{Code: ReasonInvalidInput, Message: "census requires explicit kubeconfig, namespaces, StatefulSet and broker URL"}
 		}
 	}
+	if !cipherclient.TrustedBrokerURL(req.BrokerURL) {
+		return &Reason{Code: ReasonInvalidInput, Message: "census sends its minted token only to an https broker URL, or to http on a loopback host"}
+	}
 	if !req.Credential.valid() {
-		return &Reason{Code: "invalid_input", Message: "census requires an explicit reader credential"}
+		return &Reason{Code: ReasonInvalidInput, Message: "census requires an explicit reader credential"}
 	}
 	return nil
 }
@@ -67,8 +73,9 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 		deps.mint = mint
 	}
 	if deps.http == nil {
-		deps.http = http.DefaultClient
+		deps.http = &http.Client{}
 	}
+	deps.http = redirects.Refused(deps.http)
 	ctx, cancel := deps.clock.WithTimeout(ctx, readBound)
 	defer cancel()
 	deadline := deps.clock.Now().Add(readBound)
@@ -76,12 +83,12 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 	for {
 		if err := ctx.Err(); err != nil {
 			if !deps.clock.Now().Before(deadline) {
-				return Refused("running_census", "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
+				return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
 			}
 			return Result{}, errors.New("census read was cancelled")
 		}
 		if !deps.clock.Now().Before(deadline) {
-			return Refused("running_census", "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
+			return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
 		}
 		jobs, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
@@ -146,7 +153,7 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 			return operationFailure(ctx, "cannot atomically create Job/nats-census-read")
 		}
 		if created.UID == "" {
-			return Refused("census_output", "created census Job has no UID"), nil
+			return Refused(ReasonCensusOutput, "created census Job has no UID"), nil
 		}
 		post, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
@@ -185,16 +192,16 @@ func observeSafety(ctx context.Context, req Request, deps dependencies) (safety,
 	observation := safety{started: deps.clock.Now()}
 	layout, err := layoutstep.Observe(ctx, deps.kube, req.HubNamespace)
 	if err != nil || !layout.Exists {
-		return observation, &Reason{Code: "layout_unreadable", Message: "layout ConfigMap is absent, malformed or unreadable"}
+		return observation, &Reason{Code: ReasonLayoutUnreadable, Message: "layout ConfigMap is absent, malformed or unreadable"}
 	}
 	if layout.ResourceVersion == "" {
-		return observation, &Reason{Code: "layout_unreadable", Message: "layout ConfigMap has no resourceVersion"}
+		return observation, &Reason{Code: ReasonLayoutUnreadable, Message: "layout ConfigMap has no resourceVersion"}
 	}
 	if err := layoutstep.MatchHold(layout.Hold, req.HoldID); err != nil {
-		return observation, &Reason{Code: "layout_hold", Message: "layout ConfigMap names another hold"}
+		return observation, &Reason{Code: ReasonLayoutHold, Message: "layout ConfigMap names another hold"}
 	}
 	if !layout.ReleasedAt.IsZero() && deps.clock.Now().Sub(layout.ReleasedAt) < time.Minute {
-		return observation, &Reason{Code: "layout_recent_release", Message: "layout was released less than one minute before its read"}
+		return observation, &Reason{Code: ReasonLayoutRecentRelease, Message: "layout was released less than one minute before its read"}
 	}
 	observation.layout = layout
 	hold, reason := readHold(ctx, req, deps)
@@ -205,7 +212,7 @@ func observeSafety(ctx context.Context, req Request, deps dependencies) (safety,
 	if req.HoldID != "" && layout.Hold == req.HoldID && len(layout.Gated) > 0 {
 		pods, err := deps.kube.CoreV1().Pods(req.HubNamespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			return observation, &Reason{Code: "gate_changed", Message: "cannot observe own-hold gated hub pods"}
+			return observation, &Reason{Code: ReasonGateChanged, Message: "cannot observe own-hold gated hub pods"}
 		}
 		observation.gated = make(map[string]corev1.Pod, len(pods.Items))
 		for _, pod := range pods.Items {
@@ -219,14 +226,14 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	var endedAt time.Time
 	for {
 		if !deps.clock.Now().Before(deadline) {
-			return Refused("running_census", "census wait reached fifteen minutes while "+jobName+" was running"), nil
+			return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+jobName+" was running"), nil
 		}
 		current, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).Get(ctx, jobName, metav1.GetOptions{})
 		if err != nil {
 			return operationFailure(ctx, "cannot observe the claimed census Job")
 		}
 		if current.UID != created.UID {
-			return Refused("running_census", "claimed census Job UID was replaced"), nil
+			return Refused(ReasonRunningCensus, "claimed census Job UID was replaced"), nil
 		}
 		if done, _ := terminal(current); done {
 			ended = current
@@ -235,7 +242,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		}
 		if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
 			if !deps.clock.Now().Before(deadline) {
-				return Refused("running_census", "census wait reached fifteen minutes while "+jobName+" was running"), nil
+				return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+jobName+" was running"), nil
 			}
 			return Result{}, errors.New("census read was cancelled")
 		}
@@ -245,9 +252,9 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
 			_ = cleanup()
 			if condition.Reason == "DeadlineExceeded" {
-				return Refused("job_deadline", "census Job exceeded its ten-minute deadline"), nil
+				return Refused(ReasonJobDeadline, "census Job exceeded its ten-minute deadline"), nil
 			}
-			return Refused("job_failed", "census Job failed"), nil
+			return Refused(ReasonJobFailed, "census Job failed"), nil
 		}
 	}
 	after, reason := observeSafety(ctx, req, deps)
@@ -257,11 +264,11 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	if before.layout.ResourceVersion != after.layout.ResourceVersion {
 		_ = cleanup()
-		return Refused("layout_changed", "layout ConfigMap resourceVersion changed during census"), nil
+		return Refused(ReasonLayoutChanged, "layout ConfigMap resourceVersion changed during census"), nil
 	}
 	if before.hold != after.hold {
 		_ = cleanup()
-		return Refused("hold_changed", "broker hold generation changed during census"), nil
+		return Refused(ReasonHoldChanged, "broker hold generation changed during census"), nil
 	}
 	statefulSet, err := deps.kube.AppsV1().StatefulSets(req.HubNamespace).Get(ctx, req.StatefulSetName, metav1.GetOptions{})
 	if err != nil {
@@ -287,7 +294,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 			if owner.Controller != nil && *owner.Controller && owner.Kind == "Job" && owner.UID == created.UID {
 				if selected != nil {
 					_ = cleanup()
-					return Refused("census_output", "claimed census Job has multiple log pods"), nil
+					return Refused(ReasonCensusOutput, "claimed census Job has multiple log pods"), nil
 				}
 				selected = pod
 			}
@@ -295,7 +302,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	if selected == nil {
 		_ = cleanup()
-		return Refused("census_output", "no pod is controlled by the claimed census Job UID"), nil
+		return Refused(ReasonCensusOutput, "no pod is controlled by the claimed census Job UID"), nil
 	}
 	container := ""
 	if len(created.Spec.Template.Spec.Containers) == 1 {
@@ -313,14 +320,14 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		return operationFailure(ctx, "cannot finish reading the census pod log")
 	}
 	if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-		return Refused("census_output", "finished census Job could not be deleted by its original UID"), nil
+		return Refused(ReasonCensusOutput, "finished census Job could not be deleted by its original UID"), nil
 	}
 	if len(raw) > maxExpandedBytes {
-		return Refused("census_output", "census pod log exceeds the bounded input size"), nil
+		return Refused(ReasonCensusOutput, "census pod log exceeds the bounded input size"), nil
 	}
 	reading, health, err := parseLog(string(raw))
 	if err != nil {
-		result := Refused("census_output", "census pod log lacks complete machine evidence")
+		result := Refused(ReasonCensusOutput, "census pod log lacks complete machine evidence")
 		result.Health = health
 		return result, nil
 	}
@@ -335,7 +342,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		ordinal = statefulSet.Spec.Ordinals.Start
 	}
 	if count <= 0 {
-		return refuse(&Reason{Code: "server_missing", Message: "declared StatefulSet has no servers"})
+		return refuse(&Reason{Code: ReasonServerMissing, Message: "declared StatefulSet has no servers"})
 	}
 	declared := make(map[string]bool, count)
 	for i := int32(0); i < count; i++ {
@@ -346,7 +353,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	exempt := 0
 	for _, server := range reading.Servers {
 		if !declared[server.Name] || observed[server.Name] {
-			return refuse(&Reason{Code: "server_missing", Message: "census server inventory differs from the declared StatefulSet"})
+			return refuse(&Reason{Code: ReasonServerMissing, Message: "census server inventory differs from the declared StatefulSet"})
 		}
 		observed[server.Name] = true
 		if server.VarzBefore == nil || server.VarzAfter == nil {
@@ -354,12 +361,12 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 				exempt++
 				continue
 			}
-			return refuse(&Reason{Code: "server_missing", Message: "declared server " + server.Name + " has missing varz and no stable own-hold init gate"})
+			return refuse(&Reason{Code: ReasonServerMissing, Message: "declared server " + server.Name + " has missing varz and no stable own-hold init gate"})
 		}
 		running = append(running, server)
 	}
 	if len(observed) != len(declared) {
-		return refuse(&Reason{Code: "server_missing", Message: "census omitted a declared StatefulSet server"})
+		return refuse(&Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"})
 	}
 	reading.Servers = running
 	if reason := evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, exempt == len(declared)); reason != nil {

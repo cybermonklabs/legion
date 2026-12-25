@@ -29,8 +29,8 @@ type Request struct {
 }
 
 type Reason struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    ReasonCode `json:"code"`
+	Message string     `json:"message"`
 }
 type Result struct {
 	Reading   *Reading
@@ -39,7 +39,7 @@ type Result struct {
 }
 
 func Success(reading Reading) Result { return Result{Reading: &reading} }
-func Refused(code, message string) Result {
+func Refused(code ReasonCode, message string) Result {
 	return Result{NoReading: &Reason{Code: code, Message: message}}
 }
 func (result Result) Validate() error {
@@ -51,9 +51,12 @@ func (result Result) Validate() error {
 	}
 	return nil
 }
-func reasonCode(code string) bool {
+func reasonCode(code ReasonCode) bool {
 	switch code {
-	case "invalid_input", "read_failed", "running_census", "job_failed", "job_deadline", "layout_unreadable", "layout_hold", "layout_changed", "layout_recent_release", "hold_unreadable", "hold_active", "hold_changed", "hold_recent_release", "token_mint", "token_expiry", "census_output", "server_missing", "server_recent_change", "closed_recent", "closed_window", "server_build", "gate_changed":
+	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonLayoutUnreadable, ReasonLayoutHold,
+		ReasonLayoutChanged, ReasonLayoutRecentRelease, ReasonHoldUnreadable, ReasonHoldActive, ReasonHoldChanged, ReasonHoldRecentRelease,
+		ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing, ReasonServerRecentChange, ReasonClosedRecent,
+		ReasonClosedWindow, ReasonServerBuild, ReasonGateChanged:
 		return true
 	default:
 		return false
@@ -93,15 +96,15 @@ type ClosedWindow struct {
 	Since    string `json:"since"`
 }
 type Connection struct {
-	CID            string `json:"cid"`
-	State          string `json:"state"`
-	AuthorizedUser string `json:"authorizedUser"`
-	Class          string `json:"class"`
-	Kind           string `json:"kind"`
-	User           string `json:"user"`
-	Lang           string `json:"lang"`
-	Type           string `json:"type"`
-	Start          string `json:"start"`
-	Stop           string `json:"stop"`
-	Reason         string `json:"reason"`
+	CID            string          `json:"cid"`
+	State          string          `json:"state"`
+	AuthorizedUser string          `json:"authorizedUser"`
+	Class          ConnectionClass `json:"class"`
+	Kind           string          `json:"kind"`
+	User           string          `json:"user"`
+	Lang           string          `json:"lang"`
+	Type           string          `json:"type"`
+	Start          string          `json:"start"`
+	Stop           string          `json:"stop"`
+	Reason         string          `json:"reason"`
 }

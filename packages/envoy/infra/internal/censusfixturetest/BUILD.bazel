@@ -1,9 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "censusfixture",
+    name = "censusfixturetest",
+    testonly = True,
     srcs = ["fixture.go"],
-    importpath = "github.com/sjawhar/envoy/infra/internal/censusfixture",
+    importpath = "github.com/sjawhar/envoy/infra/internal/censusfixturetest",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "@io_k8s_api//authentication/v1:authentication",
@@ -20,11 +21,11 @@ go_library(
 )
 
 go_test(
-    name = "censusfixture_test",
+    name = "censusfixturetest_test",
     size = "small",  # keep
     srcs = ["fixture_test.go"],
     deadline = 60,  # keep
-    embed = [":censusfixture"],
+    embed = [":censusfixturetest"],
     deps = [
         "@com_github_stretchr_testify//require",
         "@io_k8s_api//authentication/v1:authentication",

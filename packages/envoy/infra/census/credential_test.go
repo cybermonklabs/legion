@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,7 +36,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 			if operator {
 				require.Len(t, requests, 4)
 				for _, request := range requests {
-					require.Equal(t, censusfixture.TokenRequest{Namespace: "operators", Name: "envoy-operator", Audiences: []string{w.fixture.BrokerAudience}, ExpirationSeconds: 3600}, request)
+					require.Equal(t, censusfixturetest.TokenRequest{Namespace: "operators", Name: "envoy-operator", Audiences: []string{w.fixture.BrokerAudience}, ExpirationSeconds: 3600}, request)
 				}
 			} else {
 				require.Empty(t, requests)
@@ -53,7 +53,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 	t.Run("operator entry refuses a Google ID token", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.fixture.SetHoldOperator("operators", "envoy-operator")
-		noReading(t, w.run(t), "hold_unreadable")
+		noReading(t, w.run(t), ReasonHoldUnreadable)
 		require.Equal(t, 1, w.fixture.Effects().Mints)
 		require.Zero(t, w.fixture.Effects().HoldReads)
 		require.Empty(t, w.fixture.TokenRequests())
@@ -62,7 +62,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 		w := newStartWorld(t)
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", w.fixture.CredentialsFile)
 		w.req.Credential = Credential{}
-		noReading(t, w.run(t), "invalid_input")
+		noReading(t, w.run(t), ReasonInvalidInput)
 		require.Zero(t, w.fixture.Effects().Mints)
 	})
 	t.Run("impersonating source rejected", func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 		credential, err := GoogleReader(path, w.fixture.ReaderServiceAccount, w.fixture.BrokerAudience)
 		require.NoError(t, err)
 		w.req.Credential = credential
-		noReading(t, w.run(t), "token_mint")
+		noReading(t, w.run(t), ReasonTokenMint)
 	})
 	t.Run("foreign federation source refused", func(t *testing.T) {
 		w := newStartWorld(t)
@@ -89,7 +89,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &source))
 		path := source["credential_source"].(map[string]any)["file"].(string)
 		require.NoError(t, os.WriteFile(path, []byte("foreign-staging-principal"), 0600))
-		noReading(t, w.run(t), "token_mint")
+		noReading(t, w.run(t), ReasonTokenMint)
 		require.Zero(t, w.fixture.Effects().HoldReads)
 	})
 	for _, remaining := range []time.Duration{29 * time.Minute, 30 * time.Minute} {
@@ -102,7 +102,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 			}
 			result := w.run(t)
 			if remaining < 30*time.Minute {
-				noReading(t, result, "token_expiry")
+				noReading(t, result, ReasonTokenExpiry)
 				require.NotContains(t, result.NoReading.Message, "eyJ")
 			} else {
 				require.NotNil(t, result.Reading)

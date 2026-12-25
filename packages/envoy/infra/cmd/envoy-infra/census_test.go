@@ -17,7 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 )
 
 func censusProcessEnv(extra ...[]string) []string {
@@ -38,7 +38,7 @@ func censusProcessEnv(extra ...[]string) []string {
 	return values
 }
 
-func censusReadArgs(fixture *censusfixture.Fixture) []string {
+func censusReadArgs(fixture *censusfixturetest.Fixture) []string {
 	return []string{"census", "read", "--kubeconfig", fixture.KubeconfigFile, "--hub-namespace", "hub", "--census-namespace", "census",
 		"--statefulset", "hub", "--broker-url", fixture.BrokerURL, "--credentials-file", fixture.CredentialsFile,
 		"--reader-service-account", fixture.ReaderServiceAccount, "--broker-audience", fixture.BrokerAudience,
@@ -78,7 +78,7 @@ func censusProcessReading(t *testing.T, envelope map[string]json.RawMessage) map
 
 func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
-	fixture, err := censusfixture.New(t.TempDir())
+	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
 	args := censusReadArgs(fixture)
@@ -118,7 +118,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 		require.Equal(t, "session-user", servers[0].Connections[1].Class)
 		require.Equal(t, "javascript", servers[0].Connections[1].Lang)
 		require.Equal(t, "WEBSOCKET", servers[0].Connections[1].Type)
-		require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
+		require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
 	})
 	for _, flag := range []string{"--kubeconfig", "--hub-namespace", "--census-namespace", "--statefulset", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience", "--run-id", "--attempt", "--commit"} {
 		t.Run("missing "+flag, func(t *testing.T) {
@@ -155,22 +155,22 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	})
 	for _, row := range []struct {
 		name, want string
-		configure  func(*censusfixture.Fixture)
+		configure  func(*censusfixturetest.Fixture)
 	}{
-		{"failed job", "job_failed", func(fixture *censusfixture.Fixture) { fixture.SetJobFailure("BackoffLimitExceeded") }},
-		{"job bound", "job_deadline", func(fixture *censusfixture.Fixture) { fixture.SetJobFailure("DeadlineExceeded") }},
-		{"forbidden layout", "layout_unreadable", func(fixture *censusfixture.Fixture) {
+		{"failed job", "job_failed", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("BackoffLimitExceeded") }},
+		{"job bound", "job_deadline", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("DeadlineExceeded") }},
+		{"forbidden layout", "layout_unreadable", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetKubernetesReadStatus("configmap", http.StatusForbidden)
 		}},
-		{"refused broker", "hold_unreadable", func(fixture *censusfixture.Fixture) {
+		{"refused broker", "hold_unreadable", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldResponse(http.StatusForbidden, json.RawMessage(`{"error":"forbidden"}`))
 		}},
-		{"unverified no-row", "hold_unreadable", func(fixture *censusfixture.Fixture) {
+		{"unverified no-row", "hold_unreadable", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldResponse(http.StatusNotFound, json.RawMessage(`{"error":"no_row","message":"absent","hold_read":true}`))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			failed, err := censusfixture.New(t.TempDir())
+			failed, err := censusfixturetest.New(t.TempDir())
 			require.NoError(t, err)
 			defer failed.Close()
 			row.configure(failed)
@@ -188,7 +188,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 		})
 	}
 	t.Run("broken pipe after a full read still exits zero with diagnostic", func(t *testing.T) {
-		piped, err := censusfixture.New(t.TempDir())
+		piped, err := censusfixturetest.New(t.TempDir())
 		require.NoError(t, err)
 		defer piped.Close()
 		reader, writer, err := os.Pipe()
@@ -202,6 +202,6 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 		require.NoError(t, command.Run(), "%s", stderr.String())
 		require.Contains(t, stderr.String(), "could not write stdout")
 		require.Contains(t, strings.ToLower(stderr.String()), "broken pipe")
-		require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, piped.Effects())
+		require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, piped.Effects())
 	})
 }

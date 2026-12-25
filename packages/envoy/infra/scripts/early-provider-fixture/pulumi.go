@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 )
 
 const (
@@ -70,7 +70,7 @@ func (p *releasedPlugin) stack(ctx context.Context, name string, program map[str
 	return dir, env, nil
 }
 
-func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, commit string, obs *observations) ([]censusfixture.Request, error) {
+func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, commit string, obs *observations) ([]censusfixturetest.Request, error) {
 	schema, stderr, err := p.run(ctx, p.work, append(os.Environ(), "PULUMI_HOME="+p.home), "pulumi package get-schema", "pulumi", "package", "get-schema", p.plugin)
 	if err := os.WriteFile(filepath.Join(p.out, "schema.json"), schema, 0o600); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, c
 		return nil, err
 	}
 
-	fixture, err := censusfixture.New(filepath.Join(p.work, "census-fixture"))
+	fixture, err := censusfixturetest.New(filepath.Join(p.work, "census-fixture"))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func digestGraphs(ctx context.Context, p *releasedPlugin, obs *observations) err
 	return nil
 }
 
-func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixture.Fixture, obs *observations) error {
+func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
 	dir, env, err := p.stack(ctx, "early-provider-gate", map[string]any{"resources": map[string]any{"gate": map[string]any{
 		"type": "envoy-infra:index:CensusGate",
 		"properties": map[string]any{
@@ -183,7 +183,7 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixture.
 	return nil
 }
 
-func readRefusedStep(ctx context.Context, p *releasedPlugin, fixture *censusfixture.Fixture, obs *observations) error {
+func readRefusedStep(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
 	dir, env, err := p.stack(ctx, "early-provider-step", map[string]any{
 		"variables": map[string]any{"step": map[string]any{"fn::invoke": map[string]any{
 			"function":  "envoy-infra:index:readLayoutStep",
@@ -204,7 +204,7 @@ func readRefusedStep(ctx context.Context, p *releasedPlugin, fixture *censusfixt
 	return os.WriteFile(filepath.Join(p.out, "step-preview.log"), output, 0o600)
 }
 
-func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfixture.Fixture, cli, commit string, obs *observations) error {
+func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, cli, commit string, obs *observations) error {
 	before, requests := fixture.Effects(), len(fixture.Trace())
 	stdout, stderr, exit, _ := execSplit(ctx, "", commandEnv(fixture.Env()), cli, "census", "read",
 		"--kubeconfig", fixture.KubeconfigFile,
@@ -230,7 +230,7 @@ func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfi
 		os.WriteFile(filepath.Join(p.out, "cli-stderr.log"), stderr, 0o600))
 }
 
-func refusedLayoutReads(trace []censusfixture.Request) int {
+func refusedLayoutReads(trace []censusfixturetest.Request) int {
 	count := 0
 	for _, request := range trace {
 		if request.Method == "GET" && request.Path == layoutPath && request.Status == 403 {

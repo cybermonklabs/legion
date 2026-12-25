@@ -58,7 +58,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/natsversion",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",

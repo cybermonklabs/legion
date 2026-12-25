@@ -26,7 +26,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
@@ -158,7 +158,7 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 	t.Logf("DIY backend self-reference name: %s", referenceName)
 }
 
-func censusAutomationProperties(fixture *censusfixture.Fixture, source, output string) pulumi.Map {
+func censusAutomationProperties(fixture *censusfixturetest.Fixture, source, output string) pulumi.Map {
 	inputs := pulumi.Map{"source": pulumi.String(source), "dropUsers": pulumi.StringArray{pulumi.String("members")}}
 	if source == "output" {
 		inputs["censusOutput"] = pulumi.String(output)
@@ -252,7 +252,7 @@ func assertCensusCheckpoint(t *testing.T, stack *auto.Stack, source string) {
 }
 
 func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
-	fixture, err := censusfixture.New(t.TempDir())
+	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
 	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(), censusAutomationProgram(censusAutomationProperties(fixture, "output", "")))
@@ -261,7 +261,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "preview.json")
 		_, err := stack.Preview(t.Context(), optpreview.Plan(path), optpreview.Parallel(1))
 		require.NoError(t, err)
-		require.Equal(t, censusfixture.Effects{}, fixture.Effects())
+		require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
 		plan := censusAutomationPlan(t, path)
 		gateURN := resource.URN("urn:pulumi:test::census-automation::" + censusGateToken + "::drop-members")
 		dependentURN := resource.URN("urn:pulumi:test::census-automation::pulumi:providers:envoy-infra::dependent-drop")
@@ -273,7 +273,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 		if source == "output" {
 			_, err := stack.Up(t.Context(), optup.Plan(path), optup.ContinueOnError(), optup.Parallel(1))
 			require.ErrorContains(t, err, "censusOutput")
-			require.Equal(t, censusfixture.Effects{}, fixture.Effects())
+			require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
 			t.Logf("saved-plan update without reading refused: %v", err)
 		}
 	}

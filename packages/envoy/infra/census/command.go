@@ -27,7 +27,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		output, err := EncodeEnvelope(provenance, result)
 		if err != nil {
 			fmt.Fprintln(stderr, "envoy-infra census read: could not encode the census result")
-			output, err = EncodeEnvelope(provenance, Refused("census_output", "the census result could not be encoded"))
+			output, err = EncodeEnvelope(provenance, Refused(ReasonCensusOutput, "the census result could not be encoded"))
 			if err != nil {
 				fmt.Fprintln(stderr, "envoy-infra census read: could not encode a no-reading result")
 				return 0
@@ -48,7 +48,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stderr, "envoy-infra census read: %s\n", message)
 		}
-		return writeResult(Refused("invalid_input", message))
+		return writeResult(Refused(ReasonInvalidInput, message))
 	}
 	if len(args) == 0 || args[0] != "read" {
 		help := len(args) == 1 && (args[0] == "--help" || args[0] == "-help" || args[0] == "-h")
@@ -99,7 +99,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	kubeconfig, err := os.ReadFile(kubeconfigFile)
 	if err != nil {
-		return writeResult(Refused("read_failed", "the explicit kubeconfig file could not be read"))
+		return writeResult(Refused(ReasonReadFailed, "the explicit kubeconfig file could not be read"))
 	}
 	request.Kubeconfig = string(kubeconfig)
 	request.Credential, err = GoogleReader(credentialsFile, readerServiceAccount, brokerAudience)
@@ -108,7 +108,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	result, err := Start(ctx, request)
 	if err != nil {
-		result = Refused("read_failed", err.Error())
+		result = Refused(ReasonReadFailed, err.Error())
 	}
 	return writeResult(result)
 }

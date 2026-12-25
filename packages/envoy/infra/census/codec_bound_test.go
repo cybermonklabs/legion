@@ -75,7 +75,7 @@ func TestCensusBuildRequiresTheExactTeardownMember(t *testing.T) {
 				return
 			}
 			require.NotNil(t, reason)
-			require.Equal(t, "server_build", reason.Code)
+			require.Equal(t, ReasonServerBuild, reason.Code)
 		})
 	}
 }

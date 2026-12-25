@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -41,7 +41,7 @@ func (c advancingClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 type startWorld struct {
-	fixture  *censusfixture.Fixture
+	fixture  *censusfixturetest.Fixture
 	req      Request
 	deps     dependencies
 	hook     func(http.ResponseWriter, *http.Request) bool
@@ -52,7 +52,7 @@ type startWorld struct {
 
 func newStartWorld(t *testing.T) *startWorld {
 	t.Helper()
-	fixture, err := censusfixture.New(t.TempDir())
+	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(fixture.Close)
 	w := &startWorld{fixture: fixture}
@@ -84,7 +84,7 @@ func (w *startWorld) fault(format string, args ...any) {
 	w.faults = append(w.faults, fmt.Sprintf(format, args...))
 }
 func (w *startWorld) decode(r *http.Request, into runtime.Object) bool {
-	if err := censusfixture.DecodeObject(r, into); err != nil {
+	if err := censusfixturetest.DecodeObject(r, into); err != nil {
 		w.fault("%s %s: %v", r.Method, r.URL.Path, err)
 		return false
 	}
@@ -110,7 +110,7 @@ func (w *startWorld) run(t *testing.T) Result {
 	require.NoError(t, result.Validate())
 	return result
 }
-func noReading(t *testing.T, result Result, code string) {
+func noReading(t *testing.T, result Result, code ReasonCode) {
 	t.Helper()
 	require.Nil(t, result.Reading)
 	require.NotNil(t, result.NoReading)
@@ -289,7 +289,7 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			return false
 		}
 		result := w.run(t)
-		noReading(t, result, "running_census")
+		noReading(t, result, ReasonRunningCensus)
 		require.Contains(t, result.NoReading.Message, "nats-census-read")
 		require.Zero(t, w.fixture.Effects().Jobs)
 	})
@@ -319,7 +319,7 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 				}
 				return false
 			}
-			noReading(t, w.run(t), "census_output")
+			noReading(t, w.run(t), ReasonCensusOutput)
 			require.NotContains(t, w.sent(), "GET /api/v1/namespaces/census/pods/"+row.pod.Name+"/log")
 		})
 	}
@@ -348,7 +348,7 @@ func TestStartOwnJobThatNeverEndsFailsAtTheBound(t *testing.T) {
 	w.fixture.SetJobRunning()
 	first := w.deps.clock.Now()
 	result := w.run(t)
-	noReading(t, result, "running_census")
+	noReading(t, result, ReasonRunningCensus)
 	require.Contains(t, result.NoReading.Message, "nats-census-read")
 	require.Equal(t, 15*time.Minute, w.deps.clock.Now().Sub(first))
 	require.Equal(t, 1, w.fixture.Effects().Jobs)
@@ -368,7 +368,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 				}
 				return false
 			}
-			noReading(t, w.run(t), "layout_unreadable")
+			noReading(t, w.run(t), ReasonLayoutUnreadable)
 		})
 	}
 	for _, data := range []map[string]string{{"releasedAt": "2026-12-23T11:00:00"}, {"releasedAt": "2026-12-23T11:00:00+00:00"}, {"releasedAt": "bad"}, {"gated": "hub-2, hub-3"}, {"gated": "hub-2,"}, {"gated": "hub-2,hub-2"}, {"gated": "hub-3,hub-2"}, {"gated": "bad/name"}, {"step": "unknown"}} {
@@ -381,7 +381,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 				}
 				return false
 			}
-			noReading(t, w.run(t), "layout_unreadable")
+			noReading(t, w.run(t), ReasonLayoutUnreadable)
 		})
 	}
 	for _, read := range []int{1, 2} {
@@ -400,7 +400,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 				}
 				return false
 			}
-			noReading(t, w.run(t), "layout_hold")
+			noReading(t, w.run(t), ReasonLayoutHold)
 		})
 	}
 	for _, age := range []time.Duration{30 * time.Second, 60 * time.Second, 70 * time.Second} {
@@ -416,7 +416,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 			}
 			result := w.run(t)
 			if age < time.Minute {
-				noReading(t, result, "layout_recent_release")
+				noReading(t, result, ReasonLayoutRecentRelease)
 			} else {
 				require.NotNil(t, result.Reading)
 			}
@@ -426,16 +426,17 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 		name          string
 		status        int
 		before, after any
-		hold, want    string
+		hold          string
+		want          ReasonCode
 	}{
 		{"released", 200, released(1, 2*time.Hour), nil, "", ""},
-		{"recent released", 200, released(1, 30*time.Second), nil, "", "hold_recent_release"},
-		{"generation released to released", 200, released(1, 2*time.Hour), released(2, 2*time.Hour), "", "hold_changed"},
-		{"route refused", 403, map[string]string{"error": "forbidden"}, nil, "", "hold_unreadable"},
-		{"route failed", 500, map[string]string{"error": "failed"}, nil, "", "hold_unreadable"},
+		{"recent released", 200, released(1, 30*time.Second), nil, "", ReasonHoldRecentRelease},
+		{"generation released to released", 200, released(1, 2*time.Hour), released(2, 2*time.Hour), "", ReasonHoldChanged},
+		{"route refused", 403, map[string]string{"error": "forbidden"}, nil, "", ReasonHoldUnreadable},
+		{"route failed", 500, map[string]string{"error": "failed"}, nil, "", ReasonHoldUnreadable},
 		{"no row disabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}, nil, "", ""},
-		{"no row enabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}, nil, "", "hold_unreadable"},
-		{"no row legacy", 404, map[string]any{"error": "no_row", "message": "absent"}, nil, "", "hold_unreadable"},
+		{"no row enabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}, nil, "", ReasonHoldUnreadable},
+		{"no row legacy", 404, map[string]any{"error": "no_row", "message": "absent"}, nil, "", ReasonHoldUnreadable},
 	}
 	for _, phase := range []string{"prepare", "held"} {
 		for _, own := range []bool{false, true} {
@@ -443,7 +444,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 			row["phase"] = phase
 			row["effective_phase"] = phase
 			row["hold_id"] = "backup"
-			hold, want := "", "hold_active"
+			hold, want := "", ReasonHoldActive
 			if own {
 				hold = "backup"
 				want = ""
@@ -452,7 +453,8 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 				name          string
 				status        int
 				before, after any
-				hold, want    string
+				hold          string
+				want          ReasonCode
 			}{phase + fmt.Sprint(own), 200, row, nil, hold, want})
 		}
 	}
@@ -462,15 +464,16 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 		row["hold_id"] = "backup"
 		row["effective_reason"] = "bound"
 		row["effective_at"] = wtime().Add(-age).Format(time.RFC3339Nano)
-		want := ""
+		var want ReasonCode
 		if age < time.Minute {
-			want = "hold_recent_release"
+			want = ReasonHoldRecentRelease
 		}
 		cases = append(cases, struct {
 			name          string
 			status        int
 			before, after any
-			hold, want    string
+			hold          string
+			want          ReasonCode
 		}{"bound " + age.String(), 200, row, nil, "", want})
 	}
 	for _, mutation := range []string{"missing now", "future updated", "invalid effective", "missing signed field"} {
@@ -489,8 +492,9 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 			name          string
 			status        int
 			before, after any
-			hold, want    string
-		}{mutation, 200, row, nil, "", "hold_unreadable"})
+			hold          string
+			want          ReasonCode
+		}{mutation, 200, row, nil, "", ReasonHoldUnreadable})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -537,18 +541,18 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	for _, tc := range []struct {
 		name, file string
 		edits      []string
-		want       string
+		want       ReasonCode
 	}{
-		{"missing server", "start-no-server.txt", nil, "server_missing"},
-		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, "server_missing"},
-		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, "server_missing"},
-		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, "server_recent_change"},
-		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, "server_recent_change"},
-		{"recent reload", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, "server_recent_change"},
-		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, "closed_window"},
-		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, "server_build"},
-		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, "server_build"},
-		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, "server_build"},
+		{"missing server", "start-no-server.txt", nil, ReasonServerMissing},
+		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, ReasonServerMissing},
+		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, ReasonServerMissing},
+		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, ReasonServerRecentChange},
+		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange},
+		{"recent reload", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange},
+		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow},
+		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild},
+		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild},
+		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -617,9 +621,9 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 				require.NotNil(t, result.Reading)
 				require.Empty(t, result.Reading.Servers)
 			case "answering stock":
-				noReading(t, result, "server_build")
+				noReading(t, result, ReasonServerBuild)
 			default:
-				noReading(t, result, "server_missing")
+				noReading(t, result, ReasonServerMissing)
 				require.Contains(t, result.NoReading.Message, "hub-2")
 			}
 			if variant == "foreign hold" {
@@ -638,12 +642,14 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	})
 	t.Run("two declared servers", func(t *testing.T) {
 		for _, row := range []struct {
-			name, file, hold, want, names string
+			name, file, hold string
+			want             ReasonCode
+			names            string
 		}{
 			{"both answer", "start-two-servers.txt", "", "", ""},
-			{"second absent", "", "", "server_missing", ""},
-			{"second silent without a hold", "start-second-server-silent.txt", "", "server_missing", "hub-3"},
-			{"first gated and second stock", "start-gated-first-stock-second.txt", "own", "server_build", "hub-3"},
+			{"second absent", "", "", ReasonServerMissing, ""},
+			{"second silent without a hold", "start-second-server-silent.txt", "", ReasonServerMissing, "hub-3"},
+			{"first gated and second stock", "start-gated-first-stock-second.txt", "own", ReasonServerBuild, "hub-3"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				w := newStartWorld(t)
@@ -704,14 +710,14 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			}
 			return false
 		}
-		noReading(t, w.run(t), "server_missing")
+		noReading(t, w.run(t), ReasonServerMissing)
 		require.Equal(t, 2, lists)
 	})
 	t.Run("reloaded before collection", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.fixture.SetLog(framed(replaced(t, fixtureBody(t), `"configLoadTime":"2026-12-23T10:00:00Z"`, `"configLoadTime":"2026-12-23T11:59:30Z"`)))
 		result := w.run(t)
-		noReading(t, result, "server_recent_change")
+		noReading(t, result, ReasonServerRecentChange)
 		require.True(t, result.Health["hub-2"].OK)
 	})
 }

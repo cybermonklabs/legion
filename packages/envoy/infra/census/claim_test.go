@@ -76,7 +76,7 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 				require.NotContains(t, w.sent(), "DELETE /apis/batch/v1/namespaces/census/jobs/"+name)
 			}
 			if !tc.ended && !tc.wantDelete {
-				noReading(t, result, "running_census")
+				noReading(t, result, ReasonRunningCensus)
 			} else {
 				require.NotNil(t, result.Reading)
 			}
@@ -103,7 +103,7 @@ func TestStartUIDConflictNeverForceDeletesReplacement(t *testing.T) {
 		return false
 	}
 	result := w.run(t)
-	noReading(t, result, "running_census")
+	noReading(t, result, ReasonRunningCensus)
 	require.Contains(t, result.NoReading.Message, "nats-census-read")
 	require.NotEmpty(t, deletes)
 	for _, options := range deletes {
@@ -180,7 +180,7 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) { r.status = code; r.ResponseWriter.WriteHeader(code) }
 
 func TestStartReportsEndedOwnJob(t *testing.T) {
-	for reason, want := range map[string]string{"BackoffLimitExceeded": "job_failed", "DeadlineExceeded": "job_deadline"} {
+	for reason, want := range map[string]ReasonCode{"BackoffLimitExceeded": ReasonJobFailed, "DeadlineExceeded": ReasonJobDeadline} {
 		t.Run(reason, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.fixture.SetJobFailure(reason)
@@ -200,7 +200,7 @@ func TestStartReplacementUIDIsNeitherReadNorDeleted(t *testing.T) {
 		return false
 	}
 	result := w.run(t)
-	noReading(t, result, "running_census")
+	noReading(t, result, ReasonRunningCensus)
 	require.Contains(t, result.NoReading.Message, "replaced")
 	require.Zero(t, w.fixture.Effects().Deletes)
 	for _, request := range w.sent() {

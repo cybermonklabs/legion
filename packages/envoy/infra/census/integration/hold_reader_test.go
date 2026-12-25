@@ -1,3 +1,5 @@
+//go:build censusautomation
+
 package integration_test
 
 import (
@@ -26,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -171,7 +173,7 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			fixture, err := censusfixture.New(t.TempDir())
+			fixture, err := censusfixturetest.New(t.TempDir())
 			require.NoError(t, err)
 			t.Cleanup(fixture.Close)
 			fixture.BrokerAudience = audience
@@ -220,7 +222,7 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 				require.Equal(t, tc.wantReason, reason.Code)
 				require.NotEmpty(t, reason.Message)
 			}
-			require.Equal(t, censusfixture.Effects{Jobs: tc.wantJobs, Mints: tc.wantReads, Deletes: tc.wantJobs}, fixture.Effects())
+			require.Equal(t, censusfixturetest.Effects{Jobs: tc.wantJobs, Mints: tc.wantReads, Deletes: tc.wantJobs}, fixture.Effects())
 			answers := handler.responses()
 			require.Len(t, answers, tc.wantReads)
 			for _, answer := range answers {
@@ -282,7 +284,7 @@ func requireReleasedWire(t *testing.T, body []byte, updatedAt, signedAt time.Tim
 	require.False(t, now.After(after), "handler clock %s follows DB bracket %s", now, after)
 }
 
-func readCensus(t *testing.T, binary string, fixture *censusfixture.Fixture, brokerURL string) (map[string]json.RawMessage, string, string) {
+func readCensus(t *testing.T, binary string, fixture *censusfixturetest.Fixture, brokerURL string) (map[string]json.RawMessage, string, string) {
 	t.Helper()
 	command := exec.CommandContext(testwait.Context(t), binary, "census", "read",
 		"--kubeconfig", fixture.KubeconfigFile, "--hub-namespace", "hub", "--census-namespace", "census", "--statefulset", "hub",

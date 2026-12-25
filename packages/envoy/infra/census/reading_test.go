@@ -47,11 +47,11 @@ func fixtureReading(t *testing.T) Reading {
 			Healthz:      Health{OK: true, Message: "ok"},
 			ClosedWindow: ClosedWindow{Complete: true, Since: "2026-12-23T10:00:00Z"},
 			Connections: []Connection{
-				{CID: "9007199254740993", State: "open", AuthorizedUser: "daemon/system:serviceaccount:workers:daemon", Class: "auth-service", Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"},
-				{CID: "2", State: "open", AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: "session-user", User: "members", Lang: "javascript", Type: "websocket", Start: "2026-12-23T11:00:00Z"},
-				{CID: "3", State: "closed", AuthorizedUser: "session/recent", Class: "auth-service", Kind: "session", Lang: "python3", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:59:30Z", Reason: "Client Closed"},
-				{CID: "4", State: "closed", AuthorizedUser: "dispatch", Class: "static-user", User: "dispatch", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:55:00Z", Reason: "Client Closed"},
-				{CID: "5", State: "closed", AuthorizedUser: "session/refused", Class: "no-user", Type: "client", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:50Z", Reason: "Authentication Failure"},
+				{CID: "9007199254740993", State: "open", AuthorizedUser: "daemon/system:serviceaccount:workers:daemon", Class: ClassAuthService, Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"},
+				{CID: "2", State: "open", AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: ClassSessionUser, User: "members", Lang: "javascript", Type: "websocket", Start: "2026-12-23T11:00:00Z"},
+				{CID: "3", State: "closed", AuthorizedUser: "session/recent", Class: ClassAuthService, Kind: "session", Lang: "python3", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:59:30Z", Reason: "Client Closed"},
+				{CID: "4", State: "closed", AuthorizedUser: "dispatch", Class: ClassStaticUser, User: "dispatch", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:55:00Z", Reason: "Client Closed"},
+				{CID: "5", State: "closed", AuthorizedUser: "session/refused", Class: ClassNoUser, Type: "client", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:50Z", Reason: "Authentication Failure"},
 			},
 		}},
 	}
@@ -88,14 +88,15 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 	}
 	t.Run("identity cannot be chosen by client", func(t *testing.T) {
 		for _, row := range []struct {
-			name                          string
-			class, authorized, kind, user string
-			want                          string
+			name                   string
+			class                  ConnectionClass
+			authorized, kind, user string
+			want                   ReasonCode
 		}{
-			{"callout kind other than the authorized kind", "auth-service", "daemon/real", "session", "", "census_output"},
-			{"static user with the not-an-nkey sentinel label", "static-user", "service", "", "not an nkey of the hub's configuration", "census_output"},
-			{"static user with the not-in-configuration sentinel label", "static-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "", "not in the hub's configuration", "census_output"},
-			{"session user carrying a callout kind", "session-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "daemon", "members", "census_output"},
+			{"callout kind other than the authorized kind", ClassAuthService, "daemon/real", "session", "", ReasonCensusOutput},
+			{"static user with the not-an-nkey sentinel label", ClassStaticUser, "service", "", "not an nkey of the hub's configuration", ReasonCensusOutput},
+			{"static user with the not-in-configuration sentinel label", ClassStaticUser, "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "", "not in the hub's configuration", ReasonCensusOutput},
+			{"session user carrying a callout kind", ClassSessionUser, "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "daemon", "members", ReasonCensusOutput},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				got := fixtureReading(t)
@@ -115,7 +116,7 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 		got.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:30Z"}
 		reason := evaluate(got, nil, nil, fixtureRule())
 		require.NotNil(t, reason)
-		require.Equal(t, "closed_window", reason.Code)
+		require.Equal(t, ReasonClosedWindow, reason.Code)
 	})
 }
 
@@ -128,10 +129,10 @@ func TestCensusEvaluatorUsesTheFullMonotonicWindow(t *testing.T) {
 			require.NoError(t, err)
 			got.Servers[0].VarzAfter.Now = now
 			got.Servers[0].VarzBefore.Now = serverNow.Add(-3 * time.Minute).Format(time.RFC3339Nano)
-			got.Servers[0].Connections = []Connection{{CID: "42", State: "closed", AuthorizedUser: "session/real", Class: "auth-service", Kind: "session", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: serverNow.Add(-3 * time.Minute).Format(time.RFC3339Nano), Reason: "Client Closed"}}
+			got.Servers[0].Connections = []Connection{{CID: "42", State: "closed", AuthorizedUser: "session/real", Class: ClassAuthService, Kind: "session", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: serverNow.Add(-3 * time.Minute).Format(time.RFC3339Nano), Reason: "Client Closed"}}
 			reason := evaluate(got, []string{"session"}, nil, fixtureRule())
 			require.NotNil(t, reason)
-			require.Equal(t, "closed_recent", reason.Code)
+			require.Equal(t, ReasonClosedRecent, reason.Code)
 			require.Contains(t, reason.Message, "42")
 			got.Servers[0].Connections[0].Stop = serverNow.Add(-4*time.Minute - time.Nanosecond).Format(time.RFC3339Nano)
 			require.Nil(t, evaluate(got, []string{"session"}, nil, fixtureRule()))
@@ -143,7 +144,7 @@ func TestCensusEvaluatorUsesTheFullMonotonicWindow(t *testing.T) {
 			got.GuardLookbackNanos = bad
 			reason := evaluate(got, nil, nil, fixtureRule())
 			require.NotNil(t, reason)
-			require.Equal(t, "census_output", reason.Code)
+			require.Equal(t, ReasonCensusOutput, reason.Code)
 		})
 	}
 }
@@ -169,7 +170,7 @@ func TestCensusEnvelopeBoundsAndStrictDecoding(t *testing.T) {
 		t.Run(name, func(t *testing.T) { _, _, err := DecodeEnvelope(bad); require.Error(t, err) })
 	}
 	t.Run("ASCII reasons", func(t *testing.T) {
-		encoded, err := EncodeEnvelope(provenance, Refused("read_failed", "réponse ✗"))
+		encoded, err := EncodeEnvelope(provenance, Refused(ReasonReadFailed, "réponse ✗"))
 		require.NoError(t, err)
 		for _, b := range []byte(encoded) {
 			require.Less(t, b, byte(128))
@@ -179,11 +180,11 @@ func TestCensusEnvelopeBoundsAndStrictDecoding(t *testing.T) {
 		require.Equal(t, "réponse ✗", decoded.NoReading.Message)
 	})
 	t.Run("transport boundary includes newline", func(t *testing.T) {
-		base, err := EncodeEnvelope(provenance, Refused("read_failed", ""))
+		base, err := EncodeEnvelope(provenance, Refused(ReasonReadFailed, ""))
 		require.NoError(t, err)
 		for _, delta := range []int{-1, 0, 1} {
 			message := strings.Repeat("x", 450*1024-len(base)+delta)
-			encoded, err := EncodeEnvelope(provenance, Refused("read_failed", message))
+			encoded, err := EncodeEnvelope(provenance, Refused(ReasonReadFailed, message))
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(encoded), 450*1024)
 			_, decoded, err := DecodeEnvelope(encoded)
@@ -191,7 +192,7 @@ func TestCensusEnvelopeBoundsAndStrictDecoding(t *testing.T) {
 			if delta <= 0 {
 				require.Equal(t, message, decoded.NoReading.Message)
 			} else {
-				require.Equal(t, "census_output", decoded.NoReading.Code)
+				require.Equal(t, ReasonCensusOutput, decoded.NoReading.Code)
 			}
 		}
 	})
@@ -222,11 +223,11 @@ func TestCensusEnvelopeBoundsAndStrictDecoding(t *testing.T) {
 		_, decoded, err := DecodeEnvelope(encoded)
 		require.NoError(t, err)
 		require.Nil(t, decoded.Reading)
-		require.Equal(t, "census_output", decoded.NoReading.Code)
+		require.Equal(t, ReasonCensusOutput, decoded.NoReading.Code)
 	})
 	t.Run("result cannot mix outcomes", func(t *testing.T) {
 		require.Error(t, (Result{}).Validate())
-		require.Error(t, (Result{Reading: &reading, NoReading: &Reason{Code: "read_failed", Message: "failed"}}).Validate())
+		require.Error(t, (Result{Reading: &reading, NoReading: &Reason{Code: ReasonReadFailed, Message: "failed"}}).Validate())
 		_, err := json.Marshal(reading)
 		require.NoError(t, err)
 	})

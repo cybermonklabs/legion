@@ -46,7 +46,7 @@ func TestCensusCommandRejectsMissingOrAmbientInputs(t *testing.T) {
 			envelope := commandEnvelope(t, stdout.String())
 			var reason Reason
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
-			require.Equal(t, "invalid_input", reason.Code)
+			require.Equal(t, ReasonInvalidInput, reason.Code)
 			require.NotEmpty(t, reason.Message)
 			for _, field := range []struct{ flag, json string }{{"--run-id", "runId"}, {"--attempt", "attempt"}, {"--commit", "commit"}} {
 				if flag == field.flag {
@@ -63,7 +63,7 @@ func TestCensusCommandRejectsMissingOrAmbientInputs(t *testing.T) {
 		envelope := commandEnvelope(t, stdout.String())
 		var reason Reason
 		require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
-		require.Equal(t, "invalid_input", reason.Code)
+		require.Equal(t, ReasonInvalidInput, reason.Code)
 		require.NotContains(t, stdout.String()+stderr.String(), "token-canary")
 	}
 }
@@ -90,7 +90,7 @@ func TestCensusCommandHelpAndMalformedArgumentsStillReportOneReason(t *testing.T
 		envelope := commandEnvelope(t, stdout.String())
 		var reason Reason
 		require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
-		require.Equal(t, "invalid_input", reason.Code)
+		require.Equal(t, ReasonInvalidInput, reason.Code)
 	}
 }
 

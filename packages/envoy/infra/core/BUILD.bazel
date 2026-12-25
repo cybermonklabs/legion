@@ -25,17 +25,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # keep
 exports_files(
-    ["testdata/authorization-callout.golden"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/authorization-containment.golden",
-        "testdata/authorization-first-hold.golden",
+    glob(["testdata/authorization-*.golden"]),
+    visibility = [
+        "//packages/envoy/natslayout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
-    visibility = ["//packages/envoy/natslayout:__pkg__"],
 )
 
 go_library(

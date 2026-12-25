@@ -20,7 +20,7 @@ EARLY_PROVIDER_ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@sha256:<64 hex dig
 
 The runner needs `docker`, `pulumi` 3.257.0 or later, `go`, `git`, `gh`, `curl`, `jq`, `tar`, `cmp`, and `python3` where GitHub answers an attestation as a `bundle_url`.
 The script fetches the release and its attestations with no GitHub token, and passes no ambient credential and no `ENVOY_TEST_HUB_RULE` to what it runs.
-It builds `packages/envoy/infra/cmd/early-provider-fixture`, the fixture driver, from the checkout.
+It builds `packages/envoy/infra/scripts/early-provider-fixture`, the fixture driver, from the checkout.
 
 ## What it checks
 
@@ -86,4 +86,4 @@ Its `evidence.json` records `"qualifying": false`, and it proves nothing about a
 
 Run the same command on the `envoy-infra` release and the Envoy image published just before the merge.
 It fails: their source commits do not contain the merge, the plugin's schema lacks the three tokens, the command has no `census read`, and the broker refuses to start with the reader as its only Google caller.
-`packages/envoy/infra/cmd/early-provider-fixture`'s tests hold the driver to failing a wrong digest, wrong provenance, a missing schema token, a preview with a side effect, a command that claims a reading, and a broker that refuses to start or admits the reader elsewhere.
+`packages/envoy/infra/scripts/early-provider-fixture`'s tests hold the driver to failing a wrong digest, wrong provenance, a missing schema token, a preview with a side effect, a command that claims a reading, and a broker that refuses to start or admits the reader elsewhere.

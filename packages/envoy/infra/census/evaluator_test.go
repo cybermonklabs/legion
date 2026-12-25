@@ -13,15 +13,15 @@ func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
 		name         string
 		connection   Connection
 		kinds, users []string
-		want         string
+		want         ReasonCode
 	}{
-		{"actual kind", Connection{AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon"}, []string{"daemon"}, nil, "closed_recent"},
-		{"other kind", Connection{AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon"}, []string{"session"}, nil, ""},
-		{"members session", Connection{AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: "session-user", User: "members"}, nil, []string{"members"}, "closed_recent"},
-		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: "static-user", User: "dispatch"}, nil, []string{"dispatch"}, "closed_recent"},
-		{"literal static", Connection{AuthorizedUser: "legacy", Class: "static-user", User: "legacy"}, nil, []string{"legacy"}, "closed_recent"},
-		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: "static-user"}, nil, []string{"not in the hub's configuration"}, ""},
-		{"never signed in", Connection{AuthorizedUser: "session/refused", Class: "no-user", Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
+		{"actual kind", Connection{AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon"}, []string{"daemon"}, nil, ReasonClosedRecent},
+		{"other kind", Connection{AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon"}, []string{"session"}, nil, ""},
+		{"members session", Connection{AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: ClassSessionUser, User: "members"}, nil, []string{"members"}, ReasonClosedRecent},
+		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser, User: "dispatch"}, nil, []string{"dispatch"}, ReasonClosedRecent},
+		{"literal static", Connection{AuthorizedUser: "legacy", Class: ClassStaticUser, User: "legacy"}, nil, []string{"legacy"}, ReasonClosedRecent},
+		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser}, nil, []string{"not in the hub's configuration"}, ""},
+		{"never signed in", Connection{AuthorizedUser: "session/refused", Class: ClassNoUser, Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
 	} {
 		for _, state := range []string{"open", "closed"} {
 			t.Run(tc.name+" "+state, func(t *testing.T) {
@@ -67,12 +67,12 @@ func TestCensusCompletenessPrecedesOldRowFiltering(t *testing.T) {
 	reading.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:00Z"}
 	reason := evaluate(reading, nil, nil, fixtureRule())
 	require.NotNil(t, reason)
-	require.Equal(t, "closed_window", reason.Code)
+	require.Equal(t, ReasonClosedWindow, reason.Code)
 	reading.GuardLookbackNanos = fmt.Sprint(int64(3 * time.Minute))
 	reading.Servers[0].ClosedWindow.Since = "2026-12-23T11:57:00Z"
 	reason = evaluate(reading, nil, nil, fixtureRule())
 	require.NotNil(t, reason)
-	require.Equal(t, "closed_window", reason.Code)
+	require.Equal(t, ReasonClosedWindow, reason.Code)
 }
 
 func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
@@ -80,11 +80,11 @@ func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
 		name                  string
 		beforeNow, afterNow   string
 		start, configLoadTime string
-		want                  string
+		want                  ReasonCode
 	}{
-		{"clock ten minutes behind, started 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T10:00:00Z", "server_recent_change"},
-		{"clock ten minutes behind, reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T10:00:00Z", "2026-12-23T11:49:30Z", "server_recent_change"},
-		{"clock ten minutes behind, started and reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T11:49:30Z", "server_recent_change"},
+		{"clock ten minutes behind, started 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T10:00:00Z", ReasonServerRecentChange},
+		{"clock ten minutes behind, reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T10:00:00Z", "2026-12-23T11:49:30Z", ReasonServerRecentChange},
+		{"clock ten minutes behind, started and reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T11:49:30Z", ReasonServerRecentChange},
 		{"clock ten minutes ahead, started and reloaded ten and a half minutes before its now", "2026-12-23T12:09:58Z", "2026-12-23T12:10:00Z", "2026-12-23T11:59:30Z", "2026-12-23T11:59:30Z", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
 				varz.Start, varz.ConfigLoadTime = row.start, row.configLoadTime
 			}
 			server.ClosedWindow.Since = row.start
-			server.Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"}}
+			server.Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"}}
 			reason := evaluate(reading, nil, nil, fixtureRule())
 			if row.want == "" {
 				require.Nil(t, reason)

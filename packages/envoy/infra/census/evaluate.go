@@ -17,114 +17,114 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.H
 	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
 }
 func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool) *Reason {
-	refuse := func(code, message string) *Reason { return &Reason{Code: code, Message: message} }
+	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
-		return refuse("census_output", "census startedAt is invalid")
+		return refuse(ReasonCensusOutput, "census startedAt is invalid")
 	}
 	finished, err := utc(reading.FinishedAt)
 	if err != nil || finished.Before(started) {
-		return refuse("census_output", "census finishedAt is invalid")
+		return refuse(ReasonCensusOutput, "census finishedAt is invalid")
 	}
 	lookback, ok := lookbackOf(reading.GuardLookbackNanos)
 	if !ok {
-		return refuse("census_output", "census guardLookbackNanos is missing or outside the fifteen-minute bound")
+		return refuse(ReasonCensusOutput, "census guardLookbackNanos is missing or outside the fifteen-minute bound")
 	}
 	if reading.Servers == nil || len(reading.Servers) == 0 && !allowEmpty {
-		return refuse("server_missing", "census has no declared server observations")
+		return refuse(ReasonServerMissing, "census has no declared server observations")
 	}
 	names, ids := map[string]bool{}, map[string]bool{}
 	for _, server := range reading.Servers {
 		if server.Name == "" || names[server.Name] {
-			return refuse("census_output", "census repeats or omits a server name")
+			return refuse(ReasonCensusOutput, "census repeats or omits a server name")
 		}
 		names[server.Name] = true
 		if server.VarzBefore == nil || server.VarzAfter == nil {
-			return refuse("server_missing", fmt.Sprintf("server %s has no complete varz observations", server.Name))
+			return refuse(ReasonServerMissing, fmt.Sprintf("server %s has no complete varz observations", server.Name))
 		}
 		if server.ID == "" || ids[server.ID] {
-			return refuse("census_output", fmt.Sprintf("server %s has no unique server identity", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no unique server identity", server.Name))
 		}
 		ids[server.ID] = true
 		before, after := server.VarzBefore, server.VarzAfter
 		now, err := utc(after.Now)
 		if err != nil {
-			return refuse("census_output", fmt.Sprintf("server %s has an invalid server clock", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid server clock", server.Name))
 		}
 		beforeNow, err := utc(before.Now)
 		if err != nil || beforeNow.After(now) {
-			return refuse("server_recent_change", fmt.Sprintf("server %s changed its clock during collection", server.Name))
+			return refuse(ReasonServerRecentChange, fmt.Sprintf("server %s changed its clock during collection", server.Name))
 		}
 		start, err := utc(after.Start)
 		if err != nil {
-			return refuse("census_output", fmt.Sprintf("server %s has an invalid start time", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid start time", server.Name))
 		}
 		load, err := utc(after.ConfigLoadTime)
 		if err != nil {
-			return refuse("census_output", fmt.Sprintf("server %s has an invalid reload time", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid reload time", server.Name))
 		}
 		if _, err := utc(before.Start); err != nil {
-			return refuse("census_output", fmt.Sprintf("server %s has an invalid initial start time", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid initial start time", server.Name))
 		}
 		if _, err := utc(before.ConfigLoadTime); err != nil {
-			return refuse("census_output", fmt.Sprintf("server %s has an invalid initial reload time", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid initial reload time", server.Name))
 		}
 		if before.Start != after.Start || before.ConfigLoadTime != after.ConfigLoadTime || before.ConfigDigest != after.ConfigDigest || before.Version != after.Version || before.GitCommit != after.GitCommit {
-			return refuse("server_recent_change", fmt.Sprintf("server %s changed identity, configuration or build during collection", server.Name))
+			return refuse(ReasonServerRecentChange, fmt.Sprintf("server %s changed identity, configuration or build during collection", server.Name))
 		}
 		cutoff := now.Add(-lookback - time.Minute)
 		if !start.Before(cutoff) || !load.Before(cutoff) {
-			return refuse("server_recent_change", fmt.Sprintf("server %s started or reloaded inside the guarded interval", server.Name))
+			return refuse(ReasonServerRecentChange, fmt.Sprintf("server %s started or reloaded inside the guarded interval", server.Name))
 		}
 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
-			return refuse("census_output", fmt.Sprintf("server %s has no configuration digest", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no configuration digest", server.Name))
 		}
 		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
-			return refuse("server_build", fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
 		}
 		since, err := utc(server.ClosedWindow.Since)
 		if err != nil {
-			return refuse("closed_window", fmt.Sprintf("server %s has an invalid closed-window marker", server.Name))
+			return refuse(ReasonClosedWindow, fmt.Sprintf("server %s has an invalid closed-window marker", server.Name))
 		}
 		if server.ClosedWindow.Complete {
 			if !since.Equal(start) {
-				return refuse("closed_window", fmt.Sprintf("server %s complete closed window does not begin at server start", server.Name))
+				return refuse(ReasonClosedWindow, fmt.Sprintf("server %s complete closed window does not begin at server start", server.Name))
 			}
 		} else if !since.Before(cutoff) {
-			return refuse("closed_window", fmt.Sprintf("server %s closed window overflows the guarded interval", server.Name))
+			return refuse(ReasonClosedWindow, fmt.Sprintf("server %s closed window overflows the guarded interval", server.Name))
 		}
 		if server.Connections == nil {
-			return refuse("census_output", fmt.Sprintf("server %s omits connection observations", server.Name))
+			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s omits connection observations", server.Name))
 		}
 		cids := map[string]bool{}
 		for _, connection := range server.Connections {
 			if !decimal(connection.CID) || cids[connection.CID] {
-				return refuse("census_output", fmt.Sprintf("server %s has an invalid or repeated connection id", server.Name))
+				return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has an invalid or repeated connection id", server.Name))
 			}
 			cids[connection.CID] = true
 			if _, err := utc(connection.Start); err != nil {
-				return refuse("census_output", fmt.Sprintf("server %s connection %s has no valid start", server.Name, connection.CID))
+				return refuse(ReasonCensusOutput, fmt.Sprintf("server %s connection %s has no valid start", server.Name, connection.CID))
 			}
 			var stop time.Time
 			switch connection.State {
 			case "open":
 				if connection.Stop != "" {
-					return refuse("census_output", "open connection carries a stop time")
+					return refuse(ReasonCensusOutput, "open connection carries a stop time")
 				}
 			case "closed":
 				stop, err = utc(connection.Stop)
 				if err != nil || stop.After(now) {
-					return refuse("census_output", "closed connection carries an invalid stop time")
+					return refuse(ReasonCensusOutput, "closed connection carries an invalid stop time")
 				}
 			default:
-				return refuse("census_output", "connection state is neither open nor closed")
+				return refuse(ReasonCensusOutput, "connection state is neither open nor closed")
 			}
 			if !validIdentity(connection) {
-				return refuse("census_output", fmt.Sprintf("server %s connection %s has inconsistent authorized identity", server.Name, connection.CID))
+				return refuse(ReasonCensusOutput, fmt.Sprintf("server %s connection %s has inconsistent authorized identity", server.Name, connection.CID))
 			}
-			matched := connection.Class == "auth-service" && slices.Contains(dropKinds, connection.Kind) || connection.User != "" && slices.Contains(dropUsers, connection.User)
+			matched := connection.Class == ClassAuthService && slices.Contains(dropKinds, connection.Kind) || connection.User != "" && slices.Contains(dropUsers, connection.User)
 			if matched && (connection.State == "open" || !stop.Before(cutoff)) {
-				return refuse("closed_recent", fmt.Sprintf("server %s connection %s authorized as %s (kind=%s user=%s) is %s inside the guarded interval", server.Name, connection.CID, connection.AuthorizedUser, connection.Kind, connection.User, connection.State))
+				return refuse(ReasonClosedRecent, fmt.Sprintf("server %s connection %s authorized as %s (kind=%s user=%s) is %s inside the guarded interval", server.Name, connection.CID, connection.AuthorizedUser, connection.Kind, connection.User, connection.State))
 			}
 		}
 	}
@@ -139,21 +139,21 @@ func lookbackOf(value string) (time.Duration, bool) {
 }
 func validIdentity(connection Connection) bool {
 	if connection.Reason == "Authentication Failure" || connection.Reason == "Authentication Timeout" {
-		return connection.Class == "no-user" && connection.Kind == "" && connection.User == ""
+		return connection.Class == ClassNoUser && connection.Kind == "" && connection.User == ""
 	}
 	switch connection.Class {
-	case "auth-service":
+	case ClassAuthService:
 		kind, id, ok := strings.Cut(connection.AuthorizedUser, "/")
 		return ok && kind != "" && id != "" && connection.Kind == kind && connection.User == "" && !strings.ContainsAny(kind, " \t\r\n")
-	case "session-user", "static-user":
+	case ClassSessionUser, ClassStaticUser:
 		if connection.Kind != "" || connection.AuthorizedUser == "" || connection.AuthorizedUser == "[REDACTED]" || sentinel(connection.User) {
 			return false
 		}
 		if isNkey(connection.AuthorizedUser) {
-			return connection.Class != "session-user" || connection.User != ""
+			return connection.Class != ClassSessionUser || connection.User != ""
 		}
 		return connection.User == connection.AuthorizedUser
-	case "no-user":
+	case ClassNoUser:
 		return connection.Kind == "" && connection.User == ""
 	default:
 		return false

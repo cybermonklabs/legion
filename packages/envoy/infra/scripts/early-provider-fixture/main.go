@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 )
 
 const (
@@ -34,7 +34,7 @@ type fixtureRecord struct {
 	Version      string                  `json:"version"`
 	Processes    []processResult         `json:"processes"`
 	Observations observations            `json:"observations"`
-	FixtureTrace []censusfixture.Request `json:"fixtureTrace"`
+	FixtureTrace []censusfixturetest.Request `json:"fixtureTrace"`
 	Broker       brokerEvidence          `json:"broker"`
 	Problems     string                  `json:"problems,omitempty"`
 }

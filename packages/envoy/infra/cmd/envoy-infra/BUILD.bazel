@@ -84,7 +84,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
-        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",

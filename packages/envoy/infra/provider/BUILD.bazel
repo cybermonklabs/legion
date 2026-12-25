@@ -83,7 +83,7 @@ go_tagged_test(
     })},
     tag = "hubruletest",
     deps = [
-        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",
@@ -120,7 +120,7 @@ go_tagged_test(
     tags = ["x86_64"],
     tools = ["pulumi"],
     deps = [
-        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/internal/pulumitest",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto/events",

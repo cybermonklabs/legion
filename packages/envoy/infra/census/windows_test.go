@@ -25,7 +25,7 @@ func TestStartDetectsHoldSetAndClearAtTheSameStep(t *testing.T) {
 		}
 		return false
 	}
-	noReading(t, w.run(t), "layout_changed")
+	noReading(t, w.run(t), ReasonLayoutChanged)
 }
 
 func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
@@ -50,7 +50,7 @@ func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
 				}
 				result := w.run(t)
 				if age < time.Minute {
-					noReading(t, result, "hold_recent_release")
+					noReading(t, result, ReasonHoldRecentRelease)
 				} else {
 					require.NotNil(t, result.Reading)
 				}
@@ -81,5 +81,5 @@ func TestStartMeasuresGuardThroughJobEndedBeforeLogRead(t *testing.T) {
 	w.req.DropKinds = []string{"session"}
 	reason := evaluate(*result.Reading, w.req.DropKinds, nil, fixtureRule())
 	require.NotNil(t, reason)
-	require.Equal(t, "closed_recent", reason.Code)
+	require.Equal(t, ReasonClosedRecent, reason.Code)
 }

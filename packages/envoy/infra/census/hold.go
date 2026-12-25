@@ -18,46 +18,46 @@ type holdObservation struct {
 }
 
 func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
-	refuse := func(code, message string) (holdObservation, *Reason) {
+	refuse := func(code ReasonCode, message string) (holdObservation, *Reason) {
 		return holdObservation{}, &Reason{Code: code, Message: message}
 	}
 	token, err := deps.mint(ctx, req.Credential, req.Kubeconfig, deps.http)
 	if err != nil {
-		return refuse("token_mint", err.Error())
+		return refuse(ReasonTokenMint, err.Error())
 	}
 	if token.value == "" || token.expires.Sub(deps.clock.Now()) < 30*time.Minute {
-		return refuse("token_expiry", "minted broker credential expires less than thirty minutes after the read")
+		return refuse(ReasonTokenExpiry, "minted broker credential expires less than thirty minutes after the read")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(req.BrokerURL, "/")+"/v1/nats-hold", nil)
 	if err != nil {
-		return refuse("hold_unreadable", "cannot construct broker hold read")
+		return refuse(ReasonHoldUnreadable, "cannot construct broker hold read")
 	}
 	request.Header.Set("Authorization", "Bearer "+token.value)
 	response, err := deps.http.Do(request)
 	if err != nil {
-		return refuse("hold_unreadable", "broker hold read failed")
+		return refuse(ReasonHoldUnreadable, "broker hold read failed")
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
 	if err != nil || len(raw) > 1024*1024 {
-		return refuse("hold_unreadable", "broker hold answer exceeds the read bound")
+		return refuse(ReasonHoldUnreadable, "broker hold answer exceeds the read bound")
 	}
 	if response.StatusCode == http.StatusNotFound {
 		var absent natsholdwire.NoRow
 		if decodeStrict(raw, &absent, []string{"error", "message", "hold_read"}) != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
-			return refuse("hold_unreadable", "broker no_row does not explicitly disable hold reads")
+			return refuse(ReasonHoldUnreadable, "broker no_row does not explicitly disable hold reads")
 		}
 		return holdObservation{}, nil
 	}
 	if response.StatusCode != http.StatusOK {
-		return refuse("hold_unreadable", fmt.Sprintf("broker hold read was refused with HTTP %d", response.StatusCode))
+		return refuse(ReasonHoldUnreadable, fmt.Sprintf("broker hold read was refused with HTTP %d", response.StatusCode))
 	}
 	if uniqueJSON(raw) != nil {
-		return refuse("hold_unreadable", "broker hold answer is not a unique JSON object")
+		return refuse(ReasonHoldUnreadable, "broker hold answer is not a unique JSON object")
 	}
 	var object map[string]json.RawMessage
 	if json.Unmarshal(raw, &object) != nil {
-		return refuse("hold_unreadable", "broker hold answer is invalid")
+		return refuse(ReasonHoldUnreadable, "broker hold answer is invalid")
 	}
 	base := []string{"gen", "phase", "hold_id", "reason", "updated_at", "updated_by", "signed_at", "sig", "now"}
 	effective := []string{"effective_phase", "effective_reason", "effective_at"}
@@ -68,52 +68,52 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		}
 	}
 	if effectiveCount != 0 && effectiveCount != 3 {
-		return refuse("hold_unreadable", "broker effective hold metadata is incomplete")
+		return refuse(ReasonHoldUnreadable, "broker effective hold metadata is incomplete")
 	}
 	keys := base
 	if effectiveCount == 3 {
 		keys = append(append([]string{}, base...), effective...)
 	}
 	if _, err := fields(raw, keys); err != nil {
-		return refuse("hold_unreadable", "broker hold answer omits required fields")
+		return refuse(ReasonHoldUnreadable, "broker hold answer omits required fields")
 	}
 	var answer natsholdwire.Read
 	if json.Unmarshal(raw, &answer) != nil || answer.Gen < 0 || answer.Sig == "" || answer.UpdatedBy == "" {
-		return refuse("hold_unreadable", "broker hold answer has invalid stored fields")
+		return refuse(ReasonHoldUnreadable, "broker hold answer has invalid stored fields")
 	}
 	now, err := utc(answer.Now)
 	if err != nil {
-		return refuse("hold_unreadable", "broker hold answer has no database transaction clock")
+		return refuse(ReasonHoldUnreadable, "broker hold answer has no database transaction clock")
 	}
 	updated, err := utc(answer.UpdatedAt)
 	if err != nil || updated.After(now) {
-		return refuse("hold_unreadable", "broker hold update is later than its database transaction clock")
+		return refuse(ReasonHoldUnreadable, "broker hold update is later than its database transaction clock")
 	}
 	if _, err := utc(answer.SignedAt); err != nil {
-		return refuse("hold_unreadable", "broker hold signature time is invalid")
+		return refuse(ReasonHoldUnreadable, "broker hold signature time is invalid")
 	}
 	if answer.Row.Phase != "released" && answer.Row.Phase != "prepare" && answer.Row.Phase != "held" {
-		return refuse("hold_unreadable", "broker stored hold phase is invalid")
+		return refuse(ReasonHoldUnreadable, "broker stored hold phase is invalid")
 	}
 	phase, at := answer.Row.Phase, updated
 	if effectiveCount == 3 {
 		at, err = utc(answer.Effective.At)
 		if err != nil || at.After(now) || at.Before(updated) {
-			return refuse("hold_unreadable", "broker effective hold instant is outside its database transaction")
+			return refuse(ReasonHoldUnreadable, "broker effective hold instant is outside its database transaction")
 		}
 		phase = answer.Effective.Phase
 		ordinary := phase == answer.Row.Phase && answer.Effective.Reason == "" && at.Equal(updated)
 		bound := (answer.Row.Phase == "prepare" || answer.Row.Phase == "held") && phase == "released" && answer.Effective.Reason == "bound"
 		if !ordinary && !bound {
-			return refuse("hold_unreadable", "broker effective hold metadata is inconsistent with the stored row")
+			return refuse(ReasonHoldUnreadable, "broker effective hold metadata is inconsistent with the stored row")
 		}
 	}
 	if phase == "released" {
 		if now.Sub(at) < time.Minute {
-			return refuse("hold_recent_release", "broker hold was released less than one database minute before its read")
+			return refuse(ReasonHoldRecentRelease, "broker hold was released less than one database minute before its read")
 		}
 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {
-		return refuse("hold_active", "broker hold is active for another caller")
+		return refuse(ReasonHoldActive, "broker hold is active for another caller")
 	}
 	return holdObservation{present: true, generation: answer.Gen}, nil
 }

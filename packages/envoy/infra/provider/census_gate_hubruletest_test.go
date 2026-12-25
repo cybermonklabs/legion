@@ -15,7 +15,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 )
 
 func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
@@ -110,7 +110,7 @@ func censusFixtureEnv(extra ...[]string) []string {
 	return values
 }
 
-func censusFixtureLive(fixture *censusfixture.Fixture) map[string]string {
+func censusFixtureLive(fixture *censusfixturetest.Fixture) map[string]string {
 	return map[string]string{
 		"kubeconfig": fixture.Kubeconfig, "hubNamespace": "hub", "censusNamespace": "census",
 		"statefulSetName": "hub", "brokerUrl": fixture.BrokerURL, "credentialsFile": fixture.CredentialsFile,
@@ -165,7 +165,7 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		require.NoError(t, server.Delete(p.DeleteRequest{ID: "drop-members", Urn: censusGateURN, Properties: updated.Properties, OldInputs: checked.Inputs}))
 		return
 	}
-	run := func(t *testing.T, fixture *censusfixture.Fixture, operation, want string) {
+	run := func(t *testing.T, fixture *censusfixturetest.Fixture, operation, want string) {
 		t.Helper()
 		config, err := json.Marshal(censusFixtureLive(fixture))
 		require.NoError(t, err)
@@ -178,12 +178,12 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, "%s", output)
 	}
-	fixture, err := censusfixture.New(t.TempDir())
+	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
 	t.Run("create", func(t *testing.T) {
 		run(t, fixture, "create", "")
-		require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
+		require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
 	})
 	for _, row := range []struct {
 		name       string
@@ -211,20 +211,20 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, want string
-		during     func(*censusfixture.Fixture)
+		during     func(*censusfixturetest.Fixture)
 	}{
-		{"layout hold set during the job", "layout_hold", func(fixture *censusfixture.Fixture) {
+		{"layout hold set during the job", "layout_hold", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"})
 		}},
-		{"layout hold set and cleared during the job", "layout_changed", func(fixture *censusfixture.Fixture) {
+		{"layout hold set and cleared during the job", "layout_changed", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"}, map[string]string{"step": "none"})
 		}},
-		{"broker hold prepared and released during the job", "hold_changed", func(fixture *censusfixture.Fixture) {
+		{"broker hold prepared and released during the job", "hold_changed", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":3,"phase":"released","hold_id":"backup","reason":"backup finished","updated_at":"2026-12-01T11:55:00Z","updated_by":"backup","signed_at":"2026-12-01T11:55:00Z","sig":"fixture-verified-by-route","now":"2026-12-01T12:00:00Z","effective_phase":"released","effective_reason":"","effective_at":"2026-12-01T11:55:00Z"}`))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			held, err := censusfixture.New(t.TempDir())
+			held, err := censusfixturetest.New(t.TempDir())
 			require.NoError(t, err)
 			defer held.Close()
 			row.during(held)

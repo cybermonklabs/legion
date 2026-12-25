@@ -163,7 +163,7 @@ say "mode: $([ -z "$staged" ] && echo published || echo 'staged, which never qua
 # release's own.
 fixture="$scratch/early-provider-fixture"
 infra=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-if ! go -C "$infra" build -o "$fixture" ./cmd/early-provider-fixture >"$scratch/fixture-build.log" 2>&1; then
+if ! go -C "$infra" build -o "$fixture" ./scripts/early-provider-fixture >"$scratch/fixture-build.log" 2>&1; then
 	show_file "go build" "$scratch/fixture-build.log"
 	fail "could not build the fixture driver"
 fi
