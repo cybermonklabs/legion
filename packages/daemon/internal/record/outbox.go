@@ -269,6 +269,9 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	CoreObligationAlertNotice:      ClassAlert,
 }
 
+// OutboxRow is one row of the daemon's outbox. RetryAfterAt is the persisted server send floor.
+// NextAt is only the next evaluation; terminal and expiry checks may run earlier without granting
+// permission to publish.
 type OutboxRow struct {
 	ID             int64
 	Kind           OutboxKind
