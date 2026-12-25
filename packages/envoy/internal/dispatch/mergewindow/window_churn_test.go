@@ -166,7 +166,7 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 // passes in a row. With no stall bound and no deadline, the first pass waits on the held fetch to
 // its deadline and admits none. That deadline is on the harness's fake clock, which only the test
 // moves, so such a pass never ends by itself; the wall-clock bound only has to be above a first
-// pass's own time, which with 1,026 pull requests and a cold worker is 47 to 60 s on a build node.
+// pass's own time, which with 1,026 pull requests and a cold worker is 31 to 60 s on a build node.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
