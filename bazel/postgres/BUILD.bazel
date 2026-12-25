@@ -138,7 +138,7 @@ postgres_snapshot(
 
 postgres_server(
     name = "server_dispatch_cut_corpus",
-    snapshot = ":dispatch_cut_corpus_snapshot",
+    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 
