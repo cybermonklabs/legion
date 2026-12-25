@@ -401,6 +401,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "latePassDecidesNothing", "kind": "hold" },
         { "name": "controlLeadsByOnePass", "kind": "hold" },
         { "name": "passChainsDecode", "kind": "hold" },
@@ -556,6 +557,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -580,6 +582,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -619,6 +626,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -643,6 +651,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -682,6 +695,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -701,6 +715,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -740,6 +759,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -758,6 +778,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -797,6 +822,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -811,6 +837,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -850,6 +881,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -884,6 +916,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -923,6 +960,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "latePassDecidesNothing", "kind": "hold" },
         { "name": "controlLeadsByOnePass", "kind": "hold" },
         { "name": "passChainsDecode", "kind": "hold" },
@@ -949,6 +987,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -988,6 +1031,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1007,6 +1051,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1046,6 +1095,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1065,6 +1115,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1104,6 +1159,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1118,6 +1174,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1157,6 +1218,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1171,6 +1233,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1210,6 +1277,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1229,6 +1297,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1268,6 +1341,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1287,6 +1361,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1326,6 +1405,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1345,6 +1425,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1384,6 +1469,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1398,6 +1484,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1437,6 +1528,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1451,6 +1543,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1490,6 +1587,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1509,6 +1607,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1548,6 +1651,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -1566,6 +1670,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {
@@ -1605,6 +1714,7 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "rebuildProgressStored", "kind": "hold" },
+        { "name": "markerBeforeRebuildComplete", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -1623,6 +1733,11 @@
           "name": "rebuild-commit-past-unstored-write",
           "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
           "violates": "rebuildProgressStored"
+        },
+        {
+          "name": "rebuild-skips-registration-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-registration-marker.patch",
+          "violates": "markerBeforeRebuildComplete"
         }
       ],
       "depths": {

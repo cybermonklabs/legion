@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -463,7 +463,7 @@ module promise {
+     val markers = cs.foldl([], (acc, c) =>
+       if (unresolvedAt(p, c, before) or markerStands(c, owedRegistration(p, c, before))) acc
+       else acc.append(newItem(c, "register", owedRegistration(p, c, before), Set(), t, now)))
+-    markers.concat(cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now))))
++    cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)))
+ 
+   action rebuildStep(t: int): bool =
+     val p = proc(t)

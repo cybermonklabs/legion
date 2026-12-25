@@ -1,0 +1,19 @@
+Control pair-decided-at-boundary of the delivery-promise model: the rebuild decides, as the partition
+passes the restore boundary, that a context whose registration it cannot resolve there has no pair, so
+the release of that context's hold writes its rebuild_complete with no marker, also where the
+registration has resolved by then, and markerBeforeRebuildComplete fails.
+Apply it with `git apply` at the repository root. It must fail this scenario run of deliveryPromise,
+by its own command, with the pinned Quint:
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^heldUntilResolvedTest$' tests/models/delivery-promise/delivery_promise.qnt
+
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -499,7 +499,7 @@
+ 
+   action release(t: int): bool =
+     val p = proc(t)
+-    val ws = endPhase(t, p, fanout.through + 1, COPY_ORDER.select(c => releasable(t).contains(c)))
++    val ws = COPY_ORDER.select(c => releasable(t).contains(c)).foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)))
+     val out = appendItems(ws)
+     all {
+       releaseEnabled(t),

@@ -8,7 +8,7 @@ module promise {
   pure val TERMS = Set(1, 2, 3)
   pure val PROFILES = Set(
     "window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore",
-    "authority", "notificationsRestoreAuthority", "absence"
+    "authority", "notificationsRestoreAuthority", "absence", "heldRestore"
   ).union(SPLITS.keys())
   pure val NEVER = 1000
   pure val NO_RESTORE = -1
@@ -31,6 +31,7 @@ module promise {
     owner: OwnerKey, ownerLog: List[OwnerKey], cp: Checkpoint, cpRevs: int -> int, lastOwnerRev: int,
     copyFences: List[Fence], procs: int -> Proc, acked: int, ack: Ack,
     copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int, rebuildKept: int, progress: int, contextRecordsThrough: int,
+    through: int, owed: Set[str],
     activation: Activation, barredFrom: int, control: List[Src], passing: Src, witness: Witness,
   }
   type Witness = { copy: int, through: int }
@@ -38,7 +39,7 @@ module promise {
     st: str, sid: int, restoredThrough: int, mseq: int, rseq: int, reg: int, srcSeq: int,
     reading: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int], streamGaps: int,
   }
-  type Env = { profile: str, now: int, budget: str -> int }
+  type Env = { profile: str, now: int, budget: str -> int, unresolved: Set[int] }
 
   var env: Env
   var stream: List[Src]
@@ -81,20 +82,21 @@ module promise {
     owner: START_OWNER, ownerLog: [START_OWNER], cp: { seq: 0, applied: Set(), term: 1, rev: 0 }, cpRevs: Map(0 -> 1), lastOwnerRev: 1,
     copyFences: [{ term: 1, at: 0 }],
     procs: START_PROCS, acked: 0, ack: { src: 0, cp: 0 }, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
-    contextRecordsThrough: NO_RESTORE,
+    contextRecordsThrough: NO_RESTORE, through: NO_RESTORE, owed: Set(),
     activation: { term: 1, at: 0, rev: 1 }, barredFrom: NEVER,
     control: [], passing: NO_SRC, witness: { copy: 0, through: 0 },
   }
 
 
   pure def restoreProfile(p: str): bool =
-    p == "restore" or p == "notificationsRestore" or p == "restartRestore" or p == "restartFanoutRestore"
+    p == "restore" or p == "notificationsRestore" or p == "restartRestore" or p == "restartFanoutRestore" or p == "heldRestore"
 
   pure def authorityProfile(p: str): bool = p == "authority" or p == "notificationsRestoreAuthority"
 
   pure def initialTopics(p: str, c: str): Set[str] =
     if (p == "window") (if (c == "N") Set() else Set("A"))
     else if (authorityProfile(p)) (if (c == "R") Set("G") else Set())
+    else if (p == "heldRestore") (if (c == "O") Set("A", "C") else Set())
     else if (c == "O") Set("A")
     else Set()
 
@@ -132,6 +134,7 @@ module promise {
     else if (b == "window") Set(msg("A"))
     else if (b == "takeover") Set(follow("O", "B"), msg("B"))
     else if (b == "move") Set(msg("A"), msg("B"))
+    else if (b == "heldRestore") Set(msg("C"))
     else if (restoreProfile(b)) Set(msg("D"), msg("B"))
     else if (authorityProfile(b)) Set(msg("G"))
     else Set(msg("A"))
@@ -141,6 +144,7 @@ module promise {
     else if (p == "takeover") Map("publish" -> 2, "takeover" -> 1, "pass" -> 1)
     else if (p == "move") Map("publish" -> 2, "register" -> 1, "retire" -> 1, "tick" -> 1, "expire" -> 1)
     else if (p == "restore" or p == "notificationsRestore") Map("publish" -> 1, "register" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
+    else if (p == "heldRestore") Map("publish" -> 1, "register" -> 1, "reregister" -> 1, "unavailable" -> 1, "restore" -> 2)
     else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
     else if (p == "notificationsRestoreAuthority") Map("publish" -> 1, "pass" -> 1, "restore" -> 1)
@@ -150,7 +154,7 @@ module promise {
     val b = baseOf(p)
     all {
       PROFILES.contains(p),
-      env' = { profile: p, now: 0, budget: budgetsOf(b) },
+      env' = { profile: p, now: 0, budget: budgetsOf(b), unresolved: Set() },
       stream' = if (restoreProfile(b)) [msg("D"), msg("D")] else [],
       mailbox' = {
         sid: 1,
@@ -330,7 +334,7 @@ module promise {
 
   def copyEnabled(t: int): bool =
     stepping(t) and proc(t).step == "copy" and proc(t).cur <= stream.length() and
-    fanout.rebuildTo == 0 and not(held(proc(t).cur))
+    fanout.rebuildTo == 0 and fanout.owed == Set() and not(held(proc(t).cur))
 
   action copyStep(t: int): bool =
     val p = proc(t)
@@ -442,12 +446,30 @@ module promise {
     applied: if (appliesAt(i)) p.applied.union(Set(i)) else p.applied,
   }
 
+  def registrationIn(known: Set[int], c: str, before: int): int =
+    range(1, before).foldl(0, (m, j) => if (known.contains(j) and src(j).ctx == c and src(j).kind == "register") j else m)
+
+  def owedRegistration(p: Proc, c: str, before: int): int = registrationIn(p.applied, c, before)
+
+  def unresolvedAt(p: Proc, c: str, before: int): bool = env.unresolved.contains(owedRegistration(p, c, before))
+
+  def heldAt(p: Proc, c: str, before: int): bool =
+    unresolvedAt(p, c, before) and registrationOf(c) == owedRegistration(p, c, before)
+
+  def markerStands(c: str, r: int): bool =
+    items.indices().exists(a => items[a].ctx == c and items[a].kind == "register" and items[a].src == r and a + 1 > mailbox.restoredThrough)
+
+  def endPhase(t: int, p: Proc, before: int, cs: List[str]): List[Item] =
+    val markers = cs.foldl([], (acc, c) =>
+      if (unresolvedAt(p, c, before) or markerStands(c, owedRegistration(p, c, before))) acc
+      else acc.append(newItem(c, "register", owedRegistration(p, c, before), Set(), t, now)))
+    markers.concat(cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now))))
+
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
     val ws = if (at < fanout.rebuildTo) copyWrites(t, at)
-      else COPY_ORDER.foldl([], (acc, c) =>
-        if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
+      else endPhase(t, p, fanout.rebuildTo, COPY_ORDER.select(c => registeredIn(p.applied, c, fanout.rebuildTo) and not(heldAt(p, c, fanout.rebuildTo))))
     val out = appendItems(ws)
     val last = { seq: fanout.rebuildTo - 1, applied: p.applied, term: t, rev: checkpointRev }
     all {
@@ -461,9 +483,32 @@ module promise {
           ...setProc(t, rebuilt(p, at)), rebuildAt: at + 1, copied: fanout.copied.union(Set(at)),
         } else {
           ...fanout, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
+          through: fanout.rebuildTo - 1, owed: CONTEXTS.filter(c => registeredIn(p.applied, c, fanout.rebuildTo) and heldAt(p, c, fanout.rebuildTo)),
           cp: last, acked: max2(fanout.acked, fanout.rebuildTo - 1), ack: { src: fanout.rebuildTo - 1, cp: last.seq },
           cpRevs: if (fanoutRestoreAhead) fanout.cpRevs.put(fanout.rebuildTo - 1, checkpointRev) else fanout.cpRevs,
         },
+        mailbox' = { ...mailbox, items: out._1 },
+        clients' = out._2,
+      },
+      env' = env, stream' = stream, fate' = fate,
+    }
+
+  def releasable(t: int): Set[str] = fanout.owed.filter(c => not(heldAt(proc(t), c, fanout.through + 1)))
+
+  def releaseEnabled(t: int): bool = stepping(t) and fanout.rebuildTo == 0 and releasable(t) != Set()
+
+  action release(t: int): bool =
+    val p = proc(t)
+    val ws = endPhase(t, p, fanout.through + 1, COPY_ORDER.select(c => releasable(t).contains(c)))
+    val out = appendItems(ws)
+    all {
+      releaseEnabled(t),
+      if (not(holdsMboxFence(t))) all {
+        fanout' = setProc(t, { ...p, role: "stopped" }),
+        mailbox' = mailbox,
+        clients' = clients,
+      } else all {
+        fanout' = { ...fanout, owed: fanout.owed.exclude(releasable(t)) },
         mailbox' = { ...mailbox, items: out._1 },
         clients' = out._2,
       },
@@ -511,13 +556,10 @@ module promise {
 
   def actPoint(c: str): int =
     val k = client(c)
-    val marks = items.indices().filter(a => items[a].ctx == c)
-    val regMark = marks.fold(0, (m, a) => if (items[a].kind == "register" and items[a].src == k.reg) max2(m, a + 1) else m)
-    val done = marks.fold(NEVER, (m, a) =>
-      if (items[a].kind == "rebuild_complete" and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
-    if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else if (regMark == 0) NEVER else regMark)
-    else if (regMark > k.restoredThrough) regMark
-    else done
+    if (k.restoredThrough == NO_RESTORE and k.reg == 0) 0
+    else items.indices().fold(NEVER, (m, a) =>
+      if (items[a].ctx == c and items[a].kind == "register" and items[a].src == k.reg and a + 1 > k.restoredThrough) min2(m, a + 1)
+      else m)
 
   def activated(c: str): bool = client(c).sid == mailbox.sid and client(c).rseq >= actPoint(c)
 
@@ -743,6 +785,25 @@ module promise {
       env' = spend("register"), mailbox' = mailbox, fanout' = fanout, fate' = fate,
     }
 
+  action reregisterN: bool = all {
+    allowed("reregister"), registrationOf("N") > 0,
+    stream' = stream.append({ ...NO_SRC, kind: "register", ctx: "N", topics: Set("A", "B", "C"), rev: stream.length() + 1 }),
+    clients' = clients.set("N", { ...client("N"), reg: stream.length() + 1 }),
+    env' = spend("reregister"), mailbox' = mailbox, fanout' = fanout, fate' = fate,
+  }
+
+  action unavailableN: bool = all {
+    allowed("unavailable"), registrationOf("N") > 0,
+    env' = { ...spend("unavailable"), unresolved: env.unresolved.union(Set(registrationOf("N"))) },
+    stream' = stream, mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
+  }
+
+  action resolveN: bool = all {
+    env.unresolved.contains(registrationOf("N")),
+    env' = { ...env, unresolved: env.unresolved.exclude(Set(registrationOf("N"))) },
+    stream' = stream, mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
+  }
+
   action retireO: bool = all {
     allowed("retire"), profile == "move", client("O").st == "stopped",
     stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: "O", named: inForce(everything, "O", stream.length() + 1)._2 }),
@@ -782,7 +843,7 @@ module promise {
     val forms =
       if (b == "restore") Set("streams", "fanout")
       else if (b == "notificationsRestore" or b == "notificationsRestoreAuthority") Set("notifications")
-      else if (b == "restartRestore") Set("streams")
+      else if (b == "restartRestore" or b == "heldRestore") Set("streams")
       else if (b == "restartFanoutRestore") Set("fanout")
       else Set()
     forms.filter(f => splitOf(p).form == "any" or splitOf(p).form == f)
@@ -909,7 +970,7 @@ module promise {
     any { loseFrame(c), stall(c), goOff(c) },
     nondet named = 0.to(stream.length()).oneOf()
     absenceRetire(fanout.owner.term, "O", named),
-    any { takeover, restartOwner, registerN, retireO, tick, catchupWitness },
+    any { takeover, restartOwner, registerN, retireO, tick, catchupWitness, reregisterN, unavailableN, resolveN },
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
     nondet s = 0.to(stream.length()).oneOf()
@@ -917,7 +978,7 @@ module promise {
   }
 
   action fanoutStep: bool = nondet t = TERMS.oneOf() any {
-    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t), rebuildCommit(t), writerPass(t),
+    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t), rebuildCommit(t), writerPass(t), release(t),
     nondet ok = Set(true, false).oneOf()
     writerCopy(t, ok),
   }
@@ -932,7 +993,7 @@ module promise {
 
 
   def fanoutBusy: bool =
-    TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
+    TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t) or releaseEnabled(t)) or passRequired or
     fencedOut or TERMS.exists(t => fanout.passing.term == t and proc(t).role == "active")
 
   def clientBusy(c: str): bool = clientCanAct(c) or (c == "N" and startNEnabled)
@@ -985,13 +1046,25 @@ module promise {
 
   def rebuildProgressStoredHolds: bool = fanout.rebuildTo > 0 implies fanout.progress < fanout.rebuildAt
 
+  def boundaryKnown: Set[int] = everything.filter(j => j <= fanout.through and not(src(j).lost))
+
+  def resolvedMarkerBefore(c: str, b: int): bool =
+    val r = registrationIn(boundaryKnown, c, fanout.through + 1)
+    not(registeredIn(boundaryKnown, c, fanout.through + 1)) or env.unresolved.contains(r) or
+      items.indices().exists(a =>
+        a < b and a + 1 > mailbox.restoredThrough and items[a].ctx == c and items[a].kind == "register" and items[a].src == r)
+
+  def markerBeforeRebuildCompleteHolds: bool = items.indices().forall(b =>
+    items[b].kind != "rebuild_complete" or b + 1 <= mailbox.restoredThrough or resolvedMarkerBefore(items[b].ctx, b))
+
   def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
       sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
 
   def copiesOnceHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
-      items[a].src == items[b].src) implies items[a].expired))
+      items[a].src == items[b].src) implies
+      (items[a].expired or (items[b].kind == "register" and a + 1 <= mailbox.restoredThrough and b + 1 > mailbox.restoredThrough))))
 
   def repositoryItem(a: int): bool =
     if (items[a].kind != "copy" and items[a].kind != "repository_withheld") false else src(items[a].src).topic == "G"
@@ -1050,6 +1123,7 @@ module deliveryPromise {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   invariant latePassDecidesNothing = latePassDecidesNothingHolds
   invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
   invariant passChainsDecode = passChainsDecodeHolds
@@ -1105,14 +1179,14 @@ module deliveryPromise {
     .expect(client("O").reading and client("O").live == [1] and client("O").rseq == 2)
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(commitStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O"))
+    .then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss" and copiesOnce)
 
   run rebuiltCopyTest = initProfile("restore")
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(restore(2, 3))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and copiesOnce)
 
   run keptMarkerActivationTest = initProfile("restore")
@@ -1121,10 +1195,11 @@ module deliveryPromise {
     .then(restore(4, 3)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("N"))
     .expect(client("N").restoredThrough == 4 and itemAt(3).ctx == "N" and itemAt(3).kind == "register" and
-      actPoint("N") == 8 and itemAt(8).kind == "rebuild_complete")
+      actPoint("N") == 8 and itemAt(8).ctx == "N" and itemAt(8).kind == "register" and itemAt(8).src == 3 and
+      itemAt(10).ctx == "N" and itemAt(10).kind == "rebuild_complete" and markerBeforeRebuildComplete and copiesOnce)
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(client("N").rseq == 3 and not(activated("N")))
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N") and copiesOnce)
 
   run markerAboveRestoreActivationTest = initProfile("restore")
@@ -1134,8 +1209,9 @@ module deliveryPromise {
     .expect(client("N").sid == 1 and itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced" and itemAt(3).cover == Set() and
       itemAt(4).ctx == "N" and itemAt(4).kind == "register" and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4) and
-      itemAt(6).ctx == "O" and itemAt(6).kind == "rebuild_complete" and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete" and fanout.cp.seq == 4)
+      itemAt(6).ctx == "O" and itemAt(6).kind == "register" and itemAt(6).src == 0 and
+      itemAt(7).ctx == "O" and itemAt(7).kind == "rebuild_complete" and
+      itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete" and fanout.cp.seq == 4)
     .then(readNext("N"))
     .expect(client("N").restoredThrough == 2 and client("N").streamGaps == 1 and fate.get(("s1", 4)) == "store_loss" and
       actPoint("N") == 4)
@@ -1166,7 +1242,8 @@ module deliveryPromise {
       client("N").streamGaps == 0 and itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced" and
       itemAt(3).cover == Set() and itemAt(4).ctx == "N" and itemAt(4).kind == "register" and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4) and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete" and copiesOnce)
+      itemAt(6).ctx == "O" and itemAt(6).kind == "register" and itemAt(6).src == 0 and
+      itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete" and copiesOnce)
 
   run relandedRegistrationTest = initProfile("notificationsRestore")
     .then(registerN).then(publish(msg("B"))).then(restoreNotifications(2, false))
@@ -1176,7 +1253,7 @@ module deliveryPromise {
     .then(commitStep(1))
     .expect(itemAt(4).ctx == "N" and itemAt(4).kind == "register" and itemAt(4).src == 5 and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4) and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete")
+      itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete")
     .then(startN)
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 3 and copiesOnce)
@@ -1190,7 +1267,7 @@ module deliveryPromise {
     .then(commitStep(1))
     .expect(itemAt(4).ctx == "N" and itemAt(4).kind == "register" and itemAt(4).src == 5 and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4) and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete")
+      itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete")
     .then(startN)
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 5 and copiesOnce)
@@ -1210,7 +1287,7 @@ module deliveryPromise {
     .expect(fanout.owner.term == 3 and fanout.rebuildAt == 2 and fanout.rebuildTo == 4)
     .then(rebuildStep(3)).then(rebuildStep(3)).then(rebuildStep(3)).then(commitStep(3))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and sourceOrder and copiesOnce)
 
   run restartFanoutRestoreTest = initProfile("restartFanoutRestore")
@@ -1219,8 +1296,9 @@ module deliveryPromise {
     .then(restartOwner)
     .expect(fanout.owner.term == 3 and proc(3).cur == 2 and fanout.rebuildAt == 2 and fanout.rebuildTo == 4)
     .then(rebuildStep(3)).then(rebuildStep(3)).then(rebuildStep(3)).then(commitStep(3))
-    .expect(itemAt(4).ctx == "O" and itemAt(4).kind == "rebuild_complete" and
-      itemAt(5).ctx == "N" and itemAt(5).kind == "rebuild_complete" and fanout.cp.seq == 3)
+    .expect(itemAt(4).ctx == "O" and itemAt(4).kind == "register" and itemAt(4).src == 0 and
+      itemAt(5).ctx == "O" and itemAt(5).kind == "rebuild_complete" and
+      itemAt(6).ctx == "N" and itemAt(6).kind == "rebuild_complete" and fanout.cp.seq == 3)
     .then(publish(msg("D"))).then(copyStep(3)).then(commitStep(3))
     .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
@@ -1241,9 +1319,10 @@ module deliveryPromise {
       rolledBackOwnerStoresNothing)
     .then(rebuildStep(3)).then(rebuildStep(3)).then(rebuildStep(3)).then(rebuildStep(3)).then(commitStep(3))
     .expect(itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4) and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete")
+      itemAt(7).ctx == "N" and itemAt(7).kind == "register" and itemAt(7).src == 3 and
+      itemAt(9).ctx == "N" and itemAt(9).kind == "rebuild_complete")
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and formerOwnerRefused and
       rolledBackOwnerStoresNothing and copiesOnce)
 
@@ -1280,7 +1359,7 @@ module deliveryPromise {
       itemAt(4).ctx == "O" and itemAt(4).kind == "copy" and itemAt(4).src == 1 and not(itemAt(4).expired) and
       isRepeat(3) and copiesOnce)
     .then(rebuildStep(3)).then(rebuildStep(3)).then(rebuildStep(3)).then(commitStep(3))
-    .expect(items.length() == 6)
+    .expect(items.length() == 7)
     .then(handleLive("N")).then(copyStep(3)).then(commitStep(3)).then(handleLive("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and copiesOnce and deliveredOrGap and
       sourceOrder)
@@ -1296,9 +1375,10 @@ module deliveryPromise {
     .then(publish(msg("D"))).then(copyStep(3)).then(commitStep(3))
     .expect(itemAt(4).ctx == "N" and itemAt(4).kind == "register" and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and
-      itemAt(6).ctx == "O" and itemAt(6).kind == "rebuild_complete" and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "rebuild_complete" and
-      itemAt(9).ctx == "N" and itemAt(9).kind == "copy" and itemAt(9).src == 4)
+      itemAt(6).ctx == "O" and itemAt(6).kind == "register" and itemAt(6).src == 0 and
+      itemAt(7).ctx == "O" and itemAt(7).kind == "rebuild_complete" and
+      itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete" and
+      itemAt(10).ctx == "N" and itemAt(10).kind == "copy" and itemAt(10).src == 4)
     .then(readNext("N"))
     .expect(client("N").sid == mailbox.sid and client("N").restoredThrough == 2 and
       client("N").rseq == 0 and client("N").mseq == 0 and client("N").srcSeq == 0 and
@@ -1369,7 +1449,8 @@ module deliveryPromise {
     .expect(fanout.rebuildAt == 1 and fanout.rebuildTo == 3 and not(held(1)))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(commitStep(1))
     .expect(itemAt(1).kind == "stream_replaced" and itemAt(2).kind == "copy" and itemAt(2).src == 1 and itemAt(2).nid == 2 and
-      itemAt(3).kind == "rebuild_complete" and noPassOfEarlierIdentityDecides and decidedOnlyByStoredPass)
+      itemAt(3).kind == "register" and itemAt(3).src == 0 and itemAt(4).kind == "rebuild_complete" and
+      noPassOfEarlierIdentityDecides and decidedOnlyByStoredPass)
 
   run absenceTest = initProfile("absence")
     .then(publish(msg("A"))).then(copyStep(1)).then(commitStep(1))
@@ -1391,8 +1472,96 @@ module deliveryPromise {
     .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 4)
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O"))
+    .then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)
+
+  run heldUntilResolvedTest = initProfile("heldRestore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(restore(3, 3)).then(unavailableN)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .expect(itemAt(3).ctx == "N" and itemAt(3).kind == "register" and mailbox.restoredThrough == 3 and
+      fanout.rebuildTo == 0 and fanout.owed == Set("N") and items.length() == 7 and
+      itemAt(6).ctx == "O" and itemAt(6).kind == "register" and itemAt(6).src == 0 and
+      itemAt(7).ctx == "O" and itemAt(7).kind == "rebuild_complete" and not(releaseEnabled(1)) and markerBeforeRebuildComplete)
+    .then(resolveN).then(release(1))
+    .expect(itemAt(8).ctx == "N" and itemAt(8).kind == "register" and itemAt(8).src == 3 and
+      itemAt(9).ctx == "N" and itemAt(9).kind == "rebuild_complete" and fanout.owed == Set() and
+      markerBeforeRebuildComplete and copiesOnce)
+    .then(startN).then(readNext("N"))
+    .expect(client("N").restoredThrough == 3 and actPoint("N") == 8)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and activated("N") and markerBeforeRebuildComplete and copiesOnce)
+
+  run replacedWhileHeldTest = initProfile("heldRestore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(unavailableN).then(restore(3, 3))
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .expect(fanout.owed == Set("N") and items.length() == 7)
+    .then(reregisterN)
+    .expect(src(4).kind == "register" and src(4).rev == 4 and client("N").reg == 4 and releaseEnabled(1))
+    .then(release(1))
+    .expect(items.length() == 8 and itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete" and
+      fanout.owed == Set() and markerBeforeRebuildComplete)
+    .then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(9).ctx == "N" and itemAt(9).kind == "register" and itemAt(9).src == 4 and
+      markerBeforeRebuildComplete and copiesOnce)
+    .then(startN).then(readNext("N"))
+    .expect(actPoint("N") == 9)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and activated("N") and markerBeforeRebuildComplete)
+
+  run siblingCopyBeforeRegistrationTest = initProfile("heldRestore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(unavailableN).then(restore(3, 3))
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(publish(msg("C"))).then(reregisterN).then(release(1))
+    .expect(items.length() == 8 and itemAt(8).ctx == "N" and itemAt(8).kind == "rebuild_complete" and
+      markerBeforeRebuildComplete)
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(9).ctx == "O" and itemAt(9).kind == "copy" and itemAt(9).src == 4 and
+      itemAt(10).ctx == "N" and itemAt(10).kind == "register" and itemAt(10).src == 5 and markerBeforeRebuildComplete)
+    .then(startN).then(readNext("N"))
+    .expect(actPoint("N") == 10)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N"))
+
+  run registrationAboveBoundaryTest = initProfile("heldRestore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(restore(3, 3))
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(reregisterN).then(rebuildStep(1))
+    .expect(fanout.owed == Set() and
+      itemAt(6).ctx == "O" and itemAt(6).kind == "register" and itemAt(6).src == 0 and
+      itemAt(7).ctx == "N" and itemAt(7).kind == "register" and itemAt(7).src == 3 and
+      itemAt(8).ctx == "O" and itemAt(8).kind == "rebuild_complete" and
+      itemAt(9).ctx == "N" and itemAt(9).kind == "rebuild_complete" and markerBeforeRebuildComplete and copiesOnce)
+    .then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(10).ctx == "N" and itemAt(10).kind == "register" and itemAt(10).src == 4 and markerBeforeRebuildComplete)
+    .then(startN).then(readNext("N"))
+    .expect(actPoint("N") == 10)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and activated("N") and copiesOnce)
+
+  run laterRestoreReplacesOwedTest = initProfile("heldRestore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(unavailableN).then(restore(3, 3))
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .expect(fanout.owed == Set("N") and items.length() == 7)
+    .then(restore(7, 3))
+    .expect(mailbox.restoredThrough == 7 and fanout.rebuildTo == 4)
+    .then(resolveN)
+    .expect(not(releaseEnabled(1)))
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .expect(fanout.owed == Set() and
+      itemAt(10).ctx == "O" and itemAt(10).kind == "register" and itemAt(10).src == 0 and
+      itemAt(11).ctx == "N" and itemAt(11).kind == "register" and itemAt(11).src == 3 and
+      itemAt(12).ctx == "O" and itemAt(12).kind == "rebuild_complete" and
+      itemAt(13).ctx == "N" and itemAt(13).kind == "rebuild_complete" and
+      items.indices().filter(a => items[a].ctx == "N" and items[a].kind == "rebuild_complete").size() == 1 and
+      markerBeforeRebuildComplete and copiesOnce)
+    .then(startN).then(readNext("N"))
+    .expect(client("N").restoredThrough == 7 and actPoint("N") == 11)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and activated("N") and markerBeforeRebuildComplete)
 }
 
 
@@ -1413,6 +1582,7 @@ module restoreStreamsDirectUnregisteredRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1435,6 +1605,7 @@ module restoreStreamsDirectRegisteredRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1457,6 +1628,7 @@ module restoreStreamsTopicRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1479,6 +1651,7 @@ module restoreFanoutRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1500,6 +1673,7 @@ module notificationsRestoreDirectRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1522,6 +1696,7 @@ module notificationsRestoreTopicRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1544,6 +1719,7 @@ module restartRestoreDirectKeptRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1566,6 +1742,7 @@ module restartRestoreDirectOlderUnregisteredRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1588,6 +1765,7 @@ module restartRestoreDirectOlderRegisteredCopyLostRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1610,6 +1788,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK0Row {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1632,6 +1811,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK1Row {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1654,6 +1834,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK2UpRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1676,6 +1857,7 @@ module restartRestoreTopicKeptRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1698,6 +1880,7 @@ module restartRestoreTopicOlderCopyLostRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1720,6 +1903,7 @@ module restartRestoreTopicOlderCopyKeptK0Row {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1742,6 +1926,7 @@ module restartRestoreTopicOlderCopyKeptK1UpRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1764,6 +1949,7 @@ module restartFanoutRestoreDirectRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1785,6 +1971,7 @@ module restartFanoutRestoreTopicRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1806,6 +1993,7 @@ module notificationsRestoreAuthorityRow {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant rebuildProgressStored = rebuildProgressStoredHolds
+  invariant markerBeforeRebuildComplete = markerBeforeRebuildCompleteHolds
   invariant latePassDecidesNothing = latePassDecidesNothingHolds
   invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
   invariant passChainsDecode = passChainsDecodeHolds
