@@ -26,6 +26,7 @@ const (
 	standInOwner   = "/apis/apps/v1/namespaces/example-namespace/deployments/example-owner"
 	standInAbsent  = "/apis/apps/v1/namespaces/example-namespace/deployments/envoy-turn-on-check-absent"
 	standInTarget  = "example-project/us-central1/example-cluster/example-namespace/example-owner"
+	standInLabel   = "example.com/owner-serves"
 )
 
 type standIns struct {
@@ -36,6 +37,7 @@ type standIns struct {
 	absentBody  []byte
 	ownerServes string
 	unlabelled  bool
+	labelKey    string
 	foreignCA   bool
 }
 
@@ -85,13 +87,19 @@ func googleError(status int) []byte {
 func (s standIns) start(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	owner := readCaptured(t, "deployment.json")
+	if s.labelKey != "" {
+		owner = bytes.ReplaceAll(owner, []byte(standInLabel), []byte(s.labelKey))
+		if bytes.Contains(owner, []byte(standInLabel)) || !bytes.Contains(owner, []byte(`"`+s.labelKey+`": "restore-last-intent.lane-reader.owner-lane"`)) {
+			t.Fatalf("the served Deployment does not hold the three rules under %s alone", s.labelKey)
+		}
+	}
 	if s.ownerServes != "" || s.unlabelled {
 		deployment := decodeObject(t, owner)
 		labels := deployment["metadata"].(map[string]any)["labels"].(map[string]any)
 		if s.unlabelled {
-			delete(labels, ownerServesLabel)
+			delete(labels, standInLabel)
 		} else {
-			labels[ownerServesLabel] = s.ownerServes
+			labels[standInLabel] = s.ownerServes
 		}
 		owner = encodeObject(t, deployment)
 	}
@@ -160,6 +168,10 @@ type tokenless struct{}
 
 func (tokenless) Token() (*oauth2.Token, error) {
 	return nil, errors.New("the stand-in metadata server has no service account for this pod")
+}
+
+func checkReadArgs(target string) []string {
+	return []string{"--owner-serves-label", standInLabel, target}
 }
 
 func runCheckRead(t *testing.T, args []string, apis checkReadAPIs) (int, string) {
@@ -247,7 +259,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 
 	t.Run("other_refused fails on a 404", func(t *testing.T) {
 		gke, _ := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusNotFound}.start(t)
-		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+		code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 		report := decodeReport(t, stdout)
 		want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), passedStep("label", 0), {"name": "other_refused", "ok": false, "http_status": float64(404)}}
 		if code != 1 || report.OK || !reflect.DeepEqual(report.Steps, want) {
@@ -268,7 +280,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	} {
 		t.Run("other_refused fails on a 403 with "+c.name, func(t *testing.T) {
 			gke, _ := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusForbidden, absentBody: []byte(c.body)}.start(t)
-			code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 			report := decodeReport(t, stdout)
 			want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), passedStep("label", 0), {"name": "other_refused", "ok": false, "http_status": float64(403)}}
 			if code != 1 || report.OK || !reflect.DeepEqual(report.Steps, want) {
@@ -280,7 +292,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	t.Run("other_refused passes on a Forbidden Status whose message names the absent Deployment", func(t *testing.T) {
 		body := `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"deployments.apps \"envoy-turn-on-check-absent\" is forbidden","reason":"Forbidden","code":403}`
 		gke, _ := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusForbidden, absentBody: []byte(body)}.start(t)
-		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+		code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 		report := decodeReport(t, stdout)
 		want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), passedStep("label", 0), passedStep("other_refused", 403)}
 		if code != 0 || !report.OK || !reflect.DeepEqual(report.Steps, want) {
@@ -291,7 +303,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	t.Run("a transport error on get_cluster", func(t *testing.T) {
 		closed := httptest.NewServer(http.NotFoundHandler())
 		closed.Close()
-		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: closed.URL + "/"})
+		code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: closed.URL + "/"})
 		report := decodeReport(t, stdout)
 		if code != 1 || report.OK || report.Error != nil || len(report.Steps) != 4 {
 			t.Fatalf("exit %d, report %s; want exit 1 with four steps", code, stdout)
@@ -310,7 +322,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	for _, lacks := range []string{"endpoint", "ca"} {
 		t.Run("a cluster answer with no "+lacks, func(t *testing.T) {
 			gke, requests := standIns{cluster: http.StatusOK, lacks: lacks, deployment: http.StatusOK, absent: http.StatusForbidden}.start(t)
-			code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 			report := decodeReport(t, stdout)
 			want := []map[string]any{{"name": "get_cluster", "ok": false, "http_status": float64(200)}, skippedStep("get_deployment"), skippedStep("label"), skippedStep("other_refused")}
 			if code != 1 || report.OK || !reflect.DeepEqual(report.Steps, want) {
@@ -324,7 +336,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 
 	t.Run("a Kubernetes endpoint whose certificate the cluster's CA did not sign", func(t *testing.T) {
 		gke, requests := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusForbidden, foreignCA: true}.start(t)
-		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+		code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 		report := decodeReport(t, stdout)
 		if code != 1 || report.OK || report.Error != nil || len(report.Steps) != 4 {
 			t.Fatalf("exit %d, report %s; want exit 1 with four steps", code, stdout)
@@ -353,7 +365,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			gke, _ := c.owner.start(t)
-			code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 			report := decodeReport(t, stdout)
 			want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), {"name": "label", "ok": false}, passedStep("other_refused", 403)}
 			if code != 1 || report.OK || !reflect.DeepEqual(report.Steps, want) {
@@ -362,10 +374,63 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 		})
 	}
 
+	t.Run("an owner holding the three rules under the key passed, example.org/owner-serves", func(t *testing.T) {
+		gke, _ := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusForbidden, labelKey: "example.org/owner-serves"}.start(t)
+		code, stdout := runCheckRead(t, []string{"--owner-serves-label", "example.org/owner-serves", standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+		report := decodeReport(t, stdout)
+		want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), passedStep("label", 0), passedStep("other_refused", 403)}
+		if code != 0 || !report.OK || !reflect.DeepEqual(report.Steps, want) {
+			t.Errorf("exit %d, report %s; want exit 0 with every step passed", code, stdout)
+		}
+	})
+
+	for _, key := range []string{"example.com/other-owner-serves", strings.Repeat("k", 63), strings.Repeat("a", 253) + "/" + strings.Repeat("k", 63)} {
+		t.Run(fmt.Sprintf("an owner holding the three rules under another key than the one passed, %.40q", key), func(t *testing.T) {
+			gke, _ := passing.start(t)
+			code, stdout := runCheckRead(t, []string{"--owner-serves-label", key, standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			report := decodeReport(t, stdout)
+			want := []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), {"name": "label", "ok": false}, passedStep("other_refused", 403)}
+			if code != 1 || report.OK || !reflect.DeepEqual(report.Steps, want) {
+				t.Errorf("exit %d, report %s; want exit 1 with label failed", code, stdout)
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"no --owner-serves-label", []string{standInTarget}},
+		{"--owner-serves-label with no value", []string{"--owner-serves-label"}},
+		{"an empty key", []string{"--owner-serves-label", "", standInTarget}},
+		{"a key with an empty prefix", []string{"--owner-serves-label", "/owner-serves", standInTarget}},
+		{"a key with an empty name", []string{"--owner-serves-label", "example.com/", standInTarget}},
+		{"a key with an upper-case prefix", []string{"--owner-serves-label", "Example.com/owner-serves", standInTarget}},
+		{"a key with two slashes", []string{"--owner-serves-label", "example.com/owner/serves", standInTarget}},
+		{"a key whose name starts with a dash", []string{"--owner-serves-label", "example.com/-owner-serves", standInTarget}},
+		{"a key whose name holds 64 characters", []string{"--owner-serves-label", "example.com/" + strings.Repeat("k", 64), standInTarget}},
+		{"a key whose prefix holds 254 characters", []string{"--owner-serves-label", strings.Repeat("a", 254) + "/owner-serves", standInTarget}},
+		{"no target", []string{"--owner-serves-label", standInLabel}},
+		{"two targets", append(checkReadArgs(standInTarget), standInTarget)},
+		{"the target before the flag", []string{standInTarget, "--owner-serves-label", standInLabel}},
+	} {
+		t.Run("a usage error: "+c.name, func(t *testing.T) {
+			gke, requests := passing.start(t)
+			var stdout, stderr bytes.Buffer
+			code := checkRead(t.Context(), c.args, &stdout, &stderr, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: envoy-infra fanout marks check-read --owner-serves-label <key> ") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, nothing on stdout and the usage on stderr", code, stdout.String(), stderr.String())
+			}
+			if requests.Load() != 0 {
+				t.Errorf("the stand-ins took %d requests, want none", requests.Load())
+			}
+		})
+	}
+
 	for _, target := range []string{"example-project//example-cluster/example-namespace/example-owner", standInTarget + "/extra", ""} {
 		t.Run(fmt.Sprintf("the malformed target %q", target), func(t *testing.T) {
 			gke, requests := passing.start(t)
-			code, stdout := runCheckRead(t, []string{target}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+			code, stdout := runCheckRead(t, checkReadArgs(target), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 			report := decodeReport(t, stdout)
 			if code != 2 || report.OK || report.Target != target || report.Error == nil || *report.Error != "malformed_target" || report.Steps == nil || len(report.Steps) != 0 {
 				t.Errorf("exit %d, report %s; want exit 2 with malformed_target and no steps", code, stdout)
@@ -379,7 +444,7 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 	t.Run("a credential that gives no access token", func(t *testing.T) {
 		gke, requests := passing.start(t)
 		credential := func(context.Context) (oauth2.TokenSource, error) { return tokenless{}, nil }
-		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: credential, gkeEndpoint: gke})
+		code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: credential, gkeEndpoint: gke})
 		report := decodeReport(t, stdout)
 		if code != 2 || report.OK || report.Error == nil || *report.Error != "no_credential" || report.Steps == nil || len(report.Steps) != 0 {
 			t.Errorf("exit %d, report %s; want exit 2 with no_credential and no steps", code, stdout)
