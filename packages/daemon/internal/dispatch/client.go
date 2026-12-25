@@ -823,21 +823,6 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 	return response.Message.Body, nil
 }
 
-func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
-	var response artifactResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
-		return Approval{}, err
-	}
-	if response.Approval == nil {
-		return Approval{}, fmt.Errorf("Dispatch artifact %q has no approval", artifactID)
-	}
-	issueKey := ""
-	if response.IssueKey != nil {
-		issueKey = *response.IssueKey
-	}
-	return Approval{IssueKey: issueKey, LatestVersion: response.Approval.LatestVersion, Primary: response.Primary, Slug: response.Slug}, nil
-}
-
 func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
 	var response struct {
 		Markdown *string `json:"markdown"`

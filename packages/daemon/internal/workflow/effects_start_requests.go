@@ -43,10 +43,6 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 	return record.NewOutboxRow(issue, start, at)
 }
 
-func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest) (string, error) {
-	return roundTaskOnPlan(ctx, tx, store, issue, start, nil)
-}
-
 func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
 	if start.RoundNamed || !NamesTheRound(start.Role) {
 		return start.Task, nil

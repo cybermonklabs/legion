@@ -153,7 +153,6 @@ type statusRecorder struct {
 	before           map[string]func()
 	taken            []string
 	documents        map[string]string
-	approvals        map[string]dispatch.Approval
 	issues           map[string]dispatch.Issue
 	written          []writtenHandoff
 	handoffErr       error
@@ -484,21 +483,6 @@ func (r *statusRecorder) IssueEvent(_ context.Context, key string, id int64) (js
 }
 func (r *statusRecorder) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", project, id)
-}
-
-func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatch.Approval, error) {
-	r.reads = append(r.reads, "approval:"+artifactID)
-	issue, ok := r.documents[artifactID]
-	if !ok {
-		return dispatch.Approval{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
-	}
-	approval := r.approvals[artifactID]
-	if approval.LatestVersion == 0 {
-		approval.LatestVersion = 1
-	}
-	approval.IssueKey = issue
-	approval.Primary = approval.Slug == ""
-	return approval, nil
 }
 
 func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {

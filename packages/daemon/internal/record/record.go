@@ -138,10 +138,6 @@ func (i Issue) Readmitted() *Readmission {
 	return &Readmission{Issue: i.Key, Seq: i.ReadmittedSeq}
 }
 
-func (i Issue) ArchitectGeneration() uint64 {
-	return claim.StartGeneration(claim.RoleArchitect, i.Key, i.Tree, i.Generation, i.TreeGeneration)
-}
-
 func (i Issue) GenerationOf(op SuperviseOp, role claim.Role) uint64 {
 	if op == "start" {
 		return claim.StartGeneration(role, i.Key, i.Tree, i.Generation, i.TreeGeneration)

@@ -340,23 +340,6 @@
       "later": []
     },
     {
-      "id": "D1",
-      "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
-      "anchors": [
-        ["daemon/internal/dispatch/client.go", "func (c *HTTPClient) Approval("],
-        ["daemon/internal/dispatch/wire.go", "type approvalResponse struct {"]
-      ],
-      "mode": "go json tolerant",
-      "held": [
-        ["daemon/internal/dispatch/hash_gate_test.go", "TestHashGateApprovalReadsTheVerdict"],
-        [
-          "daemon/internal/dispatch/approval_readers_test.go",
-          "TestBaselineApprovalReadReplaysTheCapturedAnswers"
-        ]
-      ],
-      "later": []
-    },
-    {
       "id": "D2",
       "reads": "HTTPClient.Reviews and ApprovedVersionBefore over GET /api/v1/artifacts/{id}/reviews",
       "anchors": [

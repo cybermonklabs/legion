@@ -1811,7 +1811,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return nil
 	})
 	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
-	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("WriteHandoff", false, func() error {

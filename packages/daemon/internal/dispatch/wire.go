@@ -142,13 +142,6 @@ type issueEventResponse struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-type artifactResponse struct {
-	IssueKey *string           `json:"issue_key"`
-	Slug     string            `json:"slug"`
-	Primary  bool              `json:"primary"`
-	Approval *approvalResponse `json:"approval"`
-}
-
 type issueArtifactResponse struct {
 	ID       string `json:"id"`
 	Slug     string `json:"slug"`
@@ -192,10 +185,6 @@ func (v *attributeValue) UnmarshalJSON(data []byte) error {
 	}
 	*v = attributeValue(number.String())
 	return nil
-}
-
-type approvalResponse struct {
-	LatestVersion int `json:"latest_version"`
 }
 
 type handoffResponse struct {

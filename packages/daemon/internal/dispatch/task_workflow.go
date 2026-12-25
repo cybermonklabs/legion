@@ -315,7 +315,6 @@ type WorkflowAskResolution struct {
 type WorkflowApproval struct {
 	ArtifactID    string                  `json:"artifact_id"`
 	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
 	Sequence      *int64                  `json:"sequence"`
 	Retired       bool                    `json:"retired"`
 	Gates         []WorkflowPublishedGate `json:"gates"`

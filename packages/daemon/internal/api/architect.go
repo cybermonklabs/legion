@@ -232,23 +232,6 @@ func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID strin
 	return true
 }
 
-func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return dispatch.Approval{}, false
-	}
-	approval, err := s.dispatch.Approval(r.Context(), artifactID)
-	switch {
-	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
-		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return dispatch.Approval{}, false
-	case err != nil:
-		s.refuseDispatchRead(w, r, artifactID, operation)
-		return dispatch.Approval{}, false
-	}
-	return approval, true
-}
-
 func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string) {
 	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", what, operation))
 }

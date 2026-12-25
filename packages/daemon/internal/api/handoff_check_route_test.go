@@ -342,7 +342,6 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 		Linger: time.Hour})
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{planDoc: root}
-	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 1}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
 	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)

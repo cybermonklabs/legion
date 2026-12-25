@@ -87,9 +87,6 @@ func (d *roleHoldersBoard) IssueEvent(_ context.Context, key string, id int64) (
 func (d *roleHoldersBoard) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "roleHoldersBoard", project, id)
 }
-func (d *roleHoldersBoard) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *roleHoldersBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }

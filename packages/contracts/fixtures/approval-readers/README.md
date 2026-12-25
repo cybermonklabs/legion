@@ -1,8 +1,7 @@
 # Approval reader fixtures
 
 This directory holds what Dispatch's real routes answered about a document's reviews, its
-approval and its `artifact.approved` payload, and what the daemon's client sent for the default
-read of a document and decoded from its answer. A test writes each file; none is written by hand.
+approval and its `artifact.approved` payload. A test writes each file; none is written by hand.
 
 `TestTheApprovalReaderFixturesAreThisBuildsAnswers`
 (`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go`) writes the eight route
@@ -13,12 +12,6 @@ to be this build's answer byte for byte. Run it from `packages/envoy`, with the 
 ```bash
 go test -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api -update
 ```
-
-`TestBaselineApprovalReadReplaysTheCapturedAnswers`
-(`packages/daemon/internal/dispatch/approval_readers_test.go`) writes `daemon-approval-reads.json`
-from `v1-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
-from each answer. Run it from `packages/daemon` with `-update` after the route files, and only
-where the change is this client's own.
 
 ## The issue the capture writes
 
@@ -45,7 +38,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 | File | Route | Scenarios |
 | --- | --- | --- |
-| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
+| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
 | `v1-artifact-trees.json` | the same read with `Dispatch-Trees: 1`, as the dashboard asks | as above |
 | `v2-artifact.json` | `GET /api/v2/artifacts/{id}` | as above |
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
@@ -65,12 +58,6 @@ replaces each.
 `opened_event_id` of the open approval request in `write-answers.json`, can name an event the file
 does not hold.
 
-`daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,
-the request the daemon's client sent (method, path, query, headers and body size, the test's own
-bearer, its daemon contract and the client's unstamped `User-Agent` among the headers) and the
-`Approval` it decoded, with `Stands`, `ApprovedLatest`, `OwesDigest`, `DigestFound` and
-`ChangesRequestedLatest` of it.
-
 ## Who replays them
 
 The readers with a replay test below replay these files, each test over the files it names; the
@@ -80,9 +67,6 @@ approval reader inventory's other entries replay none of them.
   `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
 - `packages/envoy/internal/contracts/approval_frame_test.go`: the edge listener's frame check, over
   `events.json`.
-- `packages/daemon/internal/dispatch/approval_readers_test.go`: the daemon's approval read over
-  `v1-artifact.json`, held to `daemon-approval-reads.json`, and its review reads over
-  `v1-reviews.json`.
 - `packages/daemon/internal/intake/approval_readers_test.go`: the daemon's event decoder, over
   `events.json`.
 - `packages/envoy-client/src/__tests__/approval-readers.test.ts`: envoy-client's document and

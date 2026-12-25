@@ -40,7 +40,6 @@ exports_files(
 go_test(
     name = "dispatch_test",
     srcs = [
-        "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
         "client_issue_test.go",
@@ -66,7 +65,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
     embed = [":dispatch"],

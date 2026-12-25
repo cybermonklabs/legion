@@ -1171,44 +1171,6 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	}
 }
 
-func TestApprovalReadsTheDocumentsIssueAndLatestVersion(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		if r.Method != http.MethodGet {
-			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
-		}
-		switch r.URL.Path {
-		case "/api/v1/artifacts/artifact-6":
-			writeJSON(t, w, map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
-				"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
-				"by": map[string]any{"kind": "user", "id": "alice"}}})
-		case "/api/v1/artifacts/artifact-7":
-			writeJSON(t, w, map[string]any{"id": "artifact-7", "issue_key": "LEGION-7", "approval": map[string]any{
-				"state": "awaiting", "latest_version": 4, "version": 3, "at": "2026-10-23T17:00:00Z"}})
-		case "/api/v1/artifacts/artifact-8":
-			writeJSON(t, w, map[string]any{"id": "artifact-8", "issue_key": "LEGION-8", "approval": map[string]any{"state": "draft", "latest_version": 1}})
-		default:
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-
-	for artifact, want := range map[string]Approval{
-		"artifact-6": {IssueKey: "LEGION-6", LatestVersion: 3},
-		"artifact-7": {IssueKey: "LEGION-7", LatestVersion: 4},
-		"artifact-8": {IssueKey: "LEGION-8", LatestVersion: 1},
-	} {
-		got, err := client.Approval(context.Background(), artifact)
-		if err != nil {
-			t.Fatalf("read %s: %v", artifact, err)
-		}
-		if got != want {
-			t.Fatalf("%s = %#v, want %#v", artifact, got, want)
-		}
-	}
-}
-
 func TestReadsCarryTheClaimHolder(t *testing.T) {
 	claimed := map[string]any{"actor": map[string]any{"kind": "user", "id": "alice"}, "at": "2026-10-23T18:00:00Z"}
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}

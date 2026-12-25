@@ -17,9 +17,9 @@ func (r *mainPathRig) nextChange() record.Issue {
 	raised.Generation++
 	r.put(raised)
 	after := r.issue()
-	if after.Generation != before.Generation+1 || after.ArchitectGeneration() != before.ArchitectGeneration() {
+	if after.Generation != before.Generation+1 || after.TreeRun() != before.TreeRun() {
 		r.t.Fatalf("the root after its next change stands at generation %d with its architect on run %d, want generation %d on run %d",
-			after.Generation, after.ArchitectGeneration(), before.Generation+1, before.ArchitectGeneration())
+			after.Generation, after.TreeRun(), before.Generation+1, before.TreeRun())
 	}
 	return after
 }
@@ -46,7 +46,7 @@ func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStart
 	if held.Released() || dropped != 0 || (task != "" && (held.Pending == nil || held.Pending.Task != task)) {
 		r.t.Fatalf("%s serves generation %d. The root stands at generation %d, and its architect runs on the tree's run %d. "+
 			"The fence finished %d starts without acting, and the architect is %s by %q holding %#v. Want it back on the tree's run",
-			what, start.request.Generation, root.Generation, root.ArchitectGeneration(), dropped, held.State, held.SuspendedBy, held.Pending)
+			what, start.request.Generation, root.Generation, root.TreeRun(), dropped, held.State, held.SuspendedBy, held.Pending)
 	}
 }
 

@@ -322,9 +322,6 @@ func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json
 func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", project, id)
 }
-func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *tickDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }

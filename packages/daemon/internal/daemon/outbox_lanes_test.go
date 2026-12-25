@@ -183,9 +183,6 @@ func (d *postingDispatch) IssueEvent(_ context.Context, key string, id int64) (j
 func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "postingDispatch", project, id)
 }
-func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
@@ -269,9 +266,6 @@ func (d *laneBoard) IssueEvent(_ context.Context, key string, id int64) (json.Ra
 }
 func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "laneBoard", project, id)
-}
-func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
 }
 func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil

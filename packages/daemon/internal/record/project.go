@@ -26,10 +26,6 @@ func RankLess(a, b Issue) bool {
 
 const DoneStatus = "done"
 
-func AcceptedStatus(status string) bool {
-	return status == DoneStatus || status == "retro"
-}
-
 var OutOfWorkflowStatuses = []string{"triage", "icebox", "backlog", "done"}
 
 func OutOfWorkflow(status string) bool {

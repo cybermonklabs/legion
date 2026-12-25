@@ -296,15 +296,8 @@ exports_files(
         "fixtures/approval-readers/v1-reviews.json",
     ],
     visibility = [
-        "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    ["fixtures/approval-readers/daemon-approval-reads.json"],
-    visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )
 
 # keep

@@ -37,7 +37,6 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 			architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 			if tc.gives {
 				h.handoffs.documents = map[string]string{planDoc: root}
-				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 1}}
 				h.handoffs.plans = map[string]dispatch.DocumentVersion{}
 				h.handoffs.givePlan(planDoc, 1, taskBlock(task, "implementer reviewer"))
 				if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {

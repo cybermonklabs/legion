@@ -159,9 +159,9 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 	unentered := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "Look at the review again.", PlanTask: task,
 		Phase: phase.Reviewing}
-	told, err := RoundTask(context.Background(), r.records.tx, r.records, roundKey, &unentered)
+	told, err := roundTaskOnPlan(context.Background(), r.records.tx, r.records, roundKey, &unentered, nil)
 	if err != nil {
-		r.t.Fatalf("RoundTask: %v", err)
+		r.t.Fatalf("roundTaskOnPlan: %v", err)
 	}
 	if want := unentered.Task + round; told != want {
 		r.t.Errorf("a start of %s's reviewer that names no entry, after %s, names %q, want %q", task, what, named(told), named(round))

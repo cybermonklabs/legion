@@ -382,9 +382,6 @@ func (d *fleetHandoffs) IssueEvent(_ context.Context, key string, id int64) (jso
 func (d *fleetHandoffs) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", project, id)
 }
-func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 
 func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int, string) {
 	r.t.Helper()

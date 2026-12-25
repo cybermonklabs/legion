@@ -37,7 +37,6 @@ type Client interface {
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
-	Approval(ctx context.Context, artifactID string) (Approval, error)
 	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
 	PutStep(ctx context.Context, key, id string, write StepWrite) error
@@ -344,13 +343,6 @@ func (a Actor) Name() string {
 }
 
 var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
-
-type Approval struct {
-	IssueKey      string
-	LatestVersion int
-	Primary       bool
-	Slug          string
-}
 
 const (
 	ArtifactRoleVerification = "verification"

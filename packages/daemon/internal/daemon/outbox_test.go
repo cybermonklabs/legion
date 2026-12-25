@@ -140,8 +140,6 @@ type outboxDispatch struct {
 	statusApplied    bool
 	messageReadErr   error
 	postErr          error
-	approval         dispatch.Approval
-	approvalErr      error
 	recordErr        error
 	t                testing.TB
 	acceptanceWrites []dispatch.AcceptanceWrite
@@ -274,9 +272,6 @@ func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (js
 }
 func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", project, id)
-}
-func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return d.approval, d.approvalErr
 }
 func (d *outboxDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil

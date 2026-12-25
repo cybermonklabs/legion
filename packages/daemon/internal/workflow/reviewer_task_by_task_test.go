@@ -156,9 +156,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start)
+			got, err := roundTaskOnPlan(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start, nil)
 			if err != nil {
-				t.Fatalf("RoundTask: %v", err)
+				t.Fatalf("roundTaskOnPlan: %v", err)
 			}
 			if want := tc.start.Task + tc.round; got != want {
 				t.Errorf("the reviewer of %s standing in %s is told %q, want %q", roundKey, issue.Phase, got, want)
@@ -187,9 +187,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
 			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, tc.stored != nil, running)
-			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own)
+			got, err := roundTaskOnPlan(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own, nil)
 			if err != nil {
-				t.Fatalf("RoundTask: %v", err)
+				t.Fatalf("roundTaskOnPlan: %v", err)
 			}
 			if want := wake + tc.round; got != want {
 				t.Errorf("the reviewer of %s is told %q, want %q, as before", roundKey, got, want)
@@ -271,7 +271,7 @@ func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					}
 				}
 			}
-			got, err := RoundTask(t.Context(), nil, records, roundKey, &tc.start)
+			got, err := roundTaskOnPlan(t.Context(), nil, records, roundKey, &tc.start, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

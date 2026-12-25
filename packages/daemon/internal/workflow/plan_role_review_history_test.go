@@ -278,7 +278,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			start := record.SuperviseRequest{Role: "critic", Claim: first.Claim, PlanTask: "a", Task: "Review again."}
-			work, err := RoundTask(t.Context(), tx, engine.store, root.Key, &start)
+			work, err := roundTaskOnPlan(t.Context(), tx, engine.store, root.Key, &start, nil)
 			if err != nil {
 				return err
 			}
@@ -316,7 +316,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			start := record.SuperviseRequest{Role: claim.RoleReviewer, Claim: first.Claim, Task: "Review again."}
-			work, err := RoundTask(t.Context(), tx, engine.store, "LEGION-208", &start)
+			work, err := roundTaskOnPlan(t.Context(), tx, engine.store, "LEGION-208", &start, nil)
 			if err != nil {
 				return err
 			}

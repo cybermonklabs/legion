@@ -375,15 +375,6 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
-func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	if place.Kind == record.PlaceRetro && ownersRetro(w) {
-		return ""
-	}
-	step, planned := w.stepAt(place)
-	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRoleAt(w.Steps, place))
-	return claimAgent
-}
-
 func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
 	place, _ := w.placeIn(at)
 	step, ok := w.implementationPlace(place)
