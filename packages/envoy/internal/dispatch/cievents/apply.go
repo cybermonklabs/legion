@@ -6,16 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
@@ -428,7 +429,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
-	case transient(applyErr):
+	case lockConflict(ctx, applyErr):
 		_ = savepoint.Rollback(ctx)
 		return result, applyErr
 	case parkAny || poisonous(applyErr):
@@ -517,13 +518,55 @@ func poisonous(err error) bool {
 	if errors.Is(err, ErrPoison) {
 		return true
 	}
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
+	state := store.ReadSQLState(endingPgError(err))
+	return state.DataException() || state.IntegrityConstraintViolation()
 }
 
-func transient(err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && slices.Contains([]string{"40P01", "40001", "55P03", "57014"}, refused.Code)
+// lockConflict answers whether the PostgreSQL error that ended err's apply is a lock conflict
+// (ApplyAlone). It reads the same error poisonous reads, so the two never disagree about one apply.
+func lockConflict(ctx context.Context, err error) bool {
+	ending := endingPgError(err)
+	if ending == nil {
+		return false
+	}
+	return store.ReadSQLState(ending).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+		store.ReadCancellation(ctx, ending) == store.TimedOut
+}
+
+// endingPgError answers the PostgreSQL error that ended err's apply: the first of err's tree, the
+// one errors.As answers, except that a 25P02 is never one. Postgres answers 25P02 to every
+// statement a handler runs after an error aborted its transaction, so a 25P02 reports an apply that
+// another error had already ended, and that other error is the tree's own answer. No other error of
+// the tree is read: an error a handler keeps as context, from a write of its own that it recovered
+// from, says nothing about the apply this message got.
+func endingPgError(err error) error {
+	for _, pgErr := range pgErrorsOf(err) {
+		if store.ReadSQLState(pgErr).Is(pgerrcode.InFailedSQLTransaction) {
+			continue
+		}
+		return pgErr
+	}
+	return nil
+}
+
+// pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
+// joins, in the order they are reached. errors.As answers the first of them alone. Each node is
+// read with errors.AsType, so an error that answers a PostgreSQL error through an As method of its
+// own is read like one that holds it.
+func pgErrorsOf(err error) []error {
+	var found []error
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
+		found = append(found, pgErr)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		found = append(found, pgErrorsOf(wrapped.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, each := range wrapped.Unwrap() {
+			found = append(found, pgErrorsOf(each)...)
+		}
+	}
+	return found
 }
 
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {
