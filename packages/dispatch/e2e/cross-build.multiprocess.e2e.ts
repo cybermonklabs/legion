@@ -67,6 +67,7 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { type HeldRequests, holdRequests } from "./held-press";
+import { issuePage } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import {
   admissionMeets,
@@ -3832,6 +3833,9 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     const page = await today.newPage();
     watchErrors(page);
     await page.goto(`/issues/${issue.key}/activity`);
+    await expect(
+      page.getByRole("tab", { exact: true, name: "Activity", selected: true })
+    ).toBeVisible();
     const activity = page.getByRole("list", { name: "Issue activity" });
     await expect(activity.or(failedRegion(page)).first()).toBeVisible();
     await expect(named(activity), "a readable line that names the type, in Activity").toBeVisible();
@@ -3852,7 +3856,8 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     const page = await outline.newPage();
     watchErrors(page);
     await page.goto(`/issues/${issue.key}/activity`);
-    const history = page.getByRole("list", { name: "Issue activity" });
+    await expect(issuePage(page), "History is in the issue outline").toBeVisible();
+    const history = issuePage(page).getByRole("list", { name: "Issue activity" });
     await expect(history.or(failedRegion(page)).first()).toBeVisible();
     await expect(named(history), "a readable line that names the type, in History").toBeVisible();
     await expect(
@@ -4405,7 +4410,15 @@ async function expectRestoreEventOfPreviousPage(
         failedRegion(page),
         `the previous page's ${view} has no failed region`
       ).toHaveCount(0);
-      const activity = page.getByRole("list", { name: "Issue activity" });
+      if (view === "History") {
+        await expect(issuePage(page), "History is in the issue outline").toBeVisible();
+      } else {
+        await expect(
+          page.getByRole("tab", { exact: true, name: "Activity", selected: true })
+        ).toBeVisible();
+      }
+      const viewRoot = view === "History" ? issuePage(page) : page;
+      const activity = viewRoot.getByRole("list", { name: "Issue activity" });
       await expect(activity, `the previous page draws ${view}`).toBeVisible();
       await expect(
         activity.getByText(new RegExp(`restored\\s+${name}`, "iu")),
