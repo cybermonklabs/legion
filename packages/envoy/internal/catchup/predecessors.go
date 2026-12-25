@@ -178,6 +178,13 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 		write := func(ctx context.Context, expected uint64) (uint64, error) {
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
+			kind := kindProgressWrite
+			if key.empty {
+				kind = kindProgress
+			}
+			if err := s.hooks.conditional(attempt, kind, key.subject, expected); err != nil {
+				return 0, err
+			}
 			return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
 		}
 		if key.empty {

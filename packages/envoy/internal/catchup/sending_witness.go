@@ -88,6 +88,9 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 		if !s.causeHolds(servingRecordForm) {
 			return 0, bus.ErrConnectionEnded
 		}
+		if err := s.hooks.conditional(ctx, writeKindAt(witness.PassSeq, kindWitness, kindSendWitness), native.CatchupWitnessSubject, expected); err != nil {
+			return 0, err
+		}
 		sent = s.now()
 		ack, err = pinned.PublishIfLastSubjectSequenceWithID(ctx, native.ControlStream, write, native.ControlPassSubject, expected, publication)
 		acknowledged = s.now()

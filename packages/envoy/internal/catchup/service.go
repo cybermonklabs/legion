@@ -596,6 +596,15 @@ func (s *Service) start(ctx context.Context) error {
 		return &startRefusal{err}
 	}
 	s.budget = budget
+	if s.hooks.conditionalWrite != nil {
+		budget.SetWriteHook(func(ctx context.Context, empty bool, subject string, expected uint64) error {
+			kind := kindBudgetWrite
+			if empty {
+				kind = kindBudget
+			}
+			return s.hooks.conditional(ctx, kind, subject, expected)
+		})
+	}
 	if err := s.awaitStores(ctx, store); err != nil {
 		return err
 	}

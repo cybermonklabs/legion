@@ -225,17 +225,20 @@ func (c guardCase) storedOn() string {
 // guardRow is one expect-empty kind of catch-up: its kind, the name of its subtests where two rows
 // share that kind (the kind where empty), the stream its subject is in, whether it answers a caller,
 // whether its guard is the bus's own (senderbudget's call of bus.CreateIfAbsent, which no hook of
-// catch-up's guard sees), whether the guard covers its write only over a subject that holds no
-// message, as the read fence's, which over a delete marker expects the marker's revision with no
-// guard, and prepare, which readies a fresh rig and its replica a for one write.
+// catch-up's guard sees) or the guard's own reads of the subject before the write decides on it
+// (the byte budget's guarded read, which an unreadable record ends before any write), whether the
+// guard covers its write only over a subject that holds no message, as the read fence's, which over
+// a delete marker expects the marker's revision with no guard, and prepare, which readies a fresh
+// rig and its replica a for one write.
 type guardRow struct {
-	kind       string
-	name       string
-	stream     string
-	caller     bool
-	busGuard   bool
-	absentOnly bool
-	prepare    func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase
+	kind        string
+	name        string
+	stream      string
+	caller      bool
+	busGuard    bool
+	guardedRead bool
+	absentOnly  bool
+	prepare     func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase
 }
 
 // guardRig is a fresh rig with one replica whose guard reads go through seam, on clock, with
@@ -326,6 +329,42 @@ var guardRows = []guardRow{
 				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
 			}
 			challenged(t, "the registration over the absent head", answer)
+			return guardOutcome{}
+		}}
+	}},
+	{kind: "slot-first", stream: catchuptest.ContextRecordsStream, caller: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
+		c := r.contextOf(1, rigSession, 0)
+		request := c.registerRequest("notifications.test.guard.slot-first")
+		challenge := challenged(t, "the registration over the absent head", c.registerWith(request))
+		racer := encode(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}})
+		return guardCase{subject: slotSubject(t, c.sid), racer: racer, act: func(t *testing.T) guardOutcome {
+			answer, _ := c.admit(acknowledging(request, challenge.Challenge))
+			if answer.Refusal != nil {
+				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
+			}
+			return guardOutcome{}
+		}}
+	}},
+	{kind: "byte-budget-first", stream: catchuptest.ContextRecordsStream, caller: true, guardedRead: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
+		c := r.contextOf(1, rigSession, 0)
+		request := c.registerRequest("notifications.test.guard.byte-budget-first")
+		challenge := challenged(t, "the registration over the absent head", c.registerWith(request))
+		racer := encode(t, listenerwire.CatchupContextByteBudget{Balance: 20157440, AtMs: uint64(time.Now().UnixMilli()), Nonce: "0123456789abcdef"})
+		return guardCase{subject: "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c), racer: racer, act: func(t *testing.T) guardOutcome {
+			answer, _ := c.admit(acknowledging(request, challenge.Challenge))
+			if answer.Refusal != nil {
+				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
+			}
+			return guardOutcome{}
+		}}
+	}},
+	{kind: "witness", stream: native.ControlStream, absentOnly: true, prepare: func(t *testing.T, _ *rig, a *replica, _ *collectionClock) guardCase {
+		var attempt uint64
+		return guardCase{subject: native.ControlPassSubject, stored: native.CatchupWitnessSubject, racer: []byte(`{"raced":"the pass subject"}`), act: func(t *testing.T) guardOutcome {
+			attempt++
+			if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), attempt); err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrSubjectExists) {
+				t.Fatalf("the witness attempt answered %v, want it stored, unreadable or over a value", err)
+			}
 			return guardOutcome{}
 		}}
 	}},
@@ -640,10 +679,11 @@ func requireGuarded(t *testing.T, seam *guardSeam, row guardRow, c guardCase) {
 }
 
 // guardedReads is every guard read of c's subject and how many writes of row's kind the replica
-// guarded on it: for a row whose guard is the bus's own, one where it read the subject.
+// guarded on it: for a row whose guard is the bus's own or its guarded read, one where it read the
+// subject.
 func guardedReads(seam *guardSeam, row guardRow, c guardCase) ([]guardRead, int) {
 	reads, guarded := seam.readsOf(row.kind, c.subject)
-	if row.busGuard && len(reads) > 0 {
+	if (row.busGuard || row.guardedRead) && len(reads) > 0 {
 		guarded = 1
 	}
 	return reads, guarded
@@ -952,4 +992,673 @@ func TestCatchupExportsItsUnreadableSeriesAtZero(t *testing.T) {
 			t.Errorf("after the start the replica serves envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} = %d (served %v), want the series at 0", stream, value, served)
 		}
 	}
+}
+
+type refusalShape string
+
+const (
+	refusedInFlight refusalShape = "10164"
+	refusedAbove    refusalShape = "10071-above-0"
+	refusedAtZero   refusalShape = "10071-at-0"
+)
+
+type refusalFamily int
+
+const (
+	familyStore refusalFamily = iota
+	familySubjectKey
+	familyBatch
+)
+
+func refusalError(family refusalFamily, shape refusalShape, last uint64) error {
+	code := jetstream.JSErrCodeStreamWrongLastSequence
+	if shape == refusedInFlight {
+		code = jetstream.JSErrCodeStreamWrongLastSequenceConstant
+	}
+	if shape == refusedAtZero {
+		last = 0
+	}
+	refusal := &jetstream.APIError{Code: 400, ErrorCode: code, Description: fmt.Sprintf("wrong last sequence: %d", last)}
+	switch {
+	case family == familyBatch && shape == refusedInFlight:
+		return fmt.Errorf("%w: %w", bus.ErrBatchBusy, refusal)
+	case family == familyBatch:
+		return fmt.Errorf("%w: %w", bus.ErrBatchConflict, refusal)
+	case shape == refusedAtZero:
+		return fmt.Errorf("%w: %w: %w", bus.ErrWrongLastSequence, bus.ErrLastSequenceZero, refusal)
+	case family == familySubjectKey && shape == refusedInFlight:
+		return fmt.Errorf("%w: %w: %w", bus.ErrSubjectInFlight, bus.ErrWrongLastSequence, refusal)
+	}
+	return fmt.Errorf("%w: %w", bus.ErrWrongLastSequence, refusal)
+}
+
+type refusalRun struct {
+	name                  string
+	shape                 refusalShape
+	changed, own, unready bool
+}
+
+var refusalRuns = []refusalRun{
+	{name: string(refusedInFlight), shape: refusedInFlight},
+	{name: string(refusedAbove), shape: refusedAbove},
+	{name: string(refusedAtZero), shape: refusedAtZero},
+	{name: "changed", shape: refusedAbove, changed: true},
+}
+
+var expectEmptyRuns = []refusalRun{
+	{name: string(refusedInFlight) + "/another-writers", shape: refusedInFlight, changed: true},
+	{name: string(refusedInFlight) + "/own", shape: refusedInFlight, own: true},
+	{name: string(refusedInFlight) + "/unreadable", shape: refusedInFlight, unready: true},
+	{name: string(refusedInFlight) + "/nothing", shape: refusedInFlight},
+	{name: string(refusedAbove) + "/another-writers", shape: refusedAbove, changed: true},
+	{name: string(refusedAbove) + "/own", shape: refusedAbove, own: true},
+	{name: string(refusedAbove) + "/unreadable", shape: refusedAbove, unready: true},
+	{name: string(refusedAbove) + "/nothing", shape: refusedAbove},
+	{name: string(refusedAtZero), shape: refusedAtZero},
+}
+
+type conditionalCall struct {
+	kind, subject string
+	expected      uint64
+	at            int
+	sent          time.Time
+}
+
+type refusalClassified struct {
+	sid, cid string
+	revision uint64
+	at       int
+}
+
+type refusalSeam struct {
+	mu         sync.Mutex
+	guard      guardSeam
+	kind       string
+	family     refusalFamily
+	shape      refusalShape
+	left       int
+	change     func(ctx context.Context, subject string, expected uint64) (uint64, error)
+	unready    bool
+	guarded    string
+	events     int
+	calls      []conditionalCall
+	refused    []conditionalCall
+	changed    uint64
+	changeErr  error
+	sends      []bus.ConditionalSend
+	classified []refusalClassified
+}
+
+func (s *refusalSeam) replicaConfig() replicaConfig {
+	return replicaConfig{hooks: catchup.Hooks{
+		ConditionalWrite: s.write,
+		GuardWriting:     s.guard.guardWriting,
+		GuardReads:       s.guard.api,
+		Classified: func(_ context.Context, sid, cid string, revision uint64, _ catchup.Class) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.events++
+			s.classified = append(s.classified, refusalClassified{sid: sid, cid: cid, revision: revision, at: s.events})
+		},
+		ClientDialed: func(client *bus.Client) {
+			client.RecordConditionalSendsForTest(func(send bus.ConditionalSend) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.sends = append(s.sends, send)
+			})
+		},
+	}}
+}
+
+func (s *refusalSeam) arm(row refusalRow, run refusalRun, c refusalCase) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kind, s.family, s.shape, s.left = row.kind, row.family, run.shape, cmp.Or(row.refusals, 1)
+	if row.exhausts {
+		s.left = -1
+	}
+	switch {
+	case run.changed || row.changeEvery:
+		s.change = c.change
+	case run.own:
+		s.change = c.own
+	case run.unready:
+		s.unready, s.guarded = true, c.guarded
+	}
+}
+
+func (s *refusalSeam) write(ctx context.Context, kind, subject string, expected uint64) error {
+	s.mu.Lock()
+	s.events++
+	call := conditionalCall{kind: kind, subject: subject, expected: expected, at: s.events, sent: time.Now()}
+	s.calls = append(s.calls, call)
+	if kind != s.kind || s.left == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	s.left--
+	family, shape, change, unready, guarded := s.family, s.shape, s.change, s.left == 0 && s.unready, cmp.Or(s.guarded, subject)
+	if s.left > 0 {
+		change = nil
+	}
+	s.mu.Unlock()
+	last := expected + 1
+	var changed uint64
+	var changeErr error
+	if change != nil {
+		changed, changeErr = change(ctx, subject, expected)
+		last = changed
+	}
+	if unready {
+		s.guard.hold(guarded)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if change != nil {
+		s.changed, s.changeErr = changed, changeErr
+	}
+	s.events++
+	call.at = s.events
+	s.refused = append(s.refused, call)
+	return refusalError(family, shape, last)
+}
+
+func (s *refusalSeam) requireRefused(t *testing.T, row refusalRow, run refusalRun) conditionalCall {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if want := cmp.Or(row.refusals, 1); row.exhausts && len(s.refused) < 2 || !row.exhausts && len(s.refused) != want {
+		t.Fatalf("the seam refused %d writes of kind %s with %s, want %d: the replica sent %+v", len(s.refused), row.kind, run.shape, want, s.calls)
+	}
+	last := s.refused[len(s.refused)-1]
+	if (run.changed || run.own || row.changeEvery) && (s.changeErr != nil || s.changed == 0) {
+		t.Fatalf("another writer's write of %s at %d before the last refusal: %v", last.subject, last.expected, s.changeErr)
+	}
+	return last
+}
+
+func (s *refusalSeam) requireListed(t *testing.T) {
+	t.Helper()
+	listed := map[string]bool{}
+	for _, kind := range slices.Concat(catchup.ExpectEmptyKinds(), catchup.ConditionalKinds()) {
+		listed[kind] = true
+	}
+	type written struct {
+		subject  string
+		expected uint64
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	told := map[written]int{}
+	for _, call := range s.calls {
+		if !listed[call.kind] {
+			t.Errorf("the replica wrote %s at %d as kind %q, which neither list holds", call.subject, call.expected, call.kind)
+		}
+		told[written{call.subject, call.expected}]++
+	}
+	for _, send := range s.sends {
+		key := written{send.Subject, send.Expected}
+		if told[key] == 0 {
+			t.Errorf("the replica sent a write of %s conditional on %s at %d under no kind of either list", send.Subject, send.Expects, send.Expected)
+			continue
+		}
+		told[key]--
+	}
+}
+
+func (s *refusalSeam) requireReadAgain(t *testing.T, sid, cid string, run refusalRun, refused conditionalCall) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	revision := refused.expected
+	if run.changed {
+		revision = s.changed
+	}
+	classified := slices.ContainsFunc(s.classified, func(c refusalClassified) bool {
+		return c.sid == sid && c.cid == cid && c.revision == revision && c.at > refused.at
+	})
+	if !classified {
+		t.Errorf("after the refused write of %s at %d the replica classified %+v, want the head at %d classified again", refused.subject, refused.expected, s.classified, revision)
+	}
+	if run.changed {
+		return
+	}
+	sent := slices.ContainsFunc(s.calls, func(c conditionalCall) bool {
+		return c.kind == refused.kind && c.subject == refused.subject && c.expected == refused.expected && c.at > refused.at
+	})
+	if !sent {
+		t.Errorf("after the refused write of %s at %d over an unchanged head the replica sent %+v, want the write sent again", refused.subject, refused.expected, s.calls)
+	}
+}
+
+func lostMark(r *rig, head string) func(ctx context.Context, subject string, expected uint64) (uint64, error) {
+	return func(ctx context.Context, subject string, expected uint64) (uint64, error) {
+		subject = cmp.Or(head, subject)
+		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(ctx, catchuptest.ContextRecordsStream, subject)
+		if err != nil {
+			return 0, err
+		}
+		if msg.Sequence != expected {
+			return 0, fmt.Errorf("%s is at %d, not at the %d the refused write expects", subject, msg.Sequence, expected)
+		}
+		value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil {
+			return 0, err
+		}
+		value.Lost, value.ExpectedRevision = listenerwire.CatchupLostKept, expected
+		data, err := listenerwire.EncodeCatchup(value)
+		if err != nil {
+			return 0, err
+		}
+		header := natsgo.Header{}
+		header.Set(jetstream.ExpectedStreamHeader, catchuptest.ContextRecordsStream)
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(expected, 10))
+		ack, err := r.js.PublishMsg(ctx, &natsgo.Msg{Subject: subject, Header: header, Data: data})
+		if err != nil {
+			return 0, err
+		}
+		return ack.Sequence, nil
+	}
+}
+
+func confirmedOnAnswer(t *testing.T, r *rig, c *contextClient, change string, pair native.ContextRetirementPair) {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Lost != "" || h.Value.Registration.ID != change || h.Value.Registration.ContextRetirementPair == nil || *h.Value.Registration.ContextRetirementPair != pair {
+		raw, _ := json.Marshal(h)
+		t.Fatalf("once the answer named %s at %+v the head of %s holds %s, want that registration confirmed at that pair", change, pair, c.ctx, raw)
+	}
+}
+
+func witnessedOnAnswer(t *testing.T, r *rig, c *contextClient, change string, pair native.ContextRetirementPair) {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Lost != "" || h.Value.Registration.ID != change || h.Value.Registration.Witness == nil || h.Value.Registration.Witness.ContextRetirementPair != pair {
+		raw, _ := json.Marshal(h)
+		t.Fatalf("once the answer named %s at %+v the head of %s holds %s, want that registration's witness at that pair", change, pair, c.ctx, raw)
+	}
+}
+
+func unknownTail(t *testing.T, what string, answer listenerwire.CatchupTailAnswer) {
+	t.Helper()
+	if answer.Challenge == nil || answer.Challenge.Challenge.Reason != native.ContextRefusalUnknown {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s answered %s, want the unknown challenge", what, raw)
+	}
+}
+
+func challengedUnknown(t *testing.T, what string, answer registrationReply) {
+	t.Helper()
+	if challenge := challenged(t, what, answer); challenge.Challenge.Reason != native.ContextRefusalUnknown {
+		t.Fatalf("%s was challenged %+v, want reason %s", what, challenge.Challenge, native.ContextRefusalUnknown)
+	}
+}
+
+type refusalCase struct {
+	act     func(t *testing.T)
+	change  func(ctx context.Context, subject string, expected uint64) (uint64, error)
+	own     func(ctx context.Context, subject string, expected uint64) (uint64, error)
+	guarded string
+	check   func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam)
+}
+
+type refusalRow struct {
+	kind        string
+	name        string
+	family      refusalFamily
+	refusals    int
+	exhausts    bool
+	changeEvery bool
+	rig         rigConfig
+	configure   func(*catchup.Config)
+	replica     func(*replicaConfig)
+	prepare     func(t *testing.T, r *rig, start func() *replica) refusalCase
+}
+
+func headRefusalCheck(c *contextClient, settled func(t *testing.T, run refusalRun)) func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
+	return func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
+		t.Helper()
+		seam.requireReadAgain(t, c.sid, c.ctx, run, refused)
+		settled(t, run)
+	}
+}
+
+func changeRefusalCheck(c *contextClient, settled func(t *testing.T, run refusalRun)) func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
+	return func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
+		t.Helper()
+		if !run.changed {
+			seam.requireReadAgain(t, c.sid, c.ctx, run, refused)
+		}
+		settled(t, run)
+	}
+}
+
+var refusalRows = []refusalRow{
+	{kind: "head-confirmation", family: familyStore, refusals: 2, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		start()
+		c := r.contextOf(1, rigSession, 0)
+		var answer registrationReply
+		return refusalCase{
+			change: lostMark(r, ""),
+			act: func(t *testing.T) {
+				answer, _ = c.admit(c.registerRequest("notifications.test.refusal.confirmation"))
+			},
+			check: headRefusalCheck(c, func(t *testing.T, _ refusalRun) {
+				result := admitted(t, "the registration", answer)
+				confirmedOnAnswer(t, r, c, result.Commit.Change, native.ContextRetirementPair{Seq: result.Commit.RegistrationSeq, Stream: result.Commit.RegistrationStream})
+			}),
+		}
+	}},
+	{kind: "head-confirmation", name: "head-confirmation-tail", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		c := r.contextOf(1, rigSession, 0)
+		request, _, seq := acceptingRegistration(t, r, c, "notifications.test.refusal.tail")
+		start()
+		var answer listenerwire.CatchupTailAnswer
+		return refusalCase{
+			change: lostMark(r, ""),
+			act:    func(t *testing.T) { answer = c.tailCheck() },
+			check: headRefusalCheck(c, func(t *testing.T, run refusalRun) {
+				if run.changed {
+					unknownTail(t, "the tail check over the head marked lost", answer)
+					return
+				}
+				pair := native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
+				if got := registeredTail(t, "the tail check", answer).Registration; got.Change != request.Change || got.ContextRetirementPair != pair {
+					t.Fatalf("the tail check answered %s at %+v, want %s at %+v", got.Change, got.ContextRetirementPair, request.Change, pair)
+				}
+				confirmedOnAnswer(t, r, c, request.Change, pair)
+			}),
+		}
+	}},
+	{kind: "head-witness-record", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		state := testWrittenResolution(t, r, "24d", betaTopic)
+		start()
+		new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+		var answer registrationReply
+		return refusalCase{
+			change: lostMark(r, ""),
+			act:    func(t *testing.T) { answer = state.c.registerWith(retryOf(state.registration)) },
+			check: headRefusalCheck(state.c, func(t *testing.T, run refusalRun) {
+				if run.changed {
+					challengedUnknown(t, "the registration's retry over the head marked lost", answer)
+					return
+				}
+				answersPair(t, "the registration's retry", admitted(t, "the registration's retry", answer), state.registration.Change, new40)
+				witnessedOnAnswer(t, r, state.c, state.registration.Change, new40)
+			}),
+		}
+	}},
+	{kind: "head-witness-record", name: "head-witness-record-tail", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		state := testWrittenResolution(t, r, "24d", betaTopic)
+		start()
+		new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+		var answer listenerwire.CatchupTailAnswer
+		return refusalCase{
+			change: lostMark(r, ""),
+			act:    func(t *testing.T) { answer = state.c.tailCheck() },
+			check: headRefusalCheck(state.c, func(t *testing.T, run refusalRun) {
+				if run.changed {
+					unknownTail(t, "the tail check over the head marked lost", answer)
+					return
+				}
+				if got := registeredTail(t, "the tail check", answer).Registration; got.Change != state.registration.Change || got.ContextRetirementPair != new40 {
+					t.Fatalf("the tail check answered %s at %+v, want %s at new40 %+v", got.Change, got.ContextRetirementPair, state.registration.Change, new40)
+				}
+				witnessedOnAnswer(t, r, state.c, state.registration.Change, new40)
+			}),
+		}
+	}},
+	{kind: "read-fence-above", family: familySubjectKey, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		c := r.contextOf(1, rigSession, 0)
+		acceptingRegistration(t, r, c, "notifications.test.refusal.fence")
+		h := r.writer.Head(c.sid, c.ctx)
+		lost := *h.Value
+		lost.Lost = listenerwire.CatchupLostKept
+		r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
+		start()
+		fence, before := fenceSubject(t, c.sid), streamLast(t, r, catchuptest.ContextRecordsStream)
+		var answer listenerwire.CatchupTailAnswer
+		return refusalCase{
+			change: lostMark(r, catchuptest.HeadKey(t, c.sid, c.ctx)),
+			act:    func(t *testing.T) { answer = c.tailCheck() },
+			check: headRefusalCheck(c, func(t *testing.T, _ refusalRun) {
+				unknownTail(t, "the tail check over the head marked lost", answer)
+				if msg, held := storedAfter(t, r, catchuptest.ContextRecordsStream, fence, before); !held {
+					t.Fatalf("the tail check answered with %s holding %+v, want its read fence stored", fence, msg)
+				}
+			}),
+		}
+	}},
+	{kind: "head-retirement", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		start()
+		c := r.contextOf(1, rigSession, 0)
+		c.registered("notifications.test.refusal.retirement")
+		change := newChangeID()
+		var result *native.ContextCommitAnswer
+		var refusal *native.ContextRefusal
+		return refusalCase{
+			change: lostMark(r, ""),
+			act:    func(t *testing.T) { result, refusal = c.retireAs(change) },
+			check: changeRefusalCheck(c, func(t *testing.T, run refusalRun) {
+				stored(t, "the retirement", result, refusal)
+				h := r.writer.Head(c.sid, c.ctx)
+				if h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Change.ID != change || (h.Value.Lost != "") != run.changed {
+					raw, _ := json.Marshal(h)
+					t.Fatalf("once the retirement %s was answered stored the head of %s holds %s, want that retirement, carrying lost only where the head was marked lost", change, c.ctx, raw)
+				}
+			}),
+		}
+	}},
+	{kind: "head-commit", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		start()
+		c := r.contextOf(1, rigSession, 0)
+		c.registered()
+		change := newChangeID()
+		var result *native.ContextCommitAnswer
+		var refusal *native.ContextRefusal
+		return refusalCase{
+			change: lostMark(r, ""),
+			act:    func(t *testing.T) { result, refusal = c.followAs(change, "notifications.test.refusal.follow") },
+			check: changeRefusalCheck(c, func(t *testing.T, run refusalRun) {
+				if run.changed {
+					contextRefusedAs(t, "the follow over the head marked lost", native.ContextRefusalUnknown, result, refusal)
+					return
+				}
+				stored(t, "the follow", result, refusal)
+				if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID != change || h.Value.Lost != "" {
+					raw, _ := json.Marshal(h)
+					t.Fatalf("once the follow %s was answered stored the head of %s holds %s, want its commit", change, c.ctx, raw)
+				}
+			}),
+		}
+	}},
+	{kind: "head-commit", name: "head-commit-exhausted", family: familyStore, exhausts: true, configure: shortRequestTimes, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		start()
+		c := r.contextOf(1, rigSession, 0)
+		c.registered()
+		change := newChangeID()
+		var result *native.ContextCommitAnswer
+		var refusal *native.ContextRefusal
+		var began, answered time.Time
+		return refusalCase{
+			act: func(t *testing.T) {
+				began = time.Now()
+				result, refusal = c.followAs(change, "notifications.test.refusal.exhausted")
+				answered = time.Now()
+			},
+			check: func(t *testing.T, _ refusalRun, refused conditionalCall, seam *refusalSeam) {
+				contextRefusedAs(t, "the follow whose every commit is refused", native.ContextRefusalUnavailable, result, refusal)
+				if took := answered.Sub(began); took < shortRequestTime {
+					t.Fatalf("the follow whose every commit is refused was answered unavailable after %s, before its request_time of %s was spent", took, shortRequestTime)
+				}
+				seam.mu.Lock()
+				defer seam.mu.Unlock()
+				for _, call := range seam.calls {
+					if call.kind == refused.kind && call.sent.After(began.Add(shortRequestTime+250*time.Millisecond)) {
+						t.Errorf("the follow sent its commit at %s, past its request_time of %s from %s", call.sent, shortRequestTime, began)
+					}
+				}
+			},
+		}
+	}},
+	{kind: "budget-write", name: "budget-write-expired", family: familyStore, changeEvery: true, configure: senderRate, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
+		start()
+		c := r.contextOf(1, rigSession, 0)
+		reserve := func(t *testing.T) listenerwire.CatchupReserveAnswer {
+			request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
+			return ask[listenerwire.CatchupReserveAnswer](c, listenerwire.CatchupVerbReserve, encode(t, request))
+		}
+		if first := reserve(t); first.Result == nil || !first.Result.Counted {
+			t.Fatalf("the first reservation was answered %+v, want it counted", first)
+		}
+		var answer listenerwire.CatchupReserveAnswer
+		return refusalCase{
+			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
+				stream, err := r.js.Stream(ctx, "KV_"+topology.SenderBudgetBucket)
+				if err != nil {
+					return 0, err
+				}
+				return expected + 1, stream.Purge(ctx, jetstream.WithPurgeSubject(subject))
+			},
+			act: func(t *testing.T) { answer = reserve(t) },
+			check: func(t *testing.T, _ refusalRun, refused conditionalCall, seam *refusalSeam) {
+				if answer.Result == nil || !answer.Result.Counted {
+					t.Fatalf("the reservation whose budget write was refused over a record that expired was answered %+v, want it counted", answer)
+				}
+				seam.mu.Lock()
+				defer seam.mu.Unlock()
+				rewritten := slices.ContainsFunc(seam.calls, func(call conditionalCall) bool {
+					return call.kind == "budget" && call.subject == refused.subject && call.expected == 0 && call.at > refused.at
+				})
+				if !rewritten {
+					t.Fatalf("after the refused budget write of %s at %d over a record that expired the replica sent %+v, want the record written at 0 through the guard", refused.subject, refused.expected, seam.calls)
+				}
+			},
+		}
+	}},
+}
+
+func senderRate(c *catchup.Config) {
+	c.Settings.SenderMessagesPerMinute, c.Settings.SenderMessageBurst = 60, 2
+}
+
+func runRefusalRows(t *testing.T, names ...string) {
+	for _, row := range refusalRows {
+		name := cmp.Or(row.name, row.kind)
+		if !slices.Contains(names, name) {
+			continue
+		}
+		runs := refusalRuns
+		if slices.Contains(catchup.ExpectEmptyKinds(), row.kind) {
+			runs = expectEmptyRuns
+		}
+		if row.exhausts {
+			runs = refusalRuns[:3]
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, run := range runs {
+				t.Run(run.name, func(t *testing.T) {
+					seam := &refusalSeam{}
+					r := newRig(t, row.rig)
+					c := row.prepare(t, r, func() *replica {
+						config := seam.replicaConfig()
+						config.configure = row.configure
+						if row.replica != nil {
+							row.replica(&config)
+						}
+						return r.start("a", 0, config)
+					})
+					seam.arm(row, run, c)
+					c.act(t)
+					refused := seam.requireRefused(t, row, run)
+					seam.requireListed(t)
+					c.check(t, run, refused, seam)
+				})
+			}
+		})
+	}
+}
+
+// The refusal table keeps both of R1's lists by kind: each expect-empty kind and each kind of write
+// conditional on a sequence above 0 has a row, which the seam refuses with 10164, with 10071 above
+// 0 and with 10071 at 0, and once more with the subject changed before the refusal, and no row
+// names a kind outside the lists.
+func TestTheRefusalTableHoldsEveryConditionalKind(t *testing.T) {
+	listed := slices.Concat(catchup.ExpectEmptyKinds(), catchup.ConditionalKinds())
+	rows := map[string]bool{}
+	for _, row := range refusalRows {
+		rows[row.kind] = true
+		if !slices.Contains(listed, row.kind) {
+			t.Errorf("the refusal row %s runs kind %s, which neither list holds", cmp.Or(row.name, row.kind), row.kind)
+		}
+	}
+	for _, kind := range listed {
+		if !rows[kind] {
+			t.Errorf("no refusal row runs kind %s", kind)
+		}
+	}
+}
+
+// A registration's confirmation and witness record, and a tail check's, each a write of the head
+// key conditional on its revision, take a refusal, 10164, 10071 above 0 or 10071 at 0, as a
+// refusal: the attempt ends, the next attempt classifies the head again and, the head unchanged,
+// writes the record again before it answers, so the answer names a pair the head then holds. With
+// the head marked lost by another write before the refusal, the next attempt classifies the lost
+// head: the tail check and the registration's retry answer the unknown challenge, and the new
+// registration, challenged again, commits anew and confirms its own pair. Every conditional write
+// the replica sends is of a kind of R1's lists.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnARegistrationsConfirmation(t *testing.T) {
+	runRefusalRows(t, "head-confirmation")
+}
+
+func TestEveryConditionalWriteTakesEachRefusalShapeOnATailChecksConfirmation(t *testing.T) {
+	runRefusalRows(t, "head-confirmation-tail")
+}
+
+func TestEveryConditionalWriteTakesEachRefusalShapeOnARegistrationsWitnessRecord(t *testing.T) {
+	runRefusalRows(t, "head-witness-record")
+}
+
+func TestEveryConditionalWriteTakesEachRefusalShapeOnATailChecksWitnessRecord(t *testing.T) {
+	runRefusalRows(t, "head-witness-record-tail")
+}
+
+// A read fence over a head read at a revision above 0, the tail check's over a head marked lost,
+// takes a refusal, 10164, 10071 above 0 or 10071 at 0, as a refusal and never as an
+// acknowledgement: the reader reads the head again and decides again, so the fence is sent again
+// over the head it then reads, unchanged or written by another since, and the tail check answers
+// the unknown challenge only once a fence is stored.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnAReadFenceAboveZero(t *testing.T) {
+	runRefusalRows(t, "read-fence-above")
+}
+
+// A retirement's commit, a settling write of the head key conditional on its revision, takes a
+// refusal, 10164, 10071 above 0 or 10071 at 0, as a refusal: the attempt ends and the next one
+// reads the head again, so over the head unchanged the retirement is committed again and answered
+// stored only once it is, and over the head marked lost by another write before the refusal it
+// commits a retirement that keeps lost.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnARetirementsCommit(t *testing.T) {
+	runRefusalRows(t, "head-retirement")
+}
+
+// A follow's commit, an ordinary write of the head key conditional on its revision, takes a
+// refusal, 10164, 10071 above 0 or 10071 at 0, as a refusal: the follow reads the head again,
+// sends its commit again over the head unchanged and is answered stored only once it lands, and
+// over the head marked lost by another write before the refusal it is refused unknown.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnAFollowsCommit(t *testing.T) {
+	runRefusalRows(t, "head-commit")
+}
+
+// A change's commit refused again at each send over a head that stays unchanged, 10164, 10071
+// above 0 or 10071 at 0, is sent again within the request's request_time, and the follow answers
+// unavailable only once that time is spent, sending nothing past it.
+func TestEveryConditionalWriteTakesEachRefusalShapeOnAChangeWhoseEveryResendIsRefused(t *testing.T) {
+	runRefusalRows(t, "head-commit-exhausted")
+}
+
+// A budget write refused, 10164, 10071 above 0 or 10071 at 0, over a record that expired before the
+// refusal reads the record again and, finding none, writes it at 0 through the guard, so the
+// reservation is counted and never answered unreadable (R4).
+func TestEveryConditionalWriteTakesEachRefusalShapeOnABudgetWriteOverAnExpiredRecord(t *testing.T) {
+	runRefusalRows(t, "budget-write-expired")
 }

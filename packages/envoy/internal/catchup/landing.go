@@ -46,9 +46,24 @@ type writeClass int
 const (
 	writeOrdinary writeClass = iota
 	writeSettling
-	writeResolved
+	writeConfirmation
+	writeWitnessRecord
 	writeCollection
 )
+
+func (c writeClass) kind() writeKind {
+	switch c {
+	case writeSettling:
+		return kindHeadRetirement
+	case writeConfirmation:
+		return kindHeadConfirmation
+	case writeWitnessRecord:
+		return kindHeadWitnessRecord
+	case writeCollection:
+		return kindHeadCollection
+	}
+	return kindHeadCommit
+}
 
 // fullBucket is err, the error of an ordinary write, as the unavailable refusal with the
 // one-second retry where the full bucket refused the write, which then stored nothing, and err
@@ -437,6 +452,9 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 			}
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
+			if err := s.hooks.conditional(attempt, writeKindAt(revision, kindFallbackSync, kindFallbackSyncAbove), native.ContextSyncKeySubject, expected); err != nil {
+				return err
+			}
 			var err error
 			stored, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
 			return err
@@ -591,11 +609,13 @@ func (s *Service) settleHead(ctx context.Context, conn *bus.Client, h head, pair
 			return errNoRegistrationInForce
 		}
 		value := h.kept()
+		class := writeWitnessRecord
 		if confirm {
 			value.Registration.ContextRetirementPair = &pair
+			class = writeConfirmation
 		}
 		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-		revision, err := s.writeHead(ctx, conn, h, value, writeResolved)
+		revision, err := s.writeHead(ctx, conn, h, value, class)
 		if err == nil {
 			h.revision, h.value, h.body = revision, &value, nil
 		}
@@ -629,6 +649,9 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, class.kind(), keyPrefix()+key, h.revision); err != nil {
+			return err
+		}
 		var err error
 		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 		return err
