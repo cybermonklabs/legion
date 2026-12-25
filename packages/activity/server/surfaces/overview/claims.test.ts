@@ -326,12 +326,17 @@ test("S5 stamped for this generation with no prepared cut: the reader refuses, a
     await recovers(f);
   }));
 
-test("S5 behind on the same generation's tables: partial with the older data's time, never complete", () =>
+test("S5 behind on the same generation's tables: partial with the older data's time and its reason, never complete", () =>
   withFixture(async (f) => {
-    const restore = f.flip.pullsBehind();
+    const older = to - 30 * minute;
+    const restore = f.flip.pullsBehind(older);
     const behind = await read(f);
     expect(behind.states).toMatchObject({ merged: "partial", openPulls: "partial" });
-    expect(behind.claims.merged.detail).toContain("Pull request data is from");
+    expect(behind.throughs.merged).toBe(iso(older));
+    for (const figure of ["merged", "openPulls"] as const) {
+      expect(behind.claims[figure].detail).toContain("20:30");
+      expect(behind.claims[figure].detail).toContain("its refresh failed: the read failed");
+    }
     restore();
     await recovers(f);
   }));

@@ -339,13 +339,14 @@ export async function overviewFixture(path = ":memory:") {
       /** S5: the Pulls surface was never prepared, so its reader refuses. */
       pullsMissing: () =>
         preparation("pulls", "DELETE FROM surface_preparations WHERE surface = 'pulls'"),
-      /** S5: the Pulls tables hold an earlier preparation, as after a failed Pulls refresh. */
-      pullsBehind() {
+      /** S5: the Pulls tables hold an earlier preparation read at `observed`, as after a failed Pulls refresh. */
+      pullsBehind(observed: number) {
         const cut = changing(db, "pulls_cut", "1", "UPDATE pulls_cut SET generation = 'older'");
         const stamp = preparation(
           "pulls",
-          `UPDATE surface_preparations SET generation_id = 'older',
-            reason = 'its refresh failed: the read failed' WHERE surface = 'pulls'`
+          `UPDATE surface_preparations SET generation_id = 'older', observed_at = ?,
+            reason = 'its refresh failed: the read failed' WHERE surface = 'pulls'`,
+          observed
         );
         return () => {
           stamp();
