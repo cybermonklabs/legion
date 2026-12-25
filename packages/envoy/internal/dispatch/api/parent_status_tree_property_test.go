@@ -55,23 +55,23 @@ func treePropertyStart(t *testing.T, database *store.Store, listed []string) htt
 func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 	t.Parallel()
 	met := &treeCases{counts: map[string]int{}}
-	t.Run("seeds", func(t *testing.T) {
-		for seed := range uint64(8) {
-			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-				t.Parallel()
-				runTreeProperty(t, seed, 70, met)
-			})
+	for seed := range uint64(8) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			runTreeProperty(t, seed, 70, met)
+		})
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
 		}
+		for _, name := range treeCaseNames {
+			if met.counts[name] == 0 {
+				t.Errorf("no step met %q", name)
+			}
+		}
+		t.Logf("cases met: %v", met.counts)
 	})
-	if t.Failed() {
-		return
-	}
-	for _, name := range treeCaseNames {
-		if met.counts[name] == 0 {
-			t.Errorf("no step met %q", name)
-		}
-	}
-	t.Logf("cases met: %v", met.counts)
 }
 
 const (
