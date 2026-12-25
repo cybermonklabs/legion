@@ -103,6 +103,7 @@ touch "$tmp/zig-mark"
 find "$out" -type f -name '*-[ad]' -exec touch -d '2 hours ago' {} +
 find "$out" -type f -name '*-[ad]' | sort > "$tmp/seeded"
 mv "$GOROOT" "$tmp/sdk-moved"
+: > "$tmp/compiled"
 GOROOT="$tmp/sdk-moved" CC="$tmp/bin2/zig-cc.sh" LEGION_ZIG="$tmp/zig/zig" TEST_TMPDIR="$tmp/second" \\
     CGO_CFLAGS="-O2 -g -DGO_CGO_STDLIB_CACHE_SECOND_BUILD" \\
     "$tmp/sdk-moved/bin/go" test -toolexec "$tmp/toolexec.sh" -trimpath -count=1 .
@@ -113,12 +114,20 @@ if ! cmp -s "$tmp/compiled-set" "$tmp/compiled-want"; then
     comm -3 "$tmp/compiled-want" "$tmp/compiled-set" | sed 's/^/    /' >&2
     exit 1
 fi
-find "$tmp/second/zig-cache/global/o" -newer "$tmp/zig-mark" -type f -printf '%f\\n' | sort -u > "$tmp/zig-written"
+echo "GoCgoStdlibCache: check passed: the second build compiled $(tr '\\n' ' ' < "$tmp/compiled-set")and nothing else, as expected" >&2
+find "$tmp/second/zig-cache/global/o" -type f -printf '%P\\n' | sort > "$tmp/zig-files"
+find "$tmp/second/zig-cache/global/o" -newer "$tmp/zig-mark" -type f -printf '%P\\n' | sort > "$tmp/zig-written"
+zig_files=$(wc -l < "$tmp/zig-files")
+if [ "$zig_files" -eq 0 ]; then
+    echo "GoCgoStdlibCache: the second build left no Zig outputs to check, so the Zig check saw nothing" >&2
+    exit 1
+fi
 if grep -q -E 'compiler_rt|ubsan' "$tmp/zig-written"; then
     echo "GoCgoStdlibCache: the second build rebuilt Zig runtime libraries the seed is meant to carry:" >&2
     grep -E 'compiler_rt|ubsan' "$tmp/zig-written" | sed 's/^/    /' >&2
     exit 1
 fi
+echo "GoCgoStdlibCache: check passed: of $zig_files files under Zig's o/, the second build wrote $(wc -l < "$tmp/zig-written"), none of them compiler_rt or UBSan" >&2
 find "$out" -type f -name '*-[ad]' -newermt '1 hour ago' | sort > "$tmp/used"
 comm -23 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
 comm -13 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
