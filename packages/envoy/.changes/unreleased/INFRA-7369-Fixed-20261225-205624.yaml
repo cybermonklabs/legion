@@ -3,6 +3,9 @@ body: |-
   Blocker-wait and blocked-by-edge telemetry tests now count row differences and baseline rows
   with one expansion of each live and stored view, rather than analyzing both views repeatedly.
   The existing fixtures, assertions, controls and deadlines are unchanged.
+  Four independent timeline check scenarios now use separate migrated stores and container targets.
+  Each stops and drains the held refresh views before publishing fixtures, runs only its requested
+  timeline refreshes, and checks completed refresh identities against the stopped-store baseline.
 time: 2026-12-25T20:56:24Z
 custom:
   Issue: INFRA-7369

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,16 +50,109 @@ func (f *timelineFixture) payload(value any) map[string]any {
 	return payload
 }
 
-func TestTimelineCheckAttempts(t *testing.T) {
+func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
+	store, before := stoppedTimelineCheckStore(t)
+	checkResultIsItsRecordingIssuesOwn(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 2)
+}
+
+func TestAResultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T) {
+	store, before := stoppedTimelineCheckStore(t)
+	resultRecordedOnAPrivateIssueReachesNoPublicView(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 1)
+}
+
+func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
+	store, before := stoppedTimelineCheckStore(t)
+	visitLinksTheNextComparableCheck(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 1)
+}
+
+func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
+	store, before := stoppedTimelineCheckStore(t)
+	checkResultsKeepTheRowIssueFactsKeeps(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 0)
+}
+
+func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []string) {
+	t.Helper()
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
-	runStoreCases(t, store,
-		storeCase{"TestACheckResultIsItsRecordingIssuesOwn", checkResultIsItsRecordingIssuesOwn},
-		storeCase{"TestAResultRecordedOnAPrivateIssueReachesNoPublicView", resultRecordedOnAPrivateIssueReachesNoPublicView},
-		storeCase{"TestAVisitLinksTheNextComparableCheck", visitLinksTheNextComparableCheck},
-		// This case creates an additional materialized view and table.
-		storeCase{"TestCheckResultsKeepTheRowIssueFactsKeeps", checkResultsKeepTheRowIssueFactsKeeps},
-	)
+	admin := store.Client(telemetrytest.Admin)
+	started := time.Now()
+	for _, command := range []string{"STOP", "WAIT"} {
+		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+			statement := "SYSTEM " + command + " VIEW events." + view
+			if err := admin.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	t.Logf("the held timeline views stopped and drained in %s", time.Since(started))
+	requireTimelineCheckViewsStopped(t, store)
+	return store, timelineCheckRefreshIDs(t, store)
+}
+
+func requireTimelineCheckViewsStopped(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	got := store.Query(t, telemetrytest.Admin, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' "+
+		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciDue+"') ORDER BY view")
+	const want = "issue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
+		"timeline_changes_ci_due\tDisabled\ntimeline_changes_reconcile\tDisabled"
+	t.Logf("the held timeline refresh inventory:\n%s", got)
+	if got != want {
+		t.Fatalf("the held timeline refresh inventory:\n got %s\nwant %s", got, want)
+	}
+}
+
+func refreshCheckTimeline(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	for _, command := range []string{"REFRESH", "START", "WAIT"} {
+		statement := "SYSTEM " + command + " VIEW events." + timelineRefresh
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if failed := store.Query(t, telemetrytest.Admin, "SELECT exception FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'"); failed != "" {
+		t.Fatalf("events.%s's refresh failed: %s", timelineRefresh, failed)
+	}
+	for _, command := range []string{"STOP", "WAIT"} {
+		statement := "SYSTEM " + command + " VIEW events." + timelineRefresh
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	requireTimelineCheckViewsStopped(t, store)
+}
+
+func timelineCheckRefreshIDs(t *testing.T, store *telemetrytest.Store) []string {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush timeline refresh completions: %v", err)
+	}
+	return strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT query_id FROM system.query_log "+
+		"WHERE type = 'QueryFinish' AND exception_code = 0 AND query_kind = 'Insert' "+
+		"AND has(tables, 'events."+timelineRefresh+"') "+
+		"AND startsWith(log_comment, 'refresh of events."+timelineRefresh+"') ORDER BY query_id"))
+}
+
+func checkTimelineRefreshCompletions(t *testing.T, store *telemetrytest.Store, before []string, want int) {
+	t.Helper()
+	baseline := make(map[string]struct{}, len(before))
+	for _, id := range before {
+		baseline[id] = struct{}{}
+	}
+	var completed []string
+	for _, id := range timelineCheckRefreshIDs(t, store) {
+		if _, existed := baseline[id]; !existed {
+			completed = append(completed, id)
+		}
+	}
+	t.Logf("timeline refresh completions after the Disabled barrier: %d, query IDs %v; baseline query IDs %v", len(completed), completed, before)
+	if len(completed) != want {
+		t.Errorf("timeline refresh completions after the Disabled barrier: got %d, want %d", len(completed), want)
+	}
 }
 
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
@@ -296,7 +390,7 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 		ResultID: uuid.NewString(), Issue: "PRIV-3", CheckIssue: "PUB-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "cross-private",
 		CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: "aaaaaaaa"}))
 	f.send(store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 
 	const public = "SELECT project, issue_key, stage, arrayMap(c -> c.check, checks) FROM events.stage_visits_public WHERE project IN ('PUB', 'PRIV') ORDER BY project, issue_key"
 	const private = "SELECT stage, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check), checks) FROM events.stage_visits WHERE project = 'PRIV' AND issue_key = 'PRIV-3'"
@@ -325,7 +419,7 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
 	truncateChanges()
 	refillCheckResults(t, store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "PUB\tPRIV-3\ttester\t['cross-private']"; got != want {
 		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
 	}
@@ -400,7 +494,7 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 
 func resultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T, store *telemetrytest.Store) {
 	sendResultsRecordedOnAPrivateAndAPublicIssue(t, store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public", "stage_visits_public")
 }
 
@@ -611,7 +705,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) 
 	private := result("PRIV-9", "17:00", "ses_h", "tester", "private", "h3")
 	public := result("TL-51", "17:30", "ses_h", "tester", "unit", "h3")
 	f.send(store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 
 	const query = "SELECT stage, next_check.state, next_check.id, formatDateTime(next_check.at, '%H:%i') FROM events.%s " +
 		"WHERE project = 'TL' AND issue_key = 'TL-51' AND NOT startsWith(vid, 'check/') ORDER BY started_at"
