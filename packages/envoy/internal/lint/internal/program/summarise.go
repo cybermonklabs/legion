@@ -217,7 +217,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 func Holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0 || len(fn.Census) > 0 || fn.Shape&TakesCode != 0
+		len(fn.DecisionChecks) > 0 || len(fn.Census) > 0 || fn.Shape&TakesCode != 0 || len(fn.Works) > 0
 }
 
 func carriedLive(pkg *Package) []bool {

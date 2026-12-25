@@ -3,6 +3,9 @@ package capabilitycensus
 import (
 	"go/ast"
 	"go/types"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -20,8 +23,6 @@ func renderingWorkFaults(pass *analysis.Pass) {
 	if !report.InModule(pass.Pkg.Path()) || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return
 	}
-	w := &sharedWork{pass: pass, runners: map[*types.Func]runnerKind{}, wrappers: map[*types.Func]bool{}}
-	w.readRunners()
 	for _, file := range pass.Files {
 		if isTestFile(pass, file) {
 			continue
@@ -37,7 +38,7 @@ func renderingWorkFaults(pass *analysis.Pass) {
 			}
 			name := pass.Pkg.Name() + "." + astread.FuncName(decl)
 			ast.Inspect(decl.Body, func(visited ast.Node) bool {
-				if what := w.renderingWork(visited); what != "" {
+				if what := program.WorkOf(pass.TypesInfo, visited, true); what != "" {
 					report.Reportf(pass, visited.Pos(), "%s: %s: a method that renders or unwraps a value %s: %s", checkRule, name, what,
 						renderingWorkAdvice)
 				}
@@ -47,61 +48,53 @@ func renderingWorkFaults(pass *analysis.Pass) {
 	}
 }
 
-func (w *sharedWork) renderingWork(visited ast.Node) string {
-	info := w.pass.TypesInfo
-	switch x := visited.(type) {
-	case *ast.GoStmt:
-		return "starts a goroutine"
-	case *ast.SendStmt:
-		switch value := info.TypeOf(x.Value); {
-		case funcTyped(value):
-			return "sends a func value on " + types.ExprString(x.Chan) + ", for whatever receives it to run"
-		case contextual(value):
-			return "sends a context on " + types.ExprString(x.Chan) + ", outside its locals"
-		}
-	case *ast.AssignStmt:
-		for index, target := range x.Lhs {
-			if !w.local(target) && (contextual(info.TypeOf(target)) || contextual(assignedType(info, x, index))) {
-				return "stores a context in " + types.ExprString(target) + ", outside its locals"
-			}
-		}
-	case *ast.CallExpr:
-		fn := calledIn(info, x)
-		switch {
-		case fn != nil && (w.runners[fn.Origin()] != 0 || w.wrappers[fn.Origin()]):
-			return "calls a shared runner, " + types.ExprString(x.Fun)
-		case info.Types[x.Fun].IsType() || info.Types[x.Fun].IsBuiltin():
-			return ""
-		case fn != nil && (fn.Pkg() == nil || fn.Pkg().Path() == "context" || report.InModule(fn.Pkg().Path())):
-			return ""
-		}
-		for _, argument := range x.Args {
-			if contextual(info.TypeOf(argument)) {
-				return "hands a context to " + types.ExprString(x.Fun) + ", a call outside the module or through a value the census does not follow"
-			}
-		}
-	}
-	return ""
+type nodeWork struct {
+	what string
+	site report.Site
 }
 
-func (w *sharedWork) local(target ast.Expr) bool {
-	ident, ok := ast.Unparen(target).(*ast.Ident)
-	if !ok {
-		return false
+func (r *run) renderingWorkBeneath() []finding {
+	var findings []finding
+	for _, n := range r.c.all {
+		if !n.rendering() || !r.c.inProduction(n) {
+			continue
+		}
+		reached := r.c.reach([]*node{n}, everyView, func(each edgeTo) bool { return !each.callee.rendering() }, renderingWalk)
+		for _, m := range slices.SortedFunc(maps.Keys(reached), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+			if m == n || m.declaring == n {
+				continue
+			}
+			for _, each := range r.worksOf(m) {
+				findings = append(findings, r.c.findingAt(n, checkRule, "a method that renders or unwraps a value reaches "+m.function()+
+					", which "+each.what+" ("+each.site.Path+":"+strconv.Itoa(each.site.Line)+"): "+renderingWorkAdvice))
+			}
+		}
 	}
-	if ident.Name == "_" {
+	return findings
+}
+
+func (r *run) worksOf(n *node) []nodeWork {
+	var works []nodeWork
+	if !n.api {
+		if n.fn != nil {
+			for _, each := range n.fn.Function.Works {
+				works = append(works, nodeWork{what: each.What, site: n.fn.Package.Site(each.At)})
+			}
+		}
+		return works
+	}
+	if n.body == nil {
+		return nil
+	}
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		if _, ok := visited.(*ast.FuncLit); ok {
+			return false
+		}
+		if what := program.WorkOf(r.c.pass.TypesInfo, visited, false); what != "" {
+			site, _ := report.SiteOf(r.c.pass, visited.Pos())
+			works = append(works, nodeWork{what: what, site: site})
+		}
 		return true
-	}
-	variable, ok := w.pass.TypesInfo.ObjectOf(ident).(*types.Var)
-	return ok && !packageLevel(variable) && !variable.IsField()
-}
-
-func assignedType(info *types.Info, assign *ast.AssignStmt, index int) types.Type {
-	if len(assign.Lhs) == len(assign.Rhs) {
-		return info.TypeOf(assign.Rhs[index])
-	}
-	if tuple, ok := info.TypeOf(assign.Rhs[0]).(*types.Tuple); ok && index < tuple.Len() {
-		return tuple.At(index).Type()
-	}
-	return nil
+	})
+	return works
 }

@@ -308,9 +308,11 @@ const (
 	readOrderWalk
 	installerWalk
 	callerWalk
+	renderingWalk
 )
 
-var walkNames = []string{"error writers' walk", "walk beneath Census.WriterReads", "read-order walk", "installer walk", "walk of the installers' callers"}
+var walkNames = []string{"error writers' walk", "walk beneath Census.WriterReads", "read-order walk", "installer walk", "walk of the installers' callers",
+	"walk beneath a method that renders or unwraps a value"}
 
 func (k walkKind) String() string {
 	var names []string

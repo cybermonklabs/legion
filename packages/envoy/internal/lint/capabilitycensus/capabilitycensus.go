@@ -54,20 +54,27 @@
 // of each type of the module the value can be, among them) or that a call outside the module
 // runs on a value it is handed, and the function's literals. The judges' and the routes' walks
 // leave out every method that renders or unwraps a value (program.Rendering), and the census
-// reports each such method of the program that makes a refusal, so none holds one those walks
-// miss (renderingFaults). The installers' walks take only the rendering methods a call names
-// itself, so the pass of each package of the module holds every such method to doing no work a
-// request can share: it starts no goroutine, calls no shared runner (a singleflight group,
-// sync.Once or a func value sent on a channel), stores no context outside its locals, and hands
-// none to a call outside the module or one the census cannot resolve (renderingWorkFaults).
+// reports each such method of the program that makes a refusal, naming the functions that make
+// it, so none holds one those walks miss (renderingFaults). The installers' walks take only the
+// rendering methods a call names itself, so the census holds every such method to doing no work a
+// request can share (program.WorkOf): it starts no goroutine, calls no shared runner (a
+// singleflight group, sync.Once or a func value sent on a channel), stores no context outside its
+// locals, and hands none to a call outside the module or one the census cannot resolve, a context
+// package context makes from none aside. The pass of each package of the module checks each such
+// method's own body (renderingWorkFaults). The program's summaries keep each function that does
+// such work, with each place it does it (program.Function's Works), so package api's pass walks,
+// from each such method of its program, every function the method runs up to the next such
+// method, and reports the work any of them does, naming the method and the function
+// (renderingWorkBeneath).
 // A call of a func type package context declares runs context's own code (program.ContextFunc).
 // Nothing a walk cannot follow passes silently: on every walk (the judges', the routes', the pin
-// walks beneath the stops among them, and the error writers', the read order's, the installers'
-// and their callers'), a call no summary site matches, a call of an interface method whose
-// implementations the program cannot list, a call of a type parameter's method, a call through a
-// func value the walk cannot follow and a func value passed that it cannot follow report at their
-// place, as does an error type's own Is or As method whose form the census cannot read
-// (unread.go), each with the walk that met it; a pinned entry is the only way past.
+// walks beneath the stops among them, and the error writers', the read order's, the installers',
+// their callers' and the walk beneath each rendering method), a call no summary site matches, a
+// call of an interface method whose implementations the program cannot list, a call of a type
+// parameter's method, a call through a func value the walk cannot follow and a func value passed
+// that it cannot follow report at their place, as does an error type's own Is or As method whose
+// form the census cannot read (unread.go), each with the walk that met it; a pinned entry is the
+// only way past.
 //
 // The capability route itself writes nothing: the walk from its handler and from every judge
 // reports each statement off its read-only transaction that is no read, each lock and each
@@ -243,6 +250,7 @@ func (c *checker) judge(table Census, shared []sharedFact) ([]finding, holdings)
 		findings = append(findings, c.scopedSharedWork(table, shared)...)
 	}
 	findings = append(findings, r.renderingFaults(table.Renderings)...)
+	findings = append(findings, r.renderingWorkBeneath()...)
 	r.readOrderReach()
 	findings = append(findings, r.edgeFaults(table.Unfollowed)...)
 	findings = append(findings, r.unreadFaults()...)
