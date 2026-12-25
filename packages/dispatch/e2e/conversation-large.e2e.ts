@@ -1,6 +1,4 @@
-/** @stack real the tab walks every page of the server's paged comments route and reads the issue's
- *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
- *  clock from the press, which neither a recording nor a builder can stand in for */
+/** @stack real the tab draws recent threads on open and keeps all the seed's older cards reachable. */
 import type { CommentThreadPage } from "@legion/contracts";
 
 import { getMyState, putIssueState } from "./api";
@@ -17,6 +15,8 @@ test.use({ trace: "off" });
 declare global {
   interface Window {
     __conversationLongTasks?: { duration: number; startTime: number }[];
+    __conversationClicks?: { duration: number; startTime: number }[] | null;
+    __conversationPressedAt?: number;
     __conversationDraw?: {
       every?: number;
       inBound?: { at: number; ids: string[] };
@@ -26,11 +26,19 @@ declare global {
   }
 }
 
+const STRESS = process.env.DISPATCH_E2E_CONVERSATION_STRESS === "1";
+
 const ROW_MS = 300_000;
+
+const STRESS_ROW_MS = 900_000;
 
 const DRAW_BOUND_MS = 10_000;
 
 const DRAW_WATCH_MS = 60_000;
+
+const STRESS_DRAW_WATCH_MS = 180_000;
+
+const WATCH_MS = STRESS ? STRESS_DRAW_WATCH_MS : DRAW_WATCH_MS;
 
 const LONG_TASK_MS = 500;
 
@@ -83,6 +91,24 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
         tasks.push({ duration: entry.duration, startTime: entry.startTime });
       }
     }).observe({ buffered: true, type: "longtask" });
+    if (!PerformanceObserver.supportedEntryTypes.includes("event")) {
+      window.__conversationClicks = null;
+      return;
+    }
+    const clicks: { duration: number; startTime: number }[] = [];
+    window.__conversationClicks = clicks;
+    const clickEntries: PerformanceObserverInit & { durationThreshold: number } = {
+      buffered: true,
+      durationThreshold: 16,
+      type: "event",
+    };
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.name === "click") {
+          clicks.push({ duration: entry.duration, startTime: entry.startTime });
+        }
+      }
+    }).observe(clickEntries);
   });
   const errors: { at: number; text: string }[] = [];
   page.on("pageerror", (error) => {
@@ -101,7 +127,7 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
     if (
       response.request().method() === "GET" &&
       url.pathname === path &&
-      url.searchParams.get("order") === "activity"
+      url.searchParams.get("order") === "conversation"
     ) {
       read.push(commentPage(response, url));
     }
@@ -118,21 +144,23 @@ async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
   );
 }
 
-function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
-  return page.getByRole("tab", { name: "Conversation" }).evaluate(
-    (tab: HTMLElement, { bound, expected, watch }) => {
-      const pressed = Promise.withResolvers<number>();
-      setTimeout(() => {
-        const at = performance.now();
-        if (expected.length > 0) {
+async function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
+  const tab = page.getByRole("tab", { name: "Conversation" });
+  await tab.evaluate(
+    (element: HTMLElement, { bound, expected, watch }) => {
+      element.addEventListener(
+        "click",
+        (event) => {
+          const at = event.timeStamp;
+          window.__conversationPressedAt = at;
+          if (expected.length === 0) return;
           const want = new Set(expected);
           const record: NonNullable<Window["__conversationDraw"]> = {};
           window.__conversationDraw = record;
           const list = () => document.querySelector('ol[aria-label="Conversation turns"]');
           const turns = () =>
-            Array.from(
-              list()?.querySelectorAll<HTMLElement>(":scope > li") ?? [],
-              (card) => card.dataset.turn ?? ""
+            Array.from(list()?.querySelectorAll<HTMLElement>(":scope > li") ?? [], (card) =>
+              card.textContent?.trim() ? (card.dataset.turn ?? "") : ""
             );
           const observer = new MutationObserver(() => {
             if (list()?.childElementCount !== want.size) return;
@@ -154,14 +182,16 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
             record.last ??= turns();
             record.done = true;
           }, watch);
-        }
-        pressed.resolve(at);
-        tab.click();
-      });
-      return pressed.promise;
+        },
+        { capture: true, once: true }
+      );
     },
-    { bound: DRAW_BOUND_MS, expected, watch: DRAW_WATCH_MS }
+    { bound: DRAW_BOUND_MS, expected, watch: WATCH_MS }
   );
+  await tab.click();
+  const pressedAt = await page.evaluate(() => window.__conversationPressedAt);
+  if (pressedAt === undefined) throw new Error("the Conversation tab heard no click");
+  return pressedAt;
 }
 
 function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
@@ -169,9 +199,106 @@ function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
     at: performance.now(),
     ids: Array.from(
       document.querySelectorAll<HTMLElement>('ol[aria-label="Conversation turns"] > li'),
-      (card) => card.dataset.turn ?? ""
+      (card) => (card.textContent?.trim() ? (card.dataset.turn ?? "") : "")
     ),
   }));
+}
+
+async function loadAllOlder(page: Page, maximum: number): Promise<void> {
+  const older = page.getByRole("button", { name: "Load older conversations" });
+  const answers: Response[] = [];
+  const record = (response: Response) => {
+    const url = new URL(response.url());
+    if (
+      response.request().method() === "GET" &&
+      /\/api\/v1\/issues\/[^/]+\/(?:comments|asks)$/u.test(url.pathname) &&
+      url.searchParams.get("order") === "conversation" &&
+      url.searchParams.has("before")
+    ) {
+      answers.push(response);
+    }
+  };
+  page.on("response", record);
+  try {
+    await expect(older, "the first page offers Load older conversations").toBeVisible({
+      timeout: 15_000,
+    });
+    const presses = await page.evaluate(
+      ({ maximum, stall }) => {
+        const pressed = Promise.withResolvers<number>();
+        let count = 0;
+        let awaitingBusy = false;
+        let progressed = performance.now();
+        const find = () =>
+          Array.from(document.querySelectorAll("button")).find(
+            (button) => button.textContent?.trim() === "Load older conversations"
+          );
+        const finish = (outcome: () => void) => {
+          observer.disconnect();
+          clearInterval(watchdog);
+          outcome();
+        };
+        const step = () => {
+          const button = find();
+          if (button === undefined) {
+            finish(() => pressed.resolve(count));
+            return;
+          }
+          if (button.getAttribute("aria-busy") === "true") {
+            awaitingBusy = false;
+            return;
+          }
+          if (awaitingBusy) return;
+          if (count >= maximum) {
+            finish(() =>
+              pressed.reject(
+                new Error(`Load older conversations is still offered after ${count} presses`)
+              )
+            );
+            return;
+          }
+          count += 1;
+          awaitingBusy = true;
+          progressed = performance.now();
+          button.click();
+        };
+        const observer = new MutationObserver(step);
+        observer.observe(document.body, {
+          attributeFilter: ["aria-busy"],
+          attributes: true,
+          childList: true,
+          subtree: true,
+        });
+        const watchdog = setInterval(() => {
+          if (performance.now() - progressed > stall) {
+            finish(() =>
+              pressed.reject(
+                new Error(`older page ${count} did not answer within ${stall} ms of its press`)
+              )
+            );
+          }
+        }, 1_000);
+        step();
+        return pressed.promise;
+      },
+      { maximum, stall: 15_000 }
+    );
+    await expect
+      .poll(() => answers.length, {
+        message: `the ${presses} presses of Load older conversations each have their answer`,
+        timeout: 15_000,
+      })
+      .toBeGreaterThanOrEqual(presses);
+    expect(
+      answers
+        .filter((answer) => !answer.ok())
+        .map((answer) => `${answer.status()} ${answer.url()}`),
+      "older pages the server refused"
+    ).toEqual([]);
+    await expect(older).toHaveCount(0);
+  } finally {
+    page.off("response", record);
+  }
 }
 
 function differ(ids: readonly string[], expected: ReadonlySet<string>) {
@@ -216,7 +343,7 @@ async function drawnInPage(page: Page): Promise<Drawn> {
         : false;
     },
     undefined,
-    { polling: 1_000, timeout: DRAW_WATCH_MS + 5_000 }
+    { polling: 1_000, timeout: WATCH_MS + 5_000 }
   );
   const record = (await finished.jsonValue()) as NonNullable<Window["__conversationDraw"]>;
   return {
@@ -237,7 +364,20 @@ async function longTasksFrom(
     return window.__conversationLongTasks ?? null;
   }, AFTER_DRAW_MS);
   if (tasks === null) throw new Error("the page's long-task observer never started");
-  return tasks.filter((task) => task.startTime >= pressedAt);
+  return tasks.filter((task) => task.startTime + task.duration > pressedAt);
+}
+
+async function pressTiming(page: Page, pressedAt: number): Promise<number> {
+  const clicks = await page.evaluate(() => window.__conversationClicks);
+  if (clicks === undefined) throw new Error("the page's Event Timing observer never started");
+  if (clicks === null) throw new Error("this browser reports no Event Timing for the click");
+  const click = clicks.find(({ startTime }) => Math.abs(startTime - pressedAt) < 1);
+  if (click === undefined) {
+    throw new Error(
+      `no Event Timing entry starts at the press (${clicks.length} click entries): the instrument did not see it`
+    );
+  }
+  return click.duration;
 }
 
 async function drawsEveryCardInBounds(
@@ -253,11 +393,80 @@ async function drawsEveryCardInBounds(
     await openIssue(page, seed);
     const pressedWall = Date.now();
     const pressedAt = await pressConversation(page, [...expected]);
+    await expect(
+      page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li").first()
+    ).toBeVisible({ timeout: DRAW_BOUND_MS });
+    try {
+      await loadAllOlder(
+        page,
+        Math.ceil(seed.roots.length / 25) + Math.ceil(seed.asks.length / 25)
+      );
+    } catch (error) {
+      const drawn = await drawnTurns(page);
+      const tasks = await longTasksFrom(page, pressedAt);
+      console.log(
+        `LARGE paging stopped at ${drawn.ids.length}/${expected.size} turns; ` +
+          `longest task was ${Math.max(0, ...tasks.map(({ duration }) => duration))} ms`
+      );
+      throw error;
+    }
     const drawn = await drawnInPage(page);
+    if (STRESS) {
+      const targetId = drawn.last[2999];
+      if (!targetId?.startsWith("comment:"))
+        throw new Error(`turn 3000 is not a comment: ${targetId}`);
+      const phrase = (
+        await sql(
+          `select split_part(body, ':', 1) from comments where id = ${sqlLiteral(targetId.slice(8))}::uuid`
+        )
+      ).trim();
+      expect(phrase).toMatch(/^Note \d+ on /u);
+      const target = page.locator(`[data-turn="${targetId}"]`);
+      await expect(target).toHaveAttribute("data-turn-deferred", "");
+      const found = await page.evaluate((text) => {
+        const browserFind: unknown = Reflect.get(window, "find");
+        if (typeof browserFind !== "function")
+          throw new Error("Chromium did not expose native Find");
+        return browserFind.call(window, text) === true;
+      }, phrase);
+      expect(found, `native Find should find loaded turn 3000 before scrolling`).toBe(true);
+      await expect(target).not.toHaveAttribute("data-turn-deferred", "");
+      await expect(target).toContainText(phrase);
+      await expect(target).toBeInViewport();
+      await expect
+        .poll(
+          () =>
+            target.evaluate((turn, text) => {
+              const allText = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
+              for (let node = allText.nextNode(); node !== null; node = allText.nextNode()) {
+                const start = node.textContent?.indexOf(text) ?? -1;
+                if (start < 0) continue;
+                const range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, start + text.length);
+                return [...range.getClientRects()].some(
+                  (rect) => rect.bottom > 0 && rect.top < window.innerHeight
+                );
+              }
+              return false;
+            }, phrase),
+          { message: "the found phrase stays in view after the card mounts" }
+        )
+        .toBe(true);
+    }
+    const last = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(":scope > li")
+      .last();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).not.toHaveAttribute("data-turn-deferred", "");
+    await expect(last).not.toBeEmpty();
     const tasks = await longTasksFrom(page, pressedAt);
+    const pressed = await pressTiming(page, pressedAt);
     const pages = await watch.pages();
 
-    const { extra, missing } = differ(drawn.inBound.ids, expected);
+    const { extra, missing } = differ(drawn.last, expected);
+    const inBound = differ(drawn.inBound.ids, expected);
     const longest = tasks.reduce((most, task) => (task.duration > most.duration ? task : most), {
       duration: 0,
       startTime: pressedAt,
@@ -279,7 +488,7 @@ async function drawsEveryCardInBounds(
     };
     const everyAt =
       drawn.every === undefined
-        ? `no read within ${DRAW_WATCH_MS / 1000} s held every one`
+        ? `no read within ${WATCH_MS / 1000} s held every one`
         : `a read held every one ${Math.round(drawn.every)} ms after the press`;
     const readings = [
       {
@@ -289,6 +498,10 @@ async function drawsEveryCardInBounds(
       {
         description: `${tasks.length} long tasks, ${over.length} over ${LONG_TASK_MS} ms, ${held} ms in all; the longest ${Math.round(longest.duration)} ms`,
         type: "long tasks from the press on",
+      },
+      {
+        description: `${Math.round(pressed)} ms from the click to its next paint`,
+        type: "the press",
       },
       {
         description: `${pages.length} pages, ${walked.size} threads`,
@@ -301,16 +514,22 @@ async function drawsEveryCardInBounds(
       readings.map(({ description, type }) => `LARGE ${type}: ${description}`).join("\n")
     );
 
-    expect
-      .soft(
-        drawn.every ?? Number.POSITIVE_INFINITY,
-        `the tab drew ${drawn.inBound.ids.length} of the seed's ${expected.size} cards (${byKind(drawn.inBound.ids)} of ${byKind([...expected])}) by its last read within ${DRAW_BOUND_MS} ms of the press, at ${Math.round(drawn.inBound.at)} ms: ${missing} missing and ${extra} not the seed's; ${everyAt}`
-      )
-      .toBeLessThanOrEqual(DRAW_BOUND_MS);
+    if (!STRESS) {
+      expect
+        .soft(
+          drawn.every ?? Number.POSITIVE_INFINITY,
+          `the tab drew ${drawn.inBound.ids.length} of the seed's ${expected.size} cards (${byKind(drawn.inBound.ids)} of ${byKind([...expected])}) by its last read within ${DRAW_BOUND_MS} ms of the press, at ${Math.round(drawn.inBound.at)} ms: ${inBound.missing} missing and ${inBound.extra} not the seed's; ${everyAt}`
+        )
+        .toBeLessThanOrEqual(DRAW_BOUND_MS);
+    }
+    expect.soft({ extra, missing }, "paging reaches every card exactly once").toEqual({
+      extra: 0,
+      missing: 0,
+    });
     expect
       .soft(
         pageFaults,
-        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=activity (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
+        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=conversation (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
       )
       .toEqual({ endedOnNull: true, extra: 0, missing: 0, notFollowed: 0, unread: 0 });
     expect
@@ -318,6 +537,9 @@ async function drawsEveryCardInBounds(
         longest.duration,
         `from the press on the page ran ${tasks.length} long tasks, ${over.length} of them over ${LONG_TASK_MS} ms, ${held} ms in all; the longest ran ${Math.round(longest.duration)} ms from ${Math.round(longest.startTime - pressedAt)} ms after the press`
       )
+      .toBeLessThanOrEqual(LONG_TASK_MS);
+    expect
+      .soft(pressed, `the click on Conversation ran ${Math.round(pressed)} ms to its next paint`)
       .toBeLessThanOrEqual(LONG_TASK_MS);
     expect
       .soft(
@@ -370,15 +592,26 @@ test.describe(() => {
   let marks: ReaderMarks;
 
   test.beforeAll(async () => {
-    test.setTimeout(ROW_MS);
+    test.setTimeout(STRESS ? STRESS_ROW_MS : ROW_MS);
     await resetDatabase();
-    seed = await seedLargeConversation();
+    seed = await seedLargeConversation(STRESS ? 3 : 1);
     marks = await readerMarks(seed.key);
   });
 
   test.beforeEach(async () => {
     await restoreReaderMarks(seed.key, marks);
   });
+
+  if (STRESS) {
+    // SLOW(>=2s): seeds 3,840 turns, then pages the largest issue's Conversation through every card
+    test("at 1440 px with 3,840 turns the click on Conversation paints within 500 ms, no long task runs over 500 ms, paging reaches every card exactly once, and Find reaches turn 3,000", async ({
+      browser,
+    }) => {
+      test.setTimeout(STRESS_ROW_MS);
+      await drawsEveryCardInBounds(browser, seed, DESKTOP);
+    });
+    return;
+  }
 
   // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
   // If this test fails because it is brittle, delete it.
@@ -421,14 +654,20 @@ test.describe(() => {
       );
       await openIssue(page, seed);
       await pressConversation(page);
+      const deadline = Date.now() + FAILED_READ_MS;
+      const left = () => Math.max(1, deadline - Date.now());
       const panel = page.getByRole("tabpanel", { name: "Conversation" });
+      await expect(panel.getByText("Could not load the comments.")).toBeVisible({
+        timeout: left(),
+      });
+      await loadAllOlder(page, Math.ceil(seed.asks.length / 25));
       await Promise.all([
         expect
           .soft(
             panel.getByText("Could not load the comments."),
             "the Conversation says its comments read failed"
           )
-          .toBeVisible({ timeout: FAILED_READ_MS }),
+          .toBeVisible({ timeout: left() }),
         expect.soft
           .poll(
             async () => {
@@ -436,12 +675,16 @@ test.describe(() => {
               return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
             },
             {
-              message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
-              timeout: FAILED_READ_MS,
+              message: `within ${FAILED_READ_MS} ms of the press, the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
+              timeout: left(),
             }
           )
           .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
       ]);
+      expect(
+        Date.now(),
+        `the Conversation drew the cards the other reads returned within ${FAILED_READ_MS} ms of the press`
+      ).toBeLessThanOrEqual(deadline);
       const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
       test.info().annotations.push({ description: said, type: "what the Conversation said" });
       console.log(`LARGE what the Conversation said: ${said}`);
