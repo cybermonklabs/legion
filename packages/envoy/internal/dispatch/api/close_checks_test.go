@@ -285,6 +285,40 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestACloseRequiresAWholeIssuePassAtTheLatestLinkedMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		linkedRepo = "acme/gadgets"
+		linkedPR   = 5
+	)
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true, linkedRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "The final delivery merged in a linked repository").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("whole", ciCheckOrdinary)+"\n"+
+		ciCheckBlock("part", ciCheckOrdinary+` branches="`+linkedRepo+`:legion/work"`))
+	earlierHead := closeCheckStoredMerge(t, database, issue)
+	laterMerge := mergedHeadsAt.Add(time.Hour)
+	laterHead := fmt.Sprintf("%040d", linkedPR)
+	writePullRequestHeads(t, database, pullRequestHead{repo: linkedRepo, number: linkedPR, state: "merged", mergedAt: &laterMerge})
+	linkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
+	closeCheckResult(t, handler, issue, "whole", "pass", earlierHead)
+	closeCheckResult(t, handler, issue, "part", "pass", laterHead)
+
+	read := readResults(t, handler, issue)
+	linkedHead := []string{laterHead}
+	requireBranchCheck(t, "the scoped check passes on the linked merge", checkOf(t, read, "part"), linkedHead, linkedHead, "yes", "")
+	whole := checkOf(t, read, "whole")
+	requireBranchCheck(t, "the whole-issue pass is missing on the latest merge", whole, []string{laterHead, earlierHead}, linkedHead, "no", "")
+	if subjects := whole.PassStands.Subjects; len(subjects) == 1 && (!subjects[0].Basis.Merged || subjects[0].Basis.Repo != linkedRepo) {
+		t.Errorf("the whole-issue subject is %+v, want the merged delivery in %s", subjects[0].Basis, linkedRepo)
+	}
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "whole (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
+
+	closeCheckResult(t, handler, issue, "whole", "pass", laterHead)
+	requireTaken(t, "close with the whole-issue pass on the linked merge", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
 func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
