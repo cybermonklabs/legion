@@ -19,6 +19,7 @@ import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
+  type ParsedDispatchRef,
   parseDispatchRef,
   refuseOpenDecisionBlocks,
   resolveIssueDocument,
@@ -674,7 +675,7 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
 
 type BasisDocument =
   | { readonly id: string }
-  | { readonly issue: string; readonly document: string };
+  | { readonly issue: string; readonly ref: ParsedDispatchRef };
 
 function basisDocument(basis: string, version: number): BasisDocument {
   if (LegionGateRegisterRequest.shape.basisArtifactId.safeParse(basis).success)
@@ -691,7 +692,7 @@ function basisDocument(basis: string, version: number): BasisDocument {
       `register_gate's basis ${basis} names version ${ref.version}, not basisVersion ${version}`
     );
   }
-  return { issue: owner.issue, document: ref.id };
+  return { issue: owner.issue, ref };
 }
 
 function registrationBasis(
@@ -1423,8 +1424,8 @@ export function createLegionTool(deps: {
               const basisArtifactId =
                 "id" in ancestor
                   ? ancestor.id
-                  : await lookUpDocument("register_gate", ancestor.issue, ancestor.document, () =>
-                      resolveIssueDocumentId(board, ancestor.issue, ancestor.document)
+                  : await lookUpDocument("register_gate", ancestor.issue, ancestor.ref.id, () =>
+                      resolveIssueDocumentId(board, ancestor.issue, ancestor.ref)
                     );
               basisFields = { basisArtifactId, basisVersion: basis.version, reason: basis.reason };
             }

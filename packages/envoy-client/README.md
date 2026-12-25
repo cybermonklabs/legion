@@ -2512,13 +2512,15 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
-A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
-It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
-It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
-So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
-It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
-It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
-It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
+A bare project reference that parses as a full UUID uses `GET /api/v1/artifacts/{id}` with the normalized ID (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+The document must belong to the project directly, not to one of its issues.
+A mark can require the project's list with deleted documents included to confirm ownership.
+A missing ID does not fall back to a name or slug.
+A different bare reference reads the project document route first.
+It needs the project list after a filename to check ambiguity, or after a 404 to look for the document or show the choices.
+An explicit `dispatch://` document reference uses the project slug route first, even when its slug looks like a UUID.
+At a cut, every route used for the lookup reads at that cut.
+If the lookup needs no project list, `Left out at` does not include fields left out of other documents' list entries.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2638,18 +2640,14 @@ without `@v<N>`, an ask or a comment named through such a reference, and a block
 cut.
 For issue documents, bare references resolved from the list and canonical references with a listed slug need no extra request.
 A canonical reference that falls back to a listed id or filename first probes the slug route.
-The resolution order stays the same: a bare reference is an id, a slug, then a filename, and a canonical reference is a slug first.
-Two more reads fill that order in for a retired document. A whole id,
-exactly as Dispatch writes one, that no listed document carries is asked of
-`GET /api/v1/artifacts/{id}` before a listed slug, and counts only for a document of the owner the
-call names, so another issue's document is never read under this one; no shorter id is ever sent
-there, since that route reads one as a prefix of any document's id. A slug is asked of
-`GET /api/v1/issues/{key}/artifacts/{slug}`: for a `dispatch://` reference before a listed id, and
-for a bare reference only once nothing listed answers to it, so a listed document's filename still
-wins over a retired document's slug. A project's document is read through
-`GET /api/v1/projects/{key}/artifacts/{slug}`, and a whole id that neither that route nor the
-project's list answers is read through `GET /api/v1/artifacts/{id}`, counting only for a document
-no issue owns whose project is the one named.
+A bare full UUID is normalized and resolves only by ID.
+Other bare references use the slug and then the filename, and a canonical `dispatch://` reference looks for its slug first.
+An issue read asks `GET /api/v1/artifacts/{id}` for a whole ID the issue's list does not carry.
+The result counts only for a document of that issue.
+A project read of a bare full UUID asks the exact-ID route directly and checks that the document belongs to the project, not to one of its issues.
+A slug can also be read through the owner's document route (`GET /api/v1/issues/{key}/artifacts/{slug}` or `GET /api/v1/projects/{key}/artifacts/{slug}`).
+For an issue's `dispatch://` reference the slug route comes before a listed ID.
+For a bare non-UUID reference, an issue probes that route only if the list does not resolve the reference.
 
 Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
 (`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at

@@ -913,7 +913,7 @@ const basisCall = {
 const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
 const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
 
-function treeDispatch(block?: AskBlock) {
+function treeDispatch(block?: AskBlock, routes: Readonly<Record<string, unknown>> = {}) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
     id,
     slug,
@@ -959,6 +959,7 @@ function treeDispatch(block?: AskBlock) {
             },
             ...block.routes,
           }),
+      ...routes,
     },
   });
   return {
@@ -1121,6 +1122,46 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
     },
   ]);
 });
+
+test.each([false, true])(
+  "register_gate uses a UUID-shaped canonical basis slug (collision: %s)",
+  async (collision) => {
+    const { calls, daemon } = recordingDaemon({});
+    const slug = ROOT_VERIFICATION;
+    const artifacts = [
+      { id: ANCESTOR_VERIFICATION, slug, name: "Basis", kind: "doc", primary: false },
+      ...(collision
+        ? [{ id: slug, slug: "other", name: "Other", kind: "doc", primary: false }]
+        : []),
+    ];
+    const { paths, dispatch } = treeDispatch(undefined, {
+      "/api/v1/issues/LEGION-100": { key: "LEGION-100", artifacts },
+      "/api/v1/issues/LEGION-100/artifacts?include_deleted=true": artifacts,
+    });
+    const result = await gateTool(daemon, dispatch).execute(
+      "",
+      { ...basisCall, basis: `dispatch://LEGION-100/artifact/${slug}@v3` },
+      undefined,
+      undefined,
+      context()
+    );
+
+    expect(result.isError, JSON.stringify(result)).toBeUndefined();
+    expect(registrations(calls)).toEqual([
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        artifactId: ROOT_SPEC,
+        version: 4,
+        step: "spec",
+        basisArtifactId: ANCESTOR_VERIFICATION,
+        basisVersion: 3,
+        reason: basisCall.reason,
+      },
+    ]);
+    expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
+  }
+);
 
 test("register_gate refuses a basis reference whose artifact id is no document of the issue it names", async () => {
   const { calls, daemon } = recordingDaemon({});

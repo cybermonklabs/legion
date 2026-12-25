@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  `register_gate` resolves a `dispatch://` basis by its document slug, even when the slug looks like a full document ID.

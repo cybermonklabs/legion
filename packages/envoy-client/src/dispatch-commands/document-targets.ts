@@ -1,7 +1,7 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
 import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
-import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { dispatchDocumentRef, type Owner, type ParsedDispatchRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
@@ -356,8 +356,11 @@ export async function documentTargets(
   reading?: Pick<Reading, "cut">
 ): Promise<DocumentTargets> {
   const read: AsOfRead = reading?.cut ?? {};
+  const { ref } = resolution;
   const refDocument =
-    resolution.ref?.kind === "artifact" ? resolution.ref.id : resolution.ref?.artifact;
+    ref?.kind === "artifact" || (ref?.kind === "block" && ref.item === undefined)
+      ? ref.id
+      : ref?.artifact;
   const owner: Owner | null =
     resolution.owner?.kind === "issue"
       ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue, read) }
@@ -380,15 +383,24 @@ export async function documentTargets(
 export async function resolveIssueDocument(
   client: DispatchClient,
   issue: string,
-  reference: string
+  reference: string | ParsedDispatchRef
 ): Promise<ResolvedArtifact> {
-  return await resolveArtifact(client, { kind: "issue", issue }, reference);
+  const owner = { kind: "issue", issue } as const;
+  if (typeof reference === "string") return resolveArtifact(client, owner, reference);
+  if (
+    reference.owner.kind !== "issue" ||
+    reference.owner.issue !== issue ||
+    (reference.kind !== "artifact" && reference.kind !== "spec")
+  ) {
+    throw new DocumentNotFoundError(`the reference does not name a document of issue ${issue}`);
+  }
+  return resolveArtifact(client, owner, reference.id, { canonical: true });
 }
 
 export async function resolveIssueDocumentId(
   client: DispatchClient,
   issue: string,
-  reference: string
+  reference: string | ParsedDispatchRef
 ): Promise<string> {
   return (await resolveIssueDocument(client, issue, reference)).artifact.id;
 }

@@ -9,10 +9,11 @@ Every issue has one main document, its **spec**, on the Spec tab. An issue can h
 too, listed on its Artifacts tab, and a project can hold documents that belong to no single issue,
 on the project's Documents tab. All of them work the same way.
 
-In `--artifact`, a universally unique identifier (UUID) names only that document.
+When a document command accepts an ID in `--artifact`, a universally unique identifier (UUID) names only that document.
 The command recognizes a UUID with or without hyphens and in either letter case.
 It accepts a `urn:uuid:` prefix for either form and braces around the hyphenated form only.
 If a title or slug looks like an ID, use the document's own ID or, where the command supports it, a `dispatch://` reference with the slug.
+`dispatch premortem-convert` takes the slug as written, even if it looks like an ID.
 
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 

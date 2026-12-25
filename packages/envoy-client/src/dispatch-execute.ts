@@ -43,7 +43,7 @@ export {
 } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
-export { parseDispatchRef } from "./dispatch-owner";
+export { type ParsedDispatchRef, parseDispatchRef } from "./dispatch-owner";
 export { checkDispatchCall, dispatchServerUrls, dryRunAsksDispatch };
 
 export async function executeDispatchTool(

@@ -92,7 +92,7 @@ function artifact(
 
 const ISSUE_ARTIFACTS = [
   artifact(SPEC, "spec.md", "doc", ON_ISSUE),
-  artifact(DESIGN, "design.md", "doc", ON_ISSUE),
+  { ...artifact(DESIGN, "design.md", "doc", ON_ISSUE), slug: NOTES },
   artifact(NOTES, "notes.txt", "file", ON_ISSUE, [
     { ...versionBody(), mime: "text/plain", size: 7 },
   ]),
@@ -209,6 +209,7 @@ function headingBlock(id: string) {
   };
 }
 const SPEC_BLOCK = headingBlock("intro");
+const DESIGN_BLOCK = headingBlock("design");
 const RUNBOOK_BLOCK = headingBlock("steps");
 
 const SPEC_TABLE_BLOCK: ArtifactBlock = {
@@ -237,6 +238,7 @@ const SPEC_TABLE_BLOCK: ArtifactBlock = {
 
 const DOCUMENTS = new Map<string, { readonly markdown: string; readonly blocks: ArtifactBlock[] }>([
   [SPEC, { markdown: SPEC_MARKDOWN, blocks: [SPEC_BLOCK, SPEC_TABLE_BLOCK] }],
+  [DESIGN, { markdown: "# Gate\n", blocks: [DESIGN_BLOCK] }],
   [RUNBOOK, { markdown: RUNBOOK_MARKDOWN, blocks: [RUNBOOK_BLOCK] }],
 ]);
 
@@ -1015,4 +1017,16 @@ describe("each read command's calls under --as-of", () => {
       expect([...present, ...past]).toEqual([]);
     });
   }
+});
+
+test("an issue block at a cut resolves its canonical UUID-shaped slug, not a matching ID", async () => {
+  const ref = `dispatch://${ISSUE}/artifact/${NOTES}#b-${DESIGN_BLOCK.id}`;
+  const result = await run(["read", "--ref", ref, "--as-of", CUT]);
+
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain("# Gate");
+  const textReads = result.calls.filter(({ route }) => route === "GET /api/v1/artifacts/{id}/text");
+  expect(textReads.map(({ text }) => text)).toEqual([
+    expect.stringContaining(`/api/v1/artifacts/${DESIGN}/text`),
+  ]);
 });
