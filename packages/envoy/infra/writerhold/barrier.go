@@ -51,6 +51,13 @@ type MetaBarrier struct {
 	Hub      Hub
 	Declared Declared
 	HoldID   string
+	// waits are the Operator's (Operator.metaBarrier).
+	waits holdWaits
+}
+
+// metaBarrier is the meta barrier of hold holdID on the servers of declared, within op's waits.
+func (op *Operator) metaBarrier(declared Declared, holdID string) MetaBarrier {
+	return MetaBarrier{Hub: op.Hub, Declared: declared, HoldID: holdID, waits: op.waits}
 }
 
 // MetaTerm is the meta group's term and leader, as every declared server answered them.
@@ -105,9 +112,10 @@ func (b MetaBarrier) Run(ctx context.Context, nc *nats.Conn, listing func(contex
 }
 
 // awaitMeta is readMeta read again until every declared server answers one term and leader, and
-// UNKNOWN, naming the last reading, when none do within barrierWithin.
+// UNKNOWN, naming the last reading, when none do within the barrier's wait.
 func (b MetaBarrier) awaitMeta(ctx context.Context) (MetaTerm, error) {
-	within, cancel := context.WithTimeout(ctx, barrierWithin)
+	limit := b.waits.orProduction().barrier
+	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
 		term, err := b.readMeta(within)
@@ -116,7 +124,7 @@ func (b MetaBarrier) awaitMeta(ctx context.Context) (MetaTerm, error) {
 		}
 		select {
 		case <-within.Done():
-			return MetaTerm{}, unknownf(StepBarrier, err, "the declared servers answered no one meta term and leader within %s", barrierWithin)
+			return MetaTerm{}, unknownf(StepBarrier, err, "the declared servers answered no one meta term and leader within %s", limit)
 		case <-time.After(restartPoll):
 		}
 	}
@@ -182,7 +190,7 @@ func metaGroup(raftz Raftz) (RaftzGroup, bool) {
 // and its STREAM.NAMES, answered from the same assignments, still lists it
 // (TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone).
 func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.JetStream) error {
-	name := natsgrant.HoldBarrierStream
+	name, limit := natsgrant.HoldBarrierStream, b.waits.orProduction().barrier
 	cfg := jetstream.StreamConfig{
 		Name:     name,
 		Subjects: []string{barrierSubjectPrefix + b.HoldID},
@@ -200,20 +208,20 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 	if err != nil {
 		return unknownf(StepBarrier, err, "create the barrier stream %s", name)
 	}
-	if err := awaitListed(ctx, nc, name, true, "create"); err != nil {
+	if err := awaitListed(ctx, nc, name, true, "create", limit); err != nil {
 		return err
 	}
 	if err := jsCall(ctx, func(ctx context.Context) error { return js.DeleteStream(ctx, name) }); err != nil {
 		return unknownf(StepBarrier, err, "delete the barrier stream %s", name)
 	}
-	return awaitListed(ctx, nc, name, false, "delete")
+	return awaitListed(ctx, nc, name, false, "delete", limit)
 }
 
-// awaitListed pages STREAM.NAMES on nc, within barrierWithin, until it lists the barrier stream
+// awaitListed pages STREAM.NAMES on nc, within limit, until it lists the barrier stream
 // name (listed) or no longer lists it (!listed); after names the call the wait follows, the
 // stream's create or its delete, in its errors.
-func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, after string) error {
-	within, cancel := context.WithTimeout(ctx, barrierWithin)
+func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, after string, limit time.Duration) error {
+	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
 		names, err := streams.ListStreamNames(within, nc)
@@ -226,9 +234,9 @@ func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, a
 		select {
 		case <-within.Done():
 			if listed {
-				return unknownf(StepBarrier, within.Err(), "STREAM.NAMES did not list the barrier stream %s within %s of its %s", name, barrierWithin, after)
+				return unknownf(StepBarrier, within.Err(), "STREAM.NAMES did not list the barrier stream %s within %s of its %s", name, limit, after)
 			}
-			return unknownf(StepBarrier, within.Err(), "STREAM.NAMES still listed the barrier stream %s %s after its %s", name, barrierWithin, after)
+			return unknownf(StepBarrier, within.Err(), "STREAM.NAMES still listed the barrier stream %s %s after its %s", name, limit, after)
 		case <-time.After(restartPoll):
 		}
 	}
@@ -265,6 +273,11 @@ func oneToken(what, token string) error {
 // read that takes too long says which step took the time; readBucketWithin is the whole run's
 // bound.
 func ReadBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, read func(context.Context) error) error {
+	return readBucket(ctx, nc, bucket, holdID, barrierWithin, read)
+}
+
+// readBucket is ReadBucket with limit for each wait of its barrier.
+func readBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, limit time.Duration, read func(context.Context) error) error {
 	if nc == nil {
 		return unknownf(StepBarrier, nil, "the bucket barrier has no operator connection")
 	}
@@ -276,18 +289,18 @@ func ReadBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, read 
 	var changed error
 	for attempt := 1; attempt <= barrierAttempts; attempt++ {
 		of := fmt.Sprintf("(attempt %d of %d)", attempt, barrierAttempts)
-		before, err := streamLeader(ctx, nc, stream, "before the barrier "+of)
+		before, err := streamLeader(ctx, nc, stream, "before the barrier "+of, limit)
 		if err != nil {
 			return err
 		}
-		if err := bucketBarrier(ctx, js, bucket, holdID, of); err != nil {
+		if err := bucketBarrier(ctx, js, bucket, holdID, of, limit); err != nil {
 			return err
 		}
-		if err := awaitBucketBarrier(ctx, nc, bucket, holdID, of); err != nil {
+		if err := awaitBucketBarrier(ctx, nc, bucket, holdID, of, limit); err != nil {
 			return err
 		}
 		readErr := read(ctx)
-		after, err := streamLeader(ctx, nc, stream, "after the read "+of)
+		after, err := streamLeader(ctx, nc, stream, "after the read "+of, limit)
 		if err != nil {
 			return err
 		}
@@ -308,9 +321,9 @@ func readBucketWithin(readWithin time.Duration) time.Duration {
 }
 
 // bucketBarrier is holdrecord.Barrier, sent again while no stream leader takes it, within
-// barrierWithin. Its errors name it, with of, its attempt.
-func bucketBarrier(ctx context.Context, js jetstream.JetStream, bucket, holdID, of string) error {
-	within, cancel := context.WithTimeout(ctx, barrierWithin)
+// limit. Its errors name it, with of, its attempt.
+func bucketBarrier(ctx context.Context, js jetstream.JetStream, bucket, holdID, of string, limit time.Duration) error {
+	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
 		err := jsCall(within, func(ctx context.Context) error { return holdrecord.Barrier(ctx, js, bucket, holdID) })
@@ -322,21 +335,21 @@ func bucketBarrier(ctx context.Context, js jetstream.JetStream, bucket, holdID, 
 			return unknownf(StepBarrier, err, "the bucket barrier of %s %s", bucket, of)
 		}
 		if within.Err() != nil {
-			return unknownf(StepBarrier, err, "the bucket barrier of %s %s was not acknowledged within %s", bucket, of, barrierWithin)
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s was not acknowledged within %s", bucket, of, limit)
 		}
 		select {
 		case <-within.Done():
-			return unknownf(StepBarrier, err, "the bucket barrier of %s %s was not acknowledged within %s", bucket, of, barrierWithin)
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s was not acknowledged within %s", bucket, of, limit)
 		case <-time.After(restartPoll):
 		}
 	}
 }
 
 // streamLeader is the server_name of stream's leader, from its STREAM.INFO, asked again within
-// barrierWithin while no leader answers it. A lone server's stream has no cluster and reads "".
+// limit while no leader answers it. A lone server's stream has no cluster and reads "".
 // Its errors name which reading it is.
-func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string) (string, error) {
-	within, cancel := context.WithTimeout(ctx, barrierWithin)
+func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string, limit time.Duration) (string, error) {
+	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
 		info, found, err := streams.StreamInfo(within, nc, stream)
@@ -352,17 +365,17 @@ func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string) (str
 		}
 		select {
 		case <-within.Done():
-			return "", unknownf(StepBarrier, err, "stream %s's leader %s did not answer within %s", stream, which, barrierWithin)
+			return "", unknownf(StepBarrier, err, "stream %s's leader %s did not answer within %s", stream, which, limit)
 		case <-time.After(restartPoll):
 		}
 	}
 }
 
 // awaitBucketBarrier reads $KV.<bucket>.hold.barrier back with STREAM.MSG.GET (last_by_subj) until
-// it holds holdID, within barrierWithin. It is UNKNOWN naming the bucket, attempt and last error
+// it holds holdID, within limit. It is UNKNOWN naming the bucket, attempt and last error
 // if holdID is not observed in time.
-func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of string) error {
-	within, cancel := context.WithTimeout(ctx, barrierWithin)
+func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of string, limit time.Duration) error {
+	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
 		got, err := lastBySubject(within, nc, bucket, kvrecords.HoldBarrierKey)
@@ -373,11 +386,11 @@ func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of s
 			err = fmt.Errorf("barrier key %s of %s holds %q, want %q", kvrecords.HoldBarrierKey, bucket, got, holdID)
 		}
 		if within.Err() != nil {
-			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, barrierWithin)
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, limit)
 		}
 		select {
 		case <-within.Done():
-			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, barrierWithin)
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, limit)
 		case <-time.After(restartPoll):
 		}
 	}
@@ -426,7 +439,7 @@ func removeBarriers(ctx context.Context, op *Operator) error {
 		return unknownf(StepBarrier, err, "connect to remove the barrier key %s", kvrecords.HoldBarrierKey)
 	}
 	defer nc.Close()
-	return purgeBarriers(ctx, nc)
+	return purgeBarriers(ctx, nc, op.waits.orProduction().replies)
 }
 
 // purgeBarriers removes the barrier key, $KV.<bucket>.hold.barrier, from every bucket it can be
@@ -445,7 +458,7 @@ func removeBarriers(ctx context.Context, op *Operator) error {
 // and a purge that finds no key is no change. Each absence reading waits its whole window
 // (streamInfoReplies), so the buckets STREAM.NAMES does not list are read at once, in one window,
 // before any purge.
-func purgeBarriers(ctx context.Context, nc *nats.Conn) error {
+func purgeBarriers(ctx context.Context, nc *nats.Conn, window time.Duration) error {
 	names, err := streams.ListStreamNames(ctx, nc)
 	if err != nil {
 		return unknownf(StepBarrier, err, "the stream names, read before the removal of the barrier key %s", kvrecords.HoldBarrierKey)
@@ -463,7 +476,7 @@ func purgeBarriers(ctx context.Context, nc *nats.Conn) error {
 	for i, bucket := range unlisted {
 		reads.Go(func() {
 			stream := kvStreamPrefix + bucket
-			absent[i] = absentOnEveryMember(ctx, nc, StepBarrier, stream, fmt.Sprintf("%s does not list %s", natsserver.JSApiStreams, stream))
+			absent[i] = absentOnEveryMember(ctx, nc, StepBarrier, window, stream, fmt.Sprintf("%s does not list %s", natsserver.JSApiStreams, stream))
 		})
 	}
 	reads.Wait()

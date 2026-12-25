@@ -7,15 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/writerhold"
 )
 
-// shortRequestBound sets the restore's request bound to bound for the test.
-func shortRequestBound(t *testing.T, bound time.Duration) {
-	t.Helper()
-	saved := restoreRequest
-	restoreRequest = bound
-	t.Cleanup(func() { restoreRequest = saved })
+// readBackWaits are production's waits with the restore's request bound at readBackBound.
+func readBackWaits() waits {
+	w := productionWaits(clock.Real())
+	w.request = readBackBound
+	return w
 }
 
 // readBackBound is the request bound of the read-back rows: shorter than the restore's own, and
@@ -28,13 +28,13 @@ const readBackBound = 8 * time.Second
 // after the restore's request bound. Here the delete reaches the hub, which deletes the stream, and
 // only its answer is kept from the command: the read finds the stream gone, and the restore goes on.
 func TestARestoresUnansweredDeleteThatLandedReadsTheStreamGone(t *testing.T) {
-	shortRequestBound(t, readBackBound)
+	t.Parallel()
 	stream := "KV_delete_landed"
 	relay := &answerRelay{dropAnswer: true}
 	relayed, direct := relayedStream(t, stream, relay)
 
 	start := time.Now()
-	err := deleteNow(context.Background(), relayed, stream, "delete the leftover of a cut restore of "+stream)
+	err := deleteNow(context.Background(), readBackWaits(), relayed, stream, "delete the leftover of a cut restore of "+stream)
 	took := time.Since(start)
 	if err != nil {
 		t.Fatalf("a delete that landed, its answer kept back = %v, want the restore to go on", err)
@@ -55,13 +55,13 @@ func TestARestoresUnansweredDeleteThatLandedReadsTheStreamGone(t *testing.T) {
 // there, and the stop is one that may have left the stream (leftoverRemains), which restoreAll
 // records as perhaps left. The delete is sent once.
 func TestARestoresUnansweredDeleteOfAStreamStillThereIsUnknown(t *testing.T) {
-	shortRequestBound(t, readBackBound)
+	t.Parallel()
 	stream := "KV_delete_lost"
 	relay := &answerRelay{dropRequest: true}
 	relayed, direct := relayedStream(t, stream, relay)
 
 	start := time.Now()
-	err := deleteNow(context.Background(), relayed, stream, "delete the leftover of a cut restore of "+stream)
+	err := deleteNow(context.Background(), readBackWaits(), relayed, stream, "delete the leftover of a cut restore of "+stream)
 	took := time.Since(start)
 	var unknown *writerhold.Unknown
 	if !errors.As(err, &unknown) || !strings.Contains(err.Error(), stream+" is still there") {

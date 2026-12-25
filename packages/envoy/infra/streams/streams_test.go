@@ -189,11 +189,15 @@ func (h *hub) redialTo(t *testing.T, url string) {
 	h.writes = testnats.WatchStreamWrites(t, url)
 }
 
+// checkWait is how long TestStreamsCheckChangesNothing's check waits for each read's answer, in
+// place of streams.RequestWait.
+const checkWait = 3 * time.Second
+
 // electionHold is how long TestStreamsCheckChangesNothing holds the routes between the members it
 // keeps running after it stops the notification stream's leader, so that stream's election cannot
 // finish sooner: a slow election, as a loaded box makes one. It outlasts the wait check gives each
 // read, so a check sent inside the election loses one.
-const electionHold = streams.RequestWait + 2*time.Second
+const electionHold = checkWait + 2*time.Second
 
 // phase is a hold row that reads p.
 func phase(p natsgrant.OperatorPhase) streams.Phase {
@@ -250,7 +254,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 
 	errs := make(chan error, 64)
 	conn := h.connect(t, measureInbox, errs)
-	report := streams.Check(t.Context(), conn, settings)
+	report := streams.Check(t.Context(), briefly{conn, checkWait}, settings)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "missing")
@@ -261,7 +265,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	require.NoError(t, err)
 	h.awaitReadable(t, settings, h.cluster.Name(stopped))
 	h.writes.Take(t)
-	report = streams.Check(t.Context(), conn, settings)
+	report = streams.Check(t.Context(), briefly{conn, checkWait}, settings)
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "num_replicas is 1, want 3")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 	info, err := h.js.StreamInfo("KV_" + bus.RoleClaimBucket)
@@ -501,11 +505,12 @@ func TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			h := startHub(t, 1, without(row.refused))
 			h.makeDeclared(t, streamset.Settings{})
 			row.setUp(t, h)
 			// The deadline is how long the unanswered write waits; the reads before it are answered.
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 
 			report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))

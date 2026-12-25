@@ -49,8 +49,13 @@ func runCommand(t *testing.T, d writerhold.Deps, args ...string) (int, string, s
 
 func runCommandOn(t *testing.T, clk clock.Clock, d writerhold.Deps, args ...string) (int, string, string) {
 	t.Helper()
+	return runCommandWaiting(t, productionWaits(clk), d, args...)
+}
+
+func runCommandWaiting(t *testing.T, w waits, d writerhold.Deps, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := command(t.Context(), clk, args, &stdout, &stderr, d)
+	code := command(t.Context(), w, args, &stdout, &stderr, d)
 	return code, stdout.String(), stderr.String()
 }
 

@@ -533,7 +533,7 @@ func (w *heldWord) census() HeldCommand {
 		for index, pod := range pods {
 			declared[index] = DeclaredServer{Pod: pod}
 		}
-		metaBarrier := MetaBarrier{Hub: w.op.Hub, Declared: declared, HoldID: holdID}
+		metaBarrier := w.op.metaBarrier(declared, holdID)
 		barriers := map[string]uint64{}
 		barrierReplaced := map[string]uint64{}
 		r, err := streams.Census(ctx, nc, streams.CensusInput{

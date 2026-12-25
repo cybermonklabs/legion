@@ -20,7 +20,7 @@ func TestTheWholeCensusPausesOnlyBetweenReadings(t *testing.T) {
 	nc := testnats.Connect(t, url)
 	t.Cleanup(nc.Close)
 	pauses := 0
-	err := wholeCensusIn(t.Context(), nc, StepCensus, []string{"KV_never_listed"}, nil, func(context.Context, time.Duration) error {
+	err := wholeCensusIn(t.Context(), nc, StepCensus, repliesWindow, []string{"KV_never_listed"}, nil, func(context.Context, time.Duration) error {
 		pauses++
 		return nil
 	})

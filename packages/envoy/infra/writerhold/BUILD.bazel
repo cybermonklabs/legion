@@ -159,6 +159,7 @@ go_test(
         "streams_frontend_test.go",
         "streams_test.go",
         "streamscmd_test.go",
+        "waits_test.go",
     ],
     args = [
         "-test.skip",

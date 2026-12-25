@@ -153,7 +153,7 @@ func missingFinding(stream streamset.Stream) Finding {
 // the info only of a stream it names: in a cluster only the meta leader answers an info of a stream
 // that does not exist, so during a meta election that ask draws no answer until its wait ends,
 // while a missing stream read from the names is a fast, named result.
-func presentStreams(ctx context.Context, conn *nats.Conn) (map[string]bool, string) {
+func presentStreams(ctx context.Context, conn Requester) (map[string]bool, string) {
 	names, err := ListStreamNames(ctx, conn)
 	if err != nil {
 		return nil, err.Error()
@@ -167,7 +167,7 @@ func presentStreams(ctx context.Context, conn *nats.Conn) (map[string]bool, stri
 
 // presentInfo is stream name's info (StreamInfo), which STREAM.NAMES listed, and a non-empty unknown
 // for a read that failed, or that answers the stream absent.
-func presentInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.Info, string) {
+func presentInfo(ctx context.Context, conn Requester, name string) (streamset.Info, string) {
 	info, found, err := StreamInfo(ctx, conn, name)
 	switch {
 	case err != nil:
@@ -186,7 +186,7 @@ func presentInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.I
 // create and no update: it runs, unattended, as the measurement job's user (natsgrant.Measure,
 // answered through ForCallout), whose grant holds the stream names, every stream's info and no
 // write. A read that draws no answer, or that the grant refuses, is UNKNOWN, never a pass.
-func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Report {
+func Check(ctx context.Context, conn Requester, settings streamset.Settings) Report {
 	present, unknown := presentStreams(ctx, conn)
 	if unknown != "" {
 		return Report{Unknown: []string{unknown}}

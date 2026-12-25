@@ -1,6 +1,7 @@
 package writerhold
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -55,6 +57,22 @@ type Operator struct {
 	probeKeys probeKeys
 	// observer is available only through a host's internal harness capability.
 	observer *dialobserve.Observer
+	// waits are production's when zero: a test of a hub that never answers sets a shorter one.
+	waits holdWaits
+}
+
+// holdWaits are the hold's waits for an answer a broken hub never gives.
+type holdWaits struct {
+	// barrier bounds each wait of the meta barrier, barrierWithin when zero.
+	barrier time.Duration
+	// replies is the window in which every reply to one STREAM.INFO is read (streamInfoReplies),
+	// streams.RequestWait when zero.
+	replies time.Duration
+}
+
+// orProduction is w with production's wait in place of each zero one.
+func (w holdWaits) orProduction() holdWaits {
+	return holdWaits{barrier: cmp.Or(w.barrier, barrierWithin), replies: cmp.Or(w.replies, streams.RequestWait)}
 }
 
 func (op *Operator) wait(ctx context.Context, d time.Duration) error {
@@ -656,7 +674,7 @@ const (
 // wholeCensus is the hold's writer census, read until one answer is whole (wholeCensusIn, step
 // StepCensus), pausing through op's wait.
 func (op *Operator) wholeCensus(ctx context.Context, nc *nats.Conn, present, missingAccepted []string) error {
-	return wholeCensusIn(ctx, nc, StepCensus, present, missingAccepted, op.wait)
+	return wholeCensusIn(ctx, nc, StepCensus, op.waits.orProduction().replies, present, missingAccepted, op.wait)
 }
 
 // wholeCensusIn is the writer census in step (takeCensus) read until one answer is whole: a server
@@ -665,10 +683,10 @@ func (op *Operator) wholeCensus(ctx context.Context, nc *nats.Conn, present, mis
 // is a reading that is not whole, never a clean one, so it is read again after censusPause (wait),
 // censusReadings times at most, after which the step is UNKNOWN at once, with no pause after the
 // last reading. A finding stops it at once.
-func wholeCensusIn(ctx context.Context, nc *nats.Conn, step string, present, missingAccepted []string, wait func(context.Context, time.Duration) error) error {
+func wholeCensusIn(ctx context.Context, nc *nats.Conn, step string, window time.Duration, present, missingAccepted []string, wait func(context.Context, time.Duration) error) error {
 	var err error
 	for reading := 1; ; reading++ {
-		if _, err = takeCensus(ctx, nc, step, present, missingAccepted); err == nil {
+		if _, err = takeCensus(ctx, nc, step, window, present, missingAccepted); err == nil {
 			return nil
 		}
 		var unknown *Unknown

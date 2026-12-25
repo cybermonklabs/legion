@@ -262,7 +262,7 @@ func TestTwoHoldsInARowLeaveOneBarrierRecordOnAThreeCopyBucket(t *testing.T) {
 		}))
 		require.Equal(t, holdID, seen)
 		require.Equal(t, []string{holdID}, barrierRecords(t, stream, bucket), "during %s the bucket holds exactly one barrier record, its own", holdID)
-		require.NoError(t, purgeBarriers(ctx, operator), "%s's release", holdID)
+		require.NoError(t, purgeBarriers(ctx, operator, repliesWindow), "%s's release", holdID)
 		require.Empty(t, barrierRecords(t, stream, bucket), "after %s's release the bucket holds a barrier record", holdID)
 	}
 
@@ -270,7 +270,7 @@ func TestTwoHoldsInARowLeaveOneBarrierRecordOnAThreeCopyBucket(t *testing.T) {
 	// record beside the second's during the second hold.
 	for _, holdID := range []string{"hold1", "hold2"} {
 		if holdID == "hold2" {
-			require.NoError(t, purgeBarriers(ctx, operator), "hold1's release")
+			require.NoError(t, purgeBarriers(ctx, operator, repliesWindow), "hold1's release")
 		}
 		_, err := adminJS.Publish(ctx, "$KV."+bucket+"."+kvrecords.HoldBarrierKey+"."+holdID, []byte(holdID))
 		require.NoError(t, err)
@@ -328,11 +328,11 @@ func TestTheBarrierRemovalLeavesNoKeyInAnyBucket(t *testing.T) {
 	for _, bucket := range BarrierBuckets() {
 		holdBarrier(t, held, bucket)
 	}
-	require.NoError(t, purgeBarriers(ctx, held))
+	require.NoError(t, purgeBarriers(ctx, held, repliesWindow))
 	for _, bucket := range BarrierBuckets() {
 		requireNoBarrierKey(t, held, bucket)
 	}
-	require.NoError(t, purgeBarriers(ctx, held), "a rerun of the removal, with no key left")
+	require.NoError(t, purgeBarriers(ctx, held, repliesWindow), "a rerun of the removal, with no key left")
 
 	t.Run("control: a KV delete leaves a marker the read back finds", func(t *testing.T) {
 		holdBarrier(t, held, bus.SessionConsumersBucket)
@@ -363,7 +363,7 @@ func TestTheBarrierRemovalSkipsAnAbsentBucket(t *testing.T) {
 			for _, bucket := range present {
 				holdBarrier(t, held, bucket)
 			}
-			require.NoError(t, purgeBarriers(ctx, held), "the removal with %s absent", absent)
+			require.NoError(t, purgeBarriers(ctx, held, repliesWindow), "the removal with %s absent", absent)
 			for _, bucket := range present {
 				requireNoBarrierKey(t, held, bucket)
 			}
@@ -513,14 +513,14 @@ func TestTheBarrierRemovalIsUnknownUnlessEachBucketIsPurgedOrAbsent(t *testing.T
 		{"stream not found for the read back of a listed bucket", &barrierHub{gets: map[string]string{roles: streamNotFound}}, []string{roles, "10059"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			err := purgeBarriers(rowContext(t), row.hub.start(t).operator(t))
+			err := purgeBarriers(rowContext(t), row.hub.start(t).operator(t), repliesWindow)
 			requireUnknown(t, err, StepBarrier, row.names...)
 			t.Logf("%v", err)
 		})
 	}
 	t.Run("control: every call answered well", func(t *testing.T) {
 		hub := (&barrierHub{}).start(t)
-		require.NoError(t, purgeBarriers(rowContext(t), hub.operator(t)))
+		require.NoError(t, purgeBarriers(rowContext(t), hub.operator(t), repliesWindow))
 		var want []string
 		for _, bucket := range BarrierBuckets() {
 			want = append(want, kvStreamPrefix+bucket)
@@ -529,7 +529,7 @@ func TestTheBarrierRemovalIsUnknownUnlessEachBucketIsPurgedOrAbsent(t *testing.T
 	})
 	t.Run("control: a bucket STREAM.NAMES does not list that every member answers not found", func(t *testing.T) {
 		hub := (&barrierHub{unlisted: []string{roles}, infos: map[string][]string{roles: {streamNotFound, streamNotFound}}}).start(t)
-		require.NoError(t, purgeBarriers(rowContext(t), hub.operator(t)))
+		require.NoError(t, purgeBarriers(rowContext(t), hub.operator(t), repliesWindow))
 		require.NotContains(t, hub.purgedStreams(), roles, "the purge of an absent bucket")
 	})
 }

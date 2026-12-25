@@ -170,7 +170,7 @@ const streamInfoWithin = 60 * time.Second
 // no answer of the hub's, so when one ends the window, the error is the attempt's before it (no
 // responders, say), the hub's last word. The hold's preflight and postcheck read each protected
 // stream through it, and `envoy-infra buckets` each bucket it may create.
-func StreamInfo(ctx context.Context, nc *nats.Conn, name string) (streamset.Info, bool, error) {
+func StreamInfo(ctx context.Context, nc streams.Requester, name string) (streamset.Info, bool, error) {
 	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
 	defer cancel()
 	var last error
@@ -211,14 +211,14 @@ type streamReplies struct {
 }
 
 // streamInfoReplies sends one STREAM.INFO of name on an inbox of its own and reads every reply
-// within streams.RequestWait, each as streams.DecodeStreamInfo reads one: with a stream's group
+// within window, each as streams.DecodeStreamInfo reads one: with a stream's group
 // leaderless, each member that knows the group answers itself (nats-server
 // jetstream_api.go:2100-2134), a member with the stream answering it and one without a local copy
 // answering 10059 (2165-2178), so the first reply alone says nothing of the others. It waits the
 // whole window, and only the window's own deadline ends the reading cleanly: any other end of it,
 // a closed connection or a subscription the client dropped as a slow consumer, is its error, since
 // the replies read until then may not be every member's.
-func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string) (streamReplies, error) {
+func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string, window time.Duration) (streamReplies, error) {
 	subject := fmt.Sprintf(natsserver.JSApiStreamInfoT, name)
 	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
@@ -229,16 +229,16 @@ func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string) (streamR
 	if err := nc.PublishRequest(subject, inbox, nil); err != nil {
 		return streamReplies{}, fmt.Errorf("request %s: %w", subject, err)
 	}
-	window, cancel := context.WithTimeout(ctx, streams.RequestWait)
+	within, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	var replies streamReplies
 	for {
-		msg, err := sub.NextMsgWithContext(window)
+		msg, err := sub.NextMsgWithContext(within)
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
 			return streamReplies{}, fmt.Errorf("request %s: %w", subject, ctx.Err())
-		case window.Err() != nil && errors.Is(err, context.DeadlineExceeded):
+		case within.Err() != nil && errors.Is(err, context.DeadlineExceeded):
 			return replies, nil
 		default:
 			return streamReplies{}, fmt.Errorf("read the replies of %s within its window: %w", subject, err)

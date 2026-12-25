@@ -125,6 +125,7 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 		Connect:      s.ConnectOperator,
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },
 		RestartLimit: 3 * time.Minute,
+		waits:        holdWaits{replies: repliesWindow},
 	}
 	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}},
 		brokers: twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest}),

@@ -85,7 +85,7 @@ func (f *forcedHub) metaLeader(t *testing.T) int {
 // streamLeader is the index of the member that leads stream.
 func (f *forcedHub) streamLeader(t *testing.T, stream string) int {
 	t.Helper()
-	leader, err := streamLeader(rowContext(t), f.operator, stream, "for the row")
+	leader, err := streamLeader(rowContext(t), f.operator, stream, "for the row", barrierWithin)
 	require.NoError(t, err)
 	i := f.cluster.Member(leader)
 	require.GreaterOrEqual(t, i, 0, "stream %s's leader %q", stream, leader)
@@ -714,13 +714,13 @@ func TestForcedOrderHoldBucketBarrierLeaderChange(t *testing.T) {
 func (f *forcedHub) stepDown(stream string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), reachWithin)
 	defer cancel()
-	before, err := streamLeader(ctx, f.operator, stream, "before the stepdown")
+	before, err := streamLeader(ctx, f.operator, stream, "before the stepdown", barrierWithin)
 	if err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
 		if _, err := f.operator.Request(fmt.Sprintf(natsserver.JSApiStreamLeaderStepDownT, stream), nil, noAnswerWithin); err != nil {
-			now, err := streamLeader(ctx, f.operator, stream, "after an unanswered stepdown")
+			now, err := streamLeader(ctx, f.operator, stream, "after an unanswered stepdown", barrierWithin)
 			if err != nil {
 				return err
 			}
@@ -729,7 +729,7 @@ func (f *forcedHub) stepDown(stream string) error {
 			}
 			continue
 		}
-		after, err := streamLeader(ctx, f.operator, stream, "after the stepdown")
+		after, err := streamLeader(ctx, f.operator, stream, "after the stepdown", barrierWithin)
 		if err == nil && after != before {
 			return nil
 		}

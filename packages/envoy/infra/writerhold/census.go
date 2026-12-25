@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -49,15 +50,15 @@ type Census struct {
 // subject; a push consumer whose deliver_subject overlaps a protected subject; a protected stream
 // with sources or a mirror; and a protected stream with allow_msg_schedules (refuseServerWrites).
 func TakeCensus(ctx context.Context, nc *nats.Conn, present, missingAccepted []string) (*Census, error) {
-	return takeCensus(ctx, nc, StepCensus, present, missingAccepted)
+	return takeCensus(ctx, nc, StepCensus, streams.RequestWait, present, missingAccepted)
 }
 
 // takeCensus is the census in step: StepCensus for the hold's census, StepPostcheck for the
 // postcheck's. A listing that is not whole is UNKNOWN in step, naming why; a `missing` entry
-// absentAssignments refuses is its own UNKNOWN.
-func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missingAccepted []string) (*Census, error) {
+// absentAssignments refuses, on the replies it reads in window, is its own UNKNOWN.
+func takeCensus(ctx context.Context, nc *nats.Conn, step string, window time.Duration, present, missingAccepted []string) (*Census, error) {
 	accept := func(ctx context.Context, missing []string) error {
-		return absentAssignments(ctx, nc, step, missing, missingAccepted)
+		return absentAssignments(ctx, nc, step, window, missing, missingAccepted)
 	}
 	listed, _, err := streams.ListStreams(ctx, nc, accept)
 	var unknown *Unknown
@@ -91,29 +92,29 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 }
 
 // absentAssignments accepts missing, the names one STREAM.LIST page answered `missing`, only when
-// each is a stream of accepted that no reply to its STREAM.INFO, within the request's window,
+// each is a stream of accepted that no reply to its STREAM.INFO, within window,
 // finds (absentOnEveryMember), in step: a name outside accepted is UNKNOWN as any list that is not
 // whole, and so is one absentOnEveryMember does not find absent. A dead restore's leftover has no
 // stream on any member, so every reply is 10059.
-func absentAssignments(ctx context.Context, nc *nats.Conn, step string, missing, accepted []string) error {
+func absentAssignments(ctx context.Context, nc *nats.Conn, step string, window time.Duration, missing, accepted []string) error {
 	for _, name := range missing {
 		if !slices.Contains(accepted, name) {
 			return unknownf(step, nil, "%s answered missing %v: the list is not complete", natsserver.JSApiStreamList, missing)
 		}
-		if err := absentOnEveryMember(ctx, nc, step, name, fmt.Sprintf("%s answered %s missing", natsserver.JSApiStreamList, name)); err != nil {
+		if err := absentOnEveryMember(ctx, nc, step, window, name, fmt.Sprintf("%s answered %s missing", natsserver.JSApiStreamList, name)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// absentOnEveryMember is nil when every reply to stream name's STREAM.INFO, within the request's
-// window (streamInfoReplies), answers it not found (err_code 10059), with at least one reply: the
+// absentOnEveryMember is nil when every reply to stream name's STREAM.INFO, within window
+// (streamInfoReplies), answers it not found (err_code 10059), with at least one reply: the
 // census's absence rule for a stream a listing left out, seen, which each error names. Any other
 // reading is UNKNOWN in step: a member that answers it present (a leaderless group's members each
 // answer, and only the one with a local copy finds it), a reply of any other error, and no reply.
-func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step, name, seen string) error {
-	replies, err := streamInfoReplies(ctx, nc, name)
+func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step string, window time.Duration, name, seen string) error {
+	replies, err := streamInfoReplies(ctx, nc, name, window)
 	switch {
 	case err != nil:
 		return unknownf(step, err, "%s, and its STREAM.INFO did not answer", seen)
@@ -123,7 +124,7 @@ func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step, name, seen st
 	case replies.Other != nil:
 		return unknownf(step, replies.Other, "%s, and a reply to its STREAM.INFO is neither the stream nor not found", seen)
 	case replies.NotFound == 0:
-		return unknownf(step, nil, "%s, and its STREAM.INFO had no reply within %s", seen, streams.RequestWait)
+		return unknownf(step, nil, "%s, and its STREAM.INFO had no reply within %s", seen, window)
 	}
 	return nil
 }

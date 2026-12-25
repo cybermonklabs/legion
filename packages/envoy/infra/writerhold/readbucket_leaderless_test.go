@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// ReadBucket on a stream whose group has no leader waits for one within barrierWithin and then is
+// ReadBucket on a stream whose group has no leader waits for one within its bound and then is
 // UNKNOWN, naming its first step, the stream's leader before the barrier, and runs neither the
 // barrier nor the read. A responder on a server with no JetStream answers STREAM.INFO with a
 // cluster and no leader, as a leaderless group's members do. The forced-order row waits for a
@@ -44,15 +44,16 @@ func TestReadBucketOnALeaderlessStreamIsUnknownNamingTheLeaderStep(t *testing.T)
 	t.Cleanup(nc.Close)
 
 	read := false
+	const limit = 2 * time.Second
 	start := time.Now()
-	err = ReadBucket(ctx, nc, bus.SessionConsumersBucket, "hold1", func(context.Context) error {
+	err = readBucket(ctx, nc, bus.SessionConsumersBucket, "hold1", limit, func(context.Context) error {
 		read = true
 		return nil
 	})
 	took := time.Since(start)
 	t.Logf("ReadBucket on a leaderless stream answered in %s: %v", took, err)
-	requireUnknown(t, err, StepBarrier, stream+"'s leader before the barrier (attempt 1 of 3)", "did not answer within", "answers no leader")
+	requireUnknown(t, err, StepBarrier, stream+"'s leader before the barrier (attempt 1 of 3)", "did not answer within 2s", "answers no leader")
 	require.False(t, read, "ReadBucket read a leaderless stream")
-	require.GreaterOrEqual(t, took, barrierWithin, "ReadBucket did not wait for a leader")
-	require.Less(t, took, barrierWithin+streams.RequestWait, "ReadBucket waited past its bound")
+	require.GreaterOrEqual(t, took, limit, "ReadBucket did not wait for a leader")
+	require.Less(t, took, limit+streams.RequestWait, "ReadBucket waited past its bound")
 }

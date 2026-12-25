@@ -220,7 +220,7 @@ func restartProveAndBarrier(ctx context.Context, op *Operator, nc *nats.Conn, re
 	if err != nil {
 		return nil, err
 	}
-	if err := (MetaBarrier{Hub: op.Hub, Declared: restartedDeclared(restarted), HoldID: holdID}).Run(ctx, nc, listing); err != nil {
+	if err := op.metaBarrier(restartedDeclared(restarted), holdID).Run(ctx, nc, listing); err != nil {
 		return nil, err
 	}
 	return restarted, nil

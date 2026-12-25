@@ -18,10 +18,15 @@ import (
 // server that does not answer within it is UNKNOWN to the step that asked.
 const RequestWait = 10 * time.Second
 
+// Requester sends one JetStream API request and answers its reply: a *nats.Conn.
+type Requester interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
 // Request sends body, JSON-encoded (an empty body when nil), on the JetStream API subject subject on
 // conn, within RequestWait, and reads the answer into into (decodeAnswer). A request that draws no
 // answer within RequestWait is its error, naming the subject.
-func Request(ctx context.Context, conn *nats.Conn, subject string, body, into any) error {
+func Request(ctx context.Context, conn Requester, subject string, body, into any) error {
 	var raw []byte
 	if body != nil {
 		var err error
@@ -69,7 +74,7 @@ func streamInfoSubject(name string) string { return "$JS.API.STREAM.INFO." + nam
 // on ENVOY_NOTIFICATIONS. found is false for `stream not found` (err_code 10059) alone; any other
 // error answer, an answer that does not decode, one for another stream, and no answer within
 // RequestWait, is the error. Its answer is read as DecodeStreamInfo reads one.
-func StreamInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.Info, bool, error) {
+func StreamInfo(ctx context.Context, conn Requester, name string) (streamset.Info, bool, error) {
 	var info streamset.Info
 	return streamInfoAnswer(name, &info, Request(ctx, conn, streamInfoSubject(name), nil, &info))
 }
@@ -138,7 +143,7 @@ type pageRequest struct {
 // its names are returned beside the entries and count toward the total and the next page's
 // offset, since the server counts them so (STREAM.LIST's total is its stream assignments,
 // jetstream_cluster.go:11994), and a name listed as an entry too is an error.
-func listAll[T any](ctx context.Context, conn *nats.Conn, subject string, entries func(*listPage[T]) []T, key func(T) string, accept func(context.Context, []string) error) ([]T, []string, error) {
+func listAll[T any](ctx context.Context, conn Requester, subject string, entries func(*listPage[T]) []T, key func(T) string, accept func(context.Context, []string) error) ([]T, []string, error) {
 	var all []T
 	var missing []string
 	seen := map[string]bool{}
@@ -198,7 +203,7 @@ func listAll[T any](ctx context.Context, conn *nats.Conn, subject string, entrie
 // accepts none), checked against STREAM.NAMES (ListStreamNames): the two are answered from the
 // same stream assignments, so a stream one holds and the other does not is the error, naming each.
 // The streams census and the writer hold's census both read the account through it.
-func ListStreams(ctx context.Context, conn *nats.Conn, accept func(context.Context, []string) error) ([]streamset.Info, []string, error) {
+func ListStreams(ctx context.Context, conn Requester, accept func(context.Context, []string) error) ([]streamset.Info, []string, error) {
 	streams, missing, err := listAll(ctx, conn, streamListSubject,
 		func(page *listPage[streamset.Info]) []streamset.Info { return page.Streams },
 		func(info streamset.Info) string { return info.Config.Name }, accept)
@@ -233,7 +238,7 @@ func ListStreams(ctx context.Context, conn *nats.Conn, accept func(context.Conte
 
 // ListStreamNames is every stream name of the account on conn, from STREAM.NAMES, page by page
 // (listAll's rules, accepting no `missing` name).
-func ListStreamNames(ctx context.Context, conn *nats.Conn) ([]string, error) {
+func ListStreamNames(ctx context.Context, conn Requester) ([]string, error) {
 	names, _, err := listAll(ctx, conn, streamNamesSubject,
 		func(page *listPage[string]) []string { return page.Streams },
 		func(name string) string { return name }, nil)
@@ -242,7 +247,7 @@ func ListStreamNames(ctx context.Context, conn *nats.Conn) ([]string, error) {
 
 // ListConsumers is every consumer of stream on conn, from CONSUMER.LIST, page by page (listAll's
 // rules, accepting no `missing` name).
-func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats.ConsumerInfo, error) {
+func ListConsumers(ctx context.Context, conn Requester, stream string) ([]*nats.ConsumerInfo, error) {
 	consumers, _, err := listAll(ctx, conn, consumerListSubject+stream,
 		func(page *listPage[*nats.ConsumerInfo]) []*nats.ConsumerInfo { return page.Consumers },
 		func(consumer *nats.ConsumerInfo) string { return consumer.Name }, nil)

@@ -44,7 +44,7 @@ func TestStreamInfoIsSentAgainUntilAnswered(t *testing.T) {
 
 	sessions := kvStreamPrefix + bus.SessionBucket
 	led := newLedResponder(t, url, sessions, "", ledInfo(t, sessions, "n1"))
-	info, found, err := StreamInfo(ctx, nc, sessions)
+	info, found, err := StreamInfo(ctx, briefly{nc, 2 * time.Second}, sessions)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, sessions, info.Config.Name)
@@ -113,7 +113,7 @@ func TestTheRepliesWindowEndsCleanlyOnlyAtItsDeadline(t *testing.T) {
 		nc.Close()
 	}()
 	start := time.Now()
-	err = absentAssignments(t.Context(), nc, StepCensus, []string{leftover}, []string{leftover})
+	err = absentAssignments(t.Context(), nc, StepCensus, streams.RequestWait, []string{leftover}, []string{leftover})
 	select {
 	case <-answered:
 	default:
