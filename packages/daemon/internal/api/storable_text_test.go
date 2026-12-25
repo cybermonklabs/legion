@@ -172,6 +172,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/controller/github-credential":           reads("secret"),
 		"POST /legion/v1/handoff/complete":                       reads("summary"),
 		"POST /legion/v1/reviews/submit":                         reads("body"),
+		"POST " + linkedDependencyMergePath:                      reads("repo"),
 		"POST /legion/v1/issues/status":                          reads("status"),
 		"POST /legion/v1/claims/fresh-session":                   reads("issue"),
 		"POST /legion/v1/claims/compact":                         reads("issue"),

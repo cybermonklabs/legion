@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -260,6 +261,14 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
+func (m *Manager) MergeQueueToken(ctx context.Context, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a merge queue token must name one repository")
+	}
+	return m.lease(ctx, mintRequest{role: Review, owner: repo.Owner(), repository: repo.Name(),
+		permissions: map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write", "metadata": "read"}})
+}
+
 type Forgetter interface {
 	Forget(role AppRole, owner string)
 }
@@ -298,10 +307,11 @@ func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
 }
 
 type scope struct {
-	read      bool
-	role      AppRole
-	owner     string
-	leaseRole string
+	read       bool
+	role       AppRole
+	owner      string
+	leaseRole  string
+	repository string
 }
 
 func leaseScope(read bool, role AppRole, owner string) scope {
@@ -314,11 +324,13 @@ type mintRequest struct {
 	read        bool
 	permissions map[string]string
 	leaseRole   string
+	repository  string
 }
 
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
+	key.repository = strings.ToLower(r.repository)
 	return key
 }
 

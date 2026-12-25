@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	TokenCommandOwner    = "LEGION_GITHUB_OWNER"
-	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
-	TokenCommandRole     = "LEGION_GITHUB_ROLE"
+	TokenCommandOwner      = "LEGION_GITHUB_OWNER"
+	TokenCommandReadOnly   = "LEGION_GITHUB_READ_ONLY"
+	TokenCommandRole       = "LEGION_GITHUB_ROLE"
+	TokenCommandRepository = "LEGION_GITHUB_REPOSITORY"
 )
 
 const tokenCommandNamespace = "LEGION_GITHUB_"
@@ -224,6 +225,9 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		return strings.HasPrefix(entry, tokenCommandNamespace)
 	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
 		TokenCommandRole+"="+request.leaseRole)
+	if request.repository != "" {
+		command.Env = append(command.Env, TokenCommandRepository+"="+request.owner+"/"+request.repository)
+	}
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
 	relay := &redactingLines{out: m.stderr, keep: &stderr, limit: releaseLimit, overflow: cancel}
@@ -426,6 +430,23 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	installation, ok := installations[strings.ToLower(owner)]
 	if !ok {
 		return Lease{}, notInstalled
+	}
+	if request.repository != "" {
+		expected := owner + "/" + request.repository
+		client := githubrest.Client{Token: installation.token, API: m.baseURL}
+		var scope struct {
+			Total        *int `json:"total_count"`
+			Repositories []struct {
+				FullName string `json:"full_name"`
+			} `json:"repositories"`
+		}
+		if err := client.Get(ctx, "/installation/repositories?per_page=2", &scope); err != nil {
+			return Lease{}, fmt.Errorf("could not verify the merge queue token's repository scope: %w", err)
+		}
+		if scope.Total == nil || *scope.Total != 1 || len(scope.Repositories) != 1 ||
+			!strings.EqualFold(scope.Repositories[0].FullName, expected) {
+			return Lease{}, fmt.Errorf("the token command did not release a token limited to %s", expected)
+		}
 	}
 	identity, err := m.tokenIdentity(ctx, role, app.AppID, installation.token)
 	if err != nil {

@@ -36,6 +36,8 @@ import {
   type LegionIssue,
   LegionIssueRecordResponse,
   LegionIssueStatusRequest,
+  LegionLinkedMergeRequest,
+  LegionLinkedMergeResponse,
   type LegionOwed,
   LegionOwedRequest,
   LegionOwedResponse,
@@ -178,6 +180,9 @@ export interface LegionDaemonClient {
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  readonly linkedMerge: (
+    input: z.input<typeof LegionLinkedMergeRequest>
+  ) => Promise<z.output<typeof LegionLinkedMergeResponse>>;
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
@@ -832,6 +837,13 @@ export function createLegionDaemonClient(
       ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
+    linkedMerge: (input) =>
+      post(
+        "/legion/v1/pull-requests/merge-dependency",
+        LegionLinkedMergeRequest,
+        LegionLinkedMergeResponse,
+        input
+      ),
     freshSession: (input) =>
       post(
         "/legion/v1/claims/fresh-session",

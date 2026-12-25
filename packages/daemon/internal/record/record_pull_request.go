@@ -141,6 +141,11 @@ type PullRequestLink struct {
 	ClearedRead bool
 }
 
+type PullRequestMergeDependency struct {
+	Repo   string
+	Number int
+}
+
 type LinkWithRow struct {
 	PullRequestLink
 	RowRepo, RowBranch string

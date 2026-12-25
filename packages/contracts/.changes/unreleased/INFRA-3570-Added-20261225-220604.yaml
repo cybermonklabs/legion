@@ -1,0 +1,5 @@
+kind: Added
+body: Daemon API entry `20261225215726_linked-pull-request-merge` defines the linked dependency merge request and its GitHub queue response.
+time: 2026-12-25T22:06:04Z
+custom:
+    Issue: INFRA-3570

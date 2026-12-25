@@ -108,7 +108,7 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 		t.Fatalf("after the re-plan a holds %q and b %q, want a on %s and b on its own branch: the fixture's premise", a.Branch, b.Branch,
 			claim.IssueBranch(waitChild))
 	}
-	if pr := recordedPullRequestOf(t, rig.pool, waitChild, "a"); pr == nil || pr.Number != waitChildNumber {
+	if pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); pr == nil || pr.Issue != waitChild || pr.Task != "a" {
 		t.Fatalf("a's own pull request after the re-plan = %+v, want #%d: the fixture's premise", pr, waitChildNumber)
 	}
 	return rig

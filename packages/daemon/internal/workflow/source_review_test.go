@@ -65,7 +65,7 @@ func TestGitHubApprovalKeepsReportedPositionsWithoutCompletingTheirJoin(t *testi
 		planTask{id: "change", steps: []string{"implementer", "tester", "+reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
 			state: record.TaskRunning, place: stepPlace(2)})
 	pr := f.pulls["change"]
-	pr.Mergeable, pr.MergeState = record.MergeabilityMergeable, record.MergeStateClean
+	pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, record.MergeStateClean
 	seedPR(t, f.pool, pr)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		for _, item := range []struct {

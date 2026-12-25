@@ -40,6 +40,14 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 		judge("not-delivered", "not-the-merging-tasks-own-merge")
 		return nil
 	}
+	dependencies, err := e.store.PullRequestMergeDependencies(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if e.isMergeDependency(dependencies, pr) {
+		judge("not-delivered", "linked-merge-is-a-prerequisite")
+		return nil
+	}
 	retro, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err

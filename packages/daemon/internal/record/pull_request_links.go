@@ -148,6 +148,31 @@ func readPullRequestLinks(ctx context.Context, tx pgx.Tx, describe, query string
 	return links, nil
 }
 
+func (s *Postgres) MarkPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		select issue, lower(repo), number from pull_request_links
+		where issue = $1 and lower(repo) = lower($2) and number = $3 and refused = ''
+		for update
+		on conflict (issue, repo, number) do update set issue = excluded.issue`, issue, repo, number)
+	if err != nil {
+		return false, fmt.Errorf("mark %s as depending on the merge of %s#%d: %w", issue, repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s *Postgres) PullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestMergeDependency, error) {
+	rows, err := tx.Query(ctx, `select repo, number from pull_request_merge_dependencies where issue = $1`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request merge dependencies of %s: %w", issue, err)
+	}
+	dependencies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestMergeDependency])
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request merge dependencies of %s: %w", issue, err)
+	}
+	return dependencies, nil
+}
+
 func (s *Postgres) SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo string, number int, at *time.Time) error {
 	tag, err := tx.Exec(ctx, `update pull_request_links set told_at = $3 where lower(repo) = lower($1) and number = $2`, repo, number, at)
 	if err != nil {

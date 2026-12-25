@@ -1,0 +1,267 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+const (
+	linkedMergeRoute = "/legion/v1/pull-requests/merge-dependency"
+	linkedMergeIssue = "LEGION-622"
+	linkedMergeRepo  = "acme/widgets"
+	linkedMergeHead  = "5792000000000000000000000000000000000000"
+	linkedMergePull  = 5792
+)
+
+func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.T) {
+	for _, tc := range []struct {
+		name, review, check, route, refusal, word string
+		unlinked, worker, operator                bool
+		status                                    int
+	}{
+		{name: "eligible", review: "APPROVED", check: "SUCCESS", route: "queue", status: http.StatusOK},
+		{name: "classic queue", review: "APPROVED", check: "SUCCESS", route: "classic", status: http.StatusOK},
+		{name: "GitHub refuses a head that moved before enqueue", review: "APPROVED", check: "SUCCESS", route: "moved", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE", word: "head has changed"},
+		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "CHANGES_REQUESTED"},
+		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
+		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
+		{name: "required review decision absent", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "unavailable"},
+		{name: "optional merge window held despite another App's success", review: "APPROVED", check: "SUCCESS", route: "held-window", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
+		{name: "merge window label holds before the check exists", review: "APPROVED", check: "SUCCESS", route: "held-label", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
+		{name: "base retargeted after rules were read", review: "APPROVED", check: "SUCCESS", route: "retargeted", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE", word: "base"},
+		{name: "merge bot owns submission", review: "APPROVED", check: "SUCCESS", route: "bot", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED", word: "merge-bot"},
+		{name: "base has no native queue", review: "APPROVED", check: "SUCCESS", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "deployment owns submission", review: "APPROVED", check: "SUCCESS", route: "external", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "pull request is unlinked", review: "APPROVED", check: "SUCCESS", route: "queue", unlinked: true, status: http.StatusConflict, refusal: "PULL_REQUEST_NOT_LINKED"},
+		{name: "architect lacks controller authority", review: "APPROVED", check: "SUCCESS", route: "queue", worker: true, status: http.StatusForbidden, refusal: "CONTROLLER_REQUIRED"},
+		{name: "operator is not the registered controller", review: "APPROVED", check: "SUCCESS", route: "queue", operator: true, status: http.StatusForbidden, refusal: "CONTROLLER_REQUIRED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submissions atomic.Int32
+			h := newHarness(t)
+			github := linkedMergeGitHub(t, h, tc.review, tc.check, tc.route, &submissions)
+			records := record.NewStore()
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
+				Record: records, Tokens: linkedMergeTestTokens{t: t}, GitHubAPI: github,
+				Served: func(repo ghrepo.Repository) bool { return repo.String() == linkedMergeRepo },
+				NativeLinkedMerge: func(repo ghrepo.Repository) bool {
+					return tc.route != "external" && repo.String() == linkedMergeRepo
+				},
+				Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
+			}).Handler
+			recordtest.Seed(t, h.store.Pool(), record.Issue{
+				Key: linkedMergeIssue, Tree: linkedMergeIssue, Project: testProject, Repo: linkedMergeRepo,
+				GitHubRepo: linkedMergeRepo, DefaultBranch: "main", Status: "in_progress", Generation: 1, HandedOver: true,
+			}, phase.Implementing)
+			if !tc.unlinked {
+				if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.ReplacePullRequestLinks(ctx, tx, linkedMergeIssue, []record.PullRequestLink{{Issue: linkedMergeIssue, Repo: linkedMergeRepo, Number: linkedMergePull}})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertLinkedMergeIssueStillImplements(t, h)
+			var grant GrantResponse
+			switch {
+			case tc.worker:
+				grant.GrantID = newLiveClaim(t, h, linkedMergeIssue, claim.RoleArchitect).grant(t)
+			case tc.operator:
+				grant = controllerGrant(t, h)
+			default:
+				const session = "ses_linked_merge_controller"
+				registered := h.registeredController(h.mintedSecret(), session)
+				minted := h.controllerSessionGrant(session, registered.Secret)
+				if minted.Code != http.StatusOK {
+					t.Fatalf("mint the controller grant: %d %s", minted.Code, minted.Body)
+				}
+				decodeInto(t, minted, &grant)
+			}
+			got := h.request(http.MethodPost, linkedMergeRoute, map[string]any{
+				"grantId": grant.GrantID, "issue": linkedMergeIssue, "repo": linkedMergeRepo,
+				"pullRequest": linkedMergePull, "head": linkedMergeHead,
+			}, nil)
+			if got.Code != tc.status {
+				t.Fatalf("request dependency merge: got HTTP %d %s, want %d", got.Code, got.Body, tc.status)
+			}
+			if tc.refusal != "" {
+				body := got.Body.String()
+				refused(t, got, tc.status, tc.refusal)
+				if !strings.Contains(body, tc.word) {
+					t.Errorf("refusal %s must name %q", body, tc.word)
+				}
+			}
+			var wantWrites int32
+			if tc.status == http.StatusOK || tc.route == "moved" {
+				wantWrites = 1
+			}
+			if tc.status == http.StatusOK {
+				if !strings.Contains(got.Body.String(), "queue-entry-5792") {
+					t.Errorf("response does not include GitHub's queue entry: %s", got.Body)
+				}
+			}
+			if writes := submissions.Load(); writes != wantWrites {
+				t.Errorf("GitHub received %d merge submissions, want %d", writes, wantWrites)
+			}
+			if !tc.unlinked {
+				var dependency bool
+				err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&dependency)
+				if err != nil || dependency != (wantWrites == 1) {
+					t.Errorf("persisted merge dependency = %t, %v, want %t", dependency, err, wantWrites == 1)
+				}
+			}
+			assertLinkedMergeIssueStillImplements(t, h)
+		})
+	}
+}
+
+type linkedMergeTestTokens struct {
+	handoffTokens
+	t *testing.T
+}
+
+func (s linkedMergeTestTokens) MergeQueueToken(_ context.Context, repo ghrepo.Repository) (appauth.Lease, error) {
+	if repo.String() != linkedMergeRepo {
+		s.t.Errorf("minting a write token for %s, want %s", repo, linkedMergeRepo)
+	}
+	return appauth.Lease{Token: "single-repository-token"}, nil
+}
+
+func assertLinkedMergeIssueStillImplements(t *testing.T, h *harness) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(ctx, tx, linkedMergeIssue)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Phase != phase.Implementing || issue.Generation != 1 || issue.Merge.Merged() {
+			return fmt.Errorf("issue standing after dependency request: %+v, want implementing at generation 1 with no merge", issue)
+		}
+		saved, err := records.Plan(ctx, tx, linkedMergeIssue, 1)
+		if err != nil {
+			return err
+		}
+		if saved == nil || saved.Version.Source == record.PlanSourceOwner {
+			return fmt.Errorf("want the project's default task and no owner-registered plan, got %+v", saved)
+		}
+		runs, err := records.Runs(ctx, tx, []string{linkedMergeIssue})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Place().Kind == record.PlaceMerge || run.Role == claim.RoleMerger {
+				return fmt.Errorf("dependency opened the issue's merge place: %+v", run)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, submissions *atomic.Int32) string {
+	t.Helper()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/rules/branches/main":
+			checkName := "required-build"
+			if route == "bot" {
+				checkName = "merge-bot"
+			}
+			fmt.Fprintf(w, `[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":%q}]}}`, checkName)
+			if route != "" && route != "classic" {
+				fmt.Fprint(w, `,{"type":"merge_queue"}`)
+			}
+			fmt.Fprint(w, `]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			var request struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if strings.Contains(request.Query, "query LinkedQueuePosition") {
+				base := "main"
+				if route == "retargeted" {
+					base = "release"
+				}
+				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q}}}`, base, linkedMergeHead)
+				return
+			}
+			if strings.Contains(request.Query, "enqueuePullRequest") {
+				submissions.Add(1)
+				if r.Header.Get("Authorization") != "Bearer single-repository-token" || request.Variables["id"] != "PR_5792" ||
+					request.Variables["head"] != linkedMergeHead || !strings.Contains(request.Query, "expectedHeadOid: $head") ||
+					strings.Contains(request.Query, "jump:") {
+					t.Errorf("enqueue must name only the pull request and pinned head, got %+v", request)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var marked bool
+				err := h.store.Pool().QueryRow(r.Context(), `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&marked)
+				if err != nil || !marked {
+					t.Errorf("the dependency must be recorded before the enqueue: %t, %v", marked, err)
+				}
+				if route == "moved" {
+					fmt.Fprint(w, `{"errors":[{"message":"the pull request head has changed"}]}`)
+					return
+				}
+				fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queue-entry-5792"}}}}`)
+				return
+			}
+			if strings.Contains(request.Query, "mutation") {
+				submissions.Add(1)
+				t.Errorf("an unexpected GraphQL mutation reached GitHub: %s", request.Query)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			labels := `[]`
+			if route == "held-label" {
+				labels = `[{"name":"merge-window:held"}]`
+			}
+			checks := fmt.Sprintf(`{"__typename":"CheckRun","name":"required-build","status":"COMPLETED","conclusion":%q,"isRequired":true}`, check)
+			switch route {
+			case "missing-check":
+				checks = `{"__typename":"CheckRun","name":"optional","status":"COMPLETED","conclusion":"SUCCESS","isRequired":false}`
+			case "held-window":
+				checks += `,{"__typename":"CheckRun","databaseId":50,"name":"merge-window","status":"COMPLETED","conclusion":"FAILURE","isRequired":false,"checkSuite":{"app":{"databaseId":1}}}`
+				checks += `,{"__typename":"CheckRun","databaseId":51,"name":"merge-window","status":"COMPLETED","conclusion":"SUCCESS","isRequired":false,"checkSuite":{"app":{"databaseId":2}}}`
+			}
+			queue := "null"
+			if route == "classic" {
+				queue = `{"id":"classic-queue"}`
+			}
+			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":"main","reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, review, queue, labels, linkedMergeHead, checks)
+		default:
+			if r.Method != http.MethodGet {
+				submissions.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(github.Close)
+	return github.URL
+}

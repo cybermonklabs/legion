@@ -1,0 +1,36 @@
+{
+  "answers": [
+    {
+      "answer": "linked-pull-request-merge",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "head",
+        "queueEntry"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/pull-requests/merge-dependency",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "head",
+        "issue",
+        "pullRequest",
+        "repo"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "linked-pull-request-merge",
+      "routes": [
+        "POST /legion/v1/pull-requests/merge-dependency"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

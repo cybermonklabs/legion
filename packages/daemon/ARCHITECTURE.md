@@ -132,6 +132,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   A defect found after delivery goes into the issue's next change. Cancellation and manual close convey neither delivery nor a pass.
 
+- A controller can request a native queue entry for a pull request its issue links as a prerequisite.
+  The daemon uses an App credential limited to that repository, after GitHub's required reviews and checks pass.
+  The merge belongs to the dependency. It supplies no delivery evidence for the task that needs it.
+
 ### The pure cores and their runner
 
 - `internal/core` holds pure decisions. A transition reads no clock, database, network or random source and starts no goroutine.

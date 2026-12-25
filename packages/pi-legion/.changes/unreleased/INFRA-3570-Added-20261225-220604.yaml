@@ -1,0 +1,5 @@
+kind: Added
+body: The controller's `merge_linked_pull_request` operation requests a native GitHub queue entry for a linked dependency at its current head.
+time: 2026-12-25T22:06:04Z
+custom:
+    Issue: INFRA-3570

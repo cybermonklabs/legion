@@ -145,6 +145,70 @@ func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	return string(raw), asked
 }
 
+func TestMergeQueueMintRequiresExactlyTheNamedRepository(t *testing.T) {
+	t.Parallel()
+	permissions := map[string]string{"contents": "write", "metadata": "read"}
+	expires := time.Now().Add(time.Hour)
+	minted := func(token, selection string, repos ...string) string {
+		var named []map[string]string
+		for _, repo := range repos {
+			_, name, _ := strings.Cut(repo, "/")
+			named = append(named, map[string]string{"name": name, "full_name": repo})
+		}
+		body, err := json.Marshal(map[string]any{"token": token, "expires_at": expires,
+			"permissions": permissions, "repository_selection": selection, "repositories": named})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, tc := range []struct {
+		name, response string
+		want           bool
+	}{
+		{"exact repository", minted("scoped", "selected", "acme/widgets"), true},
+		{"additional repository", minted("wide", "selected", "acme/widgets", "acme/gadgets"), false},
+		{"another repository", minted("wrong", "selected", "acme/gadgets"), false},
+		{"another owner", minted("wrong-owner", "selected", "other/widgets"), false},
+		{"installation scope", minted("wide", "all", "acme/widgets"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, asked := askedInExchange(t, r)
+				if !slices.Equal(asked.Repositories, []string{"widgets"}) {
+					t.Errorf("requested repositories = %v, want only widgets", asked.Repositories)
+				}
+				fmt.Fprint(w, tc.response)
+			}))
+			t.Cleanup(server.Close)
+			m := &Manager{baseURL: server.URL, client: server.Client(), now: time.Now}
+			lease, err := m.exchange(t.Context(), "12345", "test-app-identity", "1", permissions, "acme/widgets")
+			if tc.want && (err != nil || lease.Token != "scoped") {
+				t.Fatalf("exact scope refused: %v", err)
+			}
+			if !tc.want && (err == nil || lease.Token != "") {
+				t.Fatalf("an answer outside the requested scope was accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestMergeQueueTokensHaveTheirOwnRepositoryCacheEntries(t *testing.T) {
+	t.Parallel()
+	expires := time.Now().Add(time.Hour)
+	m := &Manager{now: time.Now, leases: map[scope]Lease{
+		{owner: "acme", role: Review}:                        {Token: "installation-wide", ExpiresAt: expires},
+		{owner: "acme", role: Review, repository: "widgets"}: {Token: "widgets-only", ExpiresAt: expires},
+		{owner: "acme", role: Review, repository: "gadgets"}: {Token: "gadgets-only", ExpiresAt: expires},
+	}}
+	for _, name := range []string{"widgets", "gadgets"} {
+		lease, err := m.MergeQueueToken(t.Context(), ghrepo.MustParse("acme/"+name))
+		if err != nil || lease.Token != name+"-only" {
+			t.Errorf("the queue did not use %s's scoped cache entry: %v", name, err)
+		}
+	}
+}
+
 var grantedEverythingAsked = map[string]string{
 	"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
 	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "write",

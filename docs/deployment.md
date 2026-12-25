@@ -85,13 +85,22 @@ github_apps:
     token_command: "P=LEGION_IMPLEMENT_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_IMPLEMENT_APP_READ; set --; [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
   review:
     app_id: "5341243"
-    token_command: "P=LEGION_REVIEW_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_REVIEW_APP_READ; set --; [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
+    token_command: "P=LEGION_REVIEW_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_REVIEW_APP_READ; T=\"${LEGION_GITHUB_REPOSITORY:-$LEGION_GITHUB_OWNER}\"; set --; [ -z \"$T\" ] || set -- --target \"$T\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
 ```
 
 The broker's profiles file declares the four profiles those commands name.
 Each is `"value": "installations"`, the release the daemon reads, and has no `proxy` block, since the daemon hands its tokens to the panes' `gh` bundles.
 The write profiles hold the role's write set and the read profiles the read set, the sets the daemon asks GitHub for when it mints with a key of its own (`writePermissions` and `readPermissions` in `packages/daemon/internal/appauth`), so a lease holds the same permissions either way.
 `requesters` names the operators whose machine logins run the daemon, and no pod's service: a pod that held one of these releases would hold the App's whole write token.
+
+Set `projects.<KEY>.linked_merge_queue_repositories` to the `owner/repo` targets that accept linked dependency merges.
+Enable this operation only in repositories where every branch that has a GitHub queue uses it as its sole submission route.
+Where Dispatch's merge window governs a queue, make its check required in GitHub's branch rules before enabling this operation.
+Use the existing submission route for shadow-mode windows.
+The daemon checks the base before enqueue. GitHub pins the head but does not accept an expected base.
+The review App's `token_command` receives `LEGION_GITHUB_REPOSITORY` for this write. Pass that `owner/repo` as the broker target instead of the owner alone.
+The daemon verifies that the returned installation token reaches exactly that repository before it submits the enqueue.
+
 The accounts are the accounts of each secret's `github-owners` tag the daemon works on:
 
 ```json

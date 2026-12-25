@@ -81,6 +81,7 @@ type Options struct {
 	RepositoryVisibility RepositoryVisibilityReader
 	RepositoryRenames    ghrepo.Renames
 	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	NativeLinkedMerge    func(ghrepo.Repository) bool
 	Releaser             store.TreeReleaser
 	Trees                TreeLifecycles
 	Experiments          []config.Experiment
@@ -174,6 +175,8 @@ type server struct {
 	served                    func(ghrepo.Repository) bool
 	renames                   ghrepo.Renames
 	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
+	nativeLinkedMerge         func(ghrepo.Repository) bool
+	linkedMergeRequests       issuelock.Locks
 	repositoryVisibilityRead  RepositoryVisibilityReader
 	githubAPI                 string
 	grants                    *credential.Grants
@@ -278,6 +281,7 @@ func newServer(opts Options) *server {
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  completion.serving,
+		nativeLinkedMerge:        opts.NativeLinkedMerge,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
 		releaser:                 opts.Releaser,
@@ -414,6 +418,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/children/park", s.removedChildRoute},
 		{"POST /legion/v1/children/rerun", s.rerunChild},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
+		{"POST " + linkedDependencyMergePath, s.mergeLinkedPullRequest},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},

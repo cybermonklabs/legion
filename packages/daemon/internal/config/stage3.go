@@ -68,7 +68,14 @@ type Project struct {
 	ProductionCheck         claim.Role
 	CommentReviews          bool
 	DefaultSteps            []plan.Step
+	LinkedMergeQueueRepos   []ghrepo.Repository
 	place                   string
+}
+
+func (p Project) AllowsLinkedMerge(repo ghrepo.Repository) bool {
+	return slices.ContainsFunc(p.LinkedMergeQueueRepos, func(target ghrepo.Repository) bool {
+		return strings.EqualFold(target.String(), repo.String())
+	})
 }
 
 func projectField(key string, project Project) string {
@@ -212,7 +219,7 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		}
 	}
 	if repos := fields["commit_issue_trailer_repos"]; repos != nil {
-		if project.CommitIssueTrailerRepos, err = readCommitIssueTrailerRepos(repos, key+".commit_issue_trailer_repos"); err != nil {
+		if project.CommitIssueTrailerRepos, err = readUniqueRepositories(repos, key+".commit_issue_trailer_repos"); err != nil {
 			return Project{}, nil, err
 		}
 	}
@@ -274,6 +281,11 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 			return Project{}, nil, err
 		}
 	}
+	if targets := fields["linked_merge_queue_repositories"]; targets != nil {
+		if project.LinkedMergeQueueRepos, err = readUniqueRepositories(targets, key+".linked_merge_queue_repositories"); err != nil {
+			return Project{}, nil, err
+		}
+	}
 	return project, warnings, nil
 }
 
@@ -323,7 +335,7 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 	return channels, nil
 }
 
-func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Repository, error) {
+func readUniqueRepositories(value *yaml.Node, key string) ([]ghrepo.Repository, error) {
 	names, err := readStrings(value, key)
 	if err != nil || len(names) == 0 {
 		return nil, err

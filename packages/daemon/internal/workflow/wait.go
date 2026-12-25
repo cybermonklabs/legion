@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const MaxWaitAhead = 24 * time.Hour
+const MaxWaitAhead = wait.MaxDeclarationAhead
 
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)

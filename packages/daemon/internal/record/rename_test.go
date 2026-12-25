@@ -75,6 +75,8 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		renameFixture(t, ctx, tx, "OTHER-1", "OTHER", from, from, "legion/OTHER-1", 8)
 		must(t, NewStore().PutRepoNote(ctx, tx, RepoNote{Issue: "LEGION-9", ResolvedRepo: from, Note: "not admitted", PostedAt: time.Now()}))
 		must(t, NewStore().PutRepoNote(ctx, tx, RepoNote{Issue: "OTHER-9", ResolvedRepo: from, Note: "not admitted", PostedAt: time.Now()}))
+		_, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies values ('LEGION-2', $1, 42)`, from)
+		must(t, err)
 		for _, cleared := range []struct{ issue, repo string }{{"LEGION-1", "Sjawhar/legion"}, {"LEGION-2", "acme/widgets"}, {"OTHER-1", from}} {
 			_, err := tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at) values ($1, 6, $2, now(), now())`,
 				cleared.repo, cleared.issue)
@@ -97,24 +99,26 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 			{Issue: "LEGION-1", Rows: map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1,
 				RenameTableProductionChecks: 1, RenameTableRepoNotes: 1, RenameTableMergeSnapshot: 1},
 				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"}},
+			{Issue: "LEGION-2", Rows: map[RenameTable]int{RenameTablePullRequestMergeDependencies: 1}, Spellings: []string{from}},
 			{Issue: "LEGION-3", Rows: map[RenameTable]int{RenameTableMergeSnapshot: 1}},
 			{Issue: "LEGION-9", Rows: map[RenameTable]int{RenameTableRepoNotes: 1}, Spellings: []string{from}},
 		}
 		if !reflect.DeepEqual(candidates, want) {
 			t.Fatalf("candidates = %+v, want %+v: the project's issues whose rows name %s, in any spelling", candidates, want, from)
 		}
-		if only, err := RenameCandidates(ctx, tx, "LEGION", from, []string{"LEGION-9", "LEGION-2"}); err != nil || len(only) != 1 || only[0].Issue != "LEGION-9" {
-			t.Fatalf("candidates of LEGION-9 and LEGION-2 = %+v, %v; want LEGION-9 alone", only, err)
+		if only, err := RenameCandidates(ctx, tx, "LEGION", from, []string{"LEGION-9", "LEGION-2"}); err != nil || len(only) != 2 ||
+			only[0].Issue != "LEGION-2" || only[1].Issue != "LEGION-9" {
+			t.Fatalf("candidates of LEGION-9 and LEGION-2 = %+v, %v; want the note and the retained merge dependency", only, err)
 		}
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
 			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}; !reflect.DeepEqual(left, want) {
+			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0, RenameTablePullRequestMergeDependencies: 1}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
 	})
 
-	for _, key := range []string{"LEGION-1", "LEGION-3", "LEGION-9"} {
+	for _, key := range []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"} {
 		inTx(t, st, func(tx pgx.Tx) {
 			written, err := RenameIssueRepository(ctx, tx, key, from, to)
 			must(t, err)
@@ -146,9 +150,13 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		if want := []string{"LEGION-1 " + to + " " + to + " 7", "LEGION-3 - " + to + " 7"}; !reflect.DeepEqual(merges, want) {
 			t.Fatalf("the merge snapshots and the merges the next changes follow = %q, want %q: each on %s, the numbers as they were", merges, want, to)
 		}
+		dependencies, err := NewStore().PullRequestMergeDependencies(ctx, tx, "LEGION-2")
+		if err != nil || !reflect.DeepEqual(dependencies, []PullRequestMergeDependency{{Repo: to, Number: 42}}) {
+			t.Fatalf("LEGION-2's retained dependency = %+v, %v; want #%d on %s", dependencies, err, 42, to)
+		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
 			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}
+			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0, RenameTablePullRequestMergeDependencies: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
 		}

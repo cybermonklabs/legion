@@ -462,6 +462,27 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.newestMerge(merges, applied, snapshot), nil
 }
 
+func (e *Engine) newestWorkMerge(ctx context.Context, tx pgx.Tx, issue string, merges []*record.PullRequest, applied, snapshot *record.PullRequest) (*record.PullRequest, error) {
+	dependencies, err := e.store.PullRequestMergeDependencies(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	// A prerequisite may still need a production check, but cannot supply a task's delivery.
+	dependency := func(pr *record.PullRequest) bool {
+		return pr != nil && e.isMergeDependency(dependencies, pr)
+	}
+	if dependency(snapshot) {
+		snapshot = nil
+	}
+	return e.newestMerge(slices.DeleteFunc(merges, dependency), applied, snapshot), nil
+}
+
+func (e *Engine) isMergeDependency(dependencies []record.PullRequestMergeDependency, pr *record.PullRequest) bool {
+	return slices.ContainsFunc(dependencies, func(dependency record.PullRequestMergeDependency) bool {
+		return dependency.Number == pr.Number && e.sameRepository(dependency.Repo, pr.Repo)
+	})
+}
+
 func (e *Engine) newestMerge(merges []*record.PullRequest, applied, snapshot *record.PullRequest) *record.PullRequest {
 	if applied == nil {
 		applied = snapshot
@@ -530,15 +551,34 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 	}
 	issue.Merge = fresh.Merge
 	if e.snapshotNames(*issue, merge.Repo, merge.Number) {
-		var takenLinked *record.PullRequest
-		if takingLinked && merge.Linked && merge.Task == "" {
-			takenLinked = &merge
-		}
-		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, takenLinked); err != nil {
+		if err := e.deliverWorkAtSnapshot(ctx, tx, *issue, &merge, takingLinked); err != nil {
 			return false, err
 		}
 	}
 	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
+}
+
+func (e *Engine) deliverWorkAtSnapshot(ctx context.Context, tx pgx.Tx, issue record.Issue, merge *record.PullRequest, takingLinked bool) error {
+	dependencies, err := e.store.PullRequestMergeDependencies(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if e.isMergeDependency(dependencies, merge) {
+		// Verification keeps the latest merge. Delivery still names the task's work.
+		merges, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the delivery of the task's work")
+		if err != nil {
+			return err
+		}
+		merge, err = e.newestWorkMerge(ctx, tx, issue.Key, merges, merge, snapshot)
+		if err != nil || merge == nil {
+			return err
+		}
+	}
+	var takenLinked *record.PullRequest
+	if takingLinked && merge.Linked && merge.Task == "" {
+		takenLinked = merge
+	}
+	return e.deliveryOfRun(ctx, tx, issue, e.mergeOf(issue, *merge), takenLinked)
 }
 
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
@@ -823,7 +863,10 @@ func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil {
 		return nil, err
 	}
-	pr := e.newestMerge(eligible, applied, snapshot)
+	pr, err := e.newestWorkMerge(ctx, tx, s.issue.Key, eligible, applied, snapshot)
+	if err != nil {
+		return nil, err
+	}
 	if !record.IssueMerged(pr) || !pr.Linked || pr.Task != "" {
 		return nil, nil
 	}

@@ -18,13 +18,18 @@ import (
 )
 
 type accessTokensBody struct {
-	Permissions map[string]string `json:"permissions"`
+	Permissions  map[string]string `json:"permissions"`
+	Repositories []string          `json:"repositories,omitempty"`
 }
 
 type mintedToken struct {
-	Token       string            `json:"token"`
-	ExpiresAt   string            `json:"expires_at"`
-	Permissions map[string]string `json:"permissions"`
+	Token               string            `json:"token"`
+	ExpiresAt           string            `json:"expires_at"`
+	Permissions         map[string]string `json:"permissions"`
+	RepositorySelection string            `json:"repository_selection"`
+	Repositories        []struct {
+		FullName string `json:"full_name"`
+	} `json:"repositories"`
 }
 
 func (t mintedToken) narrowedTo(permissions map[string]string) error {
@@ -52,8 +57,13 @@ func askedFor(permissions map[string]string) string {
 
 const TokenMintCaller = "token_mint"
 
-func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string) (Lease, error) {
-	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions})
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repository string) (Lease, error) {
+	requestBody := accessTokensBody{Permissions: permissions}
+	if repository != "" {
+		_, name, _ := strings.Cut(repository, "/")
+		requestBody.Repositories = []string{name}
+	}
+	encoded, err := json.Marshal(requestBody)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -101,6 +111,10 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 	}
 	if err := payload.narrowedTo(permissions); err != nil {
 		return Lease{}, err
+	}
+	if repository != "" && (payload.RepositorySelection != "selected" || len(payload.Repositories) != 1 ||
+		!strings.EqualFold(payload.Repositories[0].FullName, repository)) {
+		return Lease{}, fmt.Errorf("GitHub did not confirm a token limited to repository %s", repository)
 	}
 	m.register(payload.Token, installation)
 	return Lease{Token: payload.Token, ExpiresAt: expiresAt, Minted: m.now(), Installation: installation}, nil
