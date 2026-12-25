@@ -221,47 +221,22 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-bun_build(
-    name = "typecheck_app_checkpoint",
-    srcs = _TYPECHECK_WEB_DATA,
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
-    ],
-    memory = 2700,
-    out_dir = "typecheck_app_checkpoint",
-    overlay = API_GENERATED,
-)
-
 bun_script_test(
     name = "typecheck_app",
     size = "small",
-    before = """
-cd packages/dispatch
-chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
-bun scripts/rebase-app-checkpoint.mjs
-""",
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
+    data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -288,8 +263,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.test.json",
         "--noEmit",
@@ -297,6 +272,7 @@ bun_script_test(
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -305,8 +281,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "e2e/tsconfig.json",
         "--noEmit",
@@ -314,6 +290,7 @@ bun_script_test(
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
+    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
