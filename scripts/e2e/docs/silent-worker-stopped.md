@@ -17,7 +17,7 @@ Every answer goes through one function, `settleAnswer` (`internal/supervise/budg
 A refusal, or a result that ran no turn, of a prompt whose wait has not run out reaches it from `refused`, and from `lateRefused` and the no-turn result (`noTurnResulted`) through `promptAnswered`.
 An answer to a prompt whose wait has already run out reaches it through `waitedOutAnswer`, which charges nothing more (`noTurnResulted`, and `lateRefused` through `refusedElsewhere`).
 A turn that starts clears both counts, whoever's input began it (`beginTurn`), and so does the confirmation of a turn that takes the task (`confirmCarrying`).
-This proof holds each of those rules to what a real daemon does with a real launcher, a real shim and a real agent process.
+This proof holds the charges, the end of a silent run and both resets to what a real daemon does with a real launcher, a real shim and a real agent process; it reads no task's count of answered failures and sends no busy answer, which the tests of `internal/supervise` and `internal/daemon` prove.
 
 ## The backend
 
