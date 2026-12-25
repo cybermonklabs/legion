@@ -1429,7 +1429,11 @@ test("an empty composer keeps a populated transcript still when another tab remo
   context,
   page,
 }) => {
-  const [first, second] = await seedWorkspaceAgents(2);
+  const [first, second] = ["Workspace 1 release handoff review", "Workspace 2"].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+  }));
+  await setLiveSessions([first, second].map(({ id, name }) => listedSession(id, name)));
   await seedFocusTranscript(
     first.id,
     Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
