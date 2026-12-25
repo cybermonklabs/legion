@@ -214,7 +214,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		headReads, mainReads := cutReadsHold(t, database, live, main, label)
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, database, main, mainReads, label)
-			cutControlReadsExtraScan(t, database, live, mainReads, label)
+			cutControlReadsExtraScan(t, database, live, mainReads, label, false)
 		}
 		cutControlReadsDoubledCheck(t, database, live, headReads, label)
 	})
@@ -268,8 +268,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // that crosses the limit, so that the scenario cannot stop testing rule 3 unseen; in each scenario
 // it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
 // plants the two controls of rule 6 on the search of the project searched
-// (cutControlReadsMainAsHead, cutControlReadsExtraScan); and in original it requires that each
-// side keeps of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
+// (cutControlReadsMainAsHead, cutControlReadsExtraScan). In one_message_crosses_cap, one extra
+// scan of embeddings leaves the head's message arm below main's read count, so that control
+// plants three scans in the head's message arm. In original it also requires that each side keeps
+// of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
 // and plants the control of the ask and message arms' test that a post's issue exists at the cut
 // (cutControlEventlessIssue) and, on each of the two filtered searches, the control of those arms'
 // status and updated_since filters (cutControlPostFilters). There, too, it holds the ask arm of
@@ -452,11 +454,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
-			statement := scoped.live
-			if crossing {
-				statement = scoped.main
-			}
-			cutControlReadsExtraScan(t, database, statement, mainReads, label)
+			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label, crossing)
 		}
 		cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
 	}
@@ -1879,23 +1877,33 @@ func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explai
 	}
 }
 
-const cutReadsPlantedScan = "(select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0) >= 0"
+const cutReadsPlantedScan = "select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0"
 
-func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string, crossing bool) {
 	t.Helper()
-	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
+	label += " control of rule 6 with extra scans of embeddings in the head's walks"
+	scans := func(kind string) int {
+		if crossing && kind == "message" {
+			return 3
+		}
+		return 1
+	}
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		walk := cutWalkTest(kind)
 		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
-		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedScan, 1)
+		probe := "(" + cutReadsPlantedScan + ") >= 0"
+		if n := scans(kind); n > 1 {
+			probe = "(select sum(extra.count) from (" + strings.Repeat(cutReadsPlantedScan+" union all ", n-1) + cutReadsPlantedScan + ") extra) >= 0"
+		}
+		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+probe, 1)
 	}
 	reads := cutReadsArmBlocks(t, database, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		cutControlReadsFound(t, label, kind, "planted an extra scan of embeddings in the "+kind+" arm's walk", reads, mainReads, problems)
+		cutControlReadsFound(t, label, kind, fmt.Sprintf("planted extra embedding reads in the head's %s arm (scans: %d)", kind, scans(kind)), reads, mainReads, problems)
 	}
 }
 
