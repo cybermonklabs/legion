@@ -3,6 +3,7 @@ import {
   appendFileSync,
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -43,12 +44,35 @@ const otherDigest = `sha256:${"b".repeat(64)}`;
 const otherCommit = "1".repeat(40);
 const earlierCommit = "2".repeat(40);
 let tagCommit = "";
+let rowsCommit = "";
 
 const mini = join(fixtures, "repository");
 const registry = join(fixtures, "registry");
 const earlier = join(fixtures, "earlier");
+const earlierWithoutManifest = join(fixtures, "earlier-without-manifest");
+const earlierFixture = join(import.meta.dir, "fixtures/schema-admission/legion-envoy-v44.1.0");
+const manifest = "pmdoc/schema/blocks.json";
 const unrelated = join(fixtures, "unrelated");
 const bin = join(fixtures, "bin");
+
+const writablePair = () => ({
+  verdict: "writable",
+  reason: "the earlier page is writable",
+  live: [
+    { commit: tagCommit, schema_version: 23, schema_creatable: 18 },
+    { commit: earlierCommit, schema_version: 22, schema_creatable: 18 },
+  ],
+  page: { version: 22, creatable: 18 },
+});
+const readOnlyPair = () => ({
+  verdict: "read-only",
+  reason: "Dispatch B's page is read-only",
+  live: [
+    { commit: tagCommit, schema_version: 23, schema_creatable: 18 },
+    { commit: earlierCommit, schema_version: 16, schema_creatable: 16 },
+  ],
+  page: { version: 16, creatable: 16 },
+});
 
 function run(argv: readonly string[], cwd: string): string {
   const result = Bun.spawnSync([...argv], {
@@ -69,13 +93,15 @@ function serverBinary(path: string, marker: string): void {
   chmodSync(path, 0o755);
 }
 
-function webDist(path: string, name: string): void {
+function webDist(path: string, name: string, entryAsset?: string): void {
   mkdirSync(join(path, "assets"), { recursive: true });
   writeFileSync(
     join(path, "index.html"),
     `<!doctype html><script type="module" crossorigin src="/assets/index-${name}.js"></script>\n`
   );
-  writeFileSync(join(path, "assets", `index-${name}.js`), `console.log("${name}");\n`);
+  const entry = join(path, "assets", `index-${name}.js`);
+  if (entryAsset === undefined) writeFileSync(entry, `console.log("${name}");\n`);
+  else copyFileSync(entryAsset, entry);
 }
 
 function publish(name: string, commit: string, digest: string): void {
@@ -161,10 +187,13 @@ wait
   bunx: `#!/bin/bash
 set -u
 [ "\${1:-} \${2:-}" = "playwright test" ] || { echo "stand-in bunx: $*" >&2; exit 64; }
+precondition=false
 case " $* " in
   *" e2e/acceptance/release-smoke-precondition.spec.ts "*)
+    precondition=true
     status=$STUB_PRECONDITION
-    printf '%s\\n' "$RELEASE_SMOKE_EARLIER_WEB" >> "$STUB_DIR/preconditions" ;;
+    printf '%s\\t%s\\t%s\\n' "$RELEASE_SMOKE_EARLIER_WEB" "\${RELEASE_SMOKE_EARLIER_DIR:-}" \\
+      "\${RELEASE_SMOKE_TAG_COMMIT:-}" >> "$STUB_DIR/preconditions" ;;
   *)
     status=$STUB_ROW
     printf '%s\\n' "$*" >> "$STUB_DIR/rows"
@@ -175,10 +204,29 @@ case " $* " in
       done
     fi ;;
 esac
-tests=""
-[ "$status" = none ] || tests="{\\"status\\":\\"$status\\",\\"results\\":[{\\"status\\":\\"$status\\"}]}"
-printf '{"suites":[{"title":"spec","specs":[{"title":"row","tests":[%s]}],"suites":[]}],"errors":[]}\\n' "$tests" > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
-[ "$status" = expected ]
+case "$status" in
+  expected) result=passed ;;
+  skipped) result=skipped ;;
+  *) result=failed ;;
+esac
+jq -n --arg status "$status" --arg result "$result" --argjson schema_pairs "$STUB_SCHEMA_PAIRS" \\
+  --argjson precondition "$precondition" '
+  def spec($title; $status; $result; $annotations; $errors):
+    {title: $title, tests: [{status: $status, expectedStatus: "passed", annotations: $annotations,
+      results: [{status: $result, annotations: $annotations, errors: $errors}]}]};
+  (if $status == "unexpected" then [{message:
+    (if $precondition then "Dispatch B\\u0027s page is read-only" else "the row failed" end)}]
+    else [] end) as $errors
+  | {suites: [{title: "spec", specs:
+      (if $status == "none" then []
+       elif $precondition then
+         [spec("the page is the earlier build"; "expected"; "passed"; []; [])]
+         + (if ($schema_pairs | length) == 0 then []
+            else [spec("the earlier page is admitted writable"; $status; $result;
+              [$schema_pairs[] | {type: "schema-pair", description: .}]; $errors)] end)
+       else [spec("row"; $status; $result; []; $errors)] end)}], errors: []}
+' > "$PLAYWRIGHT_JSON_OUTPUT_NAME" || exit 1
+[ "$status" = expected ] || [ "$status" = skipped ]
 `,
 };
 
@@ -199,14 +247,22 @@ beforeAll(() => {
   run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "release"], mini);
   run([...git, "tag", tag], mini);
   tagCommit = run(["git", "rev-parse", `${tag}^{commit}`], mini);
+  run(
+    [...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "rows"],
+    mini
+  );
+  rowsCommit = run(["git", "rev-parse", "HEAD"], mini);
 
   publish("tag", tagCommit, tagDigest);
   publish("other", otherCommit, otherDigest);
 
   mkdirSync(earlier);
   serverBinary(join(earlier, "envoy-dispatch"), "earlier build");
-  webDist(join(earlier, "web"), "earlier");
+  webDist(join(earlier, "web"), "earlier", join(earlierFixture, "web/assets/index-fixture.js"));
   writeFileSync(join(earlier, "COMMIT"), `${earlierCommit}\n`);
+  cpSync(earlier, earlierWithoutManifest, { recursive: true });
+  mkdirSync(dirname(join(earlier, manifest)), { recursive: true });
+  copyFileSync(join(earlierFixture, manifest), join(earlier, manifest));
 
   mkdirSync(unrelated);
   serverBinary(join(unrelated, "envoy-dispatch"), "built from the checkout");
@@ -239,7 +295,12 @@ interface SmokeRecord {
   readonly earlier_commit: string | null;
   readonly earlier_served: Readings | null;
   readonly earlier_files: Readings | null;
-  readonly rows: readonly { readonly row: string; readonly result: string }[];
+  readonly rows: readonly {
+    readonly row: string;
+    readonly result: string;
+    readonly detail: string;
+    readonly schema_pair: unknown;
+  }[];
   readonly result: string;
 }
 
@@ -252,6 +313,7 @@ interface StandInServer {
 interface Stub {
   readonly row?: string;
   readonly precondition?: string;
+  readonly schemaPairs?: readonly string[];
   readonly tags?: Readonly<Record<string, string>>;
   readonly a?: StandInServer;
   readonly b?: StandInServer;
@@ -303,6 +365,7 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       STUB_PRECONDITION: stub.precondition ?? "expected",
       STUB_REGISTRY: registry,
       STUB_ROW: stub.row ?? "expected",
+      STUB_SCHEMA_PAIRS: JSON.stringify(stub.schemaPairs ?? [JSON.stringify(writablePair())]),
       STUB_TAGS: join(dir, "tags"),
       ...(stub.damage === true ? { STUB_DAMAGE: "1" } : {}),
       ...serverEnvironment("A", stub.a),
@@ -363,11 +426,12 @@ describe.concurrent("release-smoke.sh", () => {
         rows: [`${row} PASS`],
       });
       expect(passed.stdout.split("\n")).toHaveLength(1);
+      expect(passed.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
       expect(passed.record).toMatchObject({
         commit_tag_digest: tagDigest,
         digest_wanted_from: versionReference,
         earlier_commit: null,
-        rows_commit: tagCommit,
+        rows_commit: rowsCommit,
         rows_dirty: false,
         tag,
         version_tag_digest: tagDigest,
@@ -485,7 +549,7 @@ describe.concurrent("release-smoke.sh", () => {
   }
 
   test(
-    "with --earlier, Dispatch B runs the earlier build, its commit is recorded, and a failed precondition leaves each row unrun and UNKNOWN",
+    "with --earlier, a passing row records Dispatch B's build and the writable schema pair",
     async () => {
       const held = await smoke([tag, earlierRow, "--earlier", earlier]);
       expect(verdict(held), held.stderr).toMatchObject({
@@ -494,6 +558,7 @@ describe.concurrent("release-smoke.sh", () => {
         result: "PASS",
         rows: [`${earlierRow} PASS`],
       });
+      expect(held.record?.rows[0]?.schema_pair).toEqual(writablePair());
       expect(held.record?.earlier_commit).toBe(earlierCommit);
       expect(held.record?.earlier_served).toMatchObject({
         exe_sha256: held.record?.earlier_files?.exe_sha256,
@@ -505,24 +570,94 @@ describe.concurrent("release-smoke.sh", () => {
         commit: false,
         web: false,
       });
-      expect(held.preconditions).toEqual([join(earlier, "web")]);
+      expect(held.preconditions).toEqual([[join(earlier, "web"), earlier, tagCommit].join("\t")]);
       expect(held.harness).toMatchObject({
         DISPATCH_E2E_BINARY_B: join(earlier, "envoy-dispatch"),
         DISPATCH_E2E_PROCESSES: "2",
         DISPATCH_E2E_WEB_DIST_B: join(earlier, "web"),
       });
+    },
+    rowLimit("short")
+  );
 
+  test(
+    "a read-only schema pair leaves the row unrun and UNKNOWN, but records the reading",
+    async () => {
+      const pair = readOnlyPair();
       const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
         precondition: "unexpected",
+        schemaPairs: [JSON.stringify(pair)],
       });
       expect(verdict(refused), refused.stderr).toMatchObject({
         code: 2,
         result: "UNKNOWN",
         rows: [`${earlierRow} UNKNOWN`],
       });
+      expect(refused.record?.rows[0]?.schema_pair).toEqual(pair);
+      expect(refused.record?.rows[0]?.detail).toContain(pair.reason);
       expect(refused.rowsRun).toEqual([]);
     },
-    rowLimit("short", "short")
+    rowLimit("short")
+  );
+
+  test(
+    "a failed precondition with an unreadable schema annotation still writes the row",
+    async () => {
+      const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+        precondition: "unexpected",
+        schemaPairs: ["{"],
+      });
+      expect(verdict(refused), refused.stderr).toMatchObject({
+        code: 2,
+        result: "UNKNOWN",
+        rows: [`${earlierRow} UNKNOWN`],
+      });
+      expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+      expect(refused.rowsRun).toEqual([]);
+    },
+    rowLimit("short")
+  );
+
+  for (const { name, annotations } of [
+    { name: "no schema annotation", annotations: () => [] },
+    {
+      name: "conflicting schema annotations",
+      annotations: () => [JSON.stringify(writablePair()), JSON.stringify(readOnlyPair())],
+    },
+  ]) {
+    test(
+      `passing precondition tests with ${name} leave the row unrun and UNKNOWN`,
+      async () => {
+        const missing = await smoke([tag, earlierRow, "--earlier", earlier], {
+          precondition: "expected",
+          schemaPairs: annotations(),
+        });
+        expect(verdict(missing), missing.stderr).toMatchObject({
+          code: 2,
+          result: "UNKNOWN",
+          rows: [`${earlierRow} UNKNOWN`],
+        });
+        expect(missing.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+        expect(missing.record?.rows[0]?.detail).toContain("usable schema-pair annotation");
+        expect(missing.rowsRun).toEqual([]);
+      },
+      rowLimit("short")
+    );
+  }
+
+  test(
+    "an earlier build without its schema manifest is refused before starting the stack",
+    async () => {
+      const refused = await smoke([tag, earlierRow, "--earlier", earlierWithoutManifest]);
+      expect(refused.code, refused.stderr).toBe(2);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain(
+        `git show ${earlierCommit}:packages/envoy/internal/dispatch/${manifest} > ${join(earlierWithoutManifest, manifest)}`
+      );
+      expect(refused.contractBuilds).toBe(0);
+      expect(refused.harness).toBeUndefined();
+    },
+    rowLimit("short")
   );
 
   for (const { reading, args, server } of [
@@ -543,6 +678,7 @@ describe.concurrent("release-smoke.sh", () => {
           result: "UNKNOWN",
           rows: [`${earlierRow} UNKNOWN`],
         });
+        expect(stray.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
         expect(differing(stray.record?.earlier_served, stray.record?.earlier_files)).toEqual({
           binary: reading === "binary",
           commit: reading === "commit",
@@ -581,15 +717,21 @@ describe.concurrent("release-smoke.sh", () => {
   );
 
   test(
-    "a requested row whose result cannot be read is UNKNOWN, and the run does not pass on the rows left",
+    "an unreadable row result is UNKNOWN but keeps its separate schema reading",
     async () => {
-      const second = "e2e/smoke.e2e.ts:a second row";
-      const damaged = await smoke([tag, row, second], { damage: true });
+      const second = "e2e/two-builds.multiprocess.e2e.ts:a second row";
+      const damaged = await smoke([tag, earlierRow, second, "--earlier", earlier], {
+        damage: true,
+      });
       expect(verdict(damaged), damaged.stderr).toMatchObject({
         code: 2,
         result: "UNKNOWN",
-        rows: [`${row} UNKNOWN`, `${second} PASS`],
+        rows: [`${earlierRow} UNKNOWN`, `${second} PASS`],
       });
+      expect(damaged.record?.rows.map((each) => each.schema_pair)).toEqual([
+        writablePair(),
+        writablePair(),
+      ]);
     },
     rowLimit("short")
   );
@@ -603,6 +745,7 @@ describe.concurrent("release-smoke.sh", () => {
         result: "UNKNOWN",
         rows: [`${row} UNKNOWN`],
       });
+      expect(unbuilt.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
       expect(unbuilt.contractBuilds).toBe(1);
       expect(unbuilt.harness).toBeUndefined();
     },

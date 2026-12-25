@@ -9,6 +9,7 @@ readonly script_dir self dispatch_dir root
 readonly digest_shape='^sha256:[0-9a-f]{64}$'
 readonly row_shape='^(e2e/[^:]+\.e2e\.ts)(:(.+))?$'
 readonly entry_shape='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
+readonly schema_manifest=pmdoc/schema/blocks.json
 
 usage() {
   cat >&2 <<'USAGE'
@@ -17,10 +18,13 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
 
   <tag>              a legion-envoy-vX.Y.Z tag of this checkout.
   <row>              <spec>[:<grep>], a spec file from packages/dispatch and a Playwright --grep.
-  --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
-                     as Dispatch B of the two-process harness.
+  --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT and
+                     pmdoc/schema/blocks.json), run as Dispatch B of the two-process harness.
+                     A row runs only when its precondition passes and reports a writable schema pair.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
+
+Each row's JSON record includes its schema_pair reading, or "UNKNOWN" if none could be read.
 
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
 failed; 2 nothing is proved.
@@ -64,6 +68,19 @@ verdict() {
       elif $status != 0 then {result: "UNKNOWN", detail: "\($counts), and Playwright exited \($status)\($said)"}
       else {result: "PASS", detail: $counts} end' "$report" 2>/dev/null ||
     jq -n --arg detail "$report is no Playwright JSON report" '{result: "UNKNOWN", detail: $detail}'
+}
+
+schema_pair_of() {
+  local report=$1
+  if [[ -s $report ]]; then
+    jq -cs '
+      [select(length == 1) | .[0].suites[]? | recurse(.suites[]?) | .specs[]? | .tests[]?
+        | .annotations[]? | select(.type? == "schema-pair") | (.description? | fromjson?)
+        | objects | select((.reason | type) == "string"
+          and (.verdict == "writable" or .verdict == "read-only" or .verdict == "UNKNOWN"))]
+      | if length == 1 then .[0] else "UNKNOWN" end' "$report" 2>/dev/null && return
+  fi
+  printf '"UNKNOWN"'
 }
 
 readings() {
@@ -120,15 +137,24 @@ readings() {
 }
 
 precondition() {
-  local work=$1 number=$2 earlier=$3 status said
+  local work=$1 number=$2 earlier=$3 status said pair
   local report=$work/precondition-$number.json
   (cd "$dispatch_dir" &&
-    RELEASE_SMOKE_EARLIER_WEB=$earlier/web PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
+    RELEASE_SMOKE_EARLIER_WEB=$earlier/web RELEASE_SMOKE_EARLIER_DIR=$earlier \
+      RELEASE_SMOKE_TAG_COMMIT=$(<"$work/tag-commit") PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
       bunx playwright test e2e/acceptance/release-smoke-precondition.spec.ts --workers=1 \
       --retries=0 --reporter=list,json --output "$work/precondition-$number") >&2
   status=$?
   said=$(verdict "$report" "$status")
-  [[ $(jq -r .result <<<"$said") != PASS ]] || return 0
+  if [[ $(jq -r .result <<<"$said") == PASS ]]; then
+    pair=$(schema_pair_of "$report")
+    if jq -e 'objects | .verdict == "writable"' <<<"$pair" >/dev/null; then
+      return 0
+    fi
+    said=$(jq -c '{detail:
+      (if type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
+       else "the report did not contain exactly one usable schema-pair annotation" end)}' <<<"$pair")
+  fi
   jq '{result: "UNKNOWN", detail: "the earlier-page precondition did not pass, so the row did not run: \(.detail)"}' \
     <<<"$said" >"$work/rows.d/$number"
   return 1
@@ -205,6 +231,12 @@ if [[ -n $earlier ]]; then
   [[ -x $earlier/envoy-dispatch && -f $earlier/web/index.html && -f $earlier/COMMIT &&
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
+  if [[ ! -f $earlier/$schema_manifest ]]; then
+    printf -v repair 'mkdir -p -- %q && git show %s:packages/envoy/internal/dispatch/%s > %q' \
+      "$earlier/${schema_manifest%/*}" "$(<"$earlier/COMMIT")" "$schema_manifest" "$earlier/$schema_manifest"
+    refuse "--earlier $earlier is missing $schema_manifest; from this checkout run:
+  $repair"
+  fi
 fi
 for command in git crane jq curl sha256sum cmp tar bun bunx; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
@@ -227,6 +259,7 @@ fi
 image=$(bash "$root/.github/scripts/repo-paths.sh" envoy_image)
 commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   printf 'release-smoke: this checkout holds no tag %s: fetch it with git fetch origin tag %s\n' "$tag" "$tag" >&2
+printf '%s' "$commit" >"$work/tag-commit"
 version_reference=$image:${tag#legion-envoy-v}
 version_tag_digest=$(tag_digest "$version_reference" "$work/crane-version")
 commit_tag_digest=UNKNOWN
@@ -311,9 +344,14 @@ for ((number = 1; number <= ${#rows[@]}; number++)); do
     'select(type == "object" and (.result | type) == "string") | {row: $row} + .' "$file" 2>/dev/null); then
     entry=$(jq -cn --arg row "$row" '{row: $row, result: "UNKNOWN", detail: "its result could not be read"}')
   fi
+  report=$work/precondition-$number.json
+  if [[ -s $report ]]; then
+    entry=$(jq -c --argjson schema_pair "$(schema_pair_of "$report")" \
+      '.schema_pair = $schema_pair' <<<"$entry")
+  fi
   results+=("$entry")
 done
-rows_json=$(printf '%s\n' "${results[@]}" | jq -cs .)
+rows_json=$(printf '%s\n' "${results[@]}" | jq -cs 'map(.schema_pair //= "UNKNOWN")')
 
 if [[ $digest_step == FAIL ]] || jq -e 'any(.[]; .result == "FAIL")' <<<"$rows_json" >/dev/null; then
   result=FAIL status=1

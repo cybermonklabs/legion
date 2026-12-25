@@ -47,7 +47,7 @@ import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
-import { liveWindowSeconds } from "./seed";
+import { liveWindowSeconds } from "./schema-admission";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {

@@ -165,12 +165,14 @@ bun_test(
     script = "test:harness",
 )
 
+_SCHEMA_ADMISSION_V44_FIXTURE = glob(["e2e/fixtures/schema-admission/legion-envoy-v44.1.0/**"])
+
 bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
     bun_args = ["e2e/release-smoke.test.ts"],
-    data = [
+    data = _SCHEMA_ADMISSION_V44_FIXTURE + [
         "e2e/acceptance/release-smoke.sh",
         "e2e/acceptance/with-harness.sh",
         "//:.github/scripts/repo-paths.sh",
@@ -179,6 +181,18 @@ bun_test(
     ],
     script = "test:harness",
     tools = ["tar"],
+)
+
+bun_test(
+    name = "schema_admission_test",
+    size = "small",
+    srcs = ["e2e/schema-admission.test.ts"],
+    bun_args = ["e2e/schema-admission.test.ts"],
+    data = _SCHEMA_ADMISSION_V44_FIXTURE + glob(["e2e/fixtures/schema-admission/legion-envoy-v37.0.0/**"]) + [
+        "e2e/schema-admission.ts",
+        "web/src/features/doc/schema-creatable.ts",
+    ],
+    script = "test:harness",
 )
 
 bun_test(
@@ -519,6 +533,7 @@ filegroup(
         "e2e/psql.ts",
         "e2e/reset.ts",
         "e2e/run-server.sh",
+        "e2e/schema-admission.ts",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
@@ -530,6 +545,7 @@ filegroup(
         "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
+        "web/src/features/doc/schema-creatable.ts",
         "web/src/lib/issue-key.ts",
     ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
