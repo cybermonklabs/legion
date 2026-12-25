@@ -1041,7 +1041,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     await expect(resumedComment).toHaveValue(comment);
     await navigateInApp(page, threadsPath(issue.key, ask.id));
     await expect(
-      recordEntry(page, ask.id).getByRole("textbox", { name: "Your answer" })
+      recordEntry(page, ask.id).getByRole("textbox", { exact: true, name: "Ask a question back" })
     ).toHaveValue(askDrafts.answer);
     await navigateInApp(page, threadsPath(issue.key, decided.id));
     await recordEntry(page, decided.id).getByRole("button", { exact: true, name: "Reply" }).click();
