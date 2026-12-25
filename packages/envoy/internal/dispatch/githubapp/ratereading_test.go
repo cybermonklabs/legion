@@ -266,7 +266,7 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			var calls []githubrate.Call
 			counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
 			sentBefore := len(fake.sent())
-			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(githubreads.WithBudget(t.Context(), 1), githubreads.CIReconcile)
 			spent := errors.New("the local allowance is spent")
 			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
 			if _, err := row.read(denied); !errors.Is(err, spent) {
@@ -278,10 +278,11 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			if len(calls) != 0 {
 				t.Fatalf("the refused read recorded %d GitHub request metric events, want none", len(calls))
 			}
-			if row.resource == githubrate.Core {
-				if sent, failed, _ := attempt.Outcome(); sent || failed {
-					t.Fatalf("the refused read marked a GitHub attempt: sent=%v failed=%v", sent, failed)
-				}
+			if sent, failed, _ := attempt.Outcome(); sent || failed {
+				t.Fatalf("the refused read marked a GitHub attempt: sent=%v failed=%v", sent, failed)
+			}
+			if left, _ := githubreads.Remaining(denied); left != 1 {
+				t.Fatalf("the refused read spent its budget: %d of 1 left", left)
 			}
 			allowed := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
 			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
@@ -291,6 +292,33 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 				t.Fatalf("the allowed read's recorder events were %v; want one timed %s request", calls, row.resource)
 			}
 		})
+	}
+}
+
+// A hold recorded while a request waits for its permit refuses that request: the transport checks
+// the recorded holds again after the permit, just before the request goes out. The permit records
+// the installation's hold, as another process that met GitHub's secondary limit would while this
+// request waited its turn; the read answers the held limit and sends nothing. The control: a
+// transport that checked the holds only before the permit sends the read.
+func TestAHoldRecordedWhileThePermitWaitsRefusesTheRequest(t *testing.T) {
+	t.Parallel()
+	limits := &holdingLimits{}
+	fake, client := startRateGitHub(t, WithLimits(limits))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentBefore := len(fake.sent())
+	ctx := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+		limits.held = InstallationScope(7)
+		return nil
+	})
+	_, _, _, err = client.Read(ctx, token, "/repos/acme/web/pulls/1")
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held {
+		t.Fatalf("the read under a hold recorded during its permit returned %v, want the held limit", err)
+	}
+	if got := len(fake.sent()); got != sentBefore {
+		t.Errorf("the held read sent %d requests, want none", got-sentBefore)
 	}
 }
 
