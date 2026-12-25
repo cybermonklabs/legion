@@ -2,8 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { pullsSurface } from "./read";
-import { preparePulls } from "./schema";
+import { preparePulls, pullsSurface } from "./schema";
 import {
   type CheckObservation,
   type Credit,
@@ -135,8 +134,8 @@ async function* named<T>(name: string, rows: AsyncIterable<T>, signal: AbortSign
   try {
     yield* rows;
   } catch (cause) {
-    if (signal.aborted || !(cause instanceof Error)) throw cause;
-    cause.message = `The Pulls ${name} read failed: ${cause.message}`;
+    if (!signal.aborted && cause instanceof Error)
+      Object.assign(cause, { read: `The Pulls ${name} read` });
     throw cause;
   }
 }
@@ -351,6 +350,11 @@ export function pullsStep(
             (key) => !credited.has(key)
           )
         : [];
+      const recensused = kept
+        ? [...credited]
+            .filter(([key, record]) => kept.census.get(key)?.terminal !== record.terminal)
+            .map(([key]) => key)
+        : [];
       const intern = interner();
       const collected: Collected = {
         snapshots: [],
@@ -391,7 +395,7 @@ export function pullsStep(
         }
       };
       const room = () => {
-        const written = load.size + removed.length;
+        const written = load.size + removed.length + recensused.length;
         const fixed =
           now() +
           slowdown * readMs +
@@ -434,7 +438,7 @@ export function pullsStep(
         next === undefined
           ? null
           : Math.max(windowDay, newestOf(next) < 0 ? windowDay : dayStart(newestOf(next)) + dayMs);
-      const touched = [...load, ...removed, ...dropped].map((key) => {
+      const touched = [...new Set([...load, ...removed, ...dropped, ...recensused])].map((key) => {
         const split = key.lastIndexOf("#");
         return { repo: key.slice(0, split), number: Number(key.slice(split + 1)) };
       });
@@ -458,8 +462,8 @@ export function pullsStep(
             for (const remove of deletes) remove.run(repo, number);
         }
         const snapshot = db.query(`INSERT OR IGNORE INTO pulls_snapshot
-          (repo, number, received, id, updated, state, head_sha, title, search)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          (repo, number, received, id, updated, merged_at, state, head_sha, title, search)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
         for (const row of collected.snapshots)
           snapshot.run(
             row.repo,
@@ -467,6 +471,7 @@ export function pullsStep(
             row.received,
             row.id,
             row.updated,
+            row.merged,
             row.state,
             row.head,
             row.title,

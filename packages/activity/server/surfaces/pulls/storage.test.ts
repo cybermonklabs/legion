@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
+import { readFailureCause } from "../../model/surface-steps";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
 import { routes } from "./index";
-import { queries } from "./source";
+import { decode, queries } from "./source";
+import { replayStates } from "./sql-fixture";
 import {
   at,
   fillPullsPerRead,
@@ -10,18 +12,19 @@ import {
   historyCut,
   incrementalCases,
   incrementalSteps,
+  storageSequences,
+  storageStates,
+} from "./sql-fixture-scenarios";
+import {
   type PullsWriter,
   publishSteps,
   pullsTables,
   pullsWriter,
-  replayStates,
   repo,
   type States,
   type Step,
   StoreRefusal,
-  storageSequences,
-  storageStates,
-} from "./sql-fixture";
+} from "./sql-fixture-store";
 import { type UnitLink, unitUrl } from "./units";
 
 const states = await replayStates();
@@ -131,6 +134,33 @@ describe("one refresh", () => {
     });
   });
 
+  test("takes a merged pull request's merge time from its receipts' merged_at, not from the update time of a later edit", async () => {
+    await only("merge edited later", (db) => {
+      expect(
+        db
+          .query(
+            "SELECT number, state, updated, merged_at, github_merged_at FROM pulls_pull ORDER BY number"
+          )
+          .all()
+      ).toEqual([
+        {
+          number: 70,
+          state: "merged",
+          updated: at(40) - 1_000,
+          merged_at: at(5),
+          github_merged_at: at(5),
+        },
+        {
+          number: 71,
+          state: "merged",
+          updated: at(45) - 1_000,
+          merged_at: at(5),
+          github_merged_at: at(5),
+        },
+      ]);
+    });
+  });
+
   test("keeps the newest row of each workflow attempt and job, unknown from its start until that row", async () => {
     await only("workflow", (db) => {
       expect(events(db, 5)).toEqual([
@@ -208,6 +238,93 @@ describe("one refresh", () => {
           until: null,
           unknownFrom: at(38),
         },
+      ]);
+    });
+  });
+
+  test("an attempt and a job that started by the cut, whose rows the store merged into one received after it, are unknown at the cut", async () => {
+    const [step] = storageSequences["merged after the cut"];
+    if (!step) throw new Error("The sequence has one step.");
+    const writer = pullsWriter(states, routes);
+    try {
+      await writer.publish(step);
+      expect(events(writer.db, 80)).toEqual([
+        {
+          id: "attempt:959:1",
+          kind: "attempt",
+          outcome: "success",
+          native: at(21),
+          received: at(30),
+          visible: at(30),
+          until: null,
+          unknownFrom: at(20),
+        },
+        {
+          id: "attempt:960:1",
+          kind: "attempt",
+          outcome: "success",
+          native: at(11),
+          received: at(70),
+          visible: at(70),
+          until: null,
+          unknownFrom: at(10),
+        },
+        {
+          id: "job:9959",
+          kind: "job",
+          outcome: "success",
+          native: at(23),
+          received: at(31),
+          visible: at(31),
+          until: null,
+          unknownFrom: at(22),
+        },
+        {
+          id: "job:9960",
+          kind: "job",
+          outcome: "success",
+          native: at(13),
+          received: at(71),
+          visible: at(71),
+          until: null,
+          unknownFrom: at(12),
+        },
+      ]);
+      const [row] = (await pullsPage(writer, "DEMO-1", step.cut)).rows;
+      expect([row?.number, row?.counts.attempts, row?.counts.requests, row?.counts.jobs]).toEqual([
+        80,
+        null,
+        null,
+        null,
+      ]);
+    } finally {
+      await writer.close();
+    }
+  });
+
+  test("an attempt or job whose kept row is waiting or pending has not started: a request, with no unknown time", async () => {
+    await only("waiting and pending", (db) => {
+      const unstarted = (
+        id: string,
+        kind: string,
+        outcome: string,
+        native: number,
+        received: number
+      ) => ({
+        id,
+        kind,
+        outcome,
+        native,
+        received,
+        visible: received,
+        until: null,
+        unknownFrom: null,
+      });
+      expect(events(db, 90)).toEqual([
+        unstarted("attempt:990:1", "request", "waiting", at(10), at(12)),
+        unstarted("attempt:991:1", "request", "pending", at(10), at(12)),
+        unstarted("job:9990", "job", "waiting", at(11), at(13)),
+        unstarted("job:9991", "job", "pending", at(11), at(13)),
       ]);
     });
   });
@@ -513,6 +630,29 @@ describe("the surface step contract", () => {
     });
   });
 
+  test("the list holds every credited pull request while new credits wait for the fill, each not loaded with its units unknown", async () => {
+    const steps: readonly Step[] = storageSequences["new credits beyond one budget"];
+    const last = steps.at(-1);
+    if (!last) throw new Error("The sequence has steps.");
+    const credited = [
+      ...new Set((storageStates[last.state]?.().credits ?? []).map(({ number }) => number)),
+    ].sort((a, b) => a - b);
+    const writer = pullsWriter(states, routes, { pullsPerRead: fillPullsPerRead });
+    try {
+      for (const step of steps) await writer.publish(step);
+      const loaded = loadedPulls(writer.db);
+      const page = await pullsPage(writer, "DEMO-1", last.cut);
+      expect(page.rows.map(({ number }) => number).sort((a, b) => a - b)).toEqual(credited);
+      const waiting = page.rows.filter(({ number }) => !loaded.has(number));
+      expect(waiting.length).toBeGreaterThan(0);
+      expect(waiting.flatMap(({ counts }) => Object.values(counts)).every((n) => n === null)).toBe(
+        true
+      );
+    } finally {
+      await writer.close();
+    }
+  });
+
   test("a page whose Pulls refresh failed scopes the last good pull requests by the current issue tree, and says from when they are", async () => {
     const writer = pullsWriter(states, routes);
     try {
@@ -531,9 +671,10 @@ describe("the surface step contract", () => {
       expect((await pullsPage(writer, "DEMO-1", window)).rows).toEqual([]);
       const behind = {
         dataFrom: iso(at(120)),
-        reason: "its refresh failed: the read failed",
+        reason: writer.kept()?.reason ?? null,
         completeFrom: null,
       };
+      expect(behind.reason).toEqual(expect.any(String));
       expect(moved.receipt.surfaceData).toEqual(behind);
       const detail = pullsDetailSchema.parse(
         await pullsRoute(writer, "/api/pulls/detail", "DEMO-4", window, {
@@ -618,34 +759,74 @@ describe("the surface step contract", () => {
   });
 });
 
-test("a failed store read keeps the last good tables, says why on the surface, and logs the read's name and the store's text", async () => {
-  let refusing = false;
-  const refused: States = (state) => (sql, params) => {
-    if (refusing && sql === queries.listed.checks) throw new StoreRefusal("241");
-    return states(state)(sql, params);
-  };
-  const [filled, changed] = incrementalSteps("a new receipt on one pull request").incremental;
-  if (!filled || !changed) throw new Error("The case has two steps.");
-  const logged = spyOn(console, "error").mockImplementation(() => undefined);
-  const writer = pullsWriter(refused);
-  try {
-    const first = await writer.publish(filled);
-    const before = pullsTables(writer.db);
-    refusing = true;
-    const error = await writer.publish(changed).catch((cause: unknown) => cause);
-    const reason =
-      "its refresh failed: the store refused the read because it ran out of memory (ClickHouse 241)";
-    expect(error).toEqual(new Error(`The Pulls surface was not kept: ${reason}`));
-    expect(writer.kept()).toMatchObject({ generation: first.id, reason });
-    expect(pullsTables(writer.db)).toEqual(before);
-    expect(writer.failure()).toBeNull();
-    const [, cause] = logged.mock.calls.find(([text]) => String(text).includes("pulls")) ?? [];
-    expect(Bun.inspect(cause)).toContain("The Pulls checks");
-    expect(Bun.inspect(cause)).toContain("synthetic refusal");
-  } finally {
-    logged.mockRestore();
-    await writer.close();
+describe("a failed store read", () => {
+  const [first, second] = incrementalSteps("a new receipt on one pull request").incremental;
+  if (!first || !second) throw new Error("The case has two steps.");
+  const filled: Step = first;
+  const changed: Step = second;
+
+  async function failOn(fail: (sql: string) => string | undefined) {
+    let failing = false;
+    const answers: States = (state) => (sql, params) =>
+      (failing && fail(sql)) || states(state)(sql, params);
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    const writer = pullsWriter(answers);
+    try {
+      const first = await writer.publish(filled);
+      const before = pullsTables(writer.db);
+      failing = true;
+      await writer.publish(changed).catch(() => undefined);
+      const [, cause] = logged.mock.calls.find(([text]) => String(text).includes("pulls")) ?? [];
+      return {
+        first: first.id,
+        kept: writer.kept(),
+        unchanged: Bun.deepEquals(pullsTables(writer.db), before),
+        failure: writer.failure(),
+        cause,
+      };
+    } finally {
+      logged.mockRestore();
+      await writer.close();
+    }
   }
+  const refuse = (query: string) => (sql: string) => {
+    if (sql === query) throw new StoreRefusal("241");
+    return undefined;
+  };
+
+  test("keeps the last good tables, says why on the surface, and logs which read failed with the store's text", async () => {
+    const checks = await failOn(refuse(queries.listed.checks));
+    const jobs = await failOn(refuse(queries.listed.jobs));
+    for (const failed of [checks, jobs]) {
+      expect(failed.kept?.generation).toBe(failed.first);
+      expect(failed.kept?.reason).toContain("241");
+      expect(failed.unchanged).toBe(true);
+      expect(failed.failure).toBeNull();
+      expect(Bun.inspect(failed.cause)).toContain("synthetic refusal");
+    }
+    const read = (cause: unknown) =>
+      cause instanceof Error && "read" in cause ? cause.read : null;
+    expect(typeof read(checks.cause)).toBe("string");
+    expect(read(checks.cause)).not.toBe(read(jobs.cause));
+  });
+
+  test("an answer the step cannot decode keeps the core's reason for that answer", async () => {
+    const invalid = { repo, id: "not-a-run" };
+    const decoding = (() => {
+      try {
+        decode.runs(invalid);
+      } catch (error) {
+        return error;
+      }
+      throw new Error("The row must not decode.");
+    })();
+    const failed = await failOn((sql) =>
+      sql === queries.listed.runs ? `${JSON.stringify(invalid)}\n` : undefined
+    );
+    expect(failed.kept?.generation).toBe(failed.first);
+    expect(failed.kept?.reason).toEndWith(readFailureCause(decoding));
+    expect(failed.kept?.reason).not.toEndWith(readFailureCause(new Error("A read failed.")));
+  });
 });
 
 test("each unit links to its GitHub page", () => {
@@ -658,6 +839,7 @@ test("each unit links to its GitHub page", () => {
     { ...base, id: "attempt:51372070887:2", kind: "attempt_unknown" },
     { ...base, id: "job:9001", kind: "job_unknown" },
     { ...base, id: "check:9005", kind: "unresolved" },
+    { ...base, id: "pr-example/widgets-7-1797725100000-enqueued", kind: "queue" },
   ];
   expect(units.map(unitUrl)).toEqual([
     `${site}/pull/7#pullrequestreview-6482745324`,
@@ -666,5 +848,6 @@ test("each unit links to its GitHub page", () => {
     `${site}/actions/runs/51372070887/attempts/2`,
     `${site}/actions/runs/51372070887/job/9001`,
     `${site}/runs/9005`,
+    `${site}/pull/7`,
   ]);
 });

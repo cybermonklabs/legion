@@ -15,6 +15,7 @@ import {
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -37,7 +38,7 @@ import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import { absentSentence, absentSources } from "./coverage";
+import { absentSentence, absentSources, dashRows, dashSentence, unitSource } from "./coverage";
 import { PullDetail } from "./detail";
 import {
   type Order,
@@ -49,8 +50,8 @@ import {
   type StateFilter,
   writePage,
 } from "./page";
-import { orList, stateLabel, UtcTime, utcParts } from "./parts";
-import { PullTable } from "./table";
+import { orList, plural, stateLabel, UtcTime, utcParts } from "./parts";
+import { listedUnits, PullTable } from "./table";
 
 const orderLabels: Record<Order, string> = { desc: "Descending", asc: "Ascending" };
 const stateLabels: Record<StateFilter, string> = { all: "All", ...stateLabel };
@@ -58,23 +59,30 @@ const stateOptions: readonly StateFilter[] = ["all", ...pullStateSchema.options]
 const cutoffPattern = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?)Z?$/;
 const noRows: PullRow[] = [];
 const method = "max-w-prose space-y-2 pb-2 text-xs text-text-muted";
-const fullRowWhenOpen = "[&>div:has(>[data-panel-open])]:basis-full";
+const fullRowWhenOpen = "[&>div:has([data-panel-open])]:basis-full";
 
-function WindowRange({ window }: { window: Window }) {
+function WindowRange({ window, wrap = false }: { window: Window; wrap?: boolean }) {
   const from = utcParts(window.from);
   const to = utcParts(window.to);
+  const precise = from.day === to.day && from.minute === to.minute;
   return (
-    <span className="whitespace-nowrap tabular-nums">
-      <time dateTime={window.from}>
-        {from.day}, {from.clock}
+    <span className={wrap ? "tabular-nums" : "whitespace-nowrap tabular-nums"}>
+      <time dateTime={window.from} title={`${from.day}, ${from.clock} UTC`}>
+        {from.day}, {precise ? from.clock : from.minute}
       </time>{" "}
       to{" "}
-      <time dateTime={window.to}>
-        {to.day}, {to.clock}
+      <time dateTime={window.to} title={`${to.day}, ${to.clock} UTC`}>
+        {to.day}, {precise ? to.clock : to.minute}
       </time>{" "}
       UTC
     </span>
   );
+}
+
+function countSpan(selection: Selection, window: Window) {
+  if ("hours" in selection.window)
+    return selection.window.hours === 168 ? "the last 7 days" : "the last 24 hours";
+  return <WindowRange window={window} wrap />;
 }
 
 function Choice<T extends string>({
@@ -234,35 +242,51 @@ function HowWeCount() {
           Requests count workflow attempts whose newest status at the cutoff is{" "}
           {orList(unstartedStatuses)}.
         </p>
-        <p>Unresolved counts checks with no job link and records with no event time.</p>
+        <p>
+          The list leaves out checks with no job link and records with no event time. The detail of
+          a pull request names them.
+        </p>
         <p>
           Zero means that the pull request has records from the source of that count, but none of
           that kind in the window. The sources are reviews for Reviews and Decisions, workflow
           attempts for Attempts and Requests, and jobs for Jobs.
         </p>
-        <p>Unknown means that the pull request has no record from that source at the cutoff.</p>
+        <p>A dash means that the pull request has no record from that source at the cutoff.</p>
         <p>
-          Unknown can also mean that the store did not keep a state. The store keeps only the newest
+          A dash can also mean that the store did not keep a state. The store keeps only the newest
           status of each workflow attempt and job. Sometimes an attempt in the window starts before
           the cutoff, but the store receives its newest status after the cutoff. Then the state of
-          the attempt at the cutoff is unknown, and Attempts and Requests show Unknown. Jobs shows
-          Unknown in the same case for a job.
+          the attempt at the cutoff is unknown, and Attempts and Requests show a dash. Jobs shows a
+          dash in the same case for a job.
         </p>
       </div>
     </Collapsible>
   );
 }
 
-function PageHeader({ label, first }: { label: string; first: PullsList | undefined }) {
+function PageHeader({
+  label,
+  first,
+  children,
+}: {
+  label: string;
+  first: PullsList | undefined;
+  children?: ReactNode;
+}) {
   return (
-    <header className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 max-[40rem]:mb-2">
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 max-[40rem]:mb-2 max-[40rem]:items-center max-[40rem]:justify-start max-[40rem]:gap-x-3">
       <div className="max-[40rem]:sr-only">
         <p className="eyebrow">Activity explorer</p>
         <h1>Pull requests</h1>
         <p className="text-text-muted">{label}</p>
       </div>
-      {first && <CoverageNotice receipt={first.receipt} />}
-    </header>
+      {first && (
+        <div className="max-[40rem]:[&_summary>span:last-child]:hidden">
+          <CoverageNotice receipt={first.receipt} />
+        </div>
+      )}
+      {children}
+    </div>
   );
 }
 
@@ -310,6 +334,11 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
     () => query.data?.pages.flatMap((value) => value.rows) ?? noRows,
     [query.data]
   );
+  const dashed = dashRows(
+    rows,
+    listedUnits.filter((unit) => !absent.has(unitSource[unit]))
+  );
+  const dashes = dashSentence(dashed, rows.length, !query.hasNextPage);
   const target = page.pull;
   const targetKey = target && pullKey(target);
   const targetRow = targetKey ? rows.find((row) => pullKey(row) === targetKey) : undefined;
@@ -377,22 +406,23 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       <PageHeader
         label={first?.receipt.label ?? "Pull requests credited to issues in scope"}
         first={first}
-      />
-      <div
-        className={`mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:mb-2 max-[40rem]:py-1 ${fullRowWhenOpen}`}
       >
-        {first && (
-          <p className="text-xs text-text-muted max-[40rem]:hidden">
-            <span className="font-semibold text-text">Window</span>{" "}
-            <WindowRange window={first.receipt.window} />
-          </p>
-        )}
-        <CutoffControl
-          first={first}
-          observedAt={observedAt}
-          change={(next) => update({ observedAt: next ?? undefined })}
-        />
-      </div>
+        <div
+          className={`flex basis-full flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:basis-auto max-[40rem]:border-0 max-[40rem]:py-0 max-[40rem]:has-[[data-panel-open]]:basis-full ${fullRowWhenOpen}`}
+        >
+          {first && (
+            <p className="text-xs text-text-muted max-[40rem]:hidden">
+              <span className="font-semibold text-text">Window</span>{" "}
+              <WindowRange window={first.receipt.window} />
+            </p>
+          )}
+          <CutoffControl
+            first={first}
+            observedAt={observedAt}
+            change={(next) => update({ observedAt: next ?? undefined })}
+          />
+        </div>
+      </PageHeader>
       {query.isPending && (
         <p className="loading" role="status">
           Loading pull requests…
@@ -425,11 +455,22 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               data-total={first?.total}
               className="text-sm font-semibold"
             >
-              {first
-                ? `${first.total.toLocaleString()} ${first.total === 1 ? "pull request" : "pull requests"}`
-                : "Results"}
+              {first ? (
+                <>
+                  {plural(first.total, "pull request", "pull requests")} credited to{" "}
+                  {first.receipt.scope.kind === "all" ? "any issue" : first.receipt.label}
+                  {q || state !== "all" ? " match the search and state" : ""}, all time.{" "}
+                  <span className="font-normal text-text-muted">
+                    Counts are for {countSpan(selection, first.receipt.window)}.
+                  </span>
+                </>
+              ) : (
+                "Results"
+              )}
             </h2>
-            <HowWeCount />
+            <div className="max-[40rem]:hidden">
+              <HowWeCount />
+            </div>
           </div>
           <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
@@ -464,9 +505,15 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               </Tooltip>
             </div>
           </div>
-          {absence && (
-            <p className="mb-2 text-xs text-text-muted" data-absent={[...absent].join(" ")}>
+          {(absence || dashes) && (
+            <p
+              className={`mb-2 text-xs text-text-muted ${absence ? "" : "max-[40rem]:hidden"}`}
+              data-absent={[...absent].join(" ")}
+              data-dashes={dashed}
+            >
               {absence}
+              {absence && dashes && " "}
+              {dashes && <span className="max-[40rem]:hidden">{dashes}</span>}
             </p>
           )}
           {first && rows.length === 0 && (
@@ -507,6 +554,9 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               )}
             </div>
           )}
+          <div className="mt-3 hidden max-[40rem]:block">
+            <HowWeCount />
+          </div>
         </section>
         {target && targetKey ? (
           <PullDetail

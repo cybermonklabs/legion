@@ -8,6 +8,7 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type PullsDetail,
   type PullsList,
+  pullDetailViewSchema,
   pullOrderSchema,
   pullRepoSchema,
   pullSortLabels,
@@ -25,8 +26,8 @@ import {
   pullEvent,
   pulledCut,
   pullRow,
-  pullsSurface,
 } from "./read";
+import { pullsSurface } from "./schema";
 
 export { migrations } from "./schema";
 export { refresh } from "./storage";
@@ -107,14 +108,15 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       repo: param(url, "repo", pullRepoSchema, true).toLowerCase(),
       number: Number(param(url, "number", numberParameter, true)),
     };
+    const view = pullDetailViewSchema.parse(param(url, "view", pullDetailViewSchema) ?? "all");
     return withPage(
       model,
       context,
       eventPosition,
-      [pull.repo, String(pull.number), url.searchParams.get("observedAt") ?? ""],
+      [pull.repo, String(pull.number), url.searchParams.get("observedAt") ?? "", view],
       ({ read, after, page }) => {
         const observed = observation(url, read);
-        const result = detail(model.db, read, observed, pulledCut(model.db), pull, after);
+        const result = detail(model.db, read, observed, pulledCut(model.db), pull, view, after);
         const { rows, next } = page(
           result.events,
           (row): EventPosition => [row.undated, row.timeline, row.id],
@@ -171,6 +173,11 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         observedParameter,
         { name: "repo", required: true, description: "The repository owner and name." },
         { name: "number", required: true, description: "The pull request number." },
+        {
+          name: "view",
+          description:
+            "The events to list: all (the default), or findings: change requests, failed or timed-out workflow attempts and jobs, and the queue actions of a kind that holds a pull request.",
+        },
       ],
       handle: pullDetail,
     }),

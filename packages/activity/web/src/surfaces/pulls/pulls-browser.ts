@@ -5,7 +5,9 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createServer } from "vite";
+import { type UnitSource, unitSource } from "./coverage";
 import { type PullsServer, servePulls } from "./pulls-fixture";
+import { fixedColumns, listedUnits } from "./table";
 
 const screenshots = process.argv[2];
 if (screenshots) mkdirSync(screenshots, { recursive: true });
@@ -58,10 +60,6 @@ const rowsInOrder = () =>
 const focusedRow = (key: string) =>
   `document.activeElement?.closest('[data-pull]')?.dataset.pull === '${key}'`;
 const detailClosed = `!document.querySelector('${inspector}') && !new URLSearchParams(location.search).has('pull')`;
-const timelineKinds = () =>
-  evaluate(
-    `[...document.querySelectorAll('${inspector} li[data-kind]')].map(li => li.dataset.kind).sort()`
-  );
 const listRequests = (path: string) =>
   evaluate(`performance.getEntriesByType("resource").map(e => new URL(e.name))
     .filter(u => u.pathname === "${path}").map(u => Object.fromEntries(u.searchParams))`);
@@ -74,24 +72,46 @@ async function row(key: string) {
     return {
       units: Object.fromEntries([...tr.querySelectorAll('[data-unit]:not([data-unit=attention])')]
         .map(e => [e.dataset.unit, e.dataset.count])),
-      signals: Object.fromEntries([...attention.querySelectorAll('[data-signal]')]
+      signals: Object.fromEntries([...(attention?.querySelectorAll('[data-signal]') ?? [])]
         .map(e => [e.dataset.signal, Number(e.dataset.value)])),
-      attention: attention.dataset.count ?? (attention.hasAttribute('data-quiet') ? 'none' : 'shown'),
+      attention: attention ? attention.dataset.count ?? (attention.hasAttribute('data-quiet') ? 'none' : 'shown') : null,
       mark: tr.dataset.attention ?? null,
       state: tr.querySelector('[data-state]')?.dataset.state ?? null,
       decision: tr.querySelector('[data-decision]')?.dataset.decision ?? null,
+      record: tr.querySelector('[data-record]')?.dataset.record ?? null,
     };
   })()`);
 }
 
 const columns = () =>
   evaluate(`[...document.querySelectorAll('${table} thead th')].map(th => th.dataset.column)`);
+const expectedColumns = (absent: readonly UnitSource[]) => [
+  ...fixedColumns,
+  ...listedUnits.filter((unit) => !absent.includes(unitSource[unit])),
+];
+const dashes = () =>
+  evaluate(`document.querySelector('main [data-dashes]')?.dataset.dashes ?? null`);
 const detailUnits = () =>
-  evaluate(`Object.fromEntries([...document.querySelectorAll('${inspector} [data-unit]')]
-    .map(e => [e.dataset.unit, e.querySelector('dd').dataset.count]))`);
+  evaluate(`({
+    ...Object.fromEntries([...document.querySelectorAll('${inspector} dl [data-unit]')]
+      .map(e => [e.dataset.unit, e.querySelector('dd').dataset.count])),
+    unresolved: document.querySelector('${inspector} p[data-unit=unresolved]')?.dataset.count ?? null,
+  })`);
+const eventKinds = () =>
+  evaluate(
+    `[...document.querySelectorAll('${inspector} li[data-kind]')].map(li => li.dataset.kind)`
+  );
 const outcomes = (kind: string) =>
   evaluate(`[...document.querySelectorAll('${inspector} li[data-kind="${kind}"] [data-outcome]')]
     .map(e => [e.dataset.outcome, e.dataset.tone ?? null])`);
+const viewIs = (view: string) =>
+  until(
+    `document.querySelector('${inspector} section[data-view]')?.dataset.view === '${view}' && !document.querySelector('${inspector} [role=status]')`
+  );
+async function showView(view: "all" | "findings") {
+  await browser("click", `${inspector} [role=tab][data-view="${view}"]`);
+  await viewIs(view);
+}
 
 async function openList(query: string, expected: number) {
   await browser("open", `${origin()}/pulls?${query}`);
@@ -127,7 +147,7 @@ await servePulls(async (api) => {
     await browser("set", "viewport", "390", "844");
     await phone();
     console.log(
-      "PASS /pulls at 1280x800 and 390x844 over the real routes: census, counts and attention from the records, sort with nulls last, filters, search, cutoff on both sides of a receipt, unknown workflow state, dismissal, absent sources, pages, virtual rows, deep link, history, focus, scope reset, data change, experiments, layout"
+      "PASS /pulls at 1280x800 and 390x844 over the real routes: census, counts and attention from the records, sort with nulls last, filters, search, cutoff on both sides of a receipt, findings view first, unknown workflow state, dismissal, dashes, rows with no GitHub record, absent sources, pages, virtual rows, deep link, history, focus, scope reset, data change, experiments, layout"
     );
   } catch (error) {
     await screenshot("failure.png");
@@ -147,14 +167,7 @@ async function laptop(api: PullsServer) {
     [],
     "The list requests no detail before a selection"
   );
-  assert.deepEqual(await columns(), [
-    "identity",
-    "attention",
-    "reviews",
-    "decisions",
-    "attempts",
-    "jobs",
-  ]);
+  assert.deepEqual(await columns(), expectedColumns([]));
   assert.deepEqual(
     await rowsInOrder(),
     [pull(10), pull(7), pull(8), pull(11)],
@@ -162,20 +175,26 @@ async function laptop(api: PullsServer) {
   );
   assert.deepEqual(await row(pull(7)), {
     units: { reviews: "2", decisions: "1", attempts: "1", jobs: "2" },
-    signals: { failedJobs: 1, unresolved: 1 },
+    signals: { failedJobs: 1 },
     attention: "shown",
     mark: "danger",
     state: "draft",
     decision: "approved",
+    record: null,
   });
-  assert.deepEqual(await row(pull(10)), {
-    units: { reviews: "1", decisions: "1", attempts: "unknown", jobs: "1" },
-    signals: { changesRequested: 1, unresolved: 1 },
-    attention: "shown",
-    mark: "attention",
-    state: "unknown",
-    decision: "unknown",
-  });
+  assert.deepEqual(
+    await row(pull(10)),
+    {
+      units: { reviews: "1", decisions: "1", attempts: "unknown", jobs: "1" },
+      signals: { changesRequested: 1 },
+      attention: "shown",
+      mark: null,
+      state: "unknown",
+      decision: "unknown",
+      record: null,
+    },
+    "A pull request that is not open or draft has no edge, and unresolved records are not a finding"
+  );
   assert.deepEqual(await row(pull(8)), {
     units: { reviews: "unknown", decisions: "unknown", attempts: "unknown", jobs: "unknown" },
     signals: {},
@@ -183,9 +202,53 @@ async function laptop(api: PullsServer) {
     mark: null,
     state: "merged",
     decision: "unknown",
+    record: null,
   });
+  assert.equal(await dashes(), "3", "#10, #8 and #11 each have a count with no record");
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const time = document.querySelector('${table} tr[data-pull="${pull(7)}"] time');
+      return { seconds: /\\d\\d:\\d\\d:\\d\\d/.test(time.textContent), title: /\\d\\d:\\d\\d:\\d\\d/.test(time.title) };
+    })()`),
+    { seconds: false, title: true },
+    "A list time shows the minute and keeps the full time in its title"
+  );
   await checkLayout(1280);
   await screenshot("pulls-desktop-list.png");
+  await openList("project=DEMO&hours=168", 55);
+  await checkLayout(1280);
+  await screenshot("pulls-desktop-project.png");
+  await openList(`root=DEMO-1&${window(day)}`, 4);
+
+  await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
+  await viewIs("findings");
+  await until(`document.activeElement?.id === 'pulls-detail-title'`);
+  assert.deepEqual(
+    await eventKinds(),
+    ["job", "attempt", "queue"],
+    "The detail opens on the change requests and failures, dated newest first, then the undated"
+  );
+  assert.deepEqual(await outcomes("job"), [["failure", "danger"]]);
+  assert.deepEqual(await outcomes("attempt"), [["failure", "danger"]]);
+  assert.deepEqual(await outcomes("queue"), [["dequeued", "danger"]]);
+  assert.deepEqual(await detailUnits(), {
+    reviews: "2",
+    decisions: "1",
+    attempts: "1",
+    requests: "0",
+    jobs: "2",
+    unresolved: "1",
+  });
+  await checkLayout(1280);
+  await screenshot("pulls-desktop-detail.png");
+  await showView("all");
+  assert.ok(
+    ((await eventKinds()) as string[]).includes("review"),
+    "All events lists the reviews the findings leave out"
+  );
+  await click("Close pull request");
+  await until(detailClosed);
+  await until(focusedRow(pull(7)));
 
   await choose("sort", "Failed jobs");
   await until(`new URLSearchParams(location.search).get('sort') === 'checks'`);
@@ -217,40 +280,47 @@ async function laptop(api: PullsServer) {
     mark: null,
     state: "draft",
     decision: "approved",
+    record: null,
   });
   await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
-  await find(`${inspector} li[data-kind="review"]`);
+  await viewIs("findings");
   await until(`document.activeElement?.id === 'pulls-detail-title'`);
   assert.equal(await address("pull"), pull(7), "The open pull request is in the address");
+  assert.deepEqual(await eventKinds(), ["attempt"]);
   assert.deepEqual(await detailUnits(), {
     reviews: "1",
     decisions: "1",
     attempts: "1",
     requests: "0",
     jobs: "0",
-    unresolved: "0",
+    unresolved: null,
   });
-  assert.deepEqual(await outcomes("decision"), [["approved", "success"]]);
-  assert.deepEqual(await outcomes("attempt"), [["failure", "danger"]]);
   await browser("back");
   await until(detailClosed);
   await until(focusedRow(pull(7)));
   await browser("forward");
-  await find(`${inspector} li[data-kind="review"]`);
+  await viewIs("findings");
   await until(`document.activeElement?.id === 'pulls-detail-title'`);
-  await checkLayout(1280);
-  await screenshot("pulls-desktop-detail.png");
+  await showView("all");
+  await find(`${inspector} li[data-kind="review"]`);
 
   await cutoff(beforeReview);
   await until(`!document.querySelector('${inspector} li[data-kind="review"]')`);
-  assert.deepEqual(await timelineKinds(), ["attempt_unknown"]);
+  assert.deepEqual(await eventKinds(), ["attempt_unknown"]);
+  assert.equal(
+    await evaluate(
+      `document.querySelector('${inspector} li[data-kind="attempt_unknown"] [data-receipt]').dataset.receipt`
+    ),
+    "kept",
+    "An unknown version names the store's one row, not a receipt of its own"
+  );
   assert.deepEqual(await detailUnits(), {
     reviews: "0",
     decisions: "0",
     attempts: "unknown",
     requests: "unknown",
     jobs: "0",
-    unresolved: "0",
+    unresolved: null,
   });
   assert.deepEqual(await row(pull(7)), {
     units: { reviews: "0", decisions: "0", attempts: "unknown", jobs: "0" },
@@ -259,7 +329,11 @@ async function laptop(api: PullsServer) {
     mark: null,
     state: "draft",
     decision: "unknown",
+    record: null,
   });
+  await showView("findings");
+  await find(`${inspector} [data-empty="findings"]`);
+  await showView("all");
   await cutoff(atReview);
   await find(`${inspector} li[data-kind="review"]`);
   assert.equal(((await detailUnits()) as Record<string, string>).reviews, "1");
@@ -271,7 +345,7 @@ async function laptop(api: PullsServer) {
 
   const deep = `root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${atReview}&state=draft&sort=checks&order=asc&q=example`;
   await browser("open", `${origin()}/pulls?${deep}`);
-  await find(`${inspector} li[data-kind="review"]`);
+  await find(`${inspector} [data-empty="findings"]`);
   assert.deepEqual(
     await evaluate(`({
       focus: document.activeElement.tagName,
@@ -306,6 +380,7 @@ async function laptop(api: PullsServer) {
         repo,
         number: "7",
         observedAt: atReview,
+        view: "findings",
         generation: undefined,
       },
     }
@@ -329,7 +404,8 @@ async function laptop(api: PullsServer) {
     await evaluate(`document.querySelector('main [data-absent]')?.dataset.absent`),
     "attempts"
   );
-  assert.deepEqual(await columns(), ["identity", "attention", "reviews", "decisions", "jobs"]);
+  assert.deepEqual(await columns(), expectedColumns(["attempts"]));
+  assert.equal(await dashes(), "1", "#11 has no review or job record");
   await checkLayout(1280);
   await screenshot("pulls-desktop-absent.png");
 
@@ -338,8 +414,22 @@ async function laptop(api: PullsServer) {
     await evaluate(`document.querySelector('main [data-absent]')?.dataset.absent`),
     "reviews attempts jobs unresolved"
   );
-  assert.deepEqual(await columns(), ["identity", "attention"]);
+  assert.deepEqual(await columns(), expectedColumns(["reviews", "attempts", "jobs"]));
   assert.equal(((await rowsInOrder()) as string[])[0], pull(200));
+  assert.deepEqual(
+    await row(pull(200)),
+    {
+      units: {},
+      signals: {},
+      attention: null,
+      mark: null,
+      state: null,
+      decision: null,
+      record: "none",
+    },
+    "A pull request with no GitHub record says so once, with no count"
+  );
+  assert.equal(await dashes(), "0");
   assert.ok(
     ((await rowsInOrder()) as string[]).length < 50,
     "The list renders only the rows near the screen"
@@ -365,7 +455,7 @@ async function laptop(api: PullsServer) {
   await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
   await find(`${inspector} [role=alert]`);
   await click("Reload pull requests");
-  await find(`${inspector} li[data-kind="review"]`);
+  await find(`${inspector} li[data-kind="queue"]`);
   assert.equal(
     ((await listRequests("/api/pulls")) as Record<string, string>[]).length,
     2,
@@ -402,15 +492,28 @@ async function laptop(api: PullsServer) {
 async function phone() {
   await openList(`root=DEMO-1&${window(day)}`, 4);
   await firstRowWithinHalf();
+  assert.equal(
+    await evaluate(
+      `[...document.querySelectorAll('${table} [data-count=unknown], main [data-dashes] span')].every(e => e.getClientRects().length === 0)`
+    ),
+    true,
+    "The phone leaves out counts with no record, and the sentence about dashes"
+  );
   await checkLayout(390);
   await screenshot("pulls-phone-list.png");
+  await openList("project=DEMO&hours=168", 55);
+  await firstRowWithinHalf();
+  await checkLayout(390);
+  await screenshot("pulls-phone-project.png");
+  await openList(`root=DEMO-1&${window(day)}`, 4);
   await browser("find", "role", "button", "click", "--name", "Cutoff: latest");
   await until(
     `[...document.querySelectorAll('main time')].some(t => Date.parse(t.dateTime) === ${Date.parse(day.from)} && t.getClientRects().length > 0)`
   );
   await browser("find", "role", "button", "click", "--name", "Cutoff: latest");
   await browser("click", `${table} tr[data-pull="${pull(7)}"] a`);
-  await find(`${inspector} li[data-kind="decision"]`);
+  await viewIs("findings");
+  await find(`${inspector} li[data-kind="job"]`);
   await until(`document.activeElement?.id === 'pulls-detail-title'`);
   assert.equal(
     await evaluate(
@@ -425,7 +528,7 @@ async function phone() {
   await until(detailClosed);
   await until(focusedRow(pull(7)));
   await browser("forward");
-  await find(`${inspector} li[data-kind="decision"]`);
+  await find(`${inspector} li[data-kind="job"]`);
   await click("Back to pull requests");
   await until(focusedRow(pull(7)));
   await firstRowWithinHalf();

@@ -5,9 +5,21 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PullCounts, PullRow } from "../../../../server/surfaces/pulls/contract";
 import { type UnitSource, unitSource } from "./coverage";
 import { pullKey } from "./page";
-import { Attention, countText, PullDecision, PullState, UtcTime, unitLabel } from "./parts";
+import {
+  Attention,
+  edgeTone,
+  hasGitHubRecord,
+  PullDecision,
+  PullState,
+  UnitCount,
+  UtcTime,
+  unitLabel,
+} from "./parts";
 
-const listedUnits = [
+/** The columns every list shows, before the unit columns. */
+export const fixedColumns = ["identity", "attention"] as const;
+/** The unit columns, in order; a unit whose source has no record in the selection is left out. */
+export const listedUnits = [
   "reviews",
   "decisions",
   "attempts",
@@ -32,10 +44,10 @@ const rowMark = {
 const cellLayout: Record<string, string> = {
   identity: "basis-full mb-1 @min-[40rem]:mb-0",
   attention:
-    "basis-full mb-1 has-[[data-quiet]]:hidden @min-[40rem]:mb-0 @min-[40rem]:has-[[data-quiet]]:block",
+    "basis-full mb-1 has-[[data-quiet]]:hidden has-[[data-count=unknown]]:hidden @min-[40rem]:mb-0 @min-[40rem]:has-[[data-quiet]]:block @min-[40rem]:has-[[data-count=unknown]]:block",
 };
 const unitCell =
-  "text-xs font-semibold whitespace-nowrap @min-[40rem]:text-end @min-[40rem]:text-sm";
+  "text-xs font-semibold whitespace-nowrap has-[[data-count=unknown]]:hidden @min-[40rem]:text-end @min-[40rem]:text-sm @min-[40rem]:has-[[data-count=unknown]]:block";
 const headerCell = "text-start text-xs font-semibold whitespace-nowrap text-text-muted";
 
 /**
@@ -72,62 +84,66 @@ export function PullTable({
       {
         id: "identity",
         header: "Pull request",
-        cell: ({ row: { original: pull, id } }) => (
-          <>
-            <Link
-              id={`pulls-row-${id}`}
-              href={href(pull)}
-              aria-current={active === id ? "true" : undefined}
-              aria-controls={active === id ? "pulls-inspector" : undefined}
-              className="block font-semibold"
-              onClick={(event) => {
-                const modified = event.metaKey || event.altKey || event.ctrlKey || event.shiftKey;
-                if (event.button !== 0 || modified) return;
-                event.preventDefault();
-                inspect(pull);
-              }}
-            >
-              <span>{pull.title ?? "Title unknown"}</span>{" "}
-              <span className="block text-xs font-medium text-text-muted">
-                {pull.repo} #{pull.number}
-              </span>
-            </Link>
-            <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
-              <PullState state={pull.state} />
-              {(pull.decision || !absent.has("reviews")) && <PullDecision pull={pull} />}
-              <span>{pull.issues.join(", ")}</span>
-              {pull.updatedAt && (
-                <span>
-                  Updated <UtcTime value={pull.updatedAt} />
+        cell: ({ row: { original: pull, id } }) => {
+          const recorded = hasGitHubRecord(pull);
+          return (
+            <>
+              <Link
+                id={`pulls-row-${id}`}
+                href={href(pull)}
+                aria-current={active === id ? "true" : undefined}
+                aria-controls={active === id ? "pulls-inspector" : undefined}
+                className="block font-semibold"
+                onClick={(event) => {
+                  const modified = event.metaKey || event.altKey || event.ctrlKey || event.shiftKey;
+                  if (event.button !== 0 || modified) return;
+                  event.preventDefault();
+                  inspect(pull);
+                }}
+              >
+                {recorded && <span>{pull.title ?? "Title unknown"} </span>}
+                <span
+                  className={recorded ? "block text-xs font-medium text-text-muted" : undefined}
+                >
+                  {pull.repo} #{pull.number}
                 </span>
-              )}
-            </p>
-          </>
-        ),
+              </Link>
+              <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
+                {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
+                {!recorded && <span data-record="none">No GitHub record in the store</span>}
+                {recorded && (pull.decision || !absent.has("reviews")) && (
+                  <PullDecision pull={pull} />
+                )}
+                <span>{pull.issues.join(", ")}</span>
+                {pull.updatedAt && (
+                  <span>
+                    Updated <UtcTime value={pull.updatedAt} />
+                  </span>
+                )}
+              </p>
+            </>
+          );
+        },
       },
       {
         id: "attention",
-        header: "Needs attention",
-        cell: ({ row: { original: pull } }) => <Attention pull={pull} absent={absent} />,
+        header: "Found in this window",
+        cell: ({ row: { original: pull } }) =>
+          hasGitHubRecord(pull) ? <Attention pull={pull} absent={absent} /> : null,
       },
       ...units.map(
         (unit): ColumnDef<PullRow> => ({
           id: unit,
           header: unitLabel[unit],
-          cell: ({ row: { original: pull } }) => (
-            <>
-              <span className="font-normal text-text-muted @min-[40rem]:hidden">
-                {unitLabel[unit]}{" "}
-              </span>
-              <span
-                data-unit={unit}
-                data-count={pull.counts[unit] ?? "unknown"}
-                className="data-[count=unknown]:text-xs data-[count=unknown]:font-normal data-[count=unknown]:text-text-muted"
-              >
-                {countText(pull.counts[unit])}
-              </span>
-            </>
-          ),
+          cell: ({ row: { original: pull } }) =>
+            hasGitHubRecord(pull) ? (
+              <>
+                <span className="font-normal text-text-muted @min-[40rem]:hidden">
+                  {unitLabel[unit]}{" "}
+                </span>
+                <UnitCount unit={unit} value={pull.counts[unit]} />
+              </>
+            ) : null,
         })
       ),
     ],
@@ -209,11 +225,7 @@ export function PullTable({
           const row = visible[item.index];
           if (!row) return null;
           const pull = row.original;
-          const attention = pull.failedJobs
-            ? "danger"
-            : pull.changesRequested || pull.counts.requests
-              ? "attention"
-              : undefined;
+          const attention = edgeTone(pull);
           return (
             <tr
               key={row.id}
@@ -230,7 +242,7 @@ export function PullTable({
                 <td
                   key={cell.id}
                   data-column={cell.column.id}
-                  className={`block min-w-0 ${cellLayout[cell.column.id] ?? unitCell}`}
+                  className={`block min-w-0 empty:hidden @min-[40rem]:empty:block ${cellLayout[cell.column.id] ?? unitCell}`}
                 >
                   {flexRender(cell.column.columnDef.cell, cell.getContext())}
                 </td>

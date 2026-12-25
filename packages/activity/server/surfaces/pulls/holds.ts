@@ -3,9 +3,9 @@ import { z } from "zod";
 import { type Coverage, pageSize } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead, staleGeneration } from "../../selection";
-import { type PullEvent, pullRepoSchema } from "./contract";
+import { pullRepoSchema } from "./contract";
 import { issuesOf, type PullAt, pulledCut, pullsAt, pullsCoverage } from "./read";
-import { holdsSql } from "./schema";
+import { holdsSql, preparedHoldsSql } from "./schema";
 import { unitUrl } from "./units";
 
 export type PullHold = {
@@ -40,7 +40,14 @@ export type MergedPull = {
   url: string;
 };
 export type PullHolds = {
-  open: { rows: OpenPull[]; next: string | null; total: number; held: number };
+  open: {
+    rows: OpenPull[];
+    next: string | null;
+    total: number;
+    held: number;
+    /** The credited pull requests in scope whose state at the cutoff is unknown; in no list. */
+    unknown: number;
+  };
   merged: { rows: MergedPull[]; next: string | null; total: number };
   /** The Pulls coverage rows that the `/api/pulls` receipt adds. */
   coverage: Coverage[];
@@ -64,7 +71,7 @@ type HoldRow = {
   outcome: string;
   at: number | null;
   received: number;
-  eventKind: PullEvent["kind"] | null;
+  eventKind: "decision" | "attempt" | "job" | null;
   eventId: string | null;
   runId: string | null;
   attempt: number | null;
@@ -86,21 +93,26 @@ function invalidParameter(name: string) {
   return new HttpError(400, "invalid_parameter", `Supply one valid ${name} value.`);
 }
 
+function keyed(rows: readonly HoldRow[]) {
+  return new Map(rows.map((row) => [`${row.repo}#${row.number}`, row]));
+}
+
 function holdsAt(db: Database, open: readonly PullAt[], observed: number) {
   if (open.length === 0) return new Map<string, HoldRow>();
-  const rows = db
-    .query<HoldRow, Bindings>(`WITH targets AS (
+  return keyed(
+    db
+      .query<HoldRow, Bindings>(`WITH targets AS (
         SELECT value ->> 0 AS repo, value ->> 1 AS number, value ->> 2 AS head
         FROM json_each($targets)
       ), ${holdsSql("targets")}
       SELECT repo, number, kind, label, outcome, at, received, event_kind AS eventKind,
         event_id AS eventId, run_id AS runId, attempt
       FROM holds`)
-    .all({
-      targets: JSON.stringify(open.map(({ repo, number, head }) => [repo, number, head])),
-      observed,
-    });
-  return new Map(rows.map((row) => [`${row.repo}#${row.number}`, row]));
+      .all({
+        targets: JSON.stringify(open.map(({ repo, number, head }) => [repo, number, head])),
+        observed,
+      })
+  );
 }
 
 function compareOpen(a: OpenPosition, b: OpenPosition) {
@@ -155,7 +167,17 @@ function continuation<T>(
  * The open credited pull requests in the selection at cutoff `observedAt`, each with the one
  * recorded thing that holds it, and those merged in `[since, window end)`; `since` defaults to the
  * window start. Call inside the caller's `withSelection` transaction. It reads the state and the
- * hold records visible at the cutoff, by the rules of `pullsAt` and `holdsSql`.
+ * hold records visible at the cutoff, by the rules of `pullsAt` and `holdsSql`: a pull request
+ * with no record received or superseded after the cutoff has the hold `preparePulls` prepared at
+ * the generation cutoff, and only the others read their records.
+ *
+ * The data is that of the Pulls surface's last kept preparation (`surfacePreparation(db, "pulls")`):
+ * after a failed Pulls refresh it is older than the receipt's generation, and while a fill is not
+ * complete (its `completeFrom`), a pull request the refresh has not loaded yet has no record. Such
+ * a pull request never has a hold, and its state is unknown (it counts in `open.unknown`) except
+ * at the generation cutoff when the census has merged or closed it. The credit coverage row's
+ * `through` is that preparation's census read, and the row is `partial` while a credited pull
+ * request in the selection is not loaded.
  *
  * Each list has at most `limit` rows (50 at most, and by default), and an opaque continuation bound
  * to the generation, scope, window, cutoff, `since` and list. With `openAfter` the open list
@@ -195,10 +217,15 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       : continuation(mergedAfter, mergedPosition, generation, selection("merged"));
   const atCutoff = pullsAt(db, read, observedAt, { merged: true });
   const open = atCutoff.filter((pull) => pull.state === "open" || pull.state === "draft");
-  const holds = holdsAt(db, open, observedAt);
+  const prepared = keyed(db.query<HoldRow, []>(preparedHoldsSql).all());
+  const moved = holdsAt(
+    db,
+    open.filter((pull) => pull.moved),
+    observedAt
+  );
   const openRows = open
     .map((pull) => {
-      const hold = holds.get(`${pull.repo}#${pull.number}`) ?? null;
+      const hold = (pull.moved ? moved : prepared).get(`${pull.repo}#${pull.number}`) ?? null;
       const position: OpenPosition = [
         hold === null ? 0 : 1,
         hold === null ? pull.updated : (hold.at ?? hold.received),
@@ -285,6 +312,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       next: openPage.length > size && lastOpen ? token("open", lastOpen.position) : null,
       total: openRows.length,
       held: openRows.filter(({ hold }) => hold !== null).length,
+      unknown: atCutoff.filter((pull) => pull.state === "unknown").length,
     },
     merged: {
       rows: mergedPage.slice(0, size).map(

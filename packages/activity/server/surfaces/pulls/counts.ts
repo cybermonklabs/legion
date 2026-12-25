@@ -1,6 +1,7 @@
 import { failedOutcomes } from "./contract";
 
-const failed = failedOutcomes.map((outcome) => `'${outcome}'`).join(", ");
+/** The SQL list of `failedOutcomes`. */
+export const failed = failedOutcomes.map((outcome) => `'${outcome}'`).join(", ");
 
 /**
  * A row of `pulls_event` holds one kept receipt. It is visible as itself at cutoff `$observed`
@@ -10,25 +11,45 @@ export const knownAt = (e: string) =>
   `(${e}.visible <= $observed AND (${e}.until IS NULL OR ${e}.until > $observed))`;
 
 /**
+ * Whether row `e`, visible as itself at the cutoff, is a finding: a change request, or a workflow
+ * attempt or job with an outcome in `failedOutcomes`.
+ */
+export const findingAt = (e: string) => `(${knownAt(e)}
+  AND ((${e}.kind = 'decision' AND ${e}.outcome = 'changes_requested')
+    OR (${e}.kind IN ('attempt', 'job') AND ${e}.outcome IN (${failed}))))`;
+
+/**
  * The store keeps only the newest status of a workflow attempt or job, so a row with
  * `unknown_from` is also visible, as an unknown version of its unit, from `unknown_from` until
- * `visible`.
+ * `visible`, with event time `unknown_from`.
  */
 export const unknownAt = (e: string) =>
   `(${e}.unknown_from <= $observed AND ${e}.visible > $observed)`;
 
-/** The form of row `e` visible at the cutoff: `<form>`, `outcome` and `receivedAt` columns. */
+/**
+ * Whether the unknown version of row `e` is also visible at the cutoff with the row's native time
+ * `timeline` as its event time, when that differs from `unknown_from`. The row that the store held
+ * at a cutoff can carry the native time only when the native time is at or before that cutoff.
+ */
+export const unknownAtNativeTime = (e: string) => `(${e}.timeline != ${e}.unknown_from
+  AND max(${e}.unknown_from, ${e}.timeline) <= $observed AND ${e}.visible > $observed)`;
+
+/**
+ * The form of row `e` visible at the cutoff: `<form>`, `outcome` and `receivedAt` columns. An
+ * unknown version has no outcome, and its `receivedAt` is the receipt of the row the store kept.
+ */
 export const formAt = (
   e: string,
   form = "form"
 ) => `CASE WHEN ${e}.visible <= $observed THEN ${e}.kind
       ELSE ${e}.kind || '_unknown' END AS ${form},
     CASE WHEN ${e}.visible <= $observed THEN ${e}.outcome END AS outcome,
-    CASE WHEN ${e}.visible <= $observed THEN ${e}.received ELSE ${e}.unknown_from END AS receivedAt`;
+    ${e}.received AS receivedAt`;
 
 /**
- * Units counted in the activity window, by native time, as filters on a form `f` with columns
- * `kind`, `known` (1 for the row's own form, 0 for its unknown version), `undated` and `outcome`.
+ * Units counted in the activity window, by event time (as `forms`), as filters on a form `f` with
+ * columns `kind`, `known` (1 for the row's own form, 0 for its unknown version), `undated` and
+ * `outcome`.
  */
 export const metrics = [
   ["reviews", "f.known AND f.kind = 'review' AND f.undated = 0"],
@@ -78,7 +99,9 @@ export type Receipts = Record<ReceiptSource, number | null>;
 /**
  * Every form of the rows of `events` (a source of `pulls_event` rows as `e`) with the time it
  * becomes visible (`start`) and stops (`stop`): columns of `pulls_event` plus `known`, `outcome`,
- * `start`, `stop` and `receipt` (for an unknown form, which has no receipt of its own, its start).
+ * `start`, `stop` and `receipt`. A row with `unknown_from` has an unknown form with event time
+ * `unknown_from` (as `unknownAt`), whose start stands for its receipt, and, when its native time
+ * differs, one with event time `timeline` (as `unknownAtNativeTime`) and no receipt.
  */
 export const forms = (
   events = "pulls_event e"
@@ -86,9 +109,13 @@ export const forms = (
       e.outcome, e.visible AS start, e.until AS stop, e.received AS receipt
     FROM ${events}
     UNION ALL
-    SELECT e.repo, e.number, e.undated, e.timeline, e.kind, 0, NULL, e.unknown_from, e.visible,
+    SELECT e.repo, e.number, e.undated, e.unknown_from, e.kind, 0, NULL, e.unknown_from, e.visible,
       e.unknown_from
-    FROM ${events} WHERE e.unknown_from IS NOT NULL`;
+    FROM ${events} WHERE e.unknown_from IS NOT NULL
+    UNION ALL
+    SELECT e.repo, e.number, e.undated, e.timeline, e.kind, 0, NULL,
+      max(e.unknown_from, e.timeline), e.visible, NULL
+    FROM ${events} WHERE e.timeline != e.unknown_from AND max(e.unknown_from, e.timeline) < e.visible`;
 
 /**
  * The width of a cell in event time and in visibility time. Ten minutes keep the rows that a cell
@@ -169,8 +196,11 @@ export function windowAt(from: number, to: number, observed: number): Window {
   };
 }
 
-/** A range of event time `[lo, hi)` of one pull request that must be read row by row. */
-export type Range = [string, number, number, number];
+/**
+ * A range of event time `[lo, hi)` of one pull request that must be read row by row, and 1 when
+ * the pull request is `moved` (only then can an unknown form be visible at the cutoff), else 0.
+ */
+export type Range = [string, number, number, number, 0 | 1];
 
 /** What a pull request's cells decide at a cutoff, and the ranges they leave to exact reads. */
 export type CellsAt = {
@@ -236,7 +266,7 @@ export function cellsAt(
     const last = times[at + 1] as number;
     if (first <= observed && last > observed) {
       if (!exact.includes(slot)) {
-        receiptRanges.push([repo, number, slot * slotMs, (slot + 1) * slotMs]);
+        receiptRanges.push([repo, number, slot * slotMs, (slot + 1) * slotMs, moved ? 1 : 0]);
         exact.push(slot);
       }
     } else if (edge(slot) && !exact.includes(slot)) {
@@ -273,6 +303,7 @@ export function cellsAt(
         number,
         Math.max(window.from, slot * slotMs),
         Math.min(window.to, (slot + 1) * slotMs),
+        moved ? 1 : 0,
       ]);
   const counts = {} as Counts;
   metrics.forEach(([name], index) => {
@@ -293,30 +324,34 @@ const noReceipts = Object.freeze(
   Object.fromEntries(receiptSources.map(([name]) => [name, null]))
 ) as Receipts;
 
-function formsIn(where: string) {
-  const part = (undated: 0 | 1) => `SELECT r.value ->> 0 AS repo, r.value ->> 1 AS number,
-      e.kind, e.visible <= $observed AS known, e.undated, e.outcome,
-      CASE WHEN e.visible <= $observed THEN e.received ELSE e.unknown_from END AS receipt
-    FROM json_each($ranges) r CROSS JOIN pulls_event e ON e.repo = r.value ->> 0
-      AND e.number = r.value ->> 1 AND e.undated = ${undated}
-      AND e.timeline >= r.value ->> 2 AND e.timeline < r.value ->> 3
-    WHERE ${where}`;
-  return `${part(0)} UNION ALL ${part(1)}`;
+const inRanges = (time: string, undated: 0 | 1) => `json_each($ranges) r CROSS JOIN pulls_event e
+  ON e.repo = r.value ->> 0 AND e.number = r.value ->> 1 AND e.undated = ${undated}
+    AND ${time} >= r.value ->> 2 AND ${time} < r.value ->> 3`;
+
+function formsIn(at: (start: string, stop: string) => string) {
+  const pull = "r.value ->> 0 AS repo, r.value ->> 1 AS number, e.kind";
+  const own = (undated: 0 | 1) => `SELECT ${pull}, 1 AS known, e.undated, e.outcome,
+      e.received AS receipt
+    FROM ${inRanges("e.timeline", undated)} WHERE ${at("e.visible", "e.until")}`;
+  const nativeStart = "max(e.unknown_from, e.timeline)";
+  return `${own(0)} UNION ALL ${own(1)}
+    UNION ALL SELECT ${pull}, 0, 0, NULL, e.unknown_from FROM ${inRanges("e.unknown_from", 0)}
+    WHERE r.value ->> 4 = 1 AND ${at("e.unknown_from", "e.visible")}
+    UNION ALL SELECT ${pull}, 0, 0, NULL, NULL FROM ${inRanges("e.timeline", 0)}
+    WHERE e.timeline != e.unknown_from AND ${nativeStart} < e.visible
+      AND ${at(nativeStart, "e.visible")}`;
 }
 
 /** Per pull request, the count of each metric among the forms visible at the cutoff in the ranges. */
 export const rangeCountsSql = `SELECT f.repo, f.number,
     ${metrics.map(([name, filter]) => `count(*) FILTER (WHERE ${filter}) AS ${name}`).join(", ")}
-  FROM (${formsIn(`${knownAt("e")} OR ${unknownAt("e")}`)}) f
+  FROM (${formsIn((start, stop) => `${start} <= $observed AND (${stop} IS NULL OR ${stop} > $observed)`)}) f
   GROUP BY f.repo, f.number`;
 
 /** Per pull request, the newest receipt of each source among the forms that became visible in the cutoff's slot. */
 export const rangeReceiptsSql = `SELECT f.repo, f.number,
     ${receiptSources.map(([name, filter]) => `max(f.receipt) FILTER (WHERE ${filter}) AS ${name}`).join(", ")}
-  FROM (${formsIn(
-    `(e.visible >= $cutStart AND e.visible <= $observed)
-      OR (e.unknown_from >= $cutStart AND e.unknown_from <= $observed)`
-  )}) f
+  FROM (${formsIn((start) => `${start} >= $cutStart AND ${start} <= $observed`)}) f
   GROUP BY f.repo, f.number`;
 
 /** `aggregate FILTER (WHERE filter AND condition) AS name` for each column. */

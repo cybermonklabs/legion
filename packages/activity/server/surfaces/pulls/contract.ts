@@ -56,7 +56,9 @@ export const pullRowSchema = z.strictObject({
 /**
  * `attempt_unknown` and `job_unknown` cover the time from a workflow attempt's or job's start
  * until the one receipt the store kept for it: the store keeps only the newest status, so the
- * state in that time is not known.
+ * state in that time is not known; their `receivedAt` is that kept row's receipt. `queue` is one
+ * merge-queue or auto-merge action: its outcome is the action, its label the reason, and it has no
+ * native time.
  */
 export const pullEventKindSchema = z.enum([
   "review",
@@ -67,7 +69,13 @@ export const pullEventKindSchema = z.enum([
   "job",
   "job_unknown",
   "unresolved",
+  "queue",
 ]);
+/**
+ * The detail's event list: `all`, or `findings` (change requests, failed or timed-out attempts
+ * and jobs, and the queue actions that a queue hold counts), each newest first.
+ */
+export const pullDetailViewSchema = z.enum(["all", "findings"]);
 
 export const pullEventSchema = z.strictObject({
   id: z.string().min(1),

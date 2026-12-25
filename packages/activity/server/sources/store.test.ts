@@ -243,7 +243,7 @@ test("a read sends its query ID and each retry sends its own", async () => {
   }
 });
 
-test("a read the store refuses keeps the start of the store's own error text", async () => {
+test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
     "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
   let body = refusal;
@@ -268,9 +268,12 @@ test("a read the store refuses keeps the start of the store's own error text", a
     const refused = await query();
     expect(refused).toBeInstanceOf(StoreResponseError);
     expect(refused.clickHouseCode).toBe(241);
-    expect(refused.message).toContain(refusal);
+    expect(refused.storeText).toBe(refusal);
+    expect(refused.message).not.toContain("DB::Exception");
     body = "x".repeat(100_000);
-    expect((await query()).message.length).toBeLessThan(2_100);
+    const long = await query();
+    expect(long.storeText.length).toBeLessThan(2_100);
+    expect(long.message).not.toContain("xxxx");
   } finally {
     await store.stop(true);
   }

@@ -11,7 +11,7 @@ export type StoreReader = <T>(
   queryId?: string
 ) => AsyncIterable<T>;
 
-/** A read the store answered with an error; the message keeps the start of the store's own text. */
+/** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
 export class StoreResponseError extends Error {
   constructor(
     readonly status: number,
@@ -19,11 +19,9 @@ export class StoreResponseError extends Error {
     readonly storeText = ""
   ) {
     super(
-      `${
-        clickHouseCode === undefined
-          ? `The activity store read failed (HTTP ${status})`
-          : `The activity store read failed (ClickHouse ${clickHouseCode})`
-      }${storeText ? `: ${storeText}` : "."}`
+      clickHouseCode === undefined
+        ? `The activity store read failed (HTTP ${status}).`
+        : `The activity store read failed (ClickHouse ${clickHouseCode}).`
     );
   }
 }

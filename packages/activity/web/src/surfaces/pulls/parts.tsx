@@ -1,5 +1,4 @@
 import { Status } from "@legion/design/forms";
-import { Badge } from "@legion/design/ui";
 import type { z } from "zod";
 import {
   failedOutcomes,
@@ -56,6 +55,10 @@ const outcomeLabel: Readonly<Record<string, string>> = {
   pending: "Pending",
   in_progress: "In progress",
   completed: "Completed",
+  enqueued: "Added to the merge queue",
+  dequeued: "Removed from the merge queue",
+  auto_merge_enabled: "Auto-merge on",
+  auto_merge_disabled: "Auto-merge off",
 };
 const toneText: Record<Tone, string> = {
   danger: "text-danger",
@@ -88,6 +91,7 @@ export function eventTone(event: Pick<PullEvent, "kind" | "outcome">): Tone | un
   const decision = pullDecisionSchema.safeParse(outcome);
   if (decision.success) return decisionTone[decision.data];
   if (outcome === "success") return "success";
+  if (event.kind === "queue") return outcome === "dequeued" ? "danger" : undefined;
   return event.kind === "request" ? "attention" : undefined;
 }
 
@@ -161,8 +165,8 @@ function Chip({ tone, children }: { tone: Tone; children: string }) {
 }
 
 /**
- * The signals a check-in acts on; positive ones only, so a quiet pull request reads as one word.
- * A signal whose source has no record in the whole selection cannot make a row "Unknown": the
+ * The findings a check-in acts on; positive ones only, so a quiet pull request reads as one word.
+ * A signal whose source has no record in the whole selection cannot make a row unknown: the
  * sentence above the table already says it.
  */
 export function Attention({ pull, absent }: { pull: PullRow; absent: ReadonlySet<UnitSource> }) {
@@ -184,7 +188,6 @@ export function Attention({ pull, absent }: { pull: PullRow; absent: ReadonlySet
       "attention",
       "attempts",
     ],
-    ["unresolved", pull.counts.unresolved, "unresolved", "unresolved", undefined, "unresolved"],
   ] as const;
   const shown = signals.filter(([, value]) => value !== null && value > 0);
   const known = signals.every(([, value, , , , source]) => value !== null || absent.has(source));
@@ -192,22 +195,57 @@ export function Attention({ pull, absent }: { pull: PullRow; absent: ReadonlySet
     <div
       className="flex flex-wrap items-center gap-1"
       data-unit="attention"
-      data-quiet={shown.length === 0 || undefined}
+      data-quiet={shown.length === 0 && known ? "" : undefined}
       data-count={shown.length === 0 && !known ? "unknown" : undefined}
     >
-      {shown.map(([signal, value, one, many, tone]) => {
-        const label = plural(value ?? 0, one, many);
-        return (
-          <span key={signal} className="inline-flex" data-signal={signal} data-value={value}>
-            {tone ? <Chip tone={tone}>{label}</Chip> : <Badge>{label}</Badge>}
-          </span>
-        );
-      })}
-      {shown.length === 0 && (
-        <span className="text-xs text-text-muted">{known ? "None" : "Unknown"}</span>
-      )}
+      {shown.map(([signal, value, one, many, tone]) => (
+        <span key={signal} className="inline-flex" data-signal={signal} data-value={value}>
+          <Chip tone={tone}>{plural(value ?? 0, one, many)}</Chip>
+        </span>
+      ))}
+      {shown.length === 0 && known && <span className="text-xs text-text-muted">None</span>}
+      {shown.length === 0 && !known && <Dash />}
     </div>
   );
+}
+
+function Dash() {
+  return (
+    <span className="text-text-muted">
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">Unknown</span>
+    </span>
+  );
+}
+
+/** A count in the list: a dash where the pull request has no record of that kind, never 0. */
+export function UnitCount({ unit, value }: { unit: keyof PullCounts; value: number | null }) {
+  return (
+    <span data-unit={unit} data-count={value ?? "unknown"}>
+      {value === null ? <Dash /> : value.toLocaleString()}
+    </span>
+  );
+}
+
+/** False when no GitHub receipt of the pull request reached the store: only its credit is known. */
+export function hasGitHubRecord(pull: PullRow) {
+  return (
+    pull.title !== null ||
+    pull.updatedAt !== null ||
+    pull.decision !== null ||
+    pull.failedJobs !== null ||
+    pull.changesRequested !== null ||
+    Object.values(pull.counts).some((value) => value !== null)
+  );
+}
+
+/** The edge colour of a row: only an open or draft pull request can still need action. */
+export function edgeTone(
+  pull: Pick<PullRow, "state" | "failedJobs" | "changesRequested" | "counts">
+): "danger" | "attention" | undefined {
+  if (pull.state !== "open" && pull.state !== "draft") return undefined;
+  if (pull.failedJobs) return "danger";
+  return pull.changesRequested || pull.counts.requests ? "attention" : undefined;
 }
 
 const dayFormat = new Intl.DateTimeFormat("en-GB", {
@@ -215,7 +253,13 @@ const dayFormat = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   timeZone: "UTC",
 });
-const clockFormat = new Intl.DateTimeFormat("en-GB", {
+const minuteFormat = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
+const secondFormat = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
@@ -223,21 +267,29 @@ const clockFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-/** Milliseconds show only when present: a receipt time and a cutoff can differ by less than a second. */
+/**
+ * A UTC time as its day, its minute, and its full clock. Milliseconds show in the full clock only
+ * when present: a receipt time and a cutoff can differ by less than a second.
+ */
 export function utcParts(value: string) {
   const time = Date.parse(value);
   const millis = time % 1000;
   return {
     day: dayFormat.format(time),
-    clock: `${clockFormat.format(time)}${millis ? `.${String(millis).padStart(3, "0")}` : ""}`,
+    minute: minuteFormat.format(time),
+    clock: `${secondFormat.format(time)}${millis ? `.${String(millis).padStart(3, "0")}` : ""}`,
   };
 }
 
 export function UtcTime({ value }: { value: string }) {
-  const { day, clock } = utcParts(value);
+  const { day, minute, clock } = utcParts(value);
   return (
-    <time dateTime={value} className="whitespace-nowrap tabular-nums">
-      {day}, {clock} UTC
+    <time
+      dateTime={value}
+      title={`${day}, ${clock} UTC`}
+      className="whitespace-nowrap tabular-nums"
+    >
+      {day}, {minute} UTC
     </time>
   );
 }

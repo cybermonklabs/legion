@@ -29,6 +29,7 @@ const github = pull.extend({
   ...fields,
   reason: z.string(),
   at: integer.nullable(),
+  mergedAt: integer.nullable(),
   receivedAt: integer,
 });
 const workflow = z.object({
@@ -128,7 +129,7 @@ const selections = {
 function newest(table: string, key: string, columns: string, where = "1") {
   return `SELECT ${key}, argMax(tuple(${columns}), tuple(action_rank, received_at)) AS kept
       FROM ${table}
-      WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed} AND ${where}
+      WHERE repository IN (SELECT repo FROM pulls) AND ${where}
       GROUP BY ${key}`;
 }
 
@@ -193,13 +194,10 @@ function receipts(selection: string) {
     WHERE arrayExists(number -> (repo, number) IN ${selected}, pull_requests)
   )`;
   return {
-    /**
-     * Pull request snapshots and reviews received in the window, plus, received before it, the
-     * latest snapshot, the latest queue action and the first record of each review disposition.
-     */
     github: `/* pulls:github */
     WITH ${selection}
-    SELECT repo, number, kind, id, action, label, outcome, revision, reason, at, receivedAt FROM (
+    SELECT repo, number, kind, id, action, label, outcome, revision, reason, at, mergedAt,
+      receivedAt FROM (
       SELECT *,
         row_number() OVER (PARTITION BY repo, number, kind, queue, earlier
           ORDER BY at DESC NULLS LAST, receivedAt DESC, fact_key DESC) AS latest,
@@ -214,6 +212,7 @@ function receipts(selection: string) {
           if(kind = 'pr', ${json("head_sha")}, ${json("commit_id")}) AS revision,
           if(queue, ${json("reason")}, '') AS reason,
           ${nativeTime(`if(kind = 'pr', ${json("updated_at")}, ${json("submitted_at")})`)} AS at,
+          if(kind = 'pr', ${nativeTime(json("merged_at"))}, NULL) AS mergedAt,
           toUnixTimestamp64Milli(received_at) AS receivedAt
         FROM events.github_deliveries_public
         WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
@@ -223,15 +222,9 @@ function receipts(selection: string) {
       WHERE kind = 'pr' OR match(id, '^[1-9][0-9]*$')
     )
     WHERE NOT earlier OR (kind = 'pr' AND latest = 1)
-      OR (first = 1 AND outcome IN ('approved', 'changes_requested', 'dismissed'))`,
+      OR (first = 1 AND outcome IN ('approved', 'changes_requested', 'dismissed'))
+    ORDER BY repo, number, kind, receivedAt, id, action`,
 
-    /**
-     * Each workflow attempt in the window, from its newest row at the cutoff, with the selected
-     * pull requests it counts for: those its row lists. When the row lists none and the attempt's
-     * event is `pull_request`, it counts for the one pull request whose opened, synchronize or
-     * reopened delivery recorded the attempt's commit as its head at or before the run's creation,
-     * from that record's receipt (`linkedAt`), and for none when two or more did.
-     */
     runs: `/* pulls:runs */
     WITH ${selection}, ${keptRuns}
     SELECT repo, toString(run) AS id, attempt,
@@ -240,7 +233,6 @@ function receipts(selection: string) {
       ${milli("received")} AS receivedAt, ${milli("linked_at")} AS linkedAt
     FROM kept_runs`,
 
-    /** Each check run on a selected pull request at its first observation in the window. */
     checks: `/* pulls:checks */
     WITH ${selection}
     SELECT repo, number, toString(check_id) AS id, snapshot.1 AS label, snapshot.2 AS outcome,
@@ -253,7 +245,6 @@ function receipts(selection: string) {
       WHERE check_id > 0 GROUP BY repo, number, check_id
     )`,
 
-    /** Jobs of a linked workflow attempt, or whose ID a selected pull request lists as a check. */
     jobs: `/* pulls:jobs */
     WITH ${selection}, ${keptRuns}, check_ids AS (
       SELECT DISTINCT repo, ${checkId} AS check_id
@@ -301,7 +292,7 @@ export const queries = {
       GROUP BY repo, number
     ), ${recordedHeads}, attempts AS (
       ${linkedAttempts(
-        newestAttempts(),
+        newestAttempts({}, `received_at <= ${observed}`),
         "r.repo AS repo, r.run AS run_id, r.attempt AS run_attempt, r.received AS received"
       )}
     ), jobs AS (
@@ -374,13 +365,31 @@ export const queries = {
       WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
         AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed} AND ${fresh}
     )
-    SELECT DISTINCT 'pull' AS kind, repo, number, '' AS id, toUInt32(0) AS attempt FROM (
-      SELECT * FROM github_pulls UNION ALL SELECT * FROM run_pulls UNION ALL SELECT * FROM check_pulls
-      UNION ALL SELECT * FROM head_pulls
-    ) WHERE (repo, number) IN ${selected}
-    UNION ALL
-    SELECT 'attempt', repo, toUInt64(0), toString(run_id), run_attempt FROM attempts`,
+    SELECT * FROM (
+      SELECT DISTINCT 'pull' AS kind, repo, number, '' AS id, toUInt32(0) AS attempt FROM (
+        SELECT * FROM github_pulls UNION ALL SELECT * FROM run_pulls UNION ALL SELECT * FROM check_pulls
+        UNION ALL SELECT * FROM head_pulls
+      ) WHERE (repo, number) IN ${selected}
+      UNION ALL
+      SELECT 'attempt', repo, toUInt64(0), toString(run_id), run_attempt FROM attempts
+    ) ORDER BY kind, repo, number, id, attempt`,
 
+  /**
+   * The receipts of the credited pull requests in one hash partition of `{parts}`:
+   * - `github`: the pull request snapshots and reviews received in the window, plus, received
+   *   before it, the latest snapshot, the latest queue action and the first record of each review
+   *   disposition.
+   * - `runs`: each workflow attempt in the window, from its newest row however late it came, with
+   *   the selected pull requests it counts for. Those are the pull requests its row lists. When the
+   *   row lists none and the attempt's event is `pull_request`, it counts for the one pull request
+   *   whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at
+   *   or before the run's creation, from that record's receipt (`linkedAt`), and for none when two
+   *   or more did.
+   * - `checks`: each check run on a selected pull request at its first observation in the window.
+   * - `jobs`: each job of those attempts, or whose ID a selected pull request lists as a check, from
+   *   its newest row however late it came.
+   */
   partition: receipts(selections.partition),
+  /** The receipts of `partition` for the pull requests listed in `{repos}` and `{numbers}`. */
   listed: receipts(selections.listed),
 } as const;

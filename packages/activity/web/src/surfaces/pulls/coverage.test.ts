@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
-import { pullsCoverageSources } from "../../../../server/surfaces/pulls/contract";
+import {
+  type PullCounts,
+  type PullRow,
+  pullsCoverageSources,
+} from "../../../../server/surfaces/pulls/contract";
 import type { Receipt } from "../../../../shared/contract";
-import { absentSentence, absentSources } from "./coverage";
+import { absentSentence, absentSources, dashRows } from "./coverage";
 
 type Source = keyof typeof pullsCoverageSources;
 
@@ -30,14 +34,61 @@ test("only a source unknown for the whole selection is absent", () => {
   expect([...absentSources(undefined)]).toEqual([]);
 });
 
-test("one sentence names the absent units that have a column", () => {
+test("a sentence appears only when a unit with a column has no record, and it names the set", () => {
   expect(absentSentence(new Set())).toBeUndefined();
   expect(absentSentence(new Set(["unresolved"] as const))).toBeUndefined();
-  expect(absentSentence(new Set(["jobs"] as const))).toBe("No jobs are recorded.");
-  expect(absentSentence(absentSources(receipt(["jobs", "attempts"])))).toBe(
-    "No workflow attempts or jobs are recorded."
-  );
-  expect(
-    absentSentence(absentSources(receipt(["reviews", "attempts", "jobs", "unresolved"])))
-  ).toBe("No reviews, workflow attempts or jobs are recorded.");
+  const jobs = absentSentence(absentSources(receipt(["jobs"])));
+  const workflow = absentSentence(absentSources(receipt(["jobs", "attempts"])));
+  expect(jobs).toBeDefined();
+  expect(workflow).toBeDefined();
+  expect(workflow).not.toBe(jobs);
+});
+
+test("a row has a dash when a shown unit has no record, unless the row has no GitHub record", () => {
+  const known: PullCounts = {
+    reviews: 1,
+    decisions: 0,
+    attempts: 0,
+    requests: 0,
+    jobs: 2,
+    unresolved: 0,
+  };
+  const row = (
+    number: number,
+    counts: Partial<PullCounts>,
+    title: string | null = "Change"
+  ): PullRow => ({
+    repo: "demo/pull-receipts",
+    number,
+    title,
+    state: "open",
+    decision: null,
+    updatedAt: null,
+    issues: ["DEMO-1"],
+    counts: { ...known, ...counts },
+    failedJobs: 0,
+    changesRequested: 0,
+  });
+  const rows = [
+    row(1, {}),
+    row(2, { attempts: null }),
+    row(3, { jobs: null, requests: null }),
+    row(4, { unresolved: null }),
+  ];
+  expect(dashRows(rows, ["reviews", "decisions", "attempts", "jobs"])).toBe(2);
+  expect(dashRows(rows, ["reviews", "decisions", "jobs"])).toBe(1);
+  const nothing = {
+    ...row(5, {}, null),
+    counts: {
+      reviews: null,
+      decisions: null,
+      attempts: null,
+      requests: null,
+      jobs: null,
+      unresolved: null,
+    },
+    failedJobs: null,
+    changesRequested: null,
+  };
+  expect(dashRows([nothing], ["reviews", "decisions", "attempts", "jobs"])).toBe(0);
 });

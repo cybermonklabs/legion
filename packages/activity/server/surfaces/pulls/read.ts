@@ -7,6 +7,7 @@ import {
   type PullEvent,
   type PullRow,
   type PullSort,
+  type pullDetailViewSchema,
   type pullOrderSchema,
   pullsCoverageSources,
 } from "./contract";
@@ -14,6 +15,7 @@ import {
   type CellsAt,
   type Counts,
   cellsAt,
+  findingAt,
   formAt,
   knownAt,
   type Range,
@@ -22,10 +24,17 @@ import {
   rangeReceiptsSql,
   receiptSources,
   unknownAt,
+  unknownAtNativeTime,
   type Window,
   windowAt,
 } from "./counts";
-import { decisionsAtSql, statesAtSql, statusSeenAtSql } from "./schema";
+import {
+  decisionsAtSql,
+  failedQueueAction,
+  pullsSurface,
+  statesAtSql,
+  statusSeenAtSql,
+} from "./schema";
 import { unitUrl } from "./units";
 
 export type Filters = {
@@ -36,10 +45,8 @@ export type Filters = {
 };
 export type ListPosition = [number | string | null, string, number];
 export type EventPosition = [0 | 1, number, string];
+export type PullDetailView = (typeof pullDetailViewSchema.options)[number];
 type PullKey = { repo: string; number: number };
-
-/** The name the core keeps the Pulls surface's preparation under. */
-export const pullsSurface = "pulls";
 
 type Prepared = PullKey &
   Receipts & {
@@ -62,6 +69,7 @@ type Prepared = PullKey &
     attempts_from: number | null;
     jobs_from: number | null;
     records_from: number | null;
+    loaded: 0 | 1;
     cells: Uint8Array | null;
   };
 
@@ -329,15 +337,25 @@ const sourceRows: [keyof typeof pullsCoverageSources, keyof Seen, string, string
   ],
 ];
 
-function coverageRows(rows: readonly { seen: Seen }[], captured: number): Coverage[] {
+const census =
+  "This is the current credit census from the saved refresh, not the credit at the observation cutoff.";
+
+function coverageRows(
+  rows: readonly { seen: Seen }[],
+  credited: readonly PullAt[],
+  captured: number
+): Coverage[] {
+  const unloaded = credited.filter(({ prepared }) => prepared.loaded === 0).length;
   return [
     {
       source: pullsCoverageSources.credit,
       host: null,
       through: iso(captured),
-      state: "complete",
+      state: unloaded === 0 ? "complete" : "partial",
       detail:
-        "This is the current credit census from the saved refresh, not the credit at the observation cutoff.",
+        unloaded === 0
+          ? census
+          : `${census} Not loaded yet: ${unloaded} of ${credited.length} credited pull requests. Their counts are unknown until a refresh reads them.`,
     },
     ...sourceRows.map(([source, column, absent, kept]): Coverage => {
       let through: number | null = null;
@@ -356,13 +374,23 @@ function coverageRows(rows: readonly { seen: Seen }[], captured: number): Covera
   ];
 }
 
-function withCoverage(receipt: Receipt, rows: readonly Summary[], captured: number): Receipt {
-  return { ...receipt, coverage: [...receipt.coverage, ...coverageRows(rows, captured)] };
+function withCoverage(
+  receipt: Receipt,
+  rows: readonly Summary[],
+  credited: readonly PullAt[],
+  captured: number
+): Receipt {
+  return {
+    ...receipt,
+    coverage: [...receipt.coverage, ...coverageRows(rows, credited, captured)],
+  };
 }
 
 /**
  * The Pulls coverage rows for every credited pull request in the selection at cutoff `observed`,
- * as `/api/pulls` adds them to its receipt with no filter.
+ * as `/api/pulls` adds them to its receipt with no filter. A pull request that is not `moved` had
+ * every record by the cutoff, so its prepared receipts are its receipts there. Only the others
+ * read their receipts at the cutoff.
  */
 export function pullsCoverage(
   db: Database,
@@ -371,7 +399,12 @@ export function pullsCoverage(
   cut: PulledCut,
   pulls = pullsAt(db, read, observed)
 ): Coverage[] {
-  return coverageRows(summaries(db, read, observed, pulls), cut.captured);
+  const moved = pulls.filter((pull) => pull.moved);
+  const seen = [
+    ...pulls.filter((pull) => !pull.moved),
+    ...(moved.length === 0 ? [] : summaries(db, read, observed, moved)),
+  ];
+  return coverageRows(seen, pulls, cut.captured);
 }
 
 /** The credited issue keys in the selection of each pull request, as JSON arrays. */
@@ -469,7 +502,7 @@ export function list(
   );
   const issues = issuesOf(db, read, pageRows);
   return {
-    receipt: withCoverage(read.receipt, rows, cut.captured),
+    receipt: withCoverage(read.receipt, rows, atCutoff, cut.captured),
     total: rows.length,
     rows: page.map(({ row, position }, index) => {
       const shownRow = shownAt.get(keyOf(row.repo, row.number));
@@ -495,15 +528,48 @@ export type EventRow = Omit<PullEvent, "at" | "receivedAt" | "url"> & {
   timeline: number;
 };
 
+function eventsSql(undated: 0 | 1, view: PullDetailView, moved: boolean) {
+  const page = (time: string, id: string) => `${time} >= $from AND ${time} < $before
+    AND ($id IS NULL OR ${time} < $last OR (${time} = $last AND ${id} > $id))`;
+  const shown =
+    view === "findings"
+      ? findingAt("e")
+      : `(${knownAt("e")} OR (${unknownAtNativeTime("e")}
+        AND NOT (e.unknown_from >= $from AND e.unknown_from < $to)))`;
+  const own = `SELECT e.repo, e.number, e.id AS id, ${formAt("e", "kind")}, e.label,
+      CASE WHEN e.undated = 0 THEN e.timeline END AS at, e.revision, e.run_id AS runId, e.attempt,
+      e.undated, e.timeline AS timeline
+    FROM pulls_event e
+    WHERE e.repo = $repo AND e.number = $number AND e.undated = ${undated}
+      AND ${page("e.timeline", "e.id")} AND ${shown}`;
+  const started = `SELECT e.repo, e.number, e.id, e.kind || '_unknown', NULL, e.received, e.label,
+      e.unknown_from, e.revision, e.run_id, e.attempt, e.undated, e.unknown_from
+    FROM pulls_event e
+    WHERE e.repo = $repo AND e.number = $number AND e.undated = 0
+      AND ${page("e.unknown_from", "e.id")} AND ${unknownAt("e")}`;
+  const actions = `SELECT q.repo, q.number, q.id, 'queue', q.action, q.received, q.reason, NULL,
+      NULL, NULL, NULL, 1, q.received
+    FROM pulls_queue q
+    WHERE q.repo = $repo AND q.number = $number AND q.received <= $observed
+      AND ${page("q.received", "q.id")}
+      ${view === "findings" ? `AND ${failedQueueAction("q")}` : ""}`;
+  const arms = [own];
+  if (undated === 0 && view === "all" && moved) arms.push(started);
+  if (undated === 1) arms.push(actions);
+  return `${arms.join(" UNION ALL ")} ORDER BY timeline DESC, id LIMIT $limit`;
+}
+
 export function detail(
   db: Database,
   read: SelectionRead,
   observed: number,
   cut: PulledCut,
   pull: PullKey,
+  view: PullDetailView,
   after: EventPosition | null
 ) {
-  const [summary] = summaries(db, read, observed, pullsAt(db, read, observed, { pulls: [pull] }));
+  const pulls = pullsAt(db, read, observed, { pulls: [pull] });
+  const [summary] = summaries(db, read, observed, pulls);
   if (summary === undefined)
     throw new HttpError(
       404,
@@ -511,27 +577,16 @@ export function detail(
       "This pull request has no credit in the selected scope."
     );
   const [issues] = issuesOf(db, read, [pull]);
-  const page = db.query<EventRow, Bindings>(`
-    SELECT e.repo, e.number, e.id, ${formAt("e", "kind")}, e.label,
-      CASE WHEN e.undated = 0 THEN e.timeline END AS at, e.revision, e.run_id AS runId, e.attempt,
-      e.undated, e.timeline
-    FROM pulls_event e
-    WHERE e.repo = $repo AND e.number = $number AND e.undated = $undated
-      AND e.timeline >= $from AND e.timeline < $before
-      AND ($id IS NULL OR e.timeline < $last OR (e.timeline = $last AND e.id > $id))
-      AND (${knownAt("e")} OR ${unknownAt("e")})
-    ORDER BY e.timeline DESC, e.id LIMIT $limit
-  `);
   const events: EventRow[] = [];
   for (const undated of [0, 1] as const) {
     if (after !== null && after[0] > undated) continue;
     const resume = after !== null && after[0] === undated;
     events.push(
-      ...page.all({
+      ...db.query<EventRow, Bindings>(eventsSql(undated, view, pulls[0]?.moved === true)).all({
         ...pull,
         observed,
-        undated,
         from: read.from,
+        to: read.to,
         before: resume ? Math.min(read.to, after[1] + 1) : read.to,
         last: resume ? after[1] : null,
         id: resume ? after[2] : null,
@@ -541,7 +596,7 @@ export function detail(
     if (events.length > pageSize) break;
   }
   return {
-    receipt: withCoverage(read.receipt, [summary], cut.captured),
+    receipt: withCoverage(read.receipt, [summary], pulls, cut.captured),
     pull: pullRow({ ...summary, issues: issues ?? "[]" }),
     events,
   };

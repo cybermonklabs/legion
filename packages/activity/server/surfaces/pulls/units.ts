@@ -37,6 +37,7 @@ export interface Snapshot {
   search: string;
   state: string;
   updated: number | null;
+  merged: number | null;
   received: number;
   head: string | null;
 }
@@ -110,6 +111,7 @@ export function snapshot(row: GithubReceipt): Snapshot {
     search: `${row.repo}#${row.number} ${title ?? ""}`.toLowerCase(),
     state: row.outcome,
     updated: row.at,
+    merged: row.mergedAt,
     received: row.receivedAt,
     head: row.revision || null,
   };
@@ -250,7 +252,10 @@ export function workflowUnits(
   return units;
 }
 
-/** What names a unit's GitHub page: its pull request, event ID and kind, run and attempt. */
+/**
+ * What names a unit's GitHub page: its pull request, event ID and kind, run and attempt. A queue
+ * action has no page of its own, so it links to its pull request's page.
+ */
 export type UnitLink = Pick<Unit, "repo" | "number" | "id" | "runId" | "attempt"> & {
   kind: PullEvent["kind"];
 };
@@ -272,5 +277,7 @@ export function unitUrl(unit: UnitLink) {
       return `${site}/actions/runs/${unit.runId}/job/${native}`;
     case "unresolved":
       return `${site}/runs/${native}`;
+    case "queue":
+      return `${site}/pull/${unit.number}`;
   }
 }

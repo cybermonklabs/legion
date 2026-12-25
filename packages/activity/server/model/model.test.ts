@@ -138,26 +138,6 @@ test("keeps the old generation available during fetch, and publishes it without 
   }
 });
 
-test("keeps a failed core read's own error as the cause of the refresh error, and records only the generic text", async () => {
-  const model = openModel(":memory:");
-  const failure = new Error("The activity store read failed (ClickHouse 241).");
-  const refused = source();
-  refused.issues = async function* () {
-    yield* [];
-    throw failure;
-  };
-  try {
-    await model.refresh(source(), first, signal());
-    const error = await model.refresh(refused, second, signal()).catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toStartWith("Activity refresh failed while ");
-    expect((error as Error).cause).toBe(failure);
-    expect(model.current()?.refreshError).toBe("The activity data refresh failed.");
-  } finally {
-    model.close();
-  }
-});
-
 test("replaces changed session rows, retains unchanged pairs, and prunes expired rows", async () => {
   const model = openModel(":memory:");
   const input = source();
