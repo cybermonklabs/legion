@@ -905,7 +905,7 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool, error) {
 // pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
+	bound := testwait.Bounded(r.t, deadline, testwait.Margin())
 	end := time.Now().Add(bound)
 	var jumped time.Duration
 	held := false

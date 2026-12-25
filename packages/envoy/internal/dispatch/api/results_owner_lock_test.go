@@ -353,9 +353,11 @@ func (*heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _
 func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if len(data.Batch.QueuedQueries) == 2 &&
-		data.Batch.QueuedQueries[0].SQL == store.OwnerLockStatement && data.Batch.QueuedQueries[1].SQL == parentKeyRead {
-		h.hold(ctx)
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == store.OwnerLockStatement {
+			h.hold(ctx)
+			break
+		}
 	}
 	return ctx
 }
