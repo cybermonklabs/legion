@@ -13,6 +13,8 @@ import (
 
 var flowTargetDecimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
+const flowTargetLength = 32
+
 func readFlowTargetHours(value *yaml.Node, key string) (map[string]*big.Rat, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
@@ -49,6 +51,10 @@ func readFlowTargetHours(value *yaml.Node, key string) (map[string]*big.Rat, err
 		target, ok := new(big.Rat).SetString(text)
 		if !ok || target.Sign() <= 0 {
 			return nil, fmt.Errorf("%s must give hours as a positive decimal", place)
+		}
+		if digits, _ := target.FloatPrec(); len(scalar.Value) > flowTargetLength || len(target.FloatString(digits)) > flowTargetLength {
+			return nil, fmt.Errorf("%s gives the hours of %s in more than %d characters, as written or as the exact decimal the state shows; a target takes at most %d characters both ways",
+				place, repo.String(), flowTargetLength, flowTargetLength)
 		}
 		targets[normal] = target
 	}

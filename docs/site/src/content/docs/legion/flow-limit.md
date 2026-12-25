@@ -36,6 +36,7 @@ projects:
 The example is not a recommended target.
 Use measured times for your own runs.
 A target must be a positive decimal.
+The daemon refuses a target longer than 32 characters, as written or as the exact decimal that state shows.
 The daemon reads it at its next boot.
 If you omit a repository from the map, its flow limit is off.
 
