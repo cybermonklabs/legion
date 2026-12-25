@@ -12,7 +12,7 @@ import (
 
 const searchIndexSyncLimit = 64 << 20
 
-type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFailed string }
+type searchIndexLines struct{ built, background, graphsRunning, readFailed, sizeFailed, buildFailed string }
 
 func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
 	ready, err := store.SearchIndexesReady(ctx, database.Pool)
@@ -36,13 +36,17 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 	pause := store.KeyPollFirstPause
 	waited := false
 	for {
-		built, err := database.BuildSearchIndexes(ctx)
+		results, err := database.BuildSearchIndexes(ctx)
 		if err == nil {
-			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
+			slog.Info(lines.built, "built", len(results), "search_items_bytes", size, "took", time.Since(started).String())
 			return false
 		}
+		if errors.Is(err, store.ErrMeaningGraphBuildsRunning) {
+			slog.Info(lines.graphsRunning, "built", results)
+			return true
+		}
 		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
-			slog.Error(lines.buildFailed, "error", err, "built", built)
+			slog.Error(lines.buildFailed, "error", err, "built", results)
 			return true
 		}
 		if !waited {
@@ -61,7 +65,7 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
-		readFailed: searchIndexesReadFailedLine,
+		graphsRunning: searchIndexesGraphsRunningLine, readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
 	})
 }
@@ -69,16 +73,18 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 const (
 	searchIndexesBeforeServingLine = "dispatch: built the search indexes before serving"
 	searchIndexesBackgroundLine    = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+	searchIndexesGraphsRunningLine = "dispatch: meaning graph builds are running; building the search indexes in the background"
 	searchIndexesSizeFailedLine    = "dispatch: reading the size of search_items failed; building the search indexes in the background"
 	searchIndexesBuildFailedLine   = "dispatch: building the search indexes before serving failed; building them in the background"
 )
 
 const (
-	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
-	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
-	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateBuiltLine         = "dispatch: built the search indexes in the migrate step"
+	searchIndexesMigrateBackgroundLine    = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateGraphsRunningLine = "dispatch: meaning graph builds are running; the serving processes build the search indexes in the background once they are ready"
+	searchIndexesMigrateReadFailedLine    = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateSizeFailedLine    = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
+	searchIndexesMigrateBuildFailedLine   = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
 )
 
 const searchIndexesReadFailedLine = "dispatch: reading whether the search indexes are built failed; building them in the background"

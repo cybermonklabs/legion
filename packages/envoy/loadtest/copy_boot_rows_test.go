@@ -109,7 +109,7 @@ var copyBootWork = map[string]copyBootWorkRun{
 				break
 			}
 		}
-		_, err := database.BuildMeaningVectorIndexes(ctx)
+		_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 		return err
 	}},
 	"search_items_fill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSearchItems }),

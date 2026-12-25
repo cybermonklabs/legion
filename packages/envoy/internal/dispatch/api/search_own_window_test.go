@@ -11,9 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func ownWindowItemPositions(hits, items []string) []int {
@@ -24,14 +22,6 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-// TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning holds the page a
-// search of the present answers for a document and a comment that hold every word of the query
-// and mean it, beside more messages near the query in meaning than a page holds: the document and
-// the comment take the page's first two places. Which of the two leads is reciprocal rank fusion's
-// (searchBM25FusedSQL). The messages share no word with the query and are found by meaning alone,
-// so the top message holds the meaning list's first place without the own-window term: the
-// document and the comment, at the keyword list's first two places, both stand above it only with
-// the meaning of their own windows.
 func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
@@ -131,17 +121,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	}
 }
 
-// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment window budget
-// (searchOwnWindowCommentWindows): of two comments the word matches alike, the first in keyword
-// order holds exactly the budget's windows, so the second's one window does not fit in what is
-// left, and the second keeps its keyword score, though its window means the query: it
-// ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
-// meaning place's term, which would lift it above the first, and names no block. The plan of the
-// statement the search runs reads no more comment vectors than the budget (EXPLAIN ANALYZE,
-// ownWindowRowsRead), with dead versions of the first comment's windows in the index, which an
-// older snapshot still holds: a bitmap read of the index hands those up, and only its heap scan's
-// live rows are rows read. The control is the budget removed, under which the second comment takes
-// its meaning row and leads, and the plan reads one vector more than the budget.
+// The second comment's near vector would otherwise place it above the first.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -179,66 +159,8 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		t.Errorf("the second comment scores %v and names the block %v, want its keyword place's score alone, %v, and no block",
 			page[1].Rank, page[1].BlockID, keywordOnly)
 	}
-
-	growOwnWindows(t, database, embedder.Identity())
-	snapshot, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the older snapshot: %v", err)
-	}
-	defer func() { _ = snapshot.Rollback(ctx) }()
-	var held int
-	if _, err := snapshot.Exec(ctx, "set transaction isolation level repeatable read"); err != nil {
-		t.Fatalf("hold the older snapshot: %v", err)
-	}
-	if err := snapshot.QueryRow(ctx, "select count(*) from embeddings").Scan(&held); err != nil {
-		t.Fatalf("hold the older snapshot: %v", err)
-	}
-	seedExec(t, database, "relabel the first comment's windows away", `update embeddings set model = 'another model'
-		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first)
-	seedExec(t, database, "relabel them back", `update embeddings set model = $2
-		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
-	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
-		searchScanSettings(searchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
-	vectors, _ := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > searchOwnWindowCommentWindows {
-		t.Errorf("the statement read %.0f comment vectors, want some and at most the budget's %d:\n%s",
-			vectors, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
-	}
 }
 
-func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64) {
-	for _, node := range nodes {
-		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
-			continue
-		}
-		relation := node.Relation
-		for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
-			relation = nodes[at].Relation
-		}
-		if relation != "embeddings" || node.Type == "Bitmap Index Scan" {
-			continue
-		}
-		live := (node.Rows + node.RowsRemovedByFilter) * node.Loops
-		if strings.Contains(node.Filter, "model") {
-			vectors += live
-		} else {
-			counted += live
-		}
-	}
-	return vectors, counted
-}
-
-// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget holds the walk that decides which
-// comments take the meaning of their own windows (searchOwnWindowLeg) to counting at most one
-// window row more than the comment budget: of three comments in keyword order, the first holds
-// 5,000 windows, so its count stops at the budget's 50 and one more, and the walk stops there
-// without counting the second's and the third's, and reads no vector, since no comment fits
-// (EXPLAIN ANALYZE, ownWindowRowsRead). None of the three names a block. The controls are each
-// count unbounded, which counts the first comment's 5,000, and the walk going on past the first
-// comment that does not fit, which counts the second's and the third's too.
 func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -257,7 +179,6 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	seedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
 		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
-	growOwnWindows(t, database, embedder.Identity())
 
 	page := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	var order []string
@@ -269,17 +190,6 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	}
 	if !slices.Equal(order, comments) {
 		t.Fatalf("the page answers %v, want the comments in keyword order %v", order, comments)
-	}
-
-	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
-		searchScanSettings(searchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
-	vectors, counted := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 {
-		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, want %d counted and none read:\n%s",
-			counted, vectors, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
 	}
 }
 

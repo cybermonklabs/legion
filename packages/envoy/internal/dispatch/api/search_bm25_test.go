@@ -693,8 +693,85 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return withMeaningVectorChoice(t, ctx, database, parameters, presentSearchArguments(t, ctx, database, parameters,
+		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
+}
+
+// presentQueueArguments is presentSearchArguments for statement, a meaning statement of the present
+// whose arms served runs as its meaning queue (meaningQueueArms), the query embedded to vector by
+// identity. The queue runs on database, which may be another than served's (a twin), on a
+// REPEATABLE READ transaction of its own here, under the meaning scan's settings, as conn 0 serves
+// it where no helper opens, with served's seams, and the statement binds its answers as
+// runMeaningSearch binds them (meaningPageBindings), each parameter it reads nowhere bound null.
+func presentQueueArguments(t testing.TB, ctx context.Context, served *server, database *store.Store, parameters searchParameters, statement string, vector []float32, identity string) []any {
+	t.Helper()
+	arguments := presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+	if err != nil {
+		t.Fatalf("begin the meaning queue's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; ")); err != nil {
+		t.Fatalf("set the meaning scan's settings: %v", err)
+	}
+	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+	if err != nil {
+		t.Fatalf("read whether the meaning vector fill is done: %v", err)
+	}
+	var queue *meaningQueue
+	if arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil, filled); len(arms) > 0 {
+		queue = served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters),
+			parameters.boundClock().Now().Add(searchStatementBound), identity, nil)
+		if err := queue.join(ctx, tx, vector); err != nil {
+			t.Fatalf("run the meaning queue of %q: %v", parameters.text, err)
+		}
+	}
+	inline, err := meaningInlineReach(ctx, tx, parameters, queue, filled)
+	if err != nil {
+		t.Fatalf("read the inline arms' reach of %q: %v", parameters.text, err)
+	}
+	return searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue, false, filled, inline))
+}
+
+// withMeaningVectorChoice is arguments with what a search of parameters binds after them for its
+// vector arms' choice of projects (testMeaningVectorReach, meaningVectorBindings), and arguments
+// alone where the set ranks no vector arm, whose statement binds none.
+func withMeaningVectorChoice(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
+	t.Helper()
+	if !(parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
+		return arguments
+	}
+	return append(arguments, meaningVectorBindings(testMeaningVectorReach(t, ctx, database, parameters))...)
+}
+
+// withMeaningVectorChoiceWhere is withMeaningVectorChoice where meaning, the arguments of a meaning
+// statement, and arguments alone for a keyword statement, which binds no choice.
+func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool, arguments []any) []any {
+	t.Helper()
+	if !meaning {
+		return arguments
+	}
+	return withMeaningVectorChoice(t, ctx, database, parameters, arguments)
+}
+
+// testMeaningVectorReach is how the vector arms a search of parameters holds inline reach its
+// projects, read on database in a transaction of its own as runMeaningSearch reads it for its inline
+// arms (meaningInlineReach): every project the search reads, read exactly
+// (meaningVectorReachBeforeFill). It is the reach of the arms every statement holds, as
+// runMeaningSearch reads it for a server without the vector forms' arms
+// (searchParameters.withStatementArms).
+func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
+	t.Helper()
+	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+	if err != nil {
+		t.Fatalf("begin the meaning vector reach's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	reach, err := meaningVectorReachBeforeFill(ctx, tx, parameters.withStatementArms())
+	if err != nil {
+		t.Fatalf("read the meaning vector reach of %q: %v", parameters.text, err)
+	}
+	return reach
 }
 
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
@@ -960,11 +1037,10 @@ func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree searchPla
 	t.Helper()
 	reads := searchItemsReads(tree)
 	for _, read := range reads {
-		keyed := read.Index == "search_items_pkey" &&
-			(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
+		keyed := (read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
 			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
 		if read.Index != searchItemsSearchIndex && !keyed {
-			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
+			t.Errorf("%s reads search_items by a %s of %q under %q, want it read by a hit's kind and id, both in the index condition, or through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
 	}

@@ -29,7 +29,7 @@ Case e then holds one repeatable-read snapshot across both freeze passes.
 
 The cases check:
 
-- a: two HNSW heaps and one plain heap, each with live rows and dead row versions committed before the pass, including two indexes on one HNSW heap: the HNSW heaps freeze with zero index scans, and each one's catalog `relfrozenxid` equals the removable cutoff its run line names; the plain heap does not change.
+- a: two HNSW heaps and one plain heap, each with live rows and dead row versions committed before the pass, including two indexes on one HNSW heap: each heap freezes with zero index scans, the plain heap too since the freeze covers every relation it may vacuum ([`hnsw-freeze-all.sh`](hnsw-freeze-all.md)), and each one's catalog `relfrozenxid` equals the removable cutoff its run line names.
   The live rows matter: only tuples that survive pruning can hold a vacuum without `FREEZE` short of the cutoff.
   Before the pass, a transaction deletes one live row of each HNSW heap and stays open until the case ends.
   PostgreSQL also freezes a page without `FREEZE` when the vacuum writes the page's first full-page image after a checkpoint, for its prune or for a hint bit under data checksums, and the page would then be all-frozen.

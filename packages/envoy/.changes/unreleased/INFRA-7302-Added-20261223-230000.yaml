@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A search filtered by `status`, `author` or a date window counts first, in one pass per kind over
+  `search_items`, the windows that pass its filter in each document or comment slice above 10,000
+  copies. A slice whose complete count is at most 50,000 document or 71,428 comment windows is read
+  exactly by those windows' codes, also where its graph is cold, missing or held; any other slice
+  is walked with the filter before the walk's limit, at `hnsw.max_scan_tuples` 1. Each kind's
+  filtered work runs within 1 s for documents and 4 s for comments, and within each slice's share
+  of the search's time left. One search at a time in each process runs the count passes; a filtered
+  search that finds that place held walks such slices within their share of the time left. A slice
+  its time left out, a walk after a pass that timed out or in a search that found the place held,
+  and a short walk that the count does not prove whole, mark the answer `degraded: meaning_partial`
+  with cause `filter_budget`. The search record holds a `filtered_pass` step for each kind's pass,
+  with its time and `ok`, `row_bound`, `timed_out` or `indexes_missing`. The pass reads three new
+  btree indexes of `search_items`, which the search index build builds after the migrations, and
+  `issues_project_status` on `issues`, which migration `20261223213700` builds concurrently.
+time: 2026-12-23T23:00:00Z
+custom:
+  Issue: INFRA-7302

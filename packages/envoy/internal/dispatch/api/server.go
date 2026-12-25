@@ -277,6 +277,13 @@ type Deps struct {
 	// test builds, a search of the present drains search_items_queue before it reads
 	// (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
+	// MeaningVectors is which meaning_vectors partitions this process has read into the database's
+	// shared buffers (cmd/dispatch runs RunMeaningVectorPrewarm on it). A search of the present reads
+	// a small project's copies exactly and walks the graph of a large project's warm partition for
+	// its document and comment arms (meaningVectorReachIn); nil, as every server a test builds leaves
+	// it unless it says otherwise, runs neither arm, and documents and comments are ranked by their
+	// keyword arms and the meaning of their own windows.
+	MeaningVectors *MeaningVectorResidency
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -695,6 +702,8 @@ type DepsInput struct {
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
+	// MeaningVectors is the process's meaning vector residency. See Deps.MeaningVectors.
+	MeaningVectors *MeaningVectorResidency
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 
@@ -909,6 +918,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
+		MeaningVectors:               input.MeaningVectors,
 		Files:                        input.Files,
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
@@ -1025,6 +1035,12 @@ type server struct {
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
+	// queuedLiveRows keeps the live rows of the queued items that every pick reads
+	// (readRelatedTermCounts), so a pick rebuilds only the items whose source rows were written
+	// since a pick of this process last read them (related_terms_cache.go). Every server register
+	// mounts has one; a server a test builds directly (directServer) has none, and a pick through a
+	// nil one rebuilds every queued item of its project.
+	queuedLiveRows *queuedLiveRowCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -1290,9 +1306,19 @@ func (s *server) meaningSlotWaitBound() time.Duration {
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
 // question answerer waits for a shared slot within its deadline. Related checks also need one of
 // the relatedWork places, so those checks cannot occupy the final shared slot.
+//
+// filtered is the process's one extended-budget place. A search filtered by status, author or a
+// written time whose document or comment slice is above its kind's exact-read bound tries to take
+// it once, without waiting, before its count passes (meaningQueue.build), and gives it back only
+// once its meaning queue has stopped (meaningQueue.stop). Such a search spends up to 1 s on
+// documents and 4 s on comments beside its other slices, while it holds a shared slot and its
+// helpers' connections, so a few of them at once would hold every slot for seconds. A search
+// refused the place runs no count pass: it walks each such slice with the walk's first graph
+// search alone, within the slice's share of the time left, marked filter_budget.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
+	filtered    *semaphore.Weighted
 }
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
@@ -1302,9 +1328,20 @@ func (s *server) meaningSearchSlots() meaningSlots {
 		s.meaningSlots = meaningSlots{
 			shared:      semaphore.NewWeighted(meaningSearchLimit),
 			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
+			filtered:    semaphore.NewWeighted(1),
 		}
 	})
 	return s.meaningSlots
+}
+
+// tryFilteredPlace takes the extended-budget place if it is free now, and never waits for it.
+func (s meaningSlots) tryFilteredPlace() bool {
+	return s.filtered.TryAcquire(1)
+}
+
+// releaseFilteredPlace gives back the extended-budget place its holder took (tryFilteredPlace).
+func (s meaningSlots) releaseFilteredPlace() {
+	s.filtered.Release(1)
 }
 
 // errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
@@ -1427,11 +1464,16 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if splitting := meaningGraphsSplittingReaders(store.MeaningGraphKinds, graphstore.Visibilities(), meaningGraphVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: meaning graphs admit rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
 		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
 		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
+		queuedLiveRows: newQueuedLiveRowCache(
+			memorybudget.Share(memory, queuedLiveRowCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
@@ -1489,6 +1531,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.searchDegraded = registerSearchDegraded(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})

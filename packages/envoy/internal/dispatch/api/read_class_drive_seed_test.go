@@ -31,17 +31,16 @@ import (
 )
 
 const (
-	drivePerson            = "ada@example.com"
-	driveSession           = "ses_d71e0a5b3c9f"
-	driveUntiedSession     = "ses_4a8c2e6f0b1d"
-	driveProject           = "DRV"
-	driveRelatedProject    = "RELB"
-	precheckRelatedProject = "RELA"
-	driveRepo              = "acme/widgets"
-	driveSpecRepo          = "legion/arch"
-	driveWindowRepo        = "acme/gadgets"
-	driveWindowCap         = 2
-	driveSessionsJSON      = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
+	drivePerson         = "ada@example.com"
+	driveSession        = "ses_d71e0a5b3c9f"
+	driveUntiedSession  = "ses_4a8c2e6f0b1d"
+	driveProject        = "DRV"
+	driveRelatedProject = "RELB"
+	driveRepo           = "acme/widgets"
+	driveSpecRepo       = "legion/arch"
+	driveWindowRepo     = "acme/gadgets"
+	driveWindowCap      = 2
+	driveSessionsJSON   = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )
 
@@ -127,31 +126,6 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	}
 	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
-	}
-	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
-	if err != nil {
-		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
-	}
-	var projects []string
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			rows.Close()
-			return err
-		}
-		projects = append(projects, project)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, project := range projects {
-		select {
-		case <-s.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	return s.detached.WaitContext(ctx)
 }
@@ -297,9 +271,8 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["person"] = drivePerson
 	w.values["project"] = driveProject
 	w.values["relatedProject"] = driveRelatedProject
-	w.values["precheckProject"] = precheckRelatedProject
 
-	for _, project := range []string{driveProject, driveRelatedProject, precheckRelatedProject} {
+	for _, project := range []string{driveProject, driveRelatedProject} {
 		w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 	}
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/default-repository", map[string]any{"repo": driveRepo}, http.StatusOK)

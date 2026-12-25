@@ -156,6 +156,7 @@ type AppContextOptions struct {
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
+	MeaningVectors               *api.MeaningVectorResidency
 	Files                        files.Store
 	PodView                      api.PodReader
 	LargeFileStorage             string
@@ -290,6 +291,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
+		MeaningVectors:               opts.MeaningVectors,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,

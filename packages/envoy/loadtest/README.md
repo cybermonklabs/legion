@@ -459,7 +459,7 @@ For the generator examples, run the local setup first to build its binary.
 
 - Outside services are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.
-  Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
+  Embedding queries use their sample, or with `--embed-query-delays` a draw of production's query embedding times (`loadgen stub-embed -h`, `-query-delays`); document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.
 
 - Service tokens use the copy's issuer and audience. The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.

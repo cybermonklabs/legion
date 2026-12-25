@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `related_checks` records a question's related-item check's cross-project leg beside `keyword_ms`,
+  `meaning_ms` and `total_ms` (migration `20261223070300`): `cross_project_ms`, the leg's own time
+  from its start to its answer or to the end of the check's wait for it; `cross_project_dropped`,
+  true where the check's answer carries nothing of the leg; and `cross_project_drop_reason`,
+  `grace_ended`, `slot_wait`, `read_failed` or `no_connection`, null unless the leg was dropped. Null
+  in all three means the leg did not run, as for a write that is not a question and a check whose
+  meaning stage fell back to keywords.
+time: 2026-12-23T08:00:04Z
+custom:
+  Issue: INFRA-7302

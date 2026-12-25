@@ -82,7 +82,7 @@ type asOfWorld struct {
 	hidden                                                    string
 }
 
-func asOfWrite(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
+func asOfWrite(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, handler, method, target, body, login)
 	if response.Code/100 != 2 {

@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "searchitemswriters",
+    srcs = ["searchitemswriters.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/searchitemswriters",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "searchitemswriters_test",
+    size = "small",
+    srcs = ["searchitemswriters_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":searchitemswriters"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A degraded search answer names its reason and cause on the request line
+  (`search_degraded=<reason>`, and `search_<reason>=<cause>` for a reason that takes one), in its
+  search record (`degraded` and `degraded_cause`, migration `20261223070200`, read through
+  `GET /api/v1/search-records` and `GET /api/v2/search-records`) and in
+  `envoy_dispatch_search_degraded_total{reason,cause}`, which counts each degraded answer once.
+  `meaning_partial`, which a search answers where its meaning half left a slice out, takes
+  `graph_missing`, `graph_cold`, `reach_failed` or `graph_held`, the first in that order where
+  several apply; `embedder_unavailable` takes `slots_busy`, `no_embedder`, `embed_timeout`,
+  `embed_cancelled` or `embed_failed`. A search abandoned while embedding keeps its cancellation
+  cause on the request line and its fallback reason in the record, but counts no degraded answer.
+  The record's `cold_dropped` step keeps the full number of meaning items the cold budget dropped
+  before their walk, with a sample of at most ten kind/project pairs.
+time: 2026-12-23T08:00:03Z
+custom:
+  Issue: INFRA-7302

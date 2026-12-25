@@ -106,8 +106,11 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		defer close(served)
 		handler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
+	// pg_stat_activity keeps only a statement's first track_activity_query_size bytes, and the
+	// meaning statement names embeddings past them; it names meaning_vector_graphs, the CTE its
+	// vector arms open with (meaningVectorGraphs), within them, and no keyword statement names it.
 	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%meaning_vector_graphs%")
 		if err != nil {
 			t.Fatal(err)
 		}

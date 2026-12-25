@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The related-item check holds what it offers to the grants of the stage that answers. Its meaning
+  stage keeps the keyword matches of the check's project only where its own read of the caller's
+  grants still reads that project, and the check keeps the cross-project leg's answered questions
+  only of projects that read reads. Its keyword stage picks the text's words in its own transaction,
+  after its read of the caller's grants, so a project the caller lost before that read lends no
+  word to the pick. A create's related check no longer opens a transaction for its pick, so an
+  issue create sends two statements and two round trips fewer.
+time: 2026-12-23T03:45:00Z
+custom:
+  Issue: INFRA-7302

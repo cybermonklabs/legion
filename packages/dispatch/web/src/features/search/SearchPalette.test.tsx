@@ -3,6 +3,7 @@ import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -1915,6 +1916,30 @@ test("shows hits with a notice while the search indexes are still being built", 
     expect(line.textContent).toBe(
       "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("shows hits with a notice when meaning search left part of its search out", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
+    );
+    expect(line.textContent).not.toContain("not running");
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();

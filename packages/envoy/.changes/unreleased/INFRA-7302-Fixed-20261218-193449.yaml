@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A repeat of a keyed write, under the same `Idempotency-Key`, leaves out of the kept answer each
+  item it names that the caller may no longer read: an offer of a related-item check, in a
+  create's or an ask's `advice`, a document edit's decision-block checks or the answer of a `POST`
+  related route of `/api/v1` or `/api/v2`, and a near copy named in a create's `title_matches` or
+  `likely_duplicate`, in a `409 POSSIBLE_DUPLICATE`'s candidates or in the `near_copy_check` note of
+  a create let in unchecked because its refusal could not be recorded. A list drops the item,
+  `likely_duplicate` is left out, the `409`'s message names the first near copy the caller may
+  still read, or none, and the note says that the refusal named an issue the caller may no longer
+  read. Every other byte is replayed as it was kept, so a repeat whose caller may
+  still read every item it names is the first answer byte for byte.
+time: 2026-12-18T19:34:49Z
+custom:
+    Issue: INFRA-7302

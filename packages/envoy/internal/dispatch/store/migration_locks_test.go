@@ -220,6 +220,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
 		},
+		// The concurrent build of issues_project_status holds issues to SHARE UPDATE EXCLUSIVE, which
+		// no read or write of an issue waits on.
+		"20261223213700_issues_project_status": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
 		"20261224024523_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},

@@ -10,13 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -99,6 +102,10 @@ type bootConfig struct {
 	MaintenanceSweepInterval      time.Duration
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
+	IndexUpkeep                   indexupkeep.Config
+	DatabaseGauge                 dbgauge.Gauge
+	DatabaseGaugeConfig           string
+	DatabaseGaugeFile             string
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
 	CoverageFillTimeout           time.Duration
@@ -119,6 +126,7 @@ type bootConfig struct {
 	OIDCDiscoveryRetry            time.Duration
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
+	EmbedderFile                  string
 	CreateStaged                  bool
 	ReconcileAtStart              bool
 	PoolBudget                    int
@@ -170,7 +178,10 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	MeaningVectorArms         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	MeaningVectorPrewarm      api.MeaningVectorPrewarm
+	MeaningGraphBuild         store.GraphBuildBudget
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings
