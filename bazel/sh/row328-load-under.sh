@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Row 328's control --run_under. Beside every run it starts the shapes kit's load (four busy loops,
-# ROW328_COPY_LOOPS loops of cp -RL of the runfiles' main tree, two by default, one loop of dd 1 GiB
-# with fsync) and ROW328_FSYNC_WRITERS loops that each rewrite a 4 KiB file with fsync, all under ROW328_LOAD_DIR
+# Row 328's control --run_under. Beside every run it starts the shapes kit's load
+# (ROW328_BUSY_LOOPS busy loops, four by default, ROW328_COPY_LOOPS loops of cp -RL of the runfiles'
+# main tree, two by default, one loop of dd 1 GiB with fsync) and ROW328_FSYNC_WRITERS loops that
+# each rewrite a 4 KiB file with fsync, all under ROW328_LOAD_DIR
 # so the load stays on the disk when the sandbox base is in memory. The test runs under
 # row328-sample.py, then test_path_ci as CI runs every test. Each loop ends with this process.
 set -uo pipefail
@@ -10,6 +11,7 @@ src=$TEST_SRCDIR/_main
 load=${ROW328_LOAD_DIR:-$TEST_TMPDIR}/row328-load.$$
 writers=${ROW328_FSYNC_WRITERS:-0}
 copies=${ROW328_COPY_LOOPS:-2}
+busy=${ROW328_BUSY_LOOPS:-4}
 wrapper=$$
 pgids=()
 
@@ -18,7 +20,7 @@ alive() { kill -0 "$wrapper" 2> /dev/null; }
 mkdir -p "$load" 2> /dev/null || load=$TEST_TMPDIR/row328-load.$$
 mkdir -p "$load"
 set -m
-for _ in 1 2 3 4; do
+for _ in $(seq "$busy"); do
   (while alive; do :; done) &
   pgids+=($!)
 done
@@ -46,7 +48,7 @@ done
 set +m
 export ROW328_LOAD_PGIDS="${pgids[*]}"
 
-echo "row328 load: ${TEST_TARGET:-?} at $(date -u +%T): 4 busy loops, $copies loops of cp -RL $src," \
+echo "row328 load: ${TEST_TARGET:-?} at $(date -u +%T): $busy busy loops, $copies loops of cp -RL $src," \
   "1 loop of dd 1 GiB with fsync, $writers loops of dd 4 KiB with fsync, under $load ($(findmnt -no FSTYPE -T "$load"))"
 echo "row328 env: TMPDIR=${TMPDIR-unset} TEST_TMPDIR=$TEST_TMPDIR HOME=${HOME-unset};" \
   "sandbox $(findmnt -no TARGET,FSTYPE,OPTIONS -T "$TEST_SRCDIR"); TEST_TMPDIR $(findmnt -no TARGET,FSTYPE -T "$TEST_TMPDIR");" \
