@@ -2511,7 +2511,8 @@ Each listener counts each wake it decides, whether or not its publish then succe
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the new form of the subject (`contracts.CanonicalTopic`) and the interval (`followedWakeID`).
+An event that Dispatch stores under both forms of an issue's subject is therefore one followed-topic wake for each session that follows it, and its report names the new form.
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
 The copy the send route stores, each repeat of its send under the same idempotency key, and the copy Dispatch queues for a send the route answered `404` all carry that dedupe key (`contracts.AgentSendEnvelope`).
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject.
