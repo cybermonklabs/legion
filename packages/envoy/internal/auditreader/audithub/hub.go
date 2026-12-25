@@ -241,6 +241,22 @@ func (h *Hub) RetireServer(i int) {
 // connection.
 func (h *Hub) ClientsOf(name string) []string {
 	var on []string
+	h.eachConnection(name, func(server string, _ time.Time) { on = append(on, server) })
+	return on
+}
+
+// LastStart is when the newest connection of the client name started.
+func (h *Hub) LastStart(name string) time.Time {
+	var last time.Time
+	h.eachConnection(name, func(_ string, start time.Time) {
+		if start.After(last) {
+			last = start
+		}
+	})
+	return last
+}
+
+func (h *Hub) eachConnection(name string, take func(server string, start time.Time)) {
 	for _, server := range h.running() {
 		connections, err := server.Connz(&natsserver.ConnzOptions{Limit: 10_000})
 		if err != nil {
@@ -248,11 +264,10 @@ func (h *Hub) ClientsOf(name string) []string {
 		}
 		for _, connection := range connections.Conns {
 			if connection.Name == name {
-				on = append(on, server.Name())
+				take(server.Name(), connection.Start)
 			}
 		}
 	}
-	return on
 }
 
 // Refuse makes the callout refuse the service name from now on, until it is called with "".

@@ -30,6 +30,7 @@ type run struct {
 	outage, after time.Duration
 	reader        []string
 	timing        auditreader.Timing
+	stores        string
 
 	steps *stepLog
 	hub   *audithub.Hub
@@ -66,19 +67,13 @@ const marker = "AUDIT_HARNESS_BODY_MARKER"
 const outageStream = "AUDIT_HARNESS_DURING_A_STOP"
 
 type identity struct {
-	name   string
+	user   string
 	as     nats.Option
 	stream string
 }
 
-func (r *run) identity(name string, as nats.Option) identity {
-	clean := strings.Map(func(c rune) rune {
-		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' {
-			return c
-		}
-		return '_'
-	}, name)
-	return identity{name: name, as: as, stream: "AUDIT_HARNESS_" + clean}
+func writer(user, label string, as nats.Option) identity {
+	return identity{user: user, as: as, stream: "AUDIT_HARNESS_" + label}
 }
 
 func scratchGrant(streams ...string) natsgrant.Permissions {
@@ -114,14 +109,14 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 	settings := audithub.Settings{Services: r.services, Granted: map[string]natsgrant.Permissions{}, Static: []testnats.StaticUser{audithub.Flow()}}
 	for i, kind := range []config.NATSServiceKind{config.NATSWebhookListener, config.NATSDispatch, config.NATSListener} {
 		service := r.service(kind)
-		of := r.identity(service.Name(), func(o *nats.Options) error { return r.hub.AsService(service)(o) })
-		settings.Granted[of.name] = scratchGrant(of.stream, outageStream)
-		static := r.identity("static "+staticUsers[i], audithub.AsStatic(staticUsers[i]))
+		of := writer(service.Name(), string(kind), func(o *nats.Options) error { return r.hub.AsService(service)(o) })
+		settings.Granted[of.user] = scratchGrant(of.stream, outageStream)
+		static := writer(audithub.StaticPublic(staticUsers[i]), "static-"+staticUsers[i], audithub.AsStatic(staticUsers[i]))
 		grant := scratchGrant(static.stream)
-		settings.Static = append(settings.Static, testnats.StaticUser{NKey: audithub.StaticPublic(staticUsers[i]), Publish: grant.Publish, Subscribe: grant.Subscribe})
+		settings.Static = append(settings.Static, testnats.StaticUser{NKey: static.user, Publish: grant.Publish, Subscribe: grant.Subscribe})
 		writers = append(writers, of, static)
 	}
-	if settings.Dir, err = os.MkdirTemp("", "audit-harness-"); err != nil {
+	if settings.Dir, err = os.MkdirTemp(r.stores, "audit-harness-"); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(settings.Dir)) }()
@@ -164,7 +159,7 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 			return err
 		}
 	}
-	if err := r.oneServerDown(ctx, readers[0]); err != nil {
+	if err := r.oneServerDown(ctx, readers); err != nil {
 		return err
 	}
 	if err := r.await(ctx, readers); err != nil {
@@ -286,13 +281,13 @@ func (r *run) on(server string, readers []*instance) []string {
 }
 
 func (r *run) connect(of identity, server int, options ...nats.Option) (*nats.Conn, error) {
-	began, name := time.Now(), "audit-harness "+of.name
+	began, name := time.Now(), "audit-harness "+of.user
 	conn, err := nats.Connect(strings.Join(r.hub.URLs(server), ","), append(options, of.as, nats.Name(name), nats.DontRandomize(),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.IgnoreAuthErrorAbort())...)
 	if err != nil {
-		return nil, fmt.Errorf("connect as %s: %w", of.name, err)
+		return nil, fmt.Errorf("connect as %s: %w", of.user, err)
 	}
-	r.steps.write(step{At: began, Step: "connect", Identity: of.name, ClientName: name, ClientServer: conn.ConnectedServerName()})
+	r.steps.write(step{At: began, Step: "connect", Identity: of.user, ClientName: name, ClientServer: conn.ConnectedServerName()})
 	return conn, nil
 }
 
@@ -300,7 +295,7 @@ const answerWithin = 5 * time.Second
 
 func (r *run) ask(ctx context.Context, conn *nats.Conn, of identity, verb, stream string, body []byte) error {
 	for {
-		began := step{At: time.Now(), Step: "request", Identity: of.name, Verb: verb, Stream: stream, ClientServer: conn.ConnectedServerName()}
+		began := step{At: time.Now(), Step: "request", Identity: of.user, Verb: verb, Stream: stream, ClientServer: conn.ConnectedServerName()}
 		msg, err := conn.Request("$JS.API.STREAM."+strings.ToUpper(verb)+"."+stream, body, answerWithin)
 		if err == nil {
 			var answer struct {
@@ -367,7 +362,7 @@ func (r *run) writes(ctx context.Context, of identity, server int) error {
 
 func (r *run) transfer(ctx context.Context, conn *nats.Conn, of identity, verb string, whole func(context.Context) error) error {
 	for {
-		began := step{At: time.Now(), Step: "request", Identity: of.name, Verb: verb, Stream: of.stream, ClientServer: conn.ConnectedServerName(), Answer: "success"}
+		began := step{At: time.Now(), Step: "request", Identity: of.user, Verb: verb, Stream: of.stream, ClientServer: conn.ConnectedServerName(), Answer: "success"}
 		once, cancel := context.WithTimeout(ctx, 2*answerWithin)
 		err := whole(once)
 		cancel()
@@ -389,7 +384,7 @@ func (r *run) drill(ctx context.Context, kind config.NATSServiceKind) error {
 	if kind == config.NATSAuditDrillControl {
 		inbox = natsgrant.AuditDrillControlInbox
 	}
-	of := identity{name: service.Name(), as: r.hub.AsService(service)}
+	of := identity{user: service.Name(), as: r.hub.AsService(service)}
 	conn, err := r.connect(of, 0, nats.CustomInboxPrefix(inbox))
 	if err != nil {
 		return err
@@ -398,20 +393,21 @@ func (r *run) drill(ctx context.Context, kind config.NATSServiceKind) error {
 	return r.ask(ctx, conn, of, "delete", natsgrant.AuditDrillStream, nil)
 }
 
-func (r *run) oneServerDown(ctx context.Context, reader *instance) error {
+func (r *run) oneServerDown(ctx context.Context, readers []*instance) error {
+	reader := readers[0]
 	on := r.hub.ClientsOf(connectionOf(reader.name))
 	if len(on) != 1 {
 		return fmt.Errorf("the reader %s is connected to %d servers", reader.name, len(on))
 	}
 	names := []string{audithub.Name(0), audithub.Name(1), audithub.Name(2)}
 	server := slices.Index(names, on[0])
-	of := identity{name: r.service(config.NATSDispatch).Name(), as: r.hub.AsService(r.service(config.NATSDispatch))}
+	of := identity{user: r.service(config.NATSDispatch).Name(), as: r.hub.AsService(r.service(config.NATSDispatch))}
 	conn, err := r.connect(of, (server+1)%audithub.Servers)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	r.steps.write(step{Step: "stop", Server: names[server], Instances: []string{reader.name}})
+	r.steps.write(step{Step: "stop", Server: names[server], Instances: r.on(names[server], readers)})
 	r.hub.StopServers(server)
 	if err := r.ask(ctx, conn, of, "create", outageStream, configuration(outageStream, 1, 10)); err != nil {
 		return err

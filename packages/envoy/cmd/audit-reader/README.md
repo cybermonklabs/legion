@@ -54,12 +54,15 @@ No line reaches 16 KiB, at which containerd splits one.
 
 One for each audit event that answers a stream's create, update, delete or restore, from any client.
 One request can give several events: a cluster answers a restore at its start and at its end, and more than one server can answer a create that is sent twice.
+The hub also answers for itself, when it moves a stream to another server or when a user of its system account purges the account.
+Such an answer names the stream's last writer, with that client's `client.start`, or nobody, with an empty `client.user` and no `client.start`.
+It names nobody once the hub's servers have started again from their stored state.
 
 | Key | Value |
 | --- | --- |
 | `event_id` | the event's id; two replicas that read one event write the same id |
 | `event_time` | when the server published the event |
-| `subject` | the request's subject; empty where the event has none, as in the first answer to a restore |
+| `subject` | the request's subject; empty where the event has none, as in the first answer to a restore and in the hub's own answer that names nobody |
 | `server` | the name of the server that answered |
 | `verb` | `create`, `update`, `delete` or `restore` |
 | `stream_name` | the stream; empty where neither the subject nor the answer names it |
@@ -68,10 +71,11 @@ One request can give several events: a cluster answers a restore at its start an
 | `client.user` | who asked, as the hub admitted it: the callout's name for a service, or a static user's public key |
 | `client.host`, `client.name` | the client's address, and the name that the client chose for its connection |
 | `client.name_cut` | `true` where `client.name` is over 8 KiB of JSON and is cut there; absent otherwise |
-| `client.start` | when the client's connection started; absent where the event gives none |
-| `maker` | whether `client.user` is one of the makers, by an exact match; always `false` for a delete by an account's purge, whose event names the stream's last writer instead of the client that asked |
+| `client.start` | when the client's connection started; absent only where `client.user` is empty |
+| `maker` | whether `client.user` is one of the makers, by an exact match; always `false` for an answer on `$JS.API.ACCOUNT.`, such as each delete of an account's purge, whose event names the stream's last writer instead of the client that asked |
 
 The line holds no request and no answer.
+`client.user` is always whole: only the hub sets it.
 Each of the other texts is cut at 1 KiB of JSON.
 
 ### `heartbeat`
@@ -104,27 +108,4 @@ A connection that the reader replaces before its user ends, or because its serve
 
 ## Test it against a hub
 
-The harness runs two readers on a hub of three servers in one process, which are the nats-server release that `go.mod` pins, with the broker's own auth callout.
-Run it in `packages/envoy` of the release whose reader you want to test; the Envoy image does not hold it.
-
-```sh
-go run ./internal/auditreader/cmd/harness keys
-go run ./internal/auditreader/cmd/harness run --out "$dir" -- --maker listener/envoy-hub --maker "$key"
-```
-
-`keys` prints the test key that stands for each static user of a deployment's hub, so a set of makers can hold it.
-The keys are the same in each run.
-
-`run` passes the arguments after `--` to the readers, but gives each reader its own `--servers`, `--service-token-file`, `--replica` and `--listen`.
-It waits until both readers are ready.
-Then it creates, updates, snapshots, deletes, restores and deletes a stream as each identity that writes streams, sends each drill's delete, stops one server and starts it again, and stops all three for `--outage` and runs on for `--after` (3 minutes each).
-`--services` takes a deployment's `BROKER_NATS_SERVICES`, so the callout names each service as that deployment does; the default is example entries.
-
-It writes these files to `--out`:
-
-- `a.jsonl` and `b.jsonl`: each reader's lines, as `{"received":"<time>","instance":"a","line":"<the line>"}`.
-
-- `steps.jsonl`, also printed: the nats-server version, the keys, and each connect, request, server stop and server start, stamped with the moment it began.
-  Each scratch stream's description is the text of the `marker` step, so a line that holds the text holds a body.
-
-- `a.log` and `b.log`: each reader's own log.
+[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes and server stops, and keeps each reader's lines beside its own steps.

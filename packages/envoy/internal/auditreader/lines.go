@@ -80,7 +80,11 @@ const (
 func newWriteLine(of head, event jsaudit.Event, write jsaudit.StreamWrite, maker bool) writeLine {
 	line := writeLine{
 		head: of, EventTime: event.Time.UTC(), Verb: write.Verb, Answer: "success",
-		Client: clientLine{Start: event.Client.Start}, Maker: maker,
+		Client: clientLine{User: event.Client.User}, Maker: maker,
+	}
+	if event.Client.Start != nil {
+		start := event.Client.Start.UTC()
+		line.Client.Start = &start
 	}
 	line.Client.Name, line.Client.NameCut = cut(event.Client.Name, nameBytes)
 	if write.Refusal != nil {
@@ -89,7 +93,7 @@ func newWriteLine(of head, event jsaudit.Event, write jsaudit.StreamWrite, maker
 	}
 	for into, text := range map[*string]string{
 		&line.EventID: event.ID, &line.Subject: event.Subject, &line.Server: event.Server, &line.StreamName: write.Stream,
-		&line.Client.User: event.Client.User, &line.Client.Host: event.Client.Host,
+		&line.Client.Host: event.Client.Host,
 	} {
 		*into, _ = cut(text, textBytes)
 	}

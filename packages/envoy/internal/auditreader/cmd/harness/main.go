@@ -26,7 +26,7 @@ const usage = `usage: harness keys
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := command(ctx, os.Args[1:], os.Stdout, auditreader.Deployed()); err != nil {
+	if err := command(ctx, os.Args[1:], os.Stdout, auditreader.Deployed(), ""); err != nil {
 		fmt.Fprintf(os.Stderr, "harness: %v\n", err)
 		os.Exit(1)
 	}
@@ -39,7 +39,7 @@ const exampleServices = "dispatch/dispatch/*=system:serviceaccount:example:dispa
 	" audit-drill/-/*=system:serviceaccount:example:worker" +
 	" audit-drill-control/-/*=system:serviceaccount:example:worker"
 
-func command(ctx context.Context, args []string, stdout io.Writer, timing auditreader.Timing) error {
+func command(ctx context.Context, args []string, stdout io.Writer, timing auditreader.Timing, stores string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -53,7 +53,7 @@ func command(ctx context.Context, args []string, stdout io.Writer, timing auditr
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet("harness run", flag.ContinueOnError)
-	r := run{timing: timing}
+	r := run{timing: timing, stores: stores}
 	flags.StringVar(&r.out, "out", "", "the directory that takes a.jsonl, b.jsonl and steps.jsonl")
 	services := flags.String("services", exampleServices, "the callout's entries, as BROKER_NATS_SERVICES lists them, one of each kind the harness connects as; an issuer name in an entry is left out")
 	flags.DurationVar(&r.outage, "outage", 3*time.Minute, "how long all three servers are down")

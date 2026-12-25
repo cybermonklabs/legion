@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,7 @@ func startHub(t *testing.T, change func(*audithub.Settings)) hub {
 	require.NoError(t, err)
 	anyStream := natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.>", "$JS.SNAPSHOT.>"}, Subscribe: []string{"_INBOX.>"}}
 	settings := audithub.Settings{
-		Dir: t.TempDir(), Services: services,
+		Dir: testnats.MemoryDir(t), Services: services,
 		Granted: map[string]natsgrant.Permissions{maker: anyStream, outsider: anyStream},
 		Static:  []testnats.StaticUser{audithub.Flow(), {NKey: audithub.StaticPublic(writer), Publish: anyStream.Publish, Subscribe: anyStream.Subscribe}},
 	}
@@ -330,6 +331,121 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 	}
 }
 
+func (h hub) hubsOwnAnswers(t *testing.T, observer string) func() []natsserver.JSAPIAudit {
+	t.Helper()
+	var mu sync.Mutex
+	var own []natsserver.JSAPIAudit
+	conn := h.connect(t, 0, observer, audithub.AsStatic(observer))
+	_, err := conn.Subscribe(natsgrant.AuditSubject, func(msg *nats.Msg) {
+		var event natsserver.JSAPIAudit
+		if !assert.NoError(t, json.Unmarshal(msg.Data, &event)) {
+			return
+		}
+		moved := strings.Contains(event.Response, natsserver.JSApiStreamUpdateResponseType)
+		purged := strings.HasPrefix(event.Subject, "$JS.API.ACCOUNT.PURGE.") && strings.Contains(event.Response, natsserver.JSApiStreamDeleteResponseType)
+		if moved || purged {
+			mu.Lock()
+			defer mu.Unlock()
+			own = append(own, event)
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.FlushWithContext(h.ctx))
+	return func() []natsserver.JSAPIAudit {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(own)
+	}
+}
+
+func TestTheHubsOwnAnswersAreWrittenAsTheyCome(t *testing.T) {
+	t.Parallel()
+	const system, observer = "system", "observer"
+	h := startHub(t, func(settings *audithub.Settings) {
+		settings.Static = append(settings.Static,
+			testnats.StaticUser{NKey: audithub.StaticPublic(system), System: true, Publish: []string{"$JS.API.ACCOUNT.PURGE.$G"}, Subscribe: []string{"_INBOX.>"}},
+			testnats.StaticUser{NKey: audithub.StaticPublic(observer), Publish: []string{"_INBOX.>"}, Subscribe: []string{natsgrant.AuditSubject}})
+	})
+	h.flow(t)
+	own := h.hubsOwnAnswers(t, observer)
+	r := h.read(t, "reader-0", quick, h.URLs(0), time.Hour)
+	r.awaitReady(t)
+
+	writers := map[string]config.NATSServiceKind{maker: config.NATSDispatch, outsider: config.NATSListener}
+	streams := map[string]string{maker: "BY_A_MAKER", outsider: "BY_AN_OUTSIDER"}
+	create := func() map[string]time.Time {
+		began := map[string]time.Time{}
+		for user, kind := range writers {
+			conn := h.connect(t, 0, "creates as "+user, h.as(t, kind))
+			code, _ := h.answer(t, conn, "$JS.API.STREAM.CREATE."+streams[user], fmt.Sprintf(`{"name":%q,"storage":"file"}`, streams[user]))
+			require.Zero(t, code)
+			began[user] = h.LastStart(conn.Opts.Name)
+		}
+		return began
+	}
+	moveAndPurge := func(began map[string]time.Time) {
+		t.Helper()
+		before := len(own())
+		conn := h.connect(t, 0, "moves", audithub.AsStatic(writer))
+		leader := func(stream, not string) string {
+			return testwait.Until(t, fmt.Sprintf("a leader of %s other than %q", stream, not), func() (string, bool) {
+				var info natsserver.JSApiStreamInfoResponse
+				msg, err := conn.Request("$JS.API.STREAM.INFO."+stream, nil, time.Second)
+				if err != nil || json.Unmarshal(msg.Data, &info) != nil || info.StreamInfo == nil || info.Cluster == nil {
+					return "", false
+				}
+				return info.Cluster.Leader, info.Cluster.Leader != "" && info.Cluster.Leader != not
+			})
+		}
+		for _, stream := range streams {
+			from := leader(stream, "")
+			code, _ := h.answer(t, conn, "$JS.API.STREAM.PEER.EVACUATE."+stream, fmt.Sprintf(`{"peer":%q}`, from))
+			require.Zero(t, code)
+			leader(stream, from)
+		}
+		_, _ = h.answer(t, h.connect(t, 0, "purges", audithub.AsStatic(system)), "$JS.API.ACCOUNT.PURGE.$G", "")
+
+		answers := testwait.Until(t, "the hub's answers to its moves and to the purge of both streams", func() ([]natsserver.JSAPIAudit, bool) {
+			answers, purged := own()[before:], 0
+			for _, answer := range answers {
+				if strings.HasPrefix(answer.Subject, "$JS.API.ACCOUNT.") {
+					purged++
+				}
+			}
+			return answers, purged >= len(streams) && len(answers) >= 2*len(streams)
+		})
+		users := map[string]bool{}
+		for _, answer := range answers {
+			read := testwait.Until(t, fmt.Sprintf("the line of the event %s on %q as %q", answer.ID, answer.Subject, answer.Client.User), func() (line, bool) {
+				for _, read := range r.out.lines(t, "write") {
+					if read.EventID == answer.ID {
+						return read, true
+					}
+				}
+				return line{}, false
+			})
+			purge := strings.HasPrefix(answer.Subject, "$JS.API.ACCOUNT.")
+			users[read.Client.User] = true
+			require.Equal(t, answer.Client.User, read.Client.User)
+			require.Equal(t, read.Client.User == maker && !purge, read.Maker, "%s of %q by %q", read.Verb, read.Subject, read.Client.User)
+			require.True(t, read.Client.Start.Equal(began[read.Client.User]), "%q started at %s, and its line says %s", read.Client.User, began[read.Client.User], read.Client.Start)
+		}
+		want := map[string]bool{"": true}
+		if len(began) > 0 {
+			want = map[string]bool{maker: true, outsider: true}
+		}
+		require.Equal(t, want, users, "whom the hub's own answers name")
+	}
+
+	moveAndPurge(create())
+
+	create()
+	h.StopServers(0, 1, 2)
+	require.NoError(t, h.StartServers(h.ctx, 0, 1, 2))
+	r.awaitReady(t)
+	moveAndPurge(nil)
+}
+
 func TestARenewalWritesNoGapAndMissesNoWrite(t *testing.T) {
 	t.Parallel()
 	const renewals = 3
@@ -476,7 +592,8 @@ func TestAReaderWhoseServerStopsAndStartsWritesOneGap(t *testing.T) {
 	require.Len(t, gaps, 1, "%s", &there.out)
 	require.Equal(t, []string{"there", "disconnect"}, []string{gaps[0].Replica, gaps[0].Cause})
 	require.False(t, gaps[0].Start.Before(stopped) || gaps[0].Start.After(started), "the gap starts at %s, not in the stop [%s, %s]", gaps[0].Start, stopped, started)
-	require.True(t, gaps[0].End.After(started), "the gap ends at %s, before the start at %s", gaps[0].End, started)
+	reads := h.LastStart("envoy-audit-reader there").Add(quick.Settle)
+	require.False(t, gaps[0].End.Before(reads), "the gap ends at %s, and the new connection counts as reading at %s at the earliest", gaps[0].End, reads)
 	require.Empty(t, elsewhere.out.lines(t, "gap"))
 	beats := there.out.lines(t, "heartbeat")
 	for i := 1; i < len(beats); i++ {

@@ -34,6 +34,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/auditreader",
         "//packages/envoy/internal/auditreader/audithub",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nats_server_v2//server",

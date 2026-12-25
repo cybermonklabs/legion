@@ -1,0 +1,72 @@
+# The audit reader's harness
+
+The harness runs two audit readers (`packages/envoy/cmd/audit-reader/README.md`) on a hub of three servers in one process.
+The servers are the nats-server release that `go.mod` pins, and the broker's own auth callout admits the clients.
+Run it in `packages/envoy` of the release whose reader you want to test; the Envoy image does not hold it.
+It starts and stops only servers of its own process.
+
+```sh
+go run ./internal/auditreader/cmd/harness keys
+go run ./internal/auditreader/cmd/harness run --out "$dir" -- --maker listener/envoy-hub --maker "$key"
+```
+
+## `keys`
+
+`keys` prints one JSON object for each static user of a deployment's hub (`gke`, `dispatch` and `envoy-hub`): a `key` step, as the table of steps below gives it.
+Its `key` is the test key that stands for that user, so a set of makers can hold it.
+The keys are the same in each run.
+
+```json
+{"at":"2026-12-25T12:00:00Z","step":"key","production_user":"gke","key":"UAEXAMPLEPUBLICKEY"}
+```
+
+## `run`
+
+`run` passes the arguments after `--` to both readers.
+It gives each reader its own `--servers`, `--service-token-file` and `--listen`, and the names `--replica a` and `--replica b`.
+Each reader connects to a server of its own first, and can read on through the others.
+
+1. It waits until both readers are ready.
+
+2. As each of six identities it creates, updates, snapshots, deletes, restores and deletes a stream of that identity's own.
+   Three are the callout's services `webhook-listener`, `dispatch` and `listener`, and three are the static users of `keys`.
+
+3. As each drill, the control first, it sends that drill's delete.
+
+4. It stops the server of the reader `a`, creates a stream as the `dispatch` service, and starts the server again.
+
+5. Once both readers are ready again, it stops all three servers for `--outage`, starts them, and runs on for `--after` (3 minutes each by default).
+
+A stop shuts a server down with no lame-duck notice, since a reader leaves a server that gives one with no gap.
+One client sends the hub a JetStream request every 50 milliseconds throughout, so the readers always have an event to read.
+
+`--services` takes a deployment's `BROKER_NATS_SERVICES` or a part of it, one entry of each kind that the harness connects as: `webhook-listener`, `dispatch`, `listener`, `audit-read`, `audit-drill` and `audit-drill-control`.
+The callout then names each service as that deployment does.
+The default is example entries.
+The reader and the drills hold their release's grants, and each other identity may write only the harness's own streams.
+
+## What it writes to `--out`
+
+- `a.jsonl` and `b.jsonl`: each reader's lines, one object for each: `{"received":"<time>","instance":"a","line":"<the line, as the reader wrote it>"}`.
+
+- `a.log` and `b.log`: each reader's own log.
+
+- `steps.jsonl`, also printed: one object for each step of the harness.
+
+Every step holds `at`, the RFC 3339 time in UTC at which the harness began it, and `step`.
+A stop is stamped before its server goes down, so a reader's gap starts after it.
+
+| `step` | Its other keys |
+| --- | --- |
+| `version` | `nats_server`, the release of the hub's servers |
+| `marker` | `text`, the description of every stream the harness creates, so a line that holds it holds a body |
+| `key` | `production_user`, a static user of a deployment's hub; `key`, the test key that stands for it |
+| `connect` | `identity`, `client_name` (the name of the connection), `client_server` (the server it is on) |
+| `request` | `identity`, `verb` (`create`, `update`, `snapshot`, `delete` or `restore`), `stream`, `client_server`, `answer` (`success`, `error`, or `none` where no answer came), and on an error `error_code` and `error` |
+| `ready` | `instances`, the reader that is ready; `server`, the server it reads on |
+| `stop` | `server`; `instances`, the readers on it, absent where there are none |
+| `start` | `server` |
+
+`identity` is the client's `client.user` as the hub gives it: the callout's name for a service, and the test key for a static user.
+So a write line and its request agree on `client.user` and `identity`, on `verb`, and on `stream_name` and `stream`.
+The harness asks again after an error or no answer to a snapshot or a restore, and after no answer to any other request, with a step for each time.

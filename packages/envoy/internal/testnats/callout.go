@@ -73,6 +73,8 @@ func (k CalloutKeys) WriteSeeds(dir string) error {
 type StaticUser struct {
 	NKey               string
 	Publish, Subscribe []string
+	// System puts the user in $SYS and not in $G, where the hub has no accounts of its own.
+	System bool
 }
 
 func CalloutConfig(keys CalloutKeys, static ...StaticUser) string {
@@ -97,9 +99,14 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
 	}
 	authUsers := []string{fmt.Sprintf("%q", keys.ServicePublic)}
+	var system []string
 	for _, user := range static {
-		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
 		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
+		if user.System && accounts == nil {
+			system = append(system, userEntry(user.NKey, user.Publish, user.Subscribe))
+			continue
+		}
+		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
 	}
 	xkey := ""
 	if keys.XKeyPublic != "" {
@@ -110,6 +117,10 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 			keys.IssuerPublic, account, strings.Join(authUsers, ", "), xkey)
 	}
 	if accounts == nil {
+		systemAccount := ""
+		if len(system) > 0 {
+			systemAccount = fmt.Sprintf("accounts { $SYS { users = [ %s ] } }\n", strings.Join(system, ", "))
+		}
 		return fmt.Sprintf(`jetstream {}
 authorization {
   timeout: %d
@@ -118,7 +129,7 @@ authorization {
   ]
 %s
 }
-`, CalloutAuthTimeout, strings.Join(users, "\n    "), callout("$G"))
+%s`, CalloutAuthTimeout, strings.Join(users, "\n    "), callout("$G"), systemAccount)
 	}
 	var exports, imports, toJetStream, fromClients []string
 	for _, service := range accounts.Services {

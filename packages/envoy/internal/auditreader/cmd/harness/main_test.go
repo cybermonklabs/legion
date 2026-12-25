@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/auditreader"
 	"github.com/sjawhar/envoy/internal/auditreader/audithub"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -60,11 +61,12 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 		Retry: 500 * time.Millisecond, Settle: 300 * time.Millisecond, Ping: 500 * time.Millisecond,
 	}
 	const worker = "system:serviceaccount:example:worker"
-	set := []string{"--maker", "listener/envoy-hub", "--maker", audithub.StaticPublic("envoy-hub"), "--maker", "audit-drill-control/" + worker}
+	makers := []string{"listener/envoy-hub", audithub.StaticPublic("envoy-hub"), "audit-drill-control/" + worker}
+	set := []string{"--maker", makers[0], "--maker", makers[1], "--maker", makers[2]}
 	out := t.TempDir()
 	var printed bytes.Buffer
 	args := append([]string{"run", "--out", out, "--outage", "3s", "--after", "4s", "--", "--replica", "a deployment's own", "--listen", ":1"}, set...)
-	require.NoError(t, command(testwait.Context(t), args, &printed, timing))
+	require.NoError(t, command(testwait.Context(t), args, &printed, timing, testnats.MemoryDir(t)))
 	var digest bytes.Buffer
 	require.Zero(t, auditreader.Command{Stdout: &digest, Stderr: &digest}.Run(t.Context(), append([]string{"--digest"}, set...)))
 
@@ -89,10 +91,6 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	requests := slices.DeleteFunc(of("request"), func(s step) bool { return s.Answer == "none" || s.Verb == "snapshot" })
 	require.Len(t, requests, 6*5+2+1, "a create, an update, two deletes and a restore as each of six identities, two drills, and the create while a server is down")
 
-	users := map[string]string{}
-	for _, key := range of("key") {
-		users["static "+key.User] = key.Key
-	}
 	elsewhere := 0
 	for _, name := range []string{"a", "b"} {
 		var lines []line
@@ -113,21 +111,16 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 			if during && name == "a" {
 				continue
 			}
-			user := request.Identity
-			if key, static := users[user]; static {
-				user = key
-			}
 			matching := slices.DeleteFunc(slices.Clone(writes), func(l line) bool {
-				return l.Client.User != user || l.Verb != request.Verb || l.StreamName != request.Stream
+				return l.Client.User != request.Identity || l.Verb != request.Verb || l.StreamName != request.Stream
 			})
 			want := 1
 			if request.Verb == "restore" {
 				want = 2
 			}
 			require.GreaterOrEqual(t, len(matching), want, "%s's lines of the %s of %s by %s", name, request.Verb, request.Stream, request.Identity)
-			outsider := !strings.Contains(request.Identity, "envoy-hub") && !strings.HasPrefix(request.Identity, "audit-drill-control/")
 			for _, l := range matching {
-				require.Equal(t, !outsider, l.Maker, "%s", request.Identity)
+				require.Equal(t, slices.Contains(makers, request.Identity), l.Maker, "%s", request.Identity)
 				require.NotEmpty(t, l.Client.Host)
 				require.Contains(t, servers, l.Client.Name)
 				require.NotNil(t, l.Client.Start)

@@ -234,7 +234,7 @@ func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
 func TestAWriteLineNamesTheAnswerAndTheRequesterAndNoBody(t *testing.T) {
 	t.Parallel()
 	const event = `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"e-1","timestamp":"2026-12-25T12:00:01.5Z","server":"hub-0",` +
-		`"client":{"start":"2026-12-25T11:59:00.25Z","host":"192.0.2.7","id":9,"acc":"$G","user":%q,"name":"envoy <a> 1","rtt":3},` +
+		`"client":{"start":"2026-12-25T13:59:00.25+02:00","host":"192.0.2.7","id":9,"acc":"$G","user":%q,"name":"envoy <a> 1","rtt":3},` +
 		`"subject":"$JS.API.STREAM.%s.ONE","request":"{\"description\":\"BODY\"}","response":%q}`
 	l, out := newLedger(t)
 	l.message(noon, fmt.Appendf(nil, event, "dispatch/example", "CREATE", `{"type":"t","config":{"name":"ONE","description":"BODY"}}`))
@@ -271,17 +271,18 @@ func TestALongClientNameIsCutAndMarked(t *testing.T) {
 		{"a name of three-byte runes", strings.Repeat("é…", 30<<10), true},
 	} {
 		l, out := newLedger(t)
-		long := strings.Repeat("\x01", 60<<10)
+		long, user := strings.Repeat("\x01", 60<<10), "audit-drill/system:serviceaccount:"+strings.Repeat("n", textBytes)
 		answer, err := json.Marshal(map[string]any{"error": map[string]any{"err_code": 1, "description": long}})
 		require.NoError(t, err)
 		raw, err := json.Marshal(map[string]any{
 			"type": "io.nats.jetstream.advisory.v1.api_audit", "id": long, "server": long, "subject": "$JS.API.STREAM.CREATE." + long, "response": string(answer),
-			"client": map[string]any{"user": long, "host": long, "name": row.name},
+			"client": map[string]any{"user": user, "host": long, "name": row.name},
 		})
 		require.NoError(t, err)
 		l.message(noon, raw)
 		require.Less(t, out.Len(), 16<<10, "%s: containerd splits the line", row.what)
 		client := out.lines(t, "write")[0]["client"].(map[string]any)
+		require.Equal(t, user, client["user"], "a set of makers and an alert's label match the whole user")
 		require.True(t, strings.HasPrefix(row.name, client["name"].(string)), row.what)
 		if row.cut {
 			require.Equal(t, true, client["name_cut"], row.what)
