@@ -8,6 +8,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
 import { api } from "../../api/client";
@@ -45,6 +46,13 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { InheritedRank } from "./InheritedRank";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
 import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
+import {
+  INITIAL_PAGING,
+  type ListQueryStatus,
+  type PagingEvent,
+  type PagingState,
+  pagingStep,
+} from "./paging-decision";
 
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 
@@ -92,7 +100,7 @@ function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
 function IssuesAcrossTable({
   issues,
   nextOffset,
-  listBusy,
+  listStatusNow,
   listStatus,
   loadingMore,
   moreError,
@@ -101,11 +109,11 @@ function IssuesAcrossTable({
 }: {
   issues: readonly IssueSummary[];
   nextOffset: number | undefined;
-  listBusy: () => boolean;
+  listStatusNow: () => ListQueryStatus;
   listStatus: FetchStatus;
   loadingMore: boolean;
   moreError: Error | undefined;
-  onLoadMore: () => void;
+  onLoadMore: () => Promise<{ error: Error | null; isFetchNextPageError: boolean }>;
   total: number;
 }): ReactNode {
   useKeymapScope("project");
@@ -153,32 +161,37 @@ function IssuesAcrossTable({
     viewKey: "open-rank",
   });
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
-  const requested = useRef<number | undefined>(undefined);
-  const pressedFor = useRef<number | undefined>(undefined);
-  const request = useCallback(() => {
-    requested.current = nextOffset;
-    pressedFor.current = undefined;
-    onLoadMore();
-  }, [nextOffset, onLoadMore]);
-  const loadNext = useCallback(() => {
-    if (listBusy()) pressedFor.current = nextOffset;
-    else request();
-  }, [listBusy, nextOffset, request]);
-  useEffect(() => {
-    if (nextOffset === undefined || listStatus !== "idle" || listBusy()) return;
-    if (pressedFor.current === nextOffset) {
-      request();
-      return;
-    }
-    if (
-      lastDrawn === undefined ||
-      lastDrawn < rows.length - NEAR_END_ROWS ||
-      requested.current === nextOffset
-    ) {
-      return;
-    }
-    request();
-  }, [lastDrawn, listBusy, listStatus, nextOffset, request, rows.length]);
+  const paging = useRef<PagingState>(INITIAL_PAGING);
+  const failedError = useRef<Error | null>(null);
+  const [retryShown, setRetryShown] = useState(false);
+  const dispatch = useCallback(
+    (event: PagingEvent) => {
+      const apply = (input: PagingEvent) => {
+        const step = pagingStep(paging.current, input);
+        paging.current = step.state;
+        const offset = step.request;
+        if (offset !== undefined) {
+          void onLoadMore().then((result) => {
+            if (result.isFetchNextPageError) failedError.current = result.error;
+            dispatch({ type: "settled", offset, ok: !result.isFetchNextPageError });
+          });
+        }
+      };
+      const now = listStatusNow();
+      if (now !== paging.current.query) apply({ type: "query", status: now });
+      apply(event);
+      const { failed, nextOffset: next } = paging.current;
+      setRetryShown(next !== undefined && failed.includes(next));
+    },
+    [listStatusNow, onLoadMore]
+  );
+  const endDrawn = lastDrawn !== undefined && lastDrawn >= rows.length - NEAR_END_ROWS;
+  useEffect(() => dispatch({ type: "next offset", offset: nextOffset }), [dispatch, nextOffset]);
+  useEffect(() => dispatch({ type: "end drawn", drawn: endDrawn }), [dispatch, endDrawn]);
+  useEffect(
+    () => dispatch({ type: "query", status: listStatusNow() }),
+    [dispatch, listStatus, listStatusNow]
+  );
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -215,14 +228,18 @@ function IssuesAcrossTable({
         )}
         scrollTestId="issues-across-scroll"
       />
-      {moreError === undefined ? (
-        <ShowMore fetching={loadingMore} hasMore={nextOffset !== undefined} onFetch={loadNext} />
-      ) : (
+      {retryShown ? (
         <QueryError
-          error={moreError}
+          error={moreError ?? failedError.current ?? new Error("Could not load more issues.")}
           message="Could not load more issues."
-          onRetry={loadNext}
+          onRetry={() => dispatch({ type: "retry" })}
           retrying={loadingMore}
+        />
+      ) : (
+        <ShowMore
+          fetching={loadingMore}
+          hasMore={nextOffset !== undefined}
+          onFetch={() => dispatch({ type: "show more" })}
         />
       )}
     </AllInContext.Provider>
@@ -246,10 +263,10 @@ function IssuesAcross(): ReactNode {
   });
   const rank = useIssuesAcrossRank(issues.data?.pages ?? []);
   const { fetchNextPage } = issues;
-  const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+  const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
   const client = useQueryClient();
-  const listBusy = useCallback(
-    () => (client.getQueryState(ISSUES_QUERY_KEY)?.fetchStatus ?? "idle") !== "idle",
+  const listStatusNow = useCallback(
+    () => client.getQueryState(ISSUES_QUERY_KEY)?.fetchStatus ?? "idle",
     [client]
   );
   const rows = useMemo(() => {
@@ -280,7 +297,7 @@ function IssuesAcross(): ReactNode {
         <RankContext.Provider value={rank}>
           <IssuesAcrossTable
             issues={rows}
-            listBusy={listBusy}
+            listStatusNow={listStatusNow}
             listStatus={issues.fetchStatus}
             loadingMore={issues.isFetchingNextPage}
             nextOffset={lastPage === undefined ? undefined : nextIssuesOffset(lastPage)}

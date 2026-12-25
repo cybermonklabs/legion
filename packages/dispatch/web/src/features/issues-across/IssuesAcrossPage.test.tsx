@@ -505,7 +505,7 @@ test("the end drawn while a reread waits offline reads the next page once back o
   }
 });
 
-test("a failed next page is read again only on Retry or Show more", async () => {
+test("a failed next page is read again only on Retry, even after a reread", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   viewportHeight = 4740;
   let failing = true;
@@ -521,7 +521,8 @@ test("a failed next page is read again only on Retry or Show more", async () => 
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(reads.filter((read) => read.includes("offset=100"))).toHaveLength(1);
   failing = false;
-  await userEvent.setup().click(screen.getByRole("button", { name: /^(Retry|Show more)/ }));
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  await userEvent.setup().click(screen.getByRole("button", { name: /^Retry/ }));
   expect(await screen.findByRole("row", { name: "AA-102 Work AA-102" })).toBeVisible();
   expect(reads.filter((read) => read.includes("offset=100"))).toHaveLength(2);
 });
