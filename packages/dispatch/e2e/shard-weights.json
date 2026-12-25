@@ -241,6 +241,7 @@
       "stored-text-reading.e2e.ts": 2.06,
       "table-controls-interactions.e2e.ts": 10.86,
       "table-controls.e2e.ts": 11.39,
+      "task-comment-drawing.e2e.ts": 14.7,
       "task-items.e2e.ts": 2.71,
       "text-typed-blocks.e2e.ts": 3.38,
       "textarea-list-tab.e2e.ts": 5.45,
@@ -383,6 +384,7 @@
       "settings.e2e.ts": 1.27,
       "table-controls-interactions.e2e.ts": 4.83,
       "table-controls.e2e.ts": 10.52,
+      "task-comment-drawing.e2e.ts": 6.26,
       "threads.e2e.ts": 2.28
     },
     "stub": {
@@ -3349,6 +3351,25 @@
         "with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit": 19.53,
         "with touch on, as on a phone › at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit": 7.68
       },
+      "task-comment-drawing.e2e.ts": {
+        "task drawing/block: an ask card's question body draws the form's box, state and block with its comment hidden, and a question of over 500 nodes draws through the sliced build and replace with its tree unchanged": 13.3,
+        "task drawing/body-controls: comment, message and broadcast bodies keep the comment-dropping display reading": 4.37,
+        "task drawing/browser-parse: a version drawn from its own Markdown by the editor's parse keeps the html atom and hides it, and the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link": 20.04,
+        "task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it": 21.07,
+        "task drawing/headline: the reference picker's ask row projects its matched words with exactly the eligible comment left out": 6.45,
+        "task drawing/inbox-question: the Inbox short row's question preview draws the form's words with its comment hidden @phone": 7.57,
+        "task drawing/inline-fragment: a reference's hover card draws the target's spec with the form's comment hidden from its own context": 15.22,
+        "task drawing/latest-readonly: a closed issue's current document draws the form's box, state and block with its comment hidden and writes nothing": 20.67,
+        "task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection": 18.86,
+        "task drawing/picker-block: the [[ picker's block rows project each document block's and comment block's stored cut with the form's comment left out": 24.51,
+        "task drawing/read-access selection: a selection dragged from the task's box into the block after it, in a stored version and in a closed document, covers the comment, whose box draws no mark and no glyph": 11.85,
+        "task drawing/referenced-by: each Referenced by excerpt cut from a document block, a comment block or an ask's head draws the form's box, state and block with its comment hidden, clamped and opened": 26.85,
+        "task drawing/search-ask: each ask hit draws its question-derived snippet tree with exactly the producer's eligible comments hidden, and an answer's start its task form's comment hidden": 9,
+        "task drawing/search-document: each document hit draws its snippet tree with exactly the producer's eligible comments hidden and its snippet unchanged": 12.61,
+        "task drawing/source: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it; and the command line, the version diff and the raw search excerpt keep both comments of a two-comment source byte for byte": 9.75,
+        "task drawing/tooltip: the Inbox short row's title and control name project the form's words with no comment": 7.14,
+        "task drawing/version-tree: a stored version drawn from its server tree hides only the form's comment": 20.58
+      },
       "task-items.e2e.ts": {
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (dark)": 3.14,
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (light)": 2.6,
@@ -4191,6 +4212,9 @@
         "k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only": 10.36,
         "k-one-row: the Agents page and the Delivery page each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone": 4.17
       },
+      "task-comment-drawing.e2e.ts": {
+        "task drawing/inbox-question: the Inbox short row's question preview draws the form's words with its comment hidden @phone": 6.26
+      },
       "threads.e2e.ts": {
         "the phone Conversation opens a full-height thread view with its composer pinned at the bottom @phone @phone-only": 1.92,
         "two suggestions on one block are each accepted from their collapsed card @phone": 2.63
@@ -4652,7 +4676,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; weights for renamed rows come from their old titles in the same runs",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; weights for renamed rows come from their old titles in the same runs; task drawing uses median durations from uncached Bazel XML",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {

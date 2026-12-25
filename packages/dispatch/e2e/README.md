@@ -1002,6 +1002,7 @@ The helpers are `e2e/task-drawing/`:
 The `task drawing/read-access selection` row of the one-process file opens each form as its stored version and, its issue closed, read-only, and drags the mouse from just past the task's box into the block after the task's first paragraph.
 The page's selection must cover the comment's element, read from the DOM range the browser selects, and the element must draw no mark and paint no glyph: the live editor's mark of a selected comment draws in an editable view alone.
 
+The full browser lane assigns each case of the one-process file to one shard by measured case time.
 The one-process file runs in the `chromium` project, and its `task drawing/inbox-question` row in `iphone` as well:
 
 ```bash
