@@ -1,0 +1,359 @@
+package envoyload
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+)
+
+// The kinds of a load action, as a step's record names them (StepLoad.Lag, LoadError.Action). A
+// service durable's fetches are a kind of their own, fetchKind.
+const (
+	actionRegistration = "registration"
+	actionChurn        = "churn"
+	actionMessage      = "message"
+	actionRoleSend     = "role_send"
+	actionWebhook      = "webhook"
+	actionQuestionMap  = "question_map"
+)
+
+func serviceDurableName(n int) string { return fmt.Sprintf("load-service-%d", n) }
+
+// fetchKind names a service durable's fetches, as the kind of the action and as its axis.
+func fetchKind(durable string) string { return "fetches/" + durable }
+
+// ScheduleRunOptions supplies only the operations outside Sessions. A schedule
+// naming one of these operations without its executor fails rather than omits it.
+type ScheduleRunOptions struct {
+	Events      *EventContext
+	Webhook     func(context.Context, ProfileWebhook) error
+	QuestionMap func(context.Context) error
+	BindRole    func(context.Context, string, string) error
+	// Message sends a message to its recipients but its service durables, whose fetches are actions
+	// of their own (Fetch).
+	Message func(context.Context, ProfileMessage) error
+	// Fetch makes one fetch of a service durable.
+	Fetch func(ctx context.Context, durable int) error
+	// RoleHolder is the session that holds a role now; nil takes the schedule's own bindings.
+	RoleHolder       func(role string) string
+	StartConcurrency int
+	BeforeClock      func(context.Context) error
+	ScheduleStarted  func(time.Time)
+	// ScheduleEnded is called once the schedule's duration has passed and its last event has ended,
+	// while the load actions that started before may still be waiting for their answers.
+	ScheduleEnded func(time.Time)
+	Acts          []ScheduleAct
+	// Kept, where it is not nil, takes how the load kept the schedule, whatever ended it.
+	Kept *ScheduleKept
+}
+
+// ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At, in the
+// events' lane.
+type ScheduleAct struct {
+	At  time.Duration
+	Run func(context.Context) error
+}
+
+// ScheduleKept is how a step's load kept its schedule, and each error of it that an event explains.
+type ScheduleKept struct {
+	Errors  []LoadError
+	start   time.Time
+	actions []loadAction
+	timings []loadTiming
+}
+
+type laneEvent struct {
+	at  time.Duration
+	run func(context.Context) error
+}
+
+// RunScheduleOnSessions starts the schedule's sessions and binds its roles, then runs its load and
+// its events beside each other, each action and each event from its own offset on. A load action
+// waits for no earlier one but its session's own (loadLane). The events, and the acts a caller
+// adds, run one after another. The first error of either ends both, but a load error an event
+// explains ends nothing (EventContext.away). The seed has already resolved every draw in
+// BuildSchedule.
+func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Sessions, events []ScheduledEvent, options ...ScheduleRunOptions) ([]EventRecord, error) {
+	var opts ScheduleRunOptions
+	if len(options) > 1 {
+		return nil, errors.New("schedule: more than one options value")
+	}
+	if len(options) == 1 {
+		opts = options[0]
+	}
+	e := opts.Events
+	if e == nil {
+		e = &EventContext{}
+	}
+	e.Sessions = sessions
+	if sessions == nil {
+		return nil, errors.New("schedule: no sessions driver")
+	}
+	if sched.Seed == 0 || sched.Duration <= 0 {
+		return nil, errors.New("schedule: seed and duration are required")
+	}
+	replicas := e.liveReplicas()
+	if len(replicas) == 0 {
+		return nil, errors.New("schedule: no session assignment replicas")
+	}
+	if len(sched.Roles) > 0 && opts.BindRole == nil {
+		return nil, errors.New("schedule: roles need a role-binding executor")
+	}
+	specs := make([]SessionSpec, len(sched.Sessions))
+	for i, session := range sched.Sessions {
+		specs[i] = SessionSpec{ID: scheduleSessionID(session.ID), Listener: replicas[i%len(replicas)].InstanceID, Policy: AnswerPolicy{Settles: true},
+			RegistrationInterval: session.RegistrationInterval, Topics: scheduleTopics(session.Topics)}
+	}
+	if err := runBounded(ctx, len(specs), opts.StartConcurrency, func(i int) error {
+		if err := sessions.StartSession(ctx, specs[i]); err != nil {
+			return err
+		}
+		specs[i] = placedSpec(sessions, specs[i])
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	e.setSpecs(append(e.SessionSpecs, specs...))
+	if err := runBounded(ctx, len(sched.Roles), opts.StartConcurrency, func(i int) error {
+		role := sched.Roles[i]
+		return opts.BindRole(ctx, scheduleRoleID(role.ID), scheduleSessionID(role.Session))
+	}); err != nil {
+		return nil, err
+	}
+	actions := loadActions(e, sched, opts)
+	var records []EventRecord
+	var timed []laneEvent
+	for _, event := range events {
+		timed = append(timed, laneEvent{event.At, func(ctx context.Context) error {
+			e.takeSpecs()
+			e.load.event, e.load.record = event, len(records)
+			record, err := RunEvent(ctx, e, event)
+			records = append(records, record)
+			return err
+		}})
+	}
+	for _, act := range opts.Acts {
+		if act.Run == nil {
+			return nil, errors.New("schedule: an act has nothing to run")
+		}
+		timed = append(timed, laneEvent{act.At, act.Run})
+	}
+	outside := func(at time.Duration) bool { return at < 0 || at >= sched.Duration }
+	if slices.ContainsFunc(actions, func(a loadAction) bool { return outside(a.at) }) || slices.ContainsFunc(timed, func(t laneEvent) bool { return outside(t.at) }) {
+		return nil, errors.New("schedule: operation outside duration")
+	}
+	slices.SortStableFunc(actions, func(a, b loadAction) int { return cmp.Compare(a.at, b.at) })
+	slices.SortStableFunc(timed, func(a, b laneEvent) int { return cmp.Compare(a.at, b.at) })
+	if opts.BeforeClock != nil {
+		if err := opts.BeforeClock(ctx); err != nil {
+			return nil, err
+		}
+	}
+	err := e.runLanes(ctx, sched.Duration, actions, timed, opts)
+	loadErrors, counts := e.load.outages.explained()
+	for i, byAction := range counts {
+		if records[i].Fields == nil {
+			records[i].Fields = map[string]any{}
+		}
+		records[i].Fields["load_errors"] = byAction
+	}
+	if opts.Kept != nil {
+		opts.Kept.Errors = loadErrors
+	}
+	return records, err
+}
+
+// runLanes runs a step's load and its events beside each other from now on, and answers the first
+// error of either once both have ended.
+func (e *EventContext) runLanes(ctx context.Context, duration time.Duration, actions []loadAction, events []laneEvent, opts ScheduleRunOptions) error {
+	lane := newLoadLane(e.now, e.sleep, maxOutstandingActions)
+	e.load.lane = lane
+	defer func() { e.load.lane = nil }()
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	start := e.now()
+	if opts.ScheduleStarted != nil {
+		opts.ScheduleStarted(start.UTC())
+	}
+	var eventLane sync.WaitGroup
+	eventLane.Go(func() {
+		for _, event := range events {
+			if e.sleep(runCtx, start.Add(event.at).Sub(e.now())) != nil {
+				return
+			}
+			if err := event.run(runCtx); err != nil {
+				cancel(err)
+				return
+			}
+		}
+		if e.sleep(runCtx, start.Add(duration).Sub(e.now())) == nil && opts.ScheduleEnded != nil {
+			opts.ScheduleEnded(e.now().UTC())
+		}
+	})
+	if err := lane.run(runCtx, start, duration, actions); err != nil {
+		cancel(err)
+	}
+	eventLane.Wait()
+	if opts.Kept != nil {
+		opts.Kept.start, opts.Kept.actions, opts.Kept.timings = start, actions, lane.timings
+	}
+	return context.Cause(runCtx)
+}
+
+// loadActions is the schedule's load, each operation with what it adds to the profile's axes. A
+// send waits while its session, its role's holder or its sender is stopped and started again.
+func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loadAction {
+	holder := opts.RoleHolder
+	if holder == nil {
+		bound := make(map[string]string, len(sched.Roles))
+		for _, role := range sched.Roles {
+			bound[scheduleRoleID(role.ID)] = scheduleSessionID(role.Session)
+		}
+		holder = func(role string) string { return bound[role] }
+	}
+	sendRole := func(ctx context.Context, role, text string) error {
+		sender := e.loadSender()
+		return e.sending(ctx, func(ctx context.Context) error { return e.Sessions.SendRole(ctx, sender, role, text) }, sender, holder(role))
+	}
+	sendMessage := func(ctx context.Context, i int, message ProfileMessage) error {
+		text := fmt.Sprintf("load seed=%d message=%d family=%s", sched.Seed, i, message.Family)
+		sender := e.loadSender()
+		publish := func(ctx context.Context, topic string) error {
+			return e.sending(ctx, func(ctx context.Context) error { return e.Sessions.PublishTopic(ctx, sender, topic, text) }, sender)
+		}
+		if len(message.Recipients) == 0 {
+			return publish(ctx, "notifications."+message.Family+".load")
+		}
+		for _, group := range message.Recipients {
+			for _, recipient := range group.IDs {
+				var err error
+				switch group.Kind {
+				case RecipientSession, "direct", "agent":
+					id := scheduleSessionID(recipient)
+					err = e.sending(ctx, func(ctx context.Context) error { return e.Sessions.SendDirect(ctx, sender, id, text) }, sender, id)
+				case RecipientRole, "role_holder":
+					err = sendRole(ctx, scheduleRoleID(recipient), text)
+				case "topic":
+					err = publish(ctx, scheduleTopic(recipient))
+				case RecipientServiceDurable:
+				default:
+					err = fmt.Errorf("schedule: recipient kind %q needs an executor", group.Kind)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	var actions []loadAction
+	add := func(action loadAction) {
+		run, session := action.run, ""
+		if action.kind == actionRegistration || action.kind == actionChurn {
+			session = action.turn
+		}
+		action.run = func(ctx context.Context) error {
+			began := e.now()
+			err := run(ctx)
+			if err != nil && e.explained(ctx, action.kind, session, began, err) {
+				return nil
+			}
+			return err
+		}
+		actions = append(actions, action)
+	}
+	for _, registration := range sched.Registrations {
+		id := scheduleSessionID(registration.Session)
+		add(loadAction{at: registration.At, kind: actionRegistration, turn: id, axes: registrationLoad(registration), run: func(ctx context.Context) error {
+			topics := scheduleTopics(registration.Topics)
+			if err := e.Sessions.FollowTopics(ctx, id, topics); err != nil {
+				return err
+			}
+			e.loadFollowed(id, topics)
+			return nil
+		}})
+	}
+	for _, churn := range sched.Churn {
+		id := scheduleSessionID(churn.Session)
+		add(loadAction{at: churn.At, kind: actionChurn, turn: id, axes: []axisLoad{{"session_starts_and_ends_per_min", 1}}, run: func(ctx context.Context) error {
+			return e.churn(ctx, id)
+		}})
+	}
+	for i, message := range sched.Messages {
+		add(loadAction{at: message.At, kind: actionMessage, axes: messageLoad(message), run: func(ctx context.Context) error {
+			if opts.Message != nil {
+				return opts.Message(ctx, message)
+			}
+			return sendMessage(ctx, i, message)
+		}})
+		for _, group := range message.Recipients {
+			if group.Kind != RecipientServiceDurable {
+				continue
+			}
+			for _, recipient := range group.IDs {
+				durable := serviceDurableName(recipient)
+				add(loadAction{at: message.At, kind: fetchKind(durable), turn: durable, axes: []axisLoad{{fetchKind(durable), 1}}, run: func(ctx context.Context) error {
+					if opts.Fetch == nil {
+						return errors.New("schedule: no service-durable executor")
+					}
+					return opts.Fetch(ctx, recipient)
+				}})
+			}
+		}
+	}
+	for _, send := range sched.RoleSends {
+		add(loadAction{at: send.At, kind: actionRoleSend, axes: []axisLoad{{"role_sends_per_s", 1}}, run: func(ctx context.Context) error {
+			return sendRole(ctx, scheduleRoleID(send.Role), "scheduled role send")
+		}})
+	}
+	for _, webhook := range sched.Webhooks {
+		axis := "webhook_deliveries_per_s/" + webhook.Route + "/" + webhook.Event
+		add(loadAction{at: webhook.At, kind: actionWebhook, axes: []axisLoad{{axis, 1}}, run: func(ctx context.Context) error {
+			if opts.Webhook == nil {
+				return errors.New("schedule: no webhook executor")
+			}
+			return opts.Webhook(ctx, webhook)
+		}})
+	}
+	for _, at := range sched.QuestionMaps {
+		add(loadAction{at: at, kind: actionQuestionMap, axes: []axisLoad{{"question_map_per_s", 1}}, run: func(ctx context.Context) error {
+			if opts.QuestionMap == nil {
+				return errors.New("schedule: no question-map executor")
+			}
+			return opts.QuestionMap(ctx)
+		}})
+	}
+	return actions
+}
+
+// runBounded calls fn for each of 0 to n-1, at most workers at once, and answers the first error,
+// after which it starts no more.
+func runBounded(ctx context.Context, n, workers int, fn func(int) error) error {
+	workCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	next := make(chan int, n)
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	var running sync.WaitGroup
+	for range min(max(workers, 1), n) {
+		running.Go(func() {
+			for i := range next {
+				if workCtx.Err() != nil {
+					return
+				}
+				if err := fn(i); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		})
+	}
+	running.Wait()
+	return context.Cause(workCtx)
+}

@@ -406,7 +406,7 @@ func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(first, second) {
-		t.Fatal("the same seed changed the schedule, including session answer draws")
+		t.Fatal("the same seed changed the schedule")
 	}
 	other, err := BuildSchedule(resolved, 842, 5*time.Minute)
 	if err != nil {
@@ -414,19 +414,6 @@ func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 	}
 	if reflect.DeepEqual(first, other) {
 		t.Fatal("a different seed did not change the schedule")
-	}
-	policies, changedAnswers := make(map[string]bool), false
-	for i, session := range first.Sessions {
-		policies[session.AnswerPolicy] = true
-		changedAnswers = changedAnswers || session.AnswerPolicy != other.Sessions[i].AnswerPolicy
-	}
-	for _, policy := range []string{"received", "progress", "done", "nak"} {
-		if !policies[policy] {
-			t.Errorf("seeded answer draws did not include %s", policy)
-		}
-	}
-	if !changedAnswers {
-		t.Fatal("changing seed did not change session answer draws")
 	}
 	if _, err := BuildSchedule(resolved, 0, 5*time.Minute); err == nil || !strings.Contains(err.Error(), "seed") {
 		t.Fatalf("zero seed error = %v", err)

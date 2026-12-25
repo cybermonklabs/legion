@@ -28,11 +28,11 @@ import (
 // subject (bus.DeliverSubject) before it registers, as the pi plugin does, registers through
 // loadtest/listenerclient with consumer delivery and its resume point, and registers again once
 // its interval passed with no registration. It reads each relay frame with
-// listenerclient.ReadRelayFrame, answers it with the word its policy draws from the run's seed
-// (listenerclient.Reply), and records the frame, its answer and its gap notice (GapTracker). A
-// session stops as a client's stop does: it hands back each role it holds, then deletes its
-// session, each naming its client instance, and records each answer (StopTranscript). Every
-// listener route it calls is listenerclient's.
+// listenerclient.ReadRelayFrame, answers it as its policy says (AnswerPolicy, listenerclient.Reply),
+// and records the frame, its answer and its gap notice (GapTracker). A session stops as a client's
+// stop does: it hands back each role it holds, then deletes its session, each naming its client
+// instance, and records each answer (StopTranscript). Every listener route it calls is
+// listenerclient's.
 type ListenerSessions struct {
 	cfg              ListenerSessionsConfig
 	now              func() time.Time
@@ -521,7 +521,10 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		sess.gaps.RecordFrameGap(frame.Gap)
 		var wait time.Duration
 		if !policy.Silent {
-			rec.AnswerWord = policy.draw(sess.rng)
+			rec.AnswerWord = bus.RelayReplyDone
+			if !policy.Settles {
+				rec.AnswerWord = policy.draw(sess.rng)
+			}
 			if policy.SlowInterval > 0 && !sess.lastAnswer.IsZero() {
 				wait = sess.lastAnswer.Add(policy.SlowInterval).Sub(rec.ReceivedAt)
 			}
@@ -536,10 +539,16 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 					timer.Stop()
 				}
 			}
-			err := listenerclient.Reply(m, rec.AnswerWord)
+			var receiptErr error
+			if policy.Settles {
+				if receiptErr = answerFrame(m, bus.RelayReplyReceived); receiptErr == nil {
+					rec.ReceiptAt = new(s.now())
+				}
+			}
+			err := answerFrame(m, rec.AnswerWord)
 			rec.AnsweredAt = s.now()
-			if err != nil {
-				rec.AnswerErr = err.Error()
+			if failed := errors.Join(receiptErr, err); failed != nil {
+				rec.AnswerErr = failed.Error()
 			}
 			sess.mu.Lock()
 			sess.lastAnswer = rec.AnsweredAt
@@ -552,6 +561,13 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		s.frames = append(s.frames, rec)
 		s.mu.Unlock()
 	}
+}
+
+func answerFrame(m *nats.Msg, word string) error {
+	if err := listenerclient.Reply(m, word); err != nil {
+		return fmt.Errorf("send %s: %w", word, err)
+	}
+	return nil
 }
 
 func (sess *listenerSession) wrote(stream string, seq uint64) {

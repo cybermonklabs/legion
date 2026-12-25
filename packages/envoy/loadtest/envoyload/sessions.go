@@ -22,12 +22,16 @@ const SlowRecipientInterval = 10 * time.Second
 // outside this module, and contracts.SessionHeartbeat is the Go constant generated from it.
 const DefaultRegistrationInterval = contracts.SessionHeartbeat
 
-// AnswerPolicy is how a simulated session answers each relay frame. Each frame draws one word at
-// the shares, which sum to 1: bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone
-// or bus.RelayReplyNak. A slow session answers no sooner than SlowInterval after its last answer.
-// A silent session reads each frame and answers nothing; an absent one reads nothing at all, and
-// each delivery to it counts as intentionally absent.
+// AnswerPolicy is how a simulated session answers each relay frame. A session that Settles answers
+// each frame bus.RelayReplyReceived as it arrives and then bus.RelayReplyDone, as the shipped client
+// does (packages/envoy-client/src/consumer-delivery.ts), and has no share. For any other session
+// each frame draws one word at the shares, which sum to 1: bus.RelayReplyReceived,
+// bus.RelayReplyProgress, bus.RelayReplyDone or bus.RelayReplyNak. A slow session gives a frame its
+// first answer no sooner than SlowInterval after its last answer. A silent session reads each frame
+// and answers nothing; an absent one reads nothing at all, and each delivery to it counts as
+// intentionally absent.
 type AnswerPolicy struct {
+	Settles       bool
 	ReceivedShare float64
 	ProgressShare float64
 	DoneShare     float64
@@ -43,11 +47,20 @@ func (p AnswerPolicy) shares() [len(answerWords)]float64 {
 	return [...]float64{p.ReceivedShare, p.ProgressShare, p.DoneShare, p.NakShare}
 }
 
-// Validate refuses a policy no session can follow: a negative slow interval, or, for a session that
-// answers, a share that is negative or not finite, or shares that do not sum to 1.
+// Validate refuses a policy no session can follow: a negative slow interval, a policy that settles
+// and has a share, or, for a session that answers by its shares, a share that is negative or not
+// finite, or shares that do not sum to 1.
 func (p AnswerPolicy) Validate() error {
 	if p.SlowInterval < 0 {
 		return errors.New("answer policy: the slow interval must not be negative")
+	}
+	if p.Settles {
+		for i, share := range p.shares() {
+			if share != 0 {
+				return fmt.Errorf("answer policy: a session that settles each frame has no %s share, not %g", answerWords[i], share)
+			}
+		}
+		return nil
 	}
 	if p.Absent || p.Silent {
 		return nil
@@ -129,7 +142,10 @@ func sessionPlugins(v any) ([]sessionPlugin, error) {
 	return offer, nil
 }
 
-// FrameTranscript is one relay frame a session read and its answer.
+// FrameTranscript is one relay frame a session read and its last answer: AnswerWord and AnsweredAt,
+// with AnswerErr naming each word that could not be sent. ReceiptAt is when a settling session
+// answered received, before its done; it is nil for any other frame, and where that received could
+// not be sent.
 type FrameTranscript struct {
 	SessionID        string
 	ListenerInstance string
@@ -142,6 +158,7 @@ type FrameTranscript struct {
 	StoredAt         time.Time
 	ReceivedAt       time.Time
 	GapHeader        bool
+	ReceiptAt        *time.Time
 	AnswerWord       string
 	AnsweredAt       time.Time
 	AnswerErr        string

@@ -148,7 +148,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	// listenerStartsPerSecond, the second carrying them all, and the 300-second reserve that holds
 	// the 120-second finalization.
 	starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
-	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2+2)*time.Minute + starts + DeadlineReserve).Seconds())
+	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2+2)*time.Minute + 2*loadDrainBound + starts + DeadlineReserve).Seconds())
 	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
 		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
 	}

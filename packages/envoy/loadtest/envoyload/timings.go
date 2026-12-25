@@ -20,23 +20,26 @@ type ObservationParts struct {
 	Count int      `json:"count"`
 }
 
+// ScheduledAt is when the step's schedule had the request's action due, nil for a request no
+// schedule made. An action that makes several requests gives each the same time.
 type workloadAnswer struct {
-	RequestID  uint64    `json:"request_id"`
-	StartedAt  time.Time `json:"started_at"`
-	At         time.Time `json:"answered_at"`
-	Kind       string    `json:"request_kind"`
-	Status     string    `json:"status"`
-	MS         float64   `json:"answer_ms"`
-	Phase      *string   `json:"phase"`
-	Step       *int      `json:"step"`
-	Window     string    `json:"window"`
-	SessionID  *string   `json:"session_id"`
-	Topic      *string   `json:"topic"`
-	Route      *string   `json:"route"`
-	DeliveryID *string   `json:"delivery_id"`
-	Transport  string    `json:"transport,omitempty"`
-	Subject    *string   `json:"subject,omitempty"`
-	StreamSeq  *uint64   `json:"stream_seq,omitempty"`
+	RequestID   uint64     `json:"request_id"`
+	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	At          time.Time  `json:"answered_at"`
+	Kind        string     `json:"request_kind"`
+	Status      string     `json:"status"`
+	MS          float64    `json:"answer_ms"`
+	Phase       *string    `json:"phase"`
+	Step        *int       `json:"step"`
+	Window      string     `json:"window"`
+	SessionID   *string    `json:"session_id"`
+	Topic       *string    `json:"topic"`
+	Route       *string    `json:"route"`
+	DeliveryID  *string    `json:"delivery_id"`
+	Transport   string     `json:"transport,omitempty"`
+	Subject     *string    `json:"subject,omitempty"`
+	StreamSeq   *uint64    `json:"stream_seq,omitempty"`
 }
 
 const (
@@ -87,6 +90,9 @@ func scopeAnswer(ctx context.Context, answer *workloadAnswer) {
 	} else {
 		answer.Window = "outside_phase"
 	}
+	if due, ok := ctx.Value(scheduledAtKey{}).(time.Time); ok {
+		answer.ScheduledAt = new(due.UTC())
+	}
 }
 
 func (w *loadWorkload) nativeAnswer(ctx context.Context, transport, subject string) workloadAnswer {
@@ -117,7 +123,9 @@ func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envel
 	answer.Status = answerPublishError
 	if err == nil {
 		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
+		w.mu.Lock()
 		w.publishAcks = append(w.publishAcks, end.Sub(start))
+		w.mu.Unlock()
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
@@ -216,6 +224,17 @@ func (window *answerWindow) contains(answer workloadAnswer) bool {
 	return window != nil && answer.Phase != nil && answer.Step != nil && *answer.Phase == window.phase && *answer.Step == window.step
 }
 
+// sinceScheduled is an answer's time from when its schedule had it due, for an action due in the
+// steady window. It counts an answer that came after the window's end too: those of a stall at the
+// end are the slowest the step saw.
+func (window *answerWindow) sinceScheduled(answer workloadAnswer) (float64, bool) {
+	due := answer.ScheduledAt
+	if !window.contains(answer) || due == nil || due.Before(window.rampEnd) || !due.Before(window.ended) {
+		return 0, false
+	}
+	return float64(answer.At.Sub(*due)) / float64(time.Millisecond), true
+}
+
 func (window *answerWindow) label(answer workloadAnswer) string {
 	switch {
 	case !window.contains(answer):
@@ -250,7 +269,7 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	}
 	result := R3Answers{}
 	summaries := map[string]*AnswerSummary{"send_direct": &result.SendDirect, "send_role": &result.SendRole, "publish": &result.Publish, "webhook": &result.Webhook}
-	samples := map[string][]float64{"webhook": w.replayAnswerSamples}
+	samples, scheduled := map[string][]float64{"webhook": w.replayAnswerSamples}, map[string][]float64{}
 	for _, summary := range summaries {
 		summary.ByStatus = map[string]int{}
 	}
@@ -302,6 +321,9 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 				summary.ByStatus[answer.Status]++
 				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
 			}
+			if ms, ok := window.sinceScheduled(answer); ok {
+				scheduled[answer.Kind] = append(scheduled[answer.Kind], ms)
+			}
 		}
 		lines = append(lines, workloadRaw(workloadEventLine{answer.At, "request_answer", answer}))
 		if len(lines) == replayLinesPerPart {
@@ -312,6 +334,9 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	}
 	for kind, summary := range summaries {
 		summary.LatencySummary = latencySummary(samples[kind])
+		if len(scheduled[kind]) > 0 {
+			summary.FromSchedule = new(latencySummary(scheduled[kind]))
+		}
 	}
 	err = flush()
 	return result, refs, errors.Join(priorErr, err)

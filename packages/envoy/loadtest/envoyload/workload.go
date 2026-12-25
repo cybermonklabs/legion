@@ -172,6 +172,9 @@ type loadWorkload struct {
 	lastPart atomic.Int64
 	progress stepProgress
 
+	// programMu guards clients, children and auth against the load, which reads them while an event
+	// starts a replacement or changes the authorization. The event lane alone writes them, under it.
+	programMu          sync.RWMutex
 	mu                 sync.Mutex
 	partMu             sync.Mutex
 	part               int
@@ -317,7 +320,11 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	transport := client.Transport
 	if transport == nil {
-		transport = http.DefaultTransport
+		// Go's default keeps two idle connections for each host, so concurrent load would open a new
+		// connection for almost every request.
+		pooled := http.DefaultTransport.(*http.Transport).Clone()
+		pooled.MaxIdleConns, pooled.MaxIdleConnsPerHost = 0, maxOutstandingActions
+		transport = pooled
 	}
 	client.Transport = workloadTransport{base: transport, work: w}
 	w.opts.HTTP = client
@@ -417,6 +424,22 @@ func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (
 		w.lastPart.Store(time.Now().UnixNano())
 	}
 	return ref, err
+}
+
+// emitLoadErrors writes each load error the step's events explained as an event line of its own.
+func (w *loadWorkload) emitLoadErrors(ctx context.Context, failed []LoadError) error {
+	w.partMu.Lock()
+	defer w.partMu.Unlock()
+	for part := range slices.Chunk(failed, replayLinesPerPart) {
+		lines := make([]json.RawMessage, len(part))
+		for i, one := range part {
+			lines[i] = workloadRaw(workloadEventLine{one.EndedAt, "load_error", one})
+		}
+		if _, err := w.writePart(ctx, lines); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
@@ -691,7 +714,9 @@ func (w *loadWorkload) natsURLs(user string) string {
 }
 
 func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
+	w.programMu.RLock()
 	user, ok := w.auth.User("session-" + id)
+	w.programMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 	}
@@ -704,7 +729,9 @@ func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) erro
 	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
 		return err
 	}
+	w.programMu.Lock()
 	w.auth = next
+	w.programMu.Unlock()
 	if w.opts.ReloadAuth != nil {
 		return w.opts.ReloadAuth(ctx, next)
 	}
@@ -862,7 +889,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 			env["NATS_URLS"], env["ENVOY_NATS_URLS"], fields["interposed_nats_url"] = urls, urls, interposed
 		}
 	}
+	w.programMu.Lock()
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
+	w.programMu.Unlock()
 	if program.Program == programDispatch {
 		w.questionURL = "http://" + generation.Address
 	}
@@ -921,7 +950,9 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 		return ReplicaProcess{}, nil, err
 	}
 	w.sampleMu.Lock()
+	w.programMu.Lock()
 	w.children[generation.InstanceID] = child
+	w.programMu.Unlock()
 	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	w.sampleMu.Unlock()
 	entry := map[string]any{
@@ -3243,10 +3274,13 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 	return nil
 }
 
+// StopSession stops a session. The session has ended whatever the listener answered, so a call
+// that fails leaves no record of it as running.
 func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
-	if err := s.ListenerSessions.StopSession(ctx, id); err != nil {
+	if _, err := s.running(id); err != nil {
 		return err
 	}
+	stopErr := s.ListenerSessions.StopSession(ctx, id)
 	s.mu.Lock()
 	spec := s.specs[id]
 	delete(s.specs, id)
@@ -3256,7 +3290,7 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
 	s.work.tracker.RecordSessionEnd(time.Now().UTC())
-	return nil
+	return stopErr
 }
 
 func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule Schedule) error {
@@ -3414,6 +3448,13 @@ func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	return all
 }
 
+// roleHolder is the session that holds role, "" for a role none holds.
+func (s *workloadSessions) roleHolder(role string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.roles[role]
+}
+
 func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3434,6 +3475,8 @@ func (s *workloadSessions) absentSessions() map[string]bool {
 }
 
 func (w *loadWorkload) liveReplicas() []ReplicaProcess {
+	w.programMu.RLock()
+	defer w.programMu.RUnlock()
 	var replicas []ReplicaProcess
 	for _, program := range w.oc.Run.Run.Programs {
 		if program.Program != programListener || program.Edge {
@@ -3966,37 +4009,24 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		for i := range count {
 			id := ids[i%len(ids)]
 			spec, _ := sessions.spec(id)
-			fence, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+			fence, err := w.drainStream(ctx)
 			if err != nil {
 				return result, err
 			}
-			if err := w.tracker.DrainTo(ctx, fence.State.LastSeq); err != nil {
-				return result, err
-			}
-			before := fence.State.LastSeq
+			marker := w.eventMarker("post-move delivery")
 			if err := w.clients[spec.Listener].Send(ctx, listenerwire.SendRequest{
-				MessageBody: listenerwire.MessageBody{Source: "agent", Message: "load post-move delivery"}, TargetSession: id,
+				MessageBody: listenerwire.MessageBody{Source: "agent", Message: marker}, TargetSession: id,
 			}); err != nil {
 				return result, err
 			}
-			info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+			stored, err := w.markedStored(ctx, fence, marker, func(subject string) bool { return onAgentSubject(subject, id) })
 			if err != nil {
 				return result, err
 			}
-			if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
-				return result, err
-			}
-			found := false
-			for _, message := range w.tracker.StoredAfter(before) {
-				if strings.HasSuffix(message.Subject, ".agent."+id) {
-					result = append(result, MovedMessage{SessionID: id, Stored: message})
-					found = true
-					break
-				}
-			}
-			if !found {
+			if len(stored) == 0 {
 				return result, errors.New("load workload: post-move send has no independently observed stored copy")
 			}
+			result = append(result, MovedMessage{SessionID: id, Stored: stored[0]})
 		}
 		return result, nil
 	}
@@ -4012,6 +4042,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return err
 	}
 	var records []EventRecord
+	var kept ScheduleKept
 	var fault plantedFault
 	if phase.Fault != nil && index == 0 {
 		if fault, err = startPlantedFault(eventContext, *phase.Fault); err != nil {
@@ -4057,24 +4088,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 		}
 	}
-	assignmentsSynced := false
-	syncAssignments := func() {
-		if assignmentsSynced || len(eventContext.SessionSpecs) < len(schedule.Sessions) {
-			return
-		}
-		sessions.mu.Lock()
-		for i, spec := range eventContext.SessionSpecs {
-			if current, ok := sessions.specs[spec.ID]; ok {
-				eventContext.SessionSpecs[i] = current
-			}
-		}
-		sessions.mu.Unlock()
-		assignmentsSynced = true
-	}
-	eventContext.Sleep = func(ctx context.Context, duration time.Duration) error {
-		syncAssignments()
-		return workloadSleep(ctx, duration)
-	}
+	eventContext.Sleep = workloadSleep
 	defer func() {
 		w.progress.to(stageRecording)
 		if ended.IsZero() {
@@ -4177,8 +4191,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		answerCtx, answerCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended})
+		stepErr = errors.Join(stepErr, answerErr, w.emitLoadErrors(answerCtx, kept.Errors))
 		answerCancel()
-		stepErr = errors.Join(stepErr, answerErr)
+		offered := w.tracker.MeasureSteadyWindow(rampEnd, ended)
+		load := stepLoad(kept, phase.Ramp, schedule.Duration, map[string]LoadCounts{
+			"live_sessions": {Planned: float64(len(schedule.Sessions)), Sent: offered.LiveSessions},
+			"roles_held":    {Planned: float64(len(schedule.Roles)), Sent: offered.RolesHeld},
+		})
 		stepErr = errors.Join(stepErr, w.keepEventRecords(ctx, records, frames, ended, index))
 		eventNames := []string{}
 		for _, record := range records {
@@ -4193,7 +4212,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
-			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"offered":  offered, "load": load, "counts": counts,
 			"lost_deliveries": lost, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
@@ -4207,7 +4226,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.phases = append(w.phases, phaseRecord)
 		w.recordMu.Unlock()
 	}()
-	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
+	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency, RoleHolder: sessions.roleHolder, Kept: &kept}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
 		sessions.mu.Lock()
@@ -4217,12 +4236,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		close(scheduleStarted)
 		sampler.Go(runSampler)
 	}
+	options.ScheduleEnded = func(at time.Time) { ended = at }
 	if fault != nil {
 		options.BeforeClock = fault.arm
 		options.Acts = fault.acts(phase.Ramp)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
-		for _, replica := range eventContext.liveReplicas() {
+		replicas := eventContext.liveReplicas()
+		w.programMu.RLock()
+		defer w.programMu.RUnlock()
+		for _, replica := range replicas {
 			if client := w.clients[replica.InstanceID]; client != nil {
 				return client, nil
 			}
@@ -4256,14 +4279,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}()
 	for _, message := range schedule.Messages {
 		for _, group := range message.Recipients {
-			if group.Kind != "service_durable" {
+			if group.Kind != RecipientServiceDurable {
 				continue
 			}
 			for _, recipient := range group.IDs {
 				if services[recipient] != nil {
 					continue
 				}
-				name := fmt.Sprintf("load-service-%d", recipient)
+				name := serviceDurableName(recipient)
 				if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
 					return err
 				}
@@ -4275,6 +4298,25 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: true})
 			}
 		}
+	}
+	options.Fetch = func(ctx context.Context, durable int) error {
+		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		began := time.Now()
+		messages, err := services[durable].Fetch(1, nats.Context(fetchCtx))
+		w.mu.Lock()
+		w.fetchTimes = append(w.fetchTimes, time.Since(began))
+		w.mu.Unlock()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			err = nil
+		}
+		for _, received := range messages {
+			err = errors.Join(err, received.Ack())
+		}
+		if err != nil {
+			return fmt.Errorf("load workload: fetch from %s: %w", serviceDurableName(durable), err)
+		}
+		return nil
 	}
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
 		client, err := firstClient()
@@ -4299,25 +4341,20 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		for _, group := range message.Recipients {
 			for _, recipient := range group.IDs {
 				switch group.Kind {
-				case "session", "direct", "agent":
-					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: scheduleSessionID(recipient)})
-				case "role", "role_holder":
-					w.tracker.RecordRoleSend(time.Now().UTC())
-					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role." + scheduleRoleID(recipient)})
+				case RecipientSession, "direct", "agent":
+					id := scheduleSessionID(recipient)
+					err = eventContext.sending(ctx, func(ctx context.Context) error {
+						return client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: id})
+					}, id)
+				case RecipientRole, "role_holder":
+					role := scheduleRoleID(recipient)
+					err = eventContext.sending(ctx, func(ctx context.Context) error {
+						w.tracker.RecordRoleSend(time.Now().UTC())
+						return client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: contracts.RoleTopicPrefix + role})
+					}, sessions.roleHolder(role))
 				case "topic":
 					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
-				case "service_durable":
-					fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					fetchAt := time.Now()
-					messages, fetchErr := services[recipient].Fetch(1, nats.Context(fetchCtx))
-					w.fetchTimes = append(w.fetchTimes, time.Since(fetchAt))
-					cancel()
-					for _, received := range messages {
-						err = errors.Join(err, received.Ack())
-					}
-					if fetchErr != nil && !(errors.Is(fetchErr, context.DeadlineExceeded) && ctx.Err() == nil) {
-						err = errors.Join(err, fetchErr)
-					}
+				case RecipientServiceDurable:
 				default:
 					err = fmt.Errorf("load workload: unsupported recipient kind %s", group.Kind)
 				}
@@ -4348,7 +4385,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		scheduleCtx = WithDriveHooks(running, hooks)
 	}
-	syncAssignments()
 	if _, err := sample(ctx, time.Time{}); err != nil {
 		return err
 	}
@@ -4396,7 +4432,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	w.progress.to(stageSettling)
-	ended = time.Now().UTC()
+	if ended.IsZero() {
+		ended = time.Now().UTC()
+	}
 	close(stopSampler)
 	sampler.Wait()
 	if samplerErr != nil {
@@ -4501,8 +4539,8 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 
 func (w *loadWorkload) faultContext(sessions *workloadSessions, e *EventContext) *FaultContext {
 	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild,
-		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions),
-		TransferUnreadMail: w.transferUnreadMail(sessions), ExpireStream: w.expireStream(sessions)}
+		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions, e),
+		TransferUnreadMail: w.transferUnreadMail(sessions, e), ExpireStream: w.expireStream(sessions, e)}
 }
 
 const (
@@ -4514,12 +4552,29 @@ const (
 	faultMetricsBound  = 30 * time.Second
 )
 
+// eventMarker is a text no other message of the run holds, for what one event sends.
+func (w *loadWorkload) eventMarker(name string) string {
+	return fmt.Sprintf("load event %d: %s", w.readID.Add(1), name)
+}
+
 func (w *loadWorkload) faultMarker(name string, at time.Time) string {
 	return fmt.Sprintf("fault %s seed %d at %d", name, w.oc.Run.Run.Seed, at.UnixNano())
 }
 
 func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]FaultMessage, error) {
+	stored, err := w.markedStored(ctx, fence, marker, on)
 	found := []FaultMessage{}
+	for _, m := range stored {
+		found = append(found, FaultMessage{StreamSeq: m.StreamSeq, Subject: m.Subject, EventID: m.EventID, SenderSession: m.SenderSession, StoredAt: m.StoredAt})
+	}
+	return found, err
+}
+
+// markedStored is each message the stream stored after fence on a subject on accepts whose body
+// holds marker. An event that reads a session's messages takes its own by such a mark: the load
+// goes on sending to the same session meanwhile.
+func (w *loadWorkload) markedStored(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]StoredMessage, error) {
+	var found []StoredMessage
 	if _, err := w.drainStream(ctx); err != nil {
 		return found, err
 	}
@@ -4532,7 +4587,7 @@ func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker 
 			return found, fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
 		}
 		if bytes.Contains(raw.Data, []byte(marker)) {
-			found = append(found, FaultMessage{StreamSeq: m.StreamSeq, Subject: m.Subject, EventID: m.EventID, SenderSession: m.SenderSession, StoredAt: m.StoredAt})
+			found = append(found, m)
 		}
 	}
 	return found, nil
@@ -4679,13 +4734,18 @@ func (w *loadWorkload) losePublishAnswer(sessions *workloadSessions, e *EventCon
 	}
 }
 
-func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions) StoreFaultInjector {
+func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions, e *EventContext) StoreFaultInjector {
 	return StoreFaultInjector{
 		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
 			role, former, next, sender, err := faultRoleSessions(sessions)
 			if err != nil {
 				return err
 			}
+			held, err := e.hold(ctx, former, next)
+			if err != nil {
+				return err
+			}
+			defer held.release()
 			act.Role, act.Target, act.Marker = role, former, w.faultMarker("paused_former_holder", act.ActedAt)
 			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
 				return err
@@ -4717,13 +4777,18 @@ func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions) StoreFaultI
 	}
 }
 
-func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions) StoreFaultInjector {
+func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions, e *EventContext) StoreFaultInjector {
 	return StoreFaultInjector{
 		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
 			role, former, next, sender, err := faultRoleSessions(sessions)
 			if err != nil {
 				return err
 			}
+			held, err := e.hold(ctx, former, next)
+			if err != nil {
+				return err
+			}
+			defer held.release()
 			act.Role, act.Target, act.Marker = role, former, w.faultMarker("role_transfer_unread_mail", act.ActedAt)
 			spec, _ := sessions.spec(former)
 			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
@@ -4767,22 +4832,32 @@ func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions) StoreFault
 	}
 }
 
-func (w *loadWorkload) expireStream(sessions *workloadSessions) StoreFaultInjector {
+func (w *loadWorkload) expireStream(sessions *workloadSessions, e *EventContext) StoreFaultInjector {
 	committed := w.committedRead(false)
+	held := &heldTurns{}
 	return StoreFaultInjector{
 		Steps: []StoreFaultStep{
-			{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			{Run: func(ctx context.Context, act *StoreFaultAct) (err error) {
 				target := sessions.otherSession()
 				sender := sessions.otherSession(target)
 				if target == "" || sender == "" {
 					return errors.New("expired_or_restored_stream needs two running sessions that read their frames")
 				}
+				holding, err := e.hold(ctx, target)
+				if err != nil {
+					return err
+				}
+				held = holding
+				defer func() {
+					if err != nil {
+						held.release()
+					}
+				}()
 				act.Target, act.Marker = target, w.faultMarker("expired_or_restored_stream", act.ActedAt)
 				if err := sessions.DisconnectSession(ctx, target); err != nil {
 					return err
 				}
 				act.DisconnectedAt = new(time.Now().UTC())
-				var err error
 				if act.Fence, err = w.drainStream(ctx); err != nil {
 					return err
 				}
@@ -4794,6 +4869,7 @@ func (w *loadWorkload) expireStream(sessions *workloadSessions) StoreFaultInject
 				return err
 			}},
 			{After: faultExpiryWait, Run: func(ctx context.Context, act *StoreFaultAct) error {
+				defer held.release()
 				stream, err := w.js.Stream(ctx, bus.Stream)
 				if err != nil {
 					return err
@@ -5532,6 +5608,11 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	if next == "" {
 		return reads, fmt.Errorf("no session but %s reads its frames to take %s", holder, role)
 	}
+	held, err := e.hold(ctx, holder, next)
+	if err != nil {
+		return reads, err
+	}
+	defer held.release()
 	if err := sessions.SetAnswerPolicy(holder, AnswerPolicy{Absent: true}); err != nil {
 		return reads, err
 	}
@@ -5541,19 +5622,21 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	}
 	holderSpec, _ := sessions.spec(holder)
 	client := w.clients[holderSpec.Listener]
+	marker := w.eventMarker("role_holder_kill")
 	for i := range driveRoleMessages {
 		if err := client.Publish(ctx, listenerwire.PublishRequest{
-			MessageBody: listenerwire.MessageBody{Source: "agent", Message: fmt.Sprintf("role_holder_kill %d", i)},
+			MessageBody: listenerwire.MessageBody{Source: "agent", Message: fmt.Sprintf("%s %d", marker, i)},
 			Topic:       contracts.RoleTopicPrefix + role,
 		}); err != nil {
 			return reads, err
 		}
 	}
-	if _, err := w.drainStream(ctx); err != nil {
+	stored, err := w.markedStored(ctx, before, marker, func(subject string) bool { return onAgentSubject(subject, holder) })
+	if err != nil {
 		return reads, err
 	}
-	for _, message := range w.tracker.StoredAfter(before) {
-		if message.EventID != "" && onAgentSubject(message.Subject, holder) {
+	for _, message := range stored {
+		if message.EventID != "" {
 			reads.Owed = append(reads.Owed, message.EventID)
 		}
 	}
@@ -5847,6 +5930,7 @@ func (w *loadWorkload) moveLeader(ctx context.Context, bound time.Duration, what
 type streamFreeze struct {
 	w       *loadWorkload
 	bound   time.Duration
+	back    func()
 	stopped []string
 	once    sync.Once
 	err     error
@@ -5859,6 +5943,7 @@ func (w *loadWorkload) freezeStream(ctx context.Context, e *EventContext, replic
 		return nil, err
 	}
 	preferred := workloadRaw(map[string]any{"placement": map[string]string{"preferred": server.Name}})
+	back := e.away(serviceAway)
 	if err := w.moveLeader(ctx, bound, "stream "+bus.Stream, "$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, preferred, server.Name,
 		func(ctx context.Context) (*nats.ClusterInfo, error) {
 			info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
@@ -5886,7 +5971,7 @@ func (w *loadWorkload) freezeStream(ctx context.Context, e *EventContext, replic
 			return nil, err
 		}
 	}
-	freeze := &streamFreeze{w: w, bound: bound}
+	freeze := &streamFreeze{w: w, bound: bound, back: back}
 	for _, other := range w.opts.Servers {
 		if other.Name == server.Name {
 			continue
@@ -5911,6 +5996,7 @@ func (f *streamFreeze) release(ctx context.Context) error {
 		if f.err == nil {
 			f.err = workloadNodes{f.w}.WaitStreamAccepts(ctx)
 		}
+		f.back()
 	})
 	return f.err
 }
@@ -5947,6 +6033,11 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if key == "" {
 		return reads, fmt.Errorf("the created issue names no key: %.200s", raw)
 	}
+	held, err := e.hold(ctx, target)
+	if err != nil {
+		return reads, err
+	}
+	defer held.release()
 	before, err := w.drainStream(ctx)
 	if err != nil {
 		return reads, err
@@ -5963,8 +6054,9 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 		}
 	}()
 	comments := base + "/api/v1/issues/" + url.PathEscape(key) + "/comments"
+	marker := w.eventMarker("held_first_delivery_mention")
 	for _, which := range []string{"held delivery", "stored mention"} {
-		if _, _, err := w.call(ctx, http.MethodPost, comments, map[string]any{"body": fmt.Sprintf("@%s held_first_delivery_mention: the %s", target, which)}); err != nil {
+		if _, _, err := w.call(ctx, http.MethodPost, comments, map[string]any{"body": fmt.Sprintf("@%s %s: the %s", target, marker, which)}); err != nil {
 			return reads, fmt.Errorf("comment the %s on %s: %w", which, key, err)
 		}
 	}
@@ -5975,24 +6067,19 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if err := sessions.SetAnswerPolicy(target, policy); err != nil {
 		return reads, err
 	}
-	toTarget := func(message StoredMessage) bool {
-		return message.EventID != "" && onAgentSubject(message.Subject, target)
-	}
 	deadline := time.Now().Add(e.bound())
 	for {
-		if _, err := w.drainStream(ctx); err != nil {
+		mentions, err := w.markedStored(ctx, before, marker, func(subject string) bool { return onAgentSubject(subject, target) })
+		if err != nil {
 			return reads, err
 		}
-		first := ""
-		for _, message := range w.tracker.StoredAfter(before) {
-			if toTarget(message) {
-				first = message.EventID
-				break
-			}
+		mentioned := map[string]bool{}
+		for _, message := range mentions {
+			mentioned[message.EventID] = message.EventID != ""
 		}
 		reads.HeldDelivery, reads.StoredMention = []DriveMessage{}, []DriveMessage{}
-		for _, received := range w.receivedCopies(sessions, target, before, toTarget) {
-			if received.EventID == first {
+		for _, received := range w.receivedCopies(sessions, target, before, func(message StoredMessage) bool { return mentioned[message.EventID] }) {
+			if received.EventID == mentions[0].EventID {
 				reads.HeldDelivery = append(reads.HeldDelivery, received)
 			} else {
 				reads.StoredMention = append(reads.StoredMention, received)

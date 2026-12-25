@@ -106,12 +106,18 @@ func judgeOffered() jobj {
 	}
 }
 
+// judgeStepLoad is a step's load that sent share of its 1,200 scheduled webhooks and all else.
+func judgeStepLoad(share float64) jobj {
+	return jobj{"load_point": share >= 0.8, "short": []any{}, "lag": jobj{"webhook": jlatency(1200)}, "waited": jobj{"bound": 0, "turn": 0}, "not_started": 0,
+		"steady": jobj{"live_sessions": jobj{"planned": 400.0, "sent": 400.0}, "webhook_deliveries_per_s/github/push": jobj{"planned": 1200.0, "sent": 1200 * share}}}
+}
+
 func judgePhase(name string) jobj {
 	return jobj{
 		"name":       name,
 		"profile":    jobj{"version": judgeTestVersion, "provisional": true, "scale": "1", "steps": nil, "axes": jobj{}, "seed": 20261201},
 		"started_at": jt(0), "ramp_end_at": jt(time.Minute), "ended_at": jt(11 * time.Minute),
-		"offered": judgeOffered(),
+		"offered": judgeOffered(), "load": judgeStepLoad(1),
 		"counts": jobj{"stored": 1000, "eligible": 2000, "delivered": 2000, "delivered_twice": 0, "lost": 0, "absent": 0, "gaps": 0,
 			"storage_to_receipt": jlatency(2000)},
 		"lost_deliveries": []any{}, "settled_at": jt(11*time.Minute + 10*time.Second), "comparison_cut_at": jt(11*time.Minute + 11*time.Second),
@@ -632,6 +638,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, timingOptions, []judgeRow{
 			{"nothing stored", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["stored"] = 0 }},
+			{"three quarters of the webhooks sent", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["load"] = judgeStepLoad(0.75) }},
 			{"no time the stream accepts again", fails("events.timings"), func(m jobj) {
 				m["events"].(jobj)["kill_nats_server"].([]any)[0].(jobj)["stream_accepts_again_ms"] = nil
 			}},
@@ -791,6 +798,13 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, JudgeOptions{}, []judgeRow{
 			{"four load points", fails("memory.points"), func(m jobj) { m["steps"] = m["steps"].([]any)[:4] }},
+			{"two of six steps sent three quarters of their webhooks", fails("memory.points"), func(m jobj) {
+				phaseOf(m, 4)["load"], phaseOf(m, 5)["load"] = judgeStepLoad(0.75), judgeStepLoad(0.75)
+			}},
+			{"two of six steps with no planned load", fails("memory.points"), func(m jobj) {
+				delete(phaseOf(m, 4), "load")
+				delete(phaseOf(m, 5), "load")
+			}},
 			{"no memory.current value", fails("memory.complete"), func(m jobj) { server(m, 0, 0)["memory_current_bytes"] = nil }},
 			{"a start six seconds late", fails("memory.window"), func(m jobj) {
 				sv := server(m, 2, 1)
@@ -831,6 +845,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		audit := func(m jobj) jobj { return m["audit"].(jobj) }
 		step := func(m jobj, i int) jobj { return audit(m)["steps"].([]any)[i].(jobj) }
 		checkJudgeRows(t, reg, "h-v-api-audit", base, JudgeOptions{}, []judgeRow{
+			{"a step that sent three quarters of its webhooks", fails("audit.same-schedule"), func(m jobj) { phaseOf(m, 5)["load"] = judgeStepLoad(0.75) }},
 			{"a step not tallied", fails("audit.same-schedule"), func(m jobj) { audit(m)["steps"] = audit(m)["steps"].([]any)[:5] }},
 			{"varz before subsz lists the connection", fails("audit.readiness"), func(m jobj) {
 				audit(m)["readiness"].([]any)[2].(jobj)["listed"] = false
@@ -1287,12 +1302,13 @@ func judgeStepped(check string, audit bool) jobj {
 	m := judgeBase(check)
 	m["cluster"] = judgeCluster()
 	m["programs"] = []any{jobj{"program": "listener", "instance_id": "machine-0-a", "connection_names": jlist("envoy-listener"), "started_at": jt(time.Minute)}}
-	p := judgePhase("stepped")
-	p["profile"].(jobj)["scale"], p["profile"].(jobj)["steps"] = nil, []any{1.0, 2.0, 4.0, 6.0, 8.0, 10.0}
-	m["phases"] = []any{p}
+	var phases []any
 	memstats := jobj{"sys": 700, "heap_sys": 400, "stack_sys": 100, "mspan_sys": 50, "mcache_sys": 50, "buck_hash_sys": 25, "gc_sys": 50, "other_sys": 25}
 	var steps []any
 	for i, factor := range []float64{1, 2, 4, 6, 8, 10} {
+		p := judgePhase("stepped")
+		p["step"], p["profile"].(jobj)["scale"], p["profile"].(jobj)["steps"] = i, fmt.Sprint(factor), []any{1.0, 2.0, 4.0, 6.0, 8.0, 10.0}
+		phases = append(phases, p)
 		at := judgeStepAt(i)
 		var servers []any
 		for s := range 3 {
@@ -1310,7 +1326,7 @@ func judgeStepped(check string, audit bool) jobj {
 			"collection": jobj{"earliest_start": jt(at), "latest_completion": jt(at + time.Second), "span_s": 1.0, "within_5s": true},
 			"servers":    servers, "publish_ack": jlatency(100), "fetch": jlatency(100), "including_audit_advisories": audit, "failures": []any{}})
 	}
-	m["steps"] = steps
+	m["phases"], m["steps"] = phases, steps
 	if audit {
 		m["audit"] = judgeAudit()
 	}

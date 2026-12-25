@@ -12,10 +12,19 @@ body: |-
   The harness's edge setup serves the `LOAD` project with a matching scoped
   grant, listener configuration and repository lookup.
   A load run's deadline allows for the sessions each step starts before its
-  clock, for each step's settle, and for the waits each scheduled event and
-  planted fault declares beside its maker; a deadline that cuts a step before
-  its clock names the step and how many of its sessions had started, with no
-  phase record of it.
+  clock, for each step's last answers and settle, and for the waits each
+  scheduled event and planted fault declares beside its maker; a deadline that
+  cuts a step before its clock names the step and how many of its sessions had
+  started, with no phase record of it.
+  A step sends each scheduled request at its time, whether or not earlier ones
+  have been answered, and goes on sending while its events run; a request that
+  fails because an event took a service away is recorded with that event and
+  does not end the step.
+  Each phase records what its schedule planned beside what it sent, how late
+  each kind of request began, and its answer times from the scheduled time; a
+  step more than 20% short on any axis is no load point.
+  Each simulated session answers `received` and then `done`, as the shipped
+  client does.
   A load run that writes no event part for 10 minutes ends failed with no
   progress named as its failure.
 time: 2026-12-10T08:00:00Z

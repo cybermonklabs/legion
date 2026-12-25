@@ -1589,7 +1589,7 @@ func driverTestSchedule(more Schedule) func(ResolvedProfile, int64, time.Duratio
 		s := more
 		s.Seed, s.Duration = seed, time.Second
 		for id := range 3 {
-			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour})
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
 		}
 		s.Roles = []ProfileRole{{ID: 0, Session: 0}}
 		return s, nil
@@ -2966,9 +2966,9 @@ func TestTheDriverPausesRealSessionRegistrationsAndResumesThem(t *testing.T) {
 	run := driverTestRun(ctx, t, "driver-pause-registrations", []string{ObserverCore, driverTestObserver}, tc, nil)
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 		return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{
-			{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
-			{ID: 1, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
-			{ID: 2, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+			{ID: 0, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
+			{ID: 1, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
+			{ID: 2, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
 		}}, nil
 	}
 	driverTestUseRealListeners(t, run, binary)

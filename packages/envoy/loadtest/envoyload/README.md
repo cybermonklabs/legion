@@ -354,15 +354,15 @@ Each entry of `builds` is one program under test.
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
 | `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. |
 | `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). |
-| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`), before the settle. |
+| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`; later where the step's last event outlasts it), before the settle. |
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis for the phase. |
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`, over the phase's first step. A fault with no maker is refused. The driver arms it once the step's sessions have started and its roles are bound, before the schedule's clock starts; keeps it in effect through the ramp, the measured window and the settle; and removes it only after the comparison cut of the transcripts. The fault's record holds those times in `boundaries`: `armed_at`, `measured_from` (the ramp's end), `workload_stopped_at` (the schedule's end), `settled_at`, `comparison_cut_at` and `removed_at`. The stored messages, the transcripts and the raw `/metrics` snapshots it compares are all of that one window. |
 
-A load run's deadline holds, beside its 30-minute build allowance (`DefaultLoadBuildAllowance`) and its phases, the settle bound once for each step, which settles after its schedule; the waits of each scheduled event and of each phase's planted fault; and the time its session driver takes before each step's clock (`startAllowance`): the sessions the driver starts or registers again for the step, at the driver's stated rate, rounded up to the second, and the longest the driver then waits before the clock.
+A load run's deadline holds, beside its 30-minute build allowance (`DefaultLoadBuildAllowance`) and its phases, for each step the 10 seconds it waits for its last answers after its schedule (`loadDrainBound`) and the settle bound; the waits of each scheduled event and of each phase's planted fault; and the time its session driver takes before each step's clock (`startAllowance`): the sessions the driver starts or registers again for the step, at the driver's stated rate, rounded up to the second, and the longest the driver then waits before the clock.
 The listener's driver starts only the sessions a step adds to the step before, since the schedule numbers a step's sessions from 0 and the step carries the rest, across phases too, and it waits for nothing.
 Its rate is 15 sessions a second (`listenerStartsPerSecond`), the slowest step of run `start-rate-261225-055814-5f5e`: its two-times step started 2,169 sessions in 137 seconds beside the one-times step's 2,169, from `prepared_at` to `started_at`, since each start waits on a registration and the live sessions' keep-alive registrations slow those down.
-A step runs its events one after another, so each event's waits push back the actions after it and the step's end.
+A step runs its events one after another, so each event's waits push back the events after it and the step's end, but not the load, which runs beside them ("The load and the events").
 Each kind declares its waits beside its maker, as `RegisterEventMaker` takes them: each wait bounded by the settle bound, the drive bound (the settle bound, at least 30 seconds), one of its parameters or a fixed bound of its own, as often as its longest path makes it.
 A kind declares no single request's own timeout or retries, which a path makes once per session, message, server or request, so that their sum bounds nothing a run waits for when its requests are answered, and no wait bounded only by the step's context, such as a process's exit, a node control call or a stream drain: the deadline holds neither.
 The render adds the 300-second deadline reserve.
@@ -514,12 +514,20 @@ Other work that changes the cluster (a NATS exporter, a file store, more account
 ## The session driver
 
 `Sessions` (`sessions.go`) is the one interface through which the workload and the events reach sessions.
-It starts and stops a session, follows topics, sends a direct, role or topic message, and sets each session's answer policy: `received`, `progress`, `done`, `nak`, slow (one receipt each 10 seconds), absent or silent.
+It starts and stops a session, follows topics, sends a direct, role or topic message, and sets each session's answer policy (`AnswerPolicy`): settling, a share for each of `received`, `progress`, `done` and `nak`, slow (one frame answered each 10 seconds), absent or silent.
+
+A settling session (`Settles`) answers each frame `received` as it arrives and then `done`, as the shipped client does (`packages/envoy-client/src/consumer-delivery.ts`).
+The listener acknowledges a message only on `done`, so it delivers a message to a session that never answers `done` again and again until the run ends.
+A session with shares answers each frame with one word, drawn at those shares from the run's seed; a policy that settles and has a share is refused.
+Slow delays a frame's first answer, and absent and silent leave out every answer, whichever of the two forms the policy has.
 
 Each session writes a transcript: each frame with its stored sequence, its time, its `Envoy-Delivered`, `Envoy-Gap` and `Envoy-Stored-At` headers and its reply subject; each registration answer with the listener that gave it and its `gap`; and each reply it sent.
+A frame's `AnswerWord`, `AnsweredAt` and `AnswerErr` are its last answer, so `done` for a settling session.
+Its `ReceiptAt` is when a settling session answered `received`, and `null` for any other frame and for one whose `received` could not be sent.
+`AnswerErr` names each word that could not be sent; a settling session sends `done` after a `received` that failed, as the shipped client does.
 A gap notice counts once as the client reads it: an answer's gap and the next frame's gap for the same resume point are one notice.
 
-`sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
+`sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener.
 Each session has a client instance id, minted at its start (its first delivery epoch) and kept by a move.
 Its registrations and its role claims (`POST /v1/roles/set`) name it.
 
@@ -567,6 +575,66 @@ So the one-times profile's keep-alive, about 148 seconds, stays, and the two-tim
 A keep-alive names the topics the session follows when it is sent, as the plugin's heartbeat does, so it changes no consumer filter.
 A session's keep-alive and its topic change take turns, as the plugin's registrations do: each waits for the other's answer, so the listener takes them in the order the session made them, and a keep-alive never names topics the listener has not taken or ones a topic change has replaced.
 Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_s`, apart from `registrations_per_s` ("The axes and their measures").
+
+### The load and the events
+
+A step runs its load and its events beside each other (`RunScheduleOnSessions` in `load_schedule.go`), each from its own offset on the step's clock.
+A slow answer therefore never delays the next send: it shows as a slow answer, not as less load.
+
+Each load action starts at its time, whether or not earlier ones have been answered (`loadLane` in `load_lane.go`):
+
+- A session's registrations and churn run one after another, in schedule order, since each changes the session.
+  Another session's actions do not wait for them.
+
+- A send waits only while its session, its role's holder or its sender is stopped and started again.
+
+- Each service durable's fetches run one after another and are actions of their own, so a fetch that waits its 5 seconds holds up that durable alone.
+
+- At most 2,048 actions run at once (`maxOutstandingActions`), 1.3 seconds of the provisional profile's rate at ten times.
+  At that bound the next action waits; none is dropped.
+
+- No action starts after the schedule's end.
+  The step waits up to 10 seconds for those still running (`loadDrainBound`), and an action with no answer by then fails the step.
+
+A stub that answers each request in 50 ms, on the same 4 CPUs, showed that the harness itself carries ten times: 1,529 actions a second for 3 minutes, with 0.83 cores, a lag of 6.4 ms at p99, and at most 258 actions running.
+The workload's HTTP client keeps a connection open for each action that can run; with Go's default of 2 for each host, the same run opened 73,605 connections and failed after 80 seconds.
+
+Each phase's record says in `load` how its step kept the schedule:
+
+| Field of `load` | What it holds |
+| --- | --- |
+| `steady` | for each axis a schedule sends, `planned`, what the schedule had due in the steady window, and `sent`, what the harness sent in it, both as totals; `fetches/<durable>` for each service durable's fetches; and for `live_sessions` and `roles_held`, the schedule's number and the mean the step held |
+| `short` | the axes sent more than 20% below their plan |
+| `load_point` | whether `short` is empty: a step that sent less than its schedule measured another load, so no check counts it as a point of that one |
+| `lag` | how late each kind of action began, over the whole schedule |
+| `waited` | the actions that waited for a free place (`bound`) and for their session's or durable's turn (`turn`) |
+| `not_started` | the actions the schedule ended before |
+
+`memory.points` counts only steps that are load points.
+`events.counts` and `production.counts` fail on a phase that is none, or whose record holds no `load`; `audit.same-schedule` fails on a phase whose `load` says it is none.
+
+The events, the store faults' acts and the drives run one after another in a lane of their own, while load goes on.
+So a maker relies on nothing standing still (`load_events.go`):
+
+- **It holds the sessions it changes** (`EventContext.hold`): their registrations and churn wait until it releases them, with the lag recorded.
+  Sends still reach them, except while the event has a session stopped.
+
+- **It takes only messages it marked.**
+  A load message to the same session can be stored at any moment, so a maker puts a text of its own in what it sends and looks for that text.
+
+- **It says when it takes a service away** (`EventContext.away`), and when it has seen the service back.
+  A load action that overlaps that window and fails for a reason the event explains does not end the step.
+  Its `load_error` line keeps its status and the event's name, and the event's record counts such actions in `load_errors`, by kind and status.
+  Any other load error ends the step.
+  A publish that failed this way may still have been stored, so a loss is judged from what the stream stored alone.
+
+| Events that open a window | Load errors they explain |
+| --- | --- |
+| `kill_nats_server`, `kill_delivering_replica`, `rolling_restart`, `resend_in_process`, `webhook_replay_in_process` | a refused or reset connection, a timeout, no responder, a moved consumer leader, or a 503 |
+| `revoke_credential` | a refusal of a registration or churn of a session it revoked |
+| `role_lane_refused_revoked` | a refusal of a message or a role send |
+
+The window closes at the event's own waits at the latest (`eventWaitTime`).
 
 ## The event catalogue
 
@@ -618,7 +686,7 @@ A store fault's record compares three observations of it, each with its own sour
 Each fault marks its messages with a text of its own, and its act takes them by that text among those stored after the stream's last sequence before its first send.
 A message gone from the stream is an empty observation; an observation that is absent, failed or unreadable is no evidence and fails the fault.
 `agree` is an observation, false or duplicate effects included, and fails nothing; a fault run whose record does not show its fault, or whose observations are missing, fails its check.
-A store fault's acts run in the schedule's action loop beside the profile's own operations and never wait: a wait is an act at a later offset, so a phase whose schedule ends before its fault's last act is refused.
+A store fault's acts run in the events' lane beside the load and never wait: a wait is an act at a later offset, so a phase whose schedule ends before its fault's last act is refused.
 
 A `drop_after_storage` record's evidence holds two sets of identities from two sources, neither read from the other.
 `rejected_frames` is the session driver's log of each frame its admission filter rejected up to the comparison cut, kept apart from the transcripts, each retry an entry of its own: the session, stream id, stream sequence, `delivered` and reply subject; the `subject` and `stored_at` the frame's `Envoy-Subject` and `Envoy-Stored-At` headers carried, `stored_at` left out where the frame carried none it could read; and `at`, when the driver rejected it.
@@ -949,6 +1017,10 @@ The recipients of each message come from the size of the subject universe that t
 The question-map route is `GET /api/v1/references/questions` with a person's credential, or its successor where the build under test answers the first with 404 (the route probe, "Results").
 The first version's 85 requests a second is the measured rate; the polls route mix of `loadtest/routes-polls.txt` (64.2 a second) is its cross-check.
 
+The load assumes that every session settles each message it is delivered: each session a schedule or a `register` event starts is a settling one ("The session driver").
+No reading of production gives a standing share of `nak` or `progress`, so no profile holds one.
+The events and faults that need another answer plant it ("The event catalogue").
+
 ### Comparing a version with a traffic reading
 
 ```sh
@@ -1122,7 +1194,7 @@ Judges that do not check timings leave the transcripts undecoded.
 | R3 asks for | Field | Event-part lines |
 | --- | --- | --- |
 | the offered load | `phases[].offered` | `r3_summary` |
-| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by outcome; `publish` holds the listener's HTTP topic publishes and the harness's native publishes; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
+| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by outcome and, in `from_schedule`, the same times counted from when the schedule had each request due; `publish` holds the listener's HTTP topic publishes and the harness's native publishes; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
 | the time until each session is current again after a reconnect of every session | `events.reconnect_all[].current_again`, with `not_current`; `timing_observations` names the individual observations' parts | `current_again`; aggregates in `event` and `r3_summary` |
 | the time from a replica's kill to the next delivery to each of its recipients | `events.kill_delivering_replica[].next_delivery`, with `no_delivery`; `timing_observations` names the individual observations' parts | `next_delivery`; aggregates in `event` and `r3_summary` |
 | the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | `event` (the `kill_nats_server` record), `r3_summary` |
@@ -1141,6 +1213,8 @@ Each request carries its own phase and step, so another step's answers cannot be
 A request's `answer_ms` is its monotonic duration, and its `answered_at` is its `started_at` plus that duration, so a wall clock the host adjusts during a request moves neither.
 The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals, transport failures and native publish errors.
 The rows outside that steady window remain available with their `window` label.
+`from_schedule` counts each request the schedule had due in that window, whenever it was answered, from its `scheduled_at`: a stall that holds up the sends themselves shows there and not in the times from the send, and one at the window's end is not lost with it.
+A request that no schedule made, as an event's own, has no `scheduled_at` and counts only from its send.
 Corpus replay uses the same recorded delivery times for its phase aggregate and `replay.answers`; the latter includes all deliveries of that replay.
 
 The answer time of a publish covers the harness's own native publishes as well as the listener's HTTP topic publishes.
@@ -1277,7 +1351,7 @@ These cases use no real server kill; the proof is an `h-v-events` run on a Job.
 
 Each line of `events-<n>.jsonl` is one JSON object with `at` and `kind`.
 The load workload also writes `value`, the record of that kind; its timing kinds require the typed value in `$defs.event_part_line`.
-`at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time the delivery was sent).
+`at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `load_error` (`ended_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time the delivery was sent).
 `event_parts` in the record lists each part with its size, SHA-256 and generation.
 Immediate observations occupy one part each.
 Replay deliveries and step-end request/session timings use at most 1,000 lines per part (`replayLinesPerPart`), preserving observation and part order.
@@ -1294,9 +1368,10 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
 | `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, `source`, per-request `requests`, each accepted page's metadata and raw-object reference in `pages`, and each accepted direct read's in `direct_reads`; in a kill window's `/jsz` sample, each server's read in `jsz_reads`, each read of a restarted server in `restart_reads` and the window in `kill_window` (`$defs.consumer_sample`) |
-| `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
+| `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `scheduled_at` (absent for a request no schedule made), `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
+| `load_error` | at step end, one line for each load action that failed for a reason an event explains ("The load and the events") | `event`, `action`, `session_id` (of a registration or a churn), `status`, `error`, `scheduled_at`, `started_at` and `ended_at` |
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
 | `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |

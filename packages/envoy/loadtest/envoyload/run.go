@@ -881,8 +881,9 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	eff.Duration = DefaultLoadBuildAllowance + startAllowance(eff.Phases, listenerStarts{})
 	waits := EventRun{Settle: settle, Listeners: len(idx.listeners)}
 	for _, p := range eff.Phases {
-		// Each step settles after its schedule for up to the settle bound (settleDeliveries).
-		eff.Duration += p.Length + time.Duration(len(p.Profiles))*settle
+		// After its schedule each step waits for its last answers, up to loadDrainBound, then
+		// settles for up to the settle bound (settleDeliveries).
+		eff.Duration += p.Length + time.Duration(len(p.Profiles))*(loadDrainBound+settle)
 		for _, event := range p.Events {
 			eff.Duration += eventWaitTime(event, waits)
 		}
@@ -1274,10 +1275,13 @@ func positiveDuration(field, value string) (time.Duration, error) {
 // AnswerSummary is the answer times of one kind of request and its answers by outcome: an HTTP
 // status, or transport_error for a request that got no HTTP answer; and for a native publish
 // pub_ack, flushed or publish_error, never an HTTP status (results-v1.schema.json,
-// answer_summary).
+// answer_summary). FromSchedule counts each answer from the time its action was due, so a stall
+// that delays the sends themselves shows in it and not in the times from the send; it is nil where
+// no schedule made the requests.
 type AnswerSummary struct {
 	LatencySummary
-	ByStatus map[string]int `json:"by_status"`
+	ByStatus     map[string]int  `json:"by_status"`
+	FromSchedule *LatencySummary `json:"from_schedule,omitempty"`
 }
 
 // R3Answers is a phase's answer times by kind of request. Publish holds the listener's topic

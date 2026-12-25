@@ -492,6 +492,7 @@ func (d *driveRun) roleLaneRefusedRevoked(ctx context.Context) error {
 		return err
 	}
 	probes := func(m DriveLogMatch) int { return len(m.Lines["self_health_probe"]) }
+	back := d.e.away(roleLaneRevoked)
 	if err := h.Refuse(ctx); err != nil {
 		return fmt.Errorf("role_lane_refused_revoked: refuse the role lane: %w", err)
 	}
@@ -512,6 +513,7 @@ func (d *driveRun) roleLaneRefusedRevoked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	back()
 	d.read("self_health_probe", nonNilSlice(match.Lines["self_health_probe"]))
 	d.read("rebind", nonNilSlice(match.Lines["rebind"]))
 	d.read("log", match)

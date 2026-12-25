@@ -1612,12 +1612,12 @@ func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
 }
 
 // A load run's deadline holds the session starts before each step's clock (startAllowance) and
-// each step's settle. On the listener a step starts only the sessions it adds to the step before,
+// each step's drain and settle. On the listener a step starts only the sessions it adds to the step before,
 // across phases too, at listenerStartsPerSecond: a stepped run of 1, 2 and 4 times starts 2,169,
 // 2,169 and 4,338 sessions, a one-times phase after it starts none, and a ten-times phase after
-// that starts 19,521. Each of those five steps then settles for up to the settle bound, and a
+// that starts 19,521. Each of those five steps then waits for its last answers and settles, and a
 // driver's wait before the clock counts once for each step. Its controls drop the allowance from
-// loadRun, count each step's every session, or count one settle for the run, and the test fails.
+// loadRun, count each step's every session, or count one drain or settle for the run, and the test fails.
 func TestALoadRunsDeadlineHoldsEachStepsStartsAndSettle(t *testing.T) {
 	t.Parallel()
 	rf := runTestFile(t, runTestLoadRun)
@@ -1637,8 +1637,8 @@ func TestALoadRunsDeadlineHoldsEachStepsStartsAndSettle(t *testing.T) {
 	for _, p := range eff.Phases {
 		phases += p.Length
 	}
-	if want := DefaultLoadBuildAllowance + 5*eff.Settle + phases + allowance; eff.Duration != want {
-		t.Errorf("the run's duration is %s, want %s: its build allowance, five steps' settles, phases and %s of session starts", eff.Duration, want, allowance)
+	if want := DefaultLoadBuildAllowance + 5*(loadDrainBound+eff.Settle) + phases + allowance; eff.Duration != want {
+		t.Errorf("the run's duration is %s, want %s: its build allowance, five steps' drains and settles, phases and %s of session starts", eff.Duration, want, allowance)
 	}
 	waiting := waitingStarter{listenerStarts{}, 10 * time.Minute}
 	if got, want := startAllowance(eff.Phases, waiting), allowance+5*waiting.wait; got != want {

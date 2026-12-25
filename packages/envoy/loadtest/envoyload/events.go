@@ -1,7 +1,6 @@
 package envoyload
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,9 +150,10 @@ type PreSIGTERMHook func(context.Context, *EventContext, ReplicaProcess) error
 type EventBracketHook func(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error)
 
 // An EventWait is one bounded wait an event's maker can make on its longest path: the most it
-// waits for event in run. A step runs its actions one after another, so each wait of an event
-// pushes back the actions after it and the step's end, and a run's deadline holds every wait its
-// scheduled events and planted faults declare (eventWaitTime). A kind declares each wait bounded
+// waits for event in run. A step's events run one after another, so each wait of an event pushes
+// back the events after it and the step's end, and a run's deadline holds every wait its scheduled
+// events and planted faults declare (eventWaitTime). Their sum is also the longest an event can
+// explain load errors (EventContext.away). A kind declares each wait bounded
 // by the settle bound, the drive bound, an event parameter or a fixed bound of its own, as often
 // as its longest path makes it. It declares no single request's own timeout or retries (an HTTP
 // call, a NATS connect or flush, a JetStream request): a path makes those once per session,
@@ -336,8 +336,10 @@ type MovedMessage struct {
 	Stored    StoredMessage
 }
 
-// EventContext belongs to one serial driver. Transports and independent stream
-// observations are injected; makers never require a concrete Sessions driver.
+// EventContext belongs to one serial lane of events, which runs beside the step's load. Transports
+// and independent stream observations are injected; makers never require a concrete Sessions
+// driver. A maker holds the sessions it changes (hold), takes no message for its own but by a mark
+// it made, and says when it takes a service away (away), since load is sent all through it.
 // BracketHooks run around each maker inside the registered bracket hooks, the first outermost.
 // Probe is the run's probe (ProbeControl), nil where the run names none.
 type EventContext struct {
@@ -360,6 +362,7 @@ type EventContext struct {
 	Probe             ProbeControl
 	retired           map[string]bool
 	nextSession       int
+	load              eventLoad
 }
 
 func (e *EventContext) now() time.Time {
@@ -535,6 +538,8 @@ func eventString(params map[string]any, key string) string {
 	return value
 }
 func (e *EventContext) liveReplicas() []ReplicaProcess {
+	e.load.mu.Lock()
+	defer e.load.mu.Unlock()
 	out := make([]ReplicaProcess, 0, len(e.Replicas))
 	for _, replica := range e.Replicas {
 		if !e.retired[replica.InstanceID] {
@@ -544,10 +549,17 @@ func (e *EventContext) liveReplicas() []ReplicaProcess {
 	return out
 }
 func (e *EventContext) retire(instance string) {
+	e.load.mu.Lock()
+	defer e.load.mu.Unlock()
 	if e.retired == nil {
 		e.retired = map[string]bool{}
 	}
 	e.retired[instance] = true
+}
+func (e *EventContext) addReplica(replica ReplicaProcess) {
+	e.load.mu.Lock()
+	defer e.load.mu.Unlock()
+	e.Replicas = append(e.Replicas, replica)
 }
 func (e *EventContext) specIndex(id string) int {
 	return slices.IndexFunc(e.SessionSpecs, func(s SessionSpec) bool { return s.ID == id })
@@ -648,6 +660,11 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if !ok {
 			return record, errors.New("reconnect_all needs connection-only session moves")
 		}
+		held, holdErr := e.holdSpecs(ctx, e.SessionSpecs)
+		if holdErr != nil {
+			return record, holdErr
+		}
+		defer held.release()
 		moved := make([]SessionSpec, len(e.SessionSpecs))
 		for i, spec := range e.SessionSpecs {
 			index := slices.IndexFunc(replicas, func(r ReplicaProcess) bool { return r.InstanceID == spec.Listener })
@@ -676,7 +693,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			if err = connections.MoveSession(ctx, spec.ID, spec.Listener); err != nil {
 				return record, err
 			}
-			e.SessionSpecs[i] = spec
+			e.setSpec(i, spec)
 		}
 		record.Observations, err = e.waitRegistrations(ctx, moved, record.StartedAt)
 	case "register":
@@ -698,11 +715,11 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 					break
 				}
 			}
-			spec := SessionSpec{ID: id, Listener: replicas[(e.nextSession-1)%len(replicas)].InstanceID, Policy: AnswerPolicy{ReceivedShare: 1}}
+			spec := SessionSpec{ID: id, Listener: replicas[(e.nextSession-1)%len(replicas)].InstanceID, Policy: AnswerPolicy{Settles: true}}
 			if err = e.Sessions.StartSession(ctx, spec); err != nil {
 				return record, err
 			}
-			e.SessionSpecs = append(e.SessionSpecs, spec)
+			e.setSpecs(append(e.SessionSpecs, spec))
 			own[spec.ID] = true
 		}
 		record.Fields["sessions"] = count
@@ -716,18 +733,22 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			return record, errors.New("recipient share is outside [0,1]")
 		}
 		count := int(math.Ceil(float64(len(e.SessionSpecs)) * share))
-		for i := range count {
-			own[e.SessionSpecs[i].ID] = true
-			policy := e.SessionSpecs[i].Policy
+		held, holdErr := e.holdSpecs(ctx, e.SessionSpecs[:count])
+		if holdErr != nil {
+			return record, holdErr
+		}
+		defer held.release()
+		for i, spec := range e.SessionSpecs[:count] {
+			own[spec.ID] = true
 			if event.Name == "slow_recipients" {
-				policy.SlowInterval = SlowRecipientInterval
+				spec.Policy.SlowInterval = SlowRecipientInterval
 			} else {
-				policy.Absent = true
+				spec.Policy.Absent = true
 			}
-			if err = e.Sessions.SetAnswerPolicy(e.SessionSpecs[i].ID, policy); err != nil {
+			if err = e.Sessions.SetAnswerPolicy(spec.ID, spec.Policy); err != nil {
 				return record, err
 			}
-			e.SessionSpecs[i].Policy = policy
+			e.setSpec(i, spec)
 		}
 		record.Fields["share"], record.Fields["sessions"] = share, count
 		if event.Name == "slow_recipients" {
@@ -742,10 +763,20 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if count > len(e.SessionSpecs) {
 			return record, errors.New("event names more sessions than are running")
 		}
+		held, holdErr := e.holdSpecs(ctx, e.SessionSpecs[:count])
+		if holdErr != nil {
+			return record, holdErr
+		}
+		defer held.release()
 		selected := slices.Clone(e.SessionSpecs[:count])
 		revoked := make([]map[string]any, 0, count)
 		for _, spec := range selected {
 			own[spec.ID] = true
+		}
+		if event.Name == "revoke_credential" {
+			defer e.away(credentialRevoked(own))()
+		}
+		for _, spec := range selected {
 			if event.Name == "revoke_credential" {
 				if e.RevokeCredential == nil {
 					return record, errors.New("no credential revoker")
@@ -786,18 +817,12 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 				}
 				continue
 			}
-			if err = e.Sessions.StopSession(ctx, spec.ID); err != nil {
+			if err = e.stopSession(ctx, &record, spec, event.Name != "clean_stop"); err != nil {
 				return record, err
-			}
-			e.evidence(&record, "session_delete_answer", map[string]any{"session_id": spec.ID, "accepted": true})
-			if event.Name != "clean_stop" {
-				if err = e.Sessions.StartSession(ctx, spec); err != nil {
-					return record, err
-				}
 			}
 		}
 		if event.Name == "clean_stop" {
-			e.SessionSpecs = e.SessionSpecs[count:]
+			e.setSpecs(e.SessionSpecs[count:])
 		}
 		if event.Name == "revoke_credential" {
 			record.Fields["sessions"] = revoked
@@ -819,6 +844,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if parseErr != nil || down < 0 {
 			return record, errors.New("down_for must be a nonnegative duration")
 		}
+		back := e.away(serviceAway)
 		if err = e.NATSController.KillServer(ctx, server); err != nil {
 			return record, err
 		}
@@ -836,6 +862,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if err = e.NATSController.WaitStreamAccepts(ctx); err != nil {
 			return record, err
 		}
+		back()
 		record.Fields["stream_accepts_again_ms"] = float64(e.now().Sub(killed)) / float64(time.Millisecond)
 		e.evidence(&record, "stream_publish_accepted", server)
 	case "run_end_stop":
@@ -872,6 +899,24 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 	e.evidence(&record, "registration_transcripts", e.ownRegistrations(own))
 	e.evidence(&record, "recipient_transcripts", e.ownFrames(own))
 	return record, err
+}
+
+// stopSession stops a session, and starts it again where again says so, with the load's sends to it
+// waiting meanwhile.
+func (e *EventContext) stopSession(ctx context.Context, record *EventRecord, spec SessionSpec, again bool) error {
+	open, err := e.load.gates.shut(ctx, spec.ID)
+	if err != nil {
+		return err
+	}
+	defer open()
+	if err := e.Sessions.StopSession(ctx, spec.ID); err != nil {
+		return err
+	}
+	e.evidence(record, "session_delete_answer", map[string]any{"session_id": spec.ID, "accepted": true})
+	if !again {
+		return nil
+	}
+	return e.Sessions.StartSession(ctx, spec)
 }
 
 func (e *EventContext) runTerminationHooks(ctx context.Context, replica ReplicaProcess, kill bool) error {
@@ -922,6 +967,11 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		return fmt.Errorf("no live replica for machine %q", machine)
 	}
 	old := replicas[index]
+	held, err := e.holdSpecs(ctx, e.SessionSpecs)
+	if err != nil {
+		return err
+	}
+	defer held.release()
 	ids, err := e.ReplicaController.AssignedSessions(ctx, old)
 	if err != nil {
 		return err
@@ -944,12 +994,14 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 			return fmt.Errorf("controller omitted assigned session %s", spec.ID)
 		}
 	}
+	held.keep(own)
 	messages, err := eventCount(event.Params, "messages_after_move", 0)
 	if err != nil {
 		return err
 	}
 	record.Fields["machine_id"], record.Fields["moved_sessions"], record.Fields["messages_after_move"] = machine, len(ids), messages
 	var targets []ReplicaProcess
+	var back func()
 	if event.Name == "kill_delivering_replica" {
 		record.Fields["instance_id"], record.Fields["killed_at"], record.Fields["next_delivery"], record.Fields["no_delivery"] = old.InstanceID, nil, LatencySummary{}, len(ids)
 		for _, id := range ids {
@@ -968,6 +1020,7 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if err := e.runTerminationHooks(ctx, old, true); err != nil {
 			return err
 		}
+		back = e.away(serviceAway)
 		if err := e.ReplicaController.SIGKILL(ctx, old); err != nil {
 			return err
 		}
@@ -999,7 +1052,7 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if err := connections.RegisterListener(replacement.InstanceID, replacement.Address, old.InstanceID); err != nil {
 			return err
 		}
-		e.Replicas = append(e.Replicas, replacement)
+		e.addReplica(replacement)
 		if err := e.ReplicaController.WaitReady(ctx, replacement); err != nil {
 			return err
 		}
@@ -1008,6 +1061,7 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if err := e.runTerminationHooks(ctx, old, false); err != nil {
 			return err
 		}
+		back = e.away(serviceAway)
 		if err := e.ReplicaController.SIGTERM(ctx, old); err != nil {
 			return err
 		}
@@ -1025,13 +1079,14 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if err := connections.MoveSession(ctx, id, spec.Listener); err != nil {
 			return err
 		}
-		e.SessionSpecs[j] = spec
+		e.setSpec(j, spec)
 		if event.Name == "kill_delivering_replica" {
 			record.Observations[i].ListenerInstance = spec.Listener
 		}
 		moved = append(moved, spec)
 	}
 	registrations, err := e.waitRegistrations(ctx, moved, moveAt)
+	back()
 	if event.Name == "rolling_restart" {
 		unanswered, _ := timingSamples(registrations)
 		record.Fields["unanswered_within_bound"] = unanswered
@@ -1205,261 +1260,6 @@ func firstLatencies(found []bool, latency []float64) (int, []float64) {
 		}
 	}
 	return missing, out
-}
-
-// ScheduleRunOptions supplies only the operations outside Sessions. A schedule
-// naming one of these operations without its executor fails rather than omits it.
-type ScheduleRunOptions struct {
-	Events           *EventContext
-	Webhook          func(context.Context, ProfileWebhook) error
-	QuestionMap      func(context.Context) error
-	BindRole         func(context.Context, string, string) error
-	Message          func(context.Context, ProfileMessage) error
-	StartConcurrency int
-	ScheduleStarted  func(time.Time)
-	BeforeClock      func(context.Context) error
-	Acts             []ScheduleAct
-}
-
-// ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
-type ScheduleAct struct {
-	At  time.Duration
-	Run func(context.Context) error
-}
-
-// RunScheduleOnSessions merges all schedule operations and events stably by
-// offset. The seed has already resolved every draw in BuildSchedule.
-func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Sessions, events []ScheduledEvent, options ...ScheduleRunOptions) ([]EventRecord, error) {
-	var opts ScheduleRunOptions
-	if len(options) > 1 {
-		return nil, errors.New("schedule: more than one options value")
-	}
-	if len(options) == 1 {
-		opts = options[0]
-	}
-	e := opts.Events
-	if e == nil {
-		e = &EventContext{}
-	}
-	e.Sessions = sessions
-	if sessions == nil {
-		return nil, errors.New("schedule: no sessions driver")
-	}
-	if sched.Seed == 0 || sched.Duration <= 0 {
-		return nil, errors.New("schedule: seed and duration are required")
-	}
-	replicas := e.liveReplicas()
-	if len(replicas) == 0 {
-		return nil, errors.New("schedule: no session assignment replicas")
-	}
-	ids := make(map[int]string, len(sched.Sessions))
-	specs := make([]SessionSpec, len(sched.Sessions))
-	for i, session := range sched.Sessions {
-		id := scheduleSessionID(session.ID)
-		ids[session.ID] = id
-		policy := AnswerPolicy{ReceivedShare: 1}
-		switch session.AnswerPolicy {
-		case "", bus.RelayReplyReceived:
-		case bus.RelayReplyProgress:
-			policy = AnswerPolicy{ProgressShare: 1}
-		case bus.RelayReplyDone:
-			policy = AnswerPolicy{DoneShare: 1}
-		case bus.RelayReplyNak:
-			policy = AnswerPolicy{NakShare: 1}
-		case "slow":
-			policy.SlowInterval = SlowRecipientInterval
-		case "absent":
-			policy.Absent = true
-		case "silent":
-			policy.Silent = true
-		default:
-			return nil, fmt.Errorf("schedule: unknown answer policy %q", session.AnswerPolicy)
-		}
-		specs[i] = SessionSpec{ID: id, Listener: replicas[i%len(replicas)].InstanceID, Policy: policy, RegistrationInterval: session.RegistrationInterval, Topics: scheduleTopics(session.Topics)}
-	}
-	if len(sched.Roles) > 0 && opts.BindRole == nil {
-		return nil, errors.New("schedule: roles need a role-binding executor")
-	}
-	runBounded := func(n int, fn func(int) error) error {
-		if n == 0 {
-			return nil
-		}
-		workers := min(max(opts.StartConcurrency, 1), n)
-		if workers == 1 {
-			for i := range n {
-				if err := fn(i); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		workCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		ch := make(chan int, n)
-		for i := range n {
-			ch <- i
-		}
-		close(ch)
-		var (
-			mu       sync.Mutex
-			firstErr error
-			wg       sync.WaitGroup
-		)
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range ch {
-					if workCtx.Err() != nil {
-						return
-					}
-					if err := fn(idx); err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-							cancel()
-						}
-						mu.Unlock()
-						return
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		return firstErr
-	}
-	if err := runBounded(len(specs), func(i int) error {
-		return sessions.StartSession(ctx, specs[i])
-	}); err != nil {
-		return nil, err
-	}
-	e.SessionSpecs = append(e.SessionSpecs, specs...)
-	if err := runBounded(len(sched.Roles), func(i int) error {
-		role := sched.Roles[i]
-		return opts.BindRole(ctx, scheduleRoleID(role.ID), ids[role.Session])
-	}); err != nil {
-		return nil, err
-	}
-	type action struct {
-		at  time.Duration
-		run func() error
-	}
-	var actions []action
-	var records []EventRecord
-	for _, registration := range sched.Registrations {
-		actions = append(actions, action{registration.At, func() error {
-			id := ids[registration.Session]
-			topics := scheduleTopics(registration.Topics)
-			if err := sessions.FollowTopics(ctx, id, topics); err != nil {
-				return err
-			}
-			if index := e.specIndex(id); index >= 0 {
-				e.SessionSpecs[index].Topics = topics
-			}
-			return nil
-		}})
-	}
-	for _, churn := range sched.Churn {
-		actions = append(actions, action{churn.At, func() error {
-			id := ids[churn.Session]
-			index := e.specIndex(id)
-			if index < 0 {
-				return fmt.Errorf("schedule: churn session %d is absent", churn.Session)
-			}
-			if err := sessions.StopSession(ctx, id); err != nil {
-				return err
-			}
-			return sessions.StartSession(ctx, e.SessionSpecs[index])
-		}})
-	}
-	sender := func() string {
-		if len(e.SessionSpecs) == 0 {
-			return ""
-		}
-		return e.SessionSpecs[0].ID
-	}
-	for i, message := range sched.Messages {
-		actions = append(actions, action{message.At, func() error {
-			if opts.Message != nil {
-				return opts.Message(ctx, message)
-			}
-			text := fmt.Sprintf("load seed=%d message=%d family=%s", sched.Seed, i, message.Family)
-			for _, group := range message.Recipients {
-				for _, recipient := range group.IDs {
-					var err error
-					switch group.Kind {
-					case RecipientSession, "direct", "agent":
-						err = sessions.SendDirect(ctx, sender(), ids[recipient], text)
-					case RecipientRole, "role_holder":
-						err = sessions.SendRole(ctx, sender(), scheduleRoleID(recipient), text)
-					case "topic":
-						err = sessions.PublishTopic(ctx, sender(), scheduleTopic(recipient), text)
-					default:
-						return fmt.Errorf("schedule: recipient kind %q needs an executor", group.Kind)
-					}
-					if err != nil {
-						return err
-					}
-				}
-			}
-			if len(message.Recipients) == 0 {
-				return sessions.PublishTopic(ctx, sender(), "notifications."+message.Family+".load", text)
-			}
-			return nil
-		}})
-	}
-	for _, send := range sched.RoleSends {
-		actions = append(actions, action{send.At, func() error {
-			return sessions.SendRole(ctx, sender(), scheduleRoleID(send.Role), "scheduled role send")
-		}})
-	}
-	for _, webhook := range sched.Webhooks {
-		actions = append(actions, action{webhook.At, func() error {
-			if opts.Webhook == nil {
-				return errors.New("schedule: no webhook executor")
-			}
-			return opts.Webhook(ctx, webhook)
-		}})
-	}
-	for _, at := range sched.QuestionMaps {
-		actions = append(actions, action{at, func() error {
-			if opts.QuestionMap == nil {
-				return errors.New("schedule: no question-map executor")
-			}
-			return opts.QuestionMap(ctx)
-		}})
-	}
-	for _, event := range events {
-		actions = append(actions, action{event.At, func() error { record, err := RunEvent(ctx, e, event); records = append(records, record); return err }})
-	}
-	for _, act := range opts.Acts {
-		if act.Run == nil {
-			return nil, errors.New("schedule: an act has nothing to run")
-		}
-		actions = append(actions, action{act.At, func() error { return act.Run(ctx) }})
-	}
-	slices.SortStableFunc(actions, func(a, b action) int { return cmp.Compare(a.at, b.at) })
-	if opts.BeforeClock != nil {
-		if err := opts.BeforeClock(ctx); err != nil {
-			return nil, err
-		}
-	}
-	start := e.now()
-	if opts.ScheduleStarted != nil {
-		opts.ScheduleStarted(start.UTC())
-	}
-	for _, action := range actions {
-		if action.at < 0 || action.at >= sched.Duration {
-			return records, errors.New("schedule: operation outside duration")
-		}
-		if err := e.sleep(ctx, start.Add(action.at).Sub(e.now())); err != nil {
-			return records, err
-		}
-		if err := action.run(); err != nil {
-			return records, err
-		}
-	}
-	return records, e.sleep(ctx, start.Add(sched.Duration).Sub(e.now()))
 }
 
 func scheduleTopics(count int) []string {

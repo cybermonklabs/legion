@@ -489,7 +489,6 @@ type Schedule struct {
 type ProfileSession struct {
 	ID                   int
 	Topics               int
-	AnswerPolicy         string
 	RegistrationInterval time.Duration
 }
 
@@ -583,11 +582,9 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	}
 	values, shares := topicShares(a.TopicsPerSession.Value)
 	topics := profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
-	answers := [...]string{"received", "progress", "done", "nak"}
-	answerRNG := profileRNG(seed, "answers")
 	s.Sessions = make([]ProfileSession, n)
 	for i := range s.Sessions {
-		s.Sessions[i] = ProfileSession{i, topics[i], answers[answerRNG.IntN(len(answers))], interval}
+		s.Sessions[i] = ProfileSession{i, topics[i], interval}
 	}
 	s.Roles = make([]ProfileRole, roles)
 	for i := range s.Roles {

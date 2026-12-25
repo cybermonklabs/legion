@@ -954,6 +954,7 @@ type jvPhase struct {
 	Name                    string             `json:"name"`
 	Profile                 jvProfile          `json:"profile"`
 	Offered                 json.RawMessage    `json:"offered"`
+	Load                    *StepLoad          `json:"load"`
 	Counts                  *jvCounts          `json:"counts"`
 	Answers                 *R3Answers         `json:"answers"`
 	Step                    *int               `json:"step"`
@@ -970,6 +971,18 @@ type jvPhase struct {
 	StreamBytesPerDelivered *float64           `json:"stream_bytes_per_delivered"`
 	Events                  []string           `json:"events"`
 	Fault                   *string            `json:"fault"`
+}
+
+// loadIssue says why the phase is no load point, "" where it is one: its load fell short of its
+// schedule, or its record does not say what the schedule planned.
+func (p jvPhase) loadIssue() string {
+	if p.Load == nil || len(p.Load.Steady) == 0 {
+		return "records no planned load beside what it sent"
+	}
+	if short := p.Load.shortfall(); short != "" {
+		return "sent too little of its schedule to be a load point: " + short
+	}
+	return ""
 }
 
 type jvCluster struct {
@@ -1732,6 +1745,9 @@ func r3CountIssues(v *judgeView) []string {
 		if !presentJSON(p.Offered) {
 			issues.addf("phase %s holds no offered load", p.Name)
 		}
+		if issue := p.loadIssue(); issue != "" {
+			issues.addf("phase %s %s", p.Name, issue)
+		}
 		switch c := p.Counts; {
 		case c == nil:
 			issues.addf("phase %s holds no counts", p.Name)
@@ -1890,7 +1906,7 @@ func sameLatency(a, b LatencySummary) bool {
 func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []string {
 	var issues issueList
 	seen, count := map[uint64]bool{}, 0
-	samples := map[string][]float64{}
+	samples, scheduled := map[string][]float64{}, map[string][]float64{}
 	statuses := map[string]map[string]int{}
 	for _, kind := range []string{"send_direct", "send_role", "publish", "webhook"} {
 		statuses[kind] = map[string]int{}
@@ -1944,13 +1960,17 @@ func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []s
 			issues.addf("phase %s request %d has an invalid answer time or status: %s %q on %s",
 				phase.Name, answer.RequestID, answer.Kind, answer.Status, cmp.Or(answer.Transport, answerHTTP))
 		}
-		window := (&answerWindow{answerScope{phase.Name, *phase.Step}, phase.StartedAt, phase.RampEndAt, phase.EndedAt}).label(answer)
-		if answer.Window != window {
-			issues.addf("phase %s request %d labels %s as %s", phase.Name, answer.RequestID, window, answer.Window)
+		window := &answerWindow{answerScope{phase.Name, *phase.Step}, phase.StartedAt, phase.RampEndAt, phase.EndedAt}
+		label := window.label(answer)
+		if answer.Window != label {
+			issues.addf("phase %s request %d labels %s as %s", phase.Name, answer.RequestID, label, answer.Window)
 		}
-		if window == "steady" {
+		if label == "steady" {
 			samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
 			statuses[answer.Kind][answer.Status]++
+		}
+		if ms, ok := window.sinceScheduled(answer); ok {
+			scheduled[answer.Kind] = append(scheduled[answer.Kind], ms)
 		}
 	})
 	issues = append(issues, partIssues...)
@@ -1962,7 +1982,12 @@ func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []s
 			kind string
 			want AnswerSummary
 		}{{"send_direct", phase.Answers.SendDirect}, {"send_role", phase.Answers.SendRole}, {"publish", phase.Answers.Publish}, {"webhook", phase.Answers.Webhook}} {
-			if !sameLatency(latencySummary(samples[entry.kind]), entry.want.LatencySummary) || !maps.Equal(statuses[entry.kind], entry.want.ByStatus) {
+			var fromSchedule LatencySummary
+			if entry.want.FromSchedule != nil {
+				fromSchedule = *entry.want.FromSchedule
+			}
+			if !sameLatency(latencySummary(samples[entry.kind]), entry.want.LatencySummary) || !maps.Equal(statuses[entry.kind], entry.want.ByStatus) ||
+				!sameLatency(latencySummary(scheduled[entry.kind]), fromSchedule) {
 				issues.addf("phase %s %s aggregate differs from its individual observations", phase.Name, entry.kind)
 			}
 		}
@@ -2317,22 +2342,34 @@ func stepName(s StepRecord) string {
 	return fmt.Sprintf("step %s/%d (%vx)", s.Phase, s.Index, s.LoadFactor)
 }
 
+func (v *judgeView) stepLoadIssue(s StepRecord) string {
+	i := slices.IndexFunc(v.phases, func(p jvPhase) bool { return p.Name == s.Phase && p.Step != nil && *p.Step == s.Index })
+	if i < 0 {
+		return "has no phase record"
+	}
+	return v.phases[i].loadIssue()
+}
+
 func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
 	var out verdictList
 	steps := []string{"steps"}
-	out.from(v, "memory.points", steps, func() ([]string, string) {
+	out.from(v, "memory.points", []string{"steps", "phases"}, func() ([]string, string) {
 		var factors []float64
+		var short issueList
 		for _, s := range v.steps {
+			if issue := v.stepLoadIssue(s); issue != "" {
+				short.addf("%s %s", stepName(s), issue)
+				continue
+			}
 			if !slices.Contains(factors, s.LoadFactor) {
 				factors = append(factors, s.LoadFactor)
 			}
 		}
-		var issues issueList
 		if len(factors) < 5 {
-			issues.addf("the run has %d load points, fewer than 5", len(factors))
+			return append([]string{fmt.Sprintf("the run has %d load points, fewer than 5", len(factors))}, short...), ""
 		}
-		return issues, fmt.Sprintf("%d load points: %v", len(factors), factors)
+		return nil, strings.Join(append([]string{fmt.Sprintf("%d load points: %v", len(factors), factors)}, short...), "; ")
 	})
 	out.from(v, "memory.complete", steps, func() ([]string, string) {
 		var issues issueList
@@ -2484,6 +2521,9 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			if len(p.Profile.Steps) == 0 {
 				issues.addf("phase %s is not a stepped schedule", p.Name)
 				continue
+			}
+			if issue := p.loadIssue(); p.Load != nil && issue != "" {
+				issues.addf("phase %s at %s times %s", p.Name, deref(p.Profile.Scale), issue)
 			}
 			var factors []float64
 			for _, s := range v.steps {

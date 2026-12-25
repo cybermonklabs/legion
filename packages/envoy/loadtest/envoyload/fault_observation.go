@@ -101,7 +101,8 @@ func ParseDeliveredCounter(metricsBody []byte) (int64, bool, error) {
 // CountDistinctReceipts counts the distinct frames the sessions received: one for each session and
 // stream sequence among the transcripts that are a successful receipt (successfulReceipt). A
 // message received again on a redelivery, or answered received and then done, counts once, as the
-// listener counts a message's first receipt only.
+// listener counts a message's first receipt only. A received that was sent is a receipt whether
+// or not the done after it could be.
 func CountDistinctReceipts(transcripts []FrameTranscript) int64 {
 	seen := make(map[faultDeliveryKey]struct{}, len(transcripts))
 	for _, tr := range transcripts {
@@ -113,7 +114,8 @@ func CountDistinctReceipts(transcripts []FrameTranscript) int64 {
 }
 
 func successfulReceipt(frame FrameTranscript) bool {
-	return (frame.AnswerWord == bus.RelayReplyReceived || frame.AnswerWord == bus.RelayReplyDone) && frame.AnswerErr == ""
+	return frame.ReceiptAt != nil ||
+		(frame.AnswerWord == bus.RelayReplyReceived || frame.AnswerWord == bus.RelayReplyDone) && frame.AnswerErr == ""
 }
 
 type exposition struct {

@@ -75,8 +75,7 @@ type StoreFaultInjector struct {
 }
 
 // StoreFaultStep is one step of a store fault's act. Run runs at the measured window's start plus
-// After, in the schedule's action loop beside the profile's own operations, and fills the fault's
-// one StoreFaultAct. A step holds only its own few calls and never waits: a fault whose act needs a
+// After, in the events' lane beside the load, and fills the fault's one StoreFaultAct. A step holds only its own few calls and never waits: a fault whose act needs a
 // wait takes a later step.
 type StoreFaultStep struct {
 	After time.Duration

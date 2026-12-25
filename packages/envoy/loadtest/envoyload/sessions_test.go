@@ -223,6 +223,169 @@ func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
 	}
 }
 
+// A session that settles answers each frame received and then done, in that order, and its
+// transcript's last answer is the done, with the time of the received beside it. Slow delays a
+// frame's received; silent and absent win over settling. The next registration resumes from the
+// last frame whose done was sent: a frame neither word could be sent for names both in its error
+// and moves no resume point.
+func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
+	t.Parallel()
+	const (
+		id       = "ses_settles"
+		instance = "listener-a"
+		slow     = 200 * time.Millisecond
+	)
+	srv := sessionsTestServer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{instance: {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	settles := AnswerPolicy{Settles: true}
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: instance, Policy: settles, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	var answersMu sync.Mutex
+	answers := map[string][]string{}
+	if _, err := relay.Subscribe("inbox-a.relay.*", func(m *nats.Msg) {
+		answersMu.Lock()
+		answers[m.Subject] = append(answers[m.Subject], string(m.Data))
+		answersMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	replySubject := func(seq int) string { return "inbox-a.relay." + strconv.Itoa(seq) }
+	frame := func(seq int) *nats.Msg {
+		m := nats.NewMsg(bus.DeliverSubject(id))
+		m.Reply = replySubject(seq)
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, "notifications.agent."+id)
+		m.Header.Set(listenerclient.HeaderStreamSeq, strconv.Itoa(seq))
+		m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+		m.Header.Set(listenerclient.HeaderDelivered, "1")
+		return m
+	}
+	// The session answers in the order it read, so once a probe's answer is here, so is each answer
+	// to a frame sent before it.
+	deliver := func(policy AnswerPolicy, seqs ...int) {
+		t.Helper()
+		if err := driver.SetAnswerPolicy(id, policy); err != nil {
+			t.Fatal(err)
+		}
+		probe := nats.NewMsg(bus.DeliverSubject(id))
+		probe.Reply = "inbox-a.relay.probe-" + strconv.Itoa(seqs[0])
+		probe.Header.Set(bus.ConnectionProbeHeader, "1")
+		for _, seq := range seqs {
+			if err := relay.PublishMsg(frame(seq)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := relay.PublishMsg(probe); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the probe behind the frames answered", func() bool {
+			answersMu.Lock()
+			defer answersMu.Unlock()
+			return len(answers[probe.Reply]) == 1
+		})
+	}
+	deliver(settles, 1, 2)
+	deliver(AnswerPolicy{Settles: true, SlowInterval: slow}, 3)
+	deliver(AnswerPolicy{Settles: true, Silent: true}, 4)
+	deliver(AnswerPolicy{Settles: true, Absent: true}, 5)
+	if err := driver.SetAnswerPolicy(id, settles); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := driver.running(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver.frameHandler(sess)(frame(6))
+
+	both := []string{bus.RelayReplyReceived, bus.RelayReplyDone}
+	answersMu.Lock()
+	for seq, want := range map[int][]string{1: both, 2: both, 3: both, 4: nil, 5: nil, 6: nil} {
+		if got := answers[replySubject(seq)]; !slices.Equal(got, want) {
+			t.Errorf("frame %d's reply subject got %v, want %v", seq, got, want)
+		}
+	}
+	answersMu.Unlock()
+	frames := driver.Transcripts()
+	seqs := make([]uint64, len(frames))
+	for i, f := range frames {
+		seqs[i] = f.StreamSeq
+	}
+	if !slices.Equal(seqs, []uint64{1, 2, 3, 4, 6}) {
+		t.Fatalf("the transcript holds the frames %v, want each but the absent session's", seqs)
+	}
+	for _, f := range frames[:3] {
+		if f.AnswerWord != bus.RelayReplyDone || f.AnswerErr != "" || f.ReceiptAt == nil || f.ReceiptAt.Before(f.ReceivedAt) || f.AnsweredAt.Before(*f.ReceiptAt) {
+			t.Errorf("frame %d's transcript is %+v, want its last answer done, after its received", f.StreamSeq, f)
+		}
+	}
+	if receipt := frames[2].ReceiptAt; receipt != nil && receipt.Sub(frames[1].AnsweredAt) < slow {
+		t.Errorf("the slow session answered received %s after its last answer, want no sooner than %s", receipt.Sub(frames[1].AnsweredAt), slow)
+	}
+	if silent := frames[3]; silent.ReceiptAt != nil || silent.AnswerWord != "" || !silent.AnsweredAt.IsZero() {
+		t.Errorf("the silent session's frame is %+v, want it recorded with no answer", silent)
+	}
+	if unsent := frames[4]; unsent.ReceiptAt != nil || unsent.AnswerWord != bus.RelayReplyDone || unsent.AnsweredAt.IsZero() ||
+		!strings.Contains(unsent.AnswerErr, bus.RelayReplyReceived) || !strings.Contains(unsent.AnswerErr, bus.RelayReplyDone) {
+		t.Errorf("the frame no answer could be sent for is %+v, want no receipt and both words named in its error", unsent)
+	}
+
+	if err := driver.FollowTopics(ctx, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if registrations := driver.Registrations(); len(registrations) != 2 || registrations[1].ResumeSeq != 3 {
+		t.Errorf("the registrations are %+v, want the second to resume from 3, the last frame whose done was sent", registrations)
+	}
+}
+
+// A policy settles or has shares, never both, an absent or a silent one included.
+func TestAnAnswerPolicyThatSettlesRefusesEachShare(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []AnswerPolicy{
+		{Settles: true}, {Settles: true, SlowInterval: time.Second}, {Settles: true, Silent: true}, {Settles: true, Absent: true},
+	} {
+		if err := policy.Validate(); err != nil {
+			t.Errorf("%+v is refused: %v", policy, err)
+		}
+	}
+	for word, policy := range map[string]AnswerPolicy{
+		bus.RelayReplyReceived: {Settles: true, ReceivedShare: 1},
+		bus.RelayReplyProgress: {Settles: true, ProgressShare: 0.5},
+		bus.RelayReplyDone:     {Settles: true, DoneShare: 1, Silent: true},
+		bus.RelayReplyNak:      {Settles: true, NakShare: 0.1, Absent: true},
+	} {
+		if err := policy.Validate(); err == nil || !strings.Contains(err.Error(), word) {
+			t.Errorf("%+v answered %v, want it refused for its %s share", policy, err, word)
+		}
+	}
+}
+
 // The driver's admission filter sees each stored message's relay frame before the session records
 // or answers it. Under a filter that drops each second distinct stored message and recipient pair,
 // a dropped frame gets no reply on its reply subject and no transcript, its redelivery (the same

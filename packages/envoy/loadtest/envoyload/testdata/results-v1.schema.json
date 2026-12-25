@@ -180,7 +180,11 @@
       "type": "object",
       "required": ["by_status"],
       "properties": {
-        "by_status": { "$ref": "#/$defs/counts_by_name" }
+        "by_status": { "$ref": "#/$defs/counts_by_name" },
+        "from_schedule": {
+          "$comment": "The same kind's answer times from when each request's schedule had it due, over every request due in [ramp_end_at, ended_at), whenever it was answered. A stall that delays the sends themselves shows here and not in the times from the send. Absent where no schedule made a request of this kind.",
+          "$ref": "#/$defs/latency_summary"
+        }
       }
     },
     "observation_parts": {
@@ -216,6 +220,10 @@
       ],
       "properties": {
         "request_id": { "type": "integer", "minimum": 1 },
+        "scheduled_at": {
+          "$comment": "When the step's schedule had the request's action due; absent for a request no schedule made, as an event's own.",
+          "$ref": "#/$defs/time"
+        },
         "started_at": { "$ref": "#/$defs/time" },
         "answered_at": { "$ref": "#/$defs/time" },
         "request_kind": { "enum": ["send_direct", "send_role", "publish", "webhook"] },
@@ -583,6 +591,13 @@
           }
         },
         {
+          "if": { "properties": { "kind": { "const": "load_error" } }, "required": ["kind"] },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/load_error" } }
+          }
+        },
+        {
           "if": { "properties": { "kind": { "const": "process_end" } }, "required": ["kind"] },
           "then": {
             "required": ["value"],
@@ -590,6 +605,52 @@
           }
         }
       ]
+    },
+    "step_load": {
+      "$comment": "How a step's load kept its schedule. steady holds, for each axis of the profile a schedule sends and for each service durable's fetches (fetches/<durable>), what the schedule planned in its steady window and what the harness sent in it, as totals; live_sessions and roles_held are what the step holds. short names the axes sent more than 20% below their plan; a step with one is no load point. lag is how late each kind of action began over the whole schedule. Absent from records of a harness that ran its schedule one action at a time.",
+      "type": "object",
+      "required": ["load_point", "short", "steady", "lag", "waited", "not_started"],
+      "additionalProperties": false,
+      "properties": {
+        "load_point": { "type": "boolean" },
+        "short": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "steady": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["planned", "sent"],
+            "additionalProperties": false,
+            "properties": {
+              "planned": { "type": "number", "minimum": 0 },
+              "sent": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "lag": { "type": "object", "additionalProperties": { "$ref": "#/$defs/latency_summary" } },
+        "waited": {
+          "type": "object",
+          "required": ["bound", "turn"],
+          "additionalProperties": false,
+          "properties": { "bound": { "$ref": "#/$defs/count" }, "turn": { "$ref": "#/$defs/count" } }
+        },
+        "not_started": { "$ref": "#/$defs/count" }
+      }
+    },
+    "load_error": {
+      "$comment": "One load action that failed inside the window in which an event had taken a service away, for a reason that event explains, so that it did not end the step. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration or a churn, null for any other action.",
+      "type": "object",
+      "required": ["event", "action", "session_id", "status", "error", "scheduled_at", "started_at", "ended_at"],
+      "additionalProperties": false,
+      "properties": {
+        "event": { "type": "string", "minLength": 1 },
+        "action": { "type": "string", "minLength": 1 },
+        "session_id": { "type": ["string", "null"] },
+        "status": { "type": "string", "minLength": 1 },
+        "error": { "type": "string" },
+        "scheduled_at": { "$ref": "#/$defs/time" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/time" }
+      }
     },
     "patch_ref": {
       "type": "object",
@@ -1044,6 +1105,7 @@
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "replay_rate_per_s": { "type": ["number", "null"] },
         "offered": { "$ref": "#/$defs/offered" },
+        "load": { "$ref": "#/$defs/step_load" },
         "counts": { "$ref": "#/$defs/counts" },
         "lost_deliveries": {
           "$comment": "Each delivery the step's count of its measured window found lost, as that count counts it: counts.lost entries, empty where it found none.",
@@ -1173,7 +1235,7 @@
       }
     },
     "frame_transcript": {
-      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings.",
+      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings. AnswerWord, AnsweredAt and AnswerErr are the frame's last answer. ReceiptAt is when a settling session answered received, before its done: null for any other frame and where the received could not be sent, and absent from a record written before the field.",
       "type": "object",
       "required": [
         "SessionID",
@@ -1203,6 +1265,7 @@
         "StoredAt": { "$ref": "#/$defs/time" },
         "ReceivedAt": { "$ref": "#/$defs/time" },
         "GapHeader": { "type": "boolean" },
+        "ReceiptAt": { "$ref": "#/$defs/nullable_time" },
         "AnswerWord": { "type": "string" },
         "AnsweredAt": { "$ref": "#/$defs/time" },
         "AnswerErr": { "type": "string" }
@@ -1619,6 +1682,11 @@
         "started_at": { "$ref": "#/$defs/time" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "params": { "type": "object" },
+        "load_errors": {
+          "$comment": "For an event that takes a service away: how many load actions failed in its window for a reason it explains, by the action's kind and the status. Each is a load_error line of the event parts.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/counts_by_name" }
+        },
         "outcome": { "enum": ["made", "refused", "failed", "not_run"] },
         "not_run_route": { "type": ["string", "null"] },
         "error": { "type": ["string", "null"] },
