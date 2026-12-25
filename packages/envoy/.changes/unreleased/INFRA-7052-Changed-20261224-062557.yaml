@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Envoy's in-process NATS servers, and the nats-server the end-to-end scripts, the load test's
+  stack and the ClickHouse identity rig build, run the nats-server fork's release
+  `release/v2.15/2026-12-21.1` (9e6ca93e): the module replaces nats-server with the fork at
+  `v2.0.0-20261221025907-9e6ca93e0c1f`. `testnats.HubImage` runs the nats-hub image that main
+  built from that release, and `TestTheHubImageAnnouncesTheReplacedRelease` requires its server to
+  announce the version and git commit of that `replace`. `forced-order.sh` hooks the replaced module
+  again, and the identity rig again refuses to run without `RIG_NATS_SERVER`.
+time: 2026-12-24T06:25:57Z
+custom:
+  Issue: INFRA-7052

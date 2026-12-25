@@ -33,7 +33,7 @@ import (
 
 const Image = "docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
-const HubImage = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+const HubImage = "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-19b8b24d8406cd015eec9dcdcb704413f36a697a@sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb"
 
 const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 

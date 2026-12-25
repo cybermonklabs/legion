@@ -90,6 +90,15 @@ oci.pull(
     ],
 )
 oci.pull(
+    name = "ci_nats_hub",
+    digest = "sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
     image = "ghcr.io/cybermonklabs/legion/ci",
@@ -157,6 +166,9 @@ use_repo(
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
     "ci_nats_2_15_4_linux_amd64",
     "ci_nats_2_15_4_linux_arm64_v8",
+    "ci_nats_hub",
+    "ci_nats_hub_linux_amd64",
+    "ci_nats_hub_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",

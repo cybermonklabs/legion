@@ -1168,8 +1168,9 @@ this test decides is checked by a reviewer.
   passes, and on "patch" only a move to a listed patched build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
   module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
-  `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
+  build stamps as the linked nats-server's `gitCommit`) and `testnats.HubImage` with its
+  `ci_nats_hub` pull and loader tag (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
   release line writes that cut's record,

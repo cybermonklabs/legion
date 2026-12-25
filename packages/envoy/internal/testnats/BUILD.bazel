@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -166,12 +167,30 @@ filegroup(
 go_test(
     name = "testnats_test",
     size = "small",
-    srcs = ["duplicate_window_test.go"],
+    srcs = [
+        "duplicate_window_test.go",
+        "images_announce_test.go",
+    ],
     data = [],  # keep
+    embed = [":testnats"],
     race = "on",  # keep
     deps = [
-        ":testnats",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+_HUB_IMAGE = "//bazel/images:ci_nats_hub"
+
+# keep
+go_tagged_test(
+    name = "testnats_natslive_test",
+    size = "small",
+    of = "testnats_test",
+    data = ["//packages/envoy:go.mod"],
+    deadline = 60,
+    env = {"LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE]},
+    images = [_HUB_IMAGE],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )
