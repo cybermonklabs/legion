@@ -439,6 +439,20 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
+	return applyListingWithPosition(t, pool, admission, summaries, target, ackFloorStream, idle, true)
+}
+
+func recoverWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
+	t.Helper()
+	return applyListingWithPosition(t, pool, admission, summaries, target, ackFloorStream, idle, false)
+}
+
+func applyListingWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle, boot bool) []string {
+	t.Helper()
+	listing := admission.Recover
+	if boot {
+		listing = admission.Reconcile
+	}
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
@@ -451,12 +465,12 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
-		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+		if refused, err = listing(ctx, tx, listed, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
 	}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
+		t.Fatalf("apply the listing: %v", err)
 	}
 	drainRank(t, pool, admission)
 	return refused

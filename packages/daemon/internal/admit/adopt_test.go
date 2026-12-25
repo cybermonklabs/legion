@@ -144,6 +144,7 @@ func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: child, ResolvedRepo: "acme/widgets", Title: child, Status: "todo", Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: 2},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 	assertJoinedAndPlanning(t, pool, child, tree, 2)
 }
 

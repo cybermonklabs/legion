@@ -146,6 +146,62 @@ func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, wr
 	}, client, logs
 }
 
+func applyGivenUpBootSnapshots(t *testing.T, w *workflowRuntime, revisions map[string]int64) {
+	t.Helper()
+	position, err := store.ReadOnly(t.Context(), w.pool, "read the fixture's given-up boot snapshots",
+		func(ctx context.Context, tx pgx.Tx) (intake.DispatchConsumerPosition, error) {
+			target, candidates, err := w.admission.HoldCandidates(ctx, tx)
+			if err != nil {
+				return intake.DispatchConsumerPosition{}, err
+			}
+			proof := intake.DispatchHoldProof{Target: target, Keys: make(map[string]intake.DispatchHold, len(revisions))}
+			for key, revision := range revisions {
+				hold, held := candidates[key]
+				if !held || hold.ListedSeq != revision || hold.AppliedSeq >= revision {
+					return intake.DispatchConsumerPosition{}, fmt.Errorf("held snapshot of %s at revision %d: candidate is %+v (held %t)", key, revision, hold, held)
+				}
+				hold.CheckedSeq, hold.SnapshotSeq = revision, revision
+				proof.Keys[key] = hold
+			}
+			return intake.DispatchConsumerPosition{AckFloorStream: target, HoldProof: &proof}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), w.pool, "dispatch", "boot-snapshot:"+uuid.NewString(), position, w.handlers...); err != nil {
+		t.Fatalf("apply the given-up boot snapshots %v: %v", revisions, err)
+	}
+	for key, revision := range revisions {
+		if w.admission.HoldsIssue(key) {
+			t.Errorf("%s stayed held after applying its confirmed boot snapshot at revision %d", key, revision)
+		}
+	}
+}
+
+func historyAtConfirmedListing(t *testing.T, w *workflowRuntime, listed dispatch.IssueSummary, history []json.RawMessage) []json.RawMessage {
+	t.Helper()
+	want, err := intake.StatusChangeOf(history[0])
+	if err != nil || want.Seq != listed.LastSeq {
+		t.Fatalf("first event of %s = %+v (%v), want the listing's revision %d", listed.Key, want, err, listed.LastSeq)
+	}
+	later, err := intake.StatusChangeOf(history[1])
+	if err != nil || !later.Changed || later.Seq <= listed.LastSeq {
+		t.Fatalf("next event of %s = %+v (%v), want a status change after revision %d", listed.Key, later, err, listed.LastSeq)
+	}
+	recorded := readIssue(t, w.pool, listed.Key)
+	if recorded == nil {
+		t.Fatalf("%s has no record before reading the listing's history", listed.Key)
+	}
+	preview := &workflowRuntime{pool: w.pool, records: w.records,
+		dispatch: &eventLogDispatch{logs: map[string][]json.RawMessage{listed.Key: history}}}
+	got, err := preview.listedWrite(t.Context(), *recorded, intake.ListedIssue(listed), false)
+	if err != nil || want.Changed && (got == nil || *got != want) || !want.Changed && got != nil {
+		t.Fatalf("write selected at revision %d with a later status change present = %+v (%v), want the listed revision's attribution %+v",
+			listed.LastSeq, got, err, want)
+	}
+	return history[:1]
+}
+
 func closedWriteChild() record.Issue {
 	parent := writeRoot
 	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
@@ -257,15 +313,16 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		fails      string
 		reasserted int64
 		parked     bool
+		laterWrite bool
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
 			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
 			reads: 1, matched: 0, child: guarded(4), reasserted: 4},
-		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2,
+		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
-		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2,
+		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the status source is read without an identity", identity: noIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
@@ -295,6 +352,9 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			if tc.parked {
 				putOutboxIssue(t, w.pool, w.records, parkedWriteChild())
 			}
+			if tc.laterWrite {
+				client.logs[writeChild] = historyAtConfirmedListing(t, w, client.listed[1], tc.log)
+			}
 
 			err := w.reconcile(context.Background())
 
@@ -313,6 +373,11 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			}
 			if len(client.logReads) > 1 || client.logReads[writeRoot] != 0 || client.logReads[writeTodo] != 0 {
 				t.Fatalf("the boot read the event logs %v, want %s's alone", client.logReads, writeChild)
+			}
+			if tc.leftOut != nil {
+				applyGivenUpBootSnapshots(t, w, map[string]int64{writeTodo: 1})
+			} else if tc.fails == "" {
+				applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: tc.seq})
 			}
 			if got := writeMatchedAt(t, w.pool, write); got != tc.matched {
 				t.Fatalf("the identity %s is matched at %d after the listing, want %d", write, got, tc.matched)
@@ -372,24 +437,25 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 		}
 	}
 	for _, tc := range []struct {
-		name     string
-		status   string
-		seq      int64
-		log      []json.RawMessage
-		reads    int
-		observed string
-		after    int64
-		child    func(*testing.T, *record.Issue)
+		name       string
+		status     string
+		seq        int64
+		log        []json.RawMessage
+		reads      int
+		observed   string
+		after      int64
+		child      func(*testing.T, *record.Issue)
+		laterWrite bool
 	}{
 		{name: "the daemon's own testing is the newest status change", status: "testing", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", "")}, reads: 1, child: kept(2, "testing")},
 		{name: "a person's in_progress after the daemon's testing is the newest", status: "in_progress", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: applied(3, "in_progress")},
-		{name: "a person's in_progress after the listing", status: "testing", seq: 2,
+		{name: "a person's in_progress after the listing", status: "testing", seq: 2, laterWrite: true,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: kept(2, "testing")},
-		{name: "the daemon's testing after a person's listed in_progress", status: "in_progress", seq: 2,
+		{name: "the daemon's testing after a person's listed in_progress", status: "in_progress", seq: 2, laterWrite: true,
 			log: []json.RawMessage{writeEvent(2, "person", "in_progress", ""), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "in_progress")},
-		{name: "the daemon's testing after a listed comment", status: "testing", seq: 2,
+		{name: "the daemon's testing after a listed comment", status: "testing", seq: 2, laterWrite: true,
 			log: []json.RawMessage{commentEvent(2), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "testing")},
 		{name: "a person's comment and title edit after the daemon's testing", status: "testing", seq: 4,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), commentEvent(3), editEvent(4, "person", "testing")}, reads: 1, child: kept(4, "testing")},
@@ -406,7 +472,7 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 			log: []json.RawMessage{childEvent(3, "person", "testing", "", "")}, reads: 1, child: kept(3, "testing")},
 		{name: "a person's comment at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, child: kept(3, "testing")},
-		{name: "a person's round trip beyond a listed edit", status: "testing", seq: 3, observed: "testing", after: 2,
+		{name: "a person's round trip beyond a listed edit", status: "testing", seq: 3, observed: "testing", after: 2, laterWrite: true,
 			log:   []json.RawMessage{editEvent(3, "person", "testing"), writeEvent(4, "person", "in_progress", ""), writeEvent(5, "person", "testing", "")},
 			reads: 1, child: kept(3, "testing")},
 		{name: "another session's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
@@ -423,6 +489,9 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 				closed.DispatchStatus, closed.LastDispatchSeq = tc.observed, tc.after
 			}
 			putOutboxIssue(t, w.pool, w.records, closed)
+			if tc.laterWrite {
+				client.logs[writeChild] = historyAtConfirmedListing(t, w, client.listed[1], tc.log)
+			}
 
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile: %v", err)
@@ -434,6 +503,7 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 			if client.logReads[writeRoot] != 0 || client.logReads[writeTodo] != 0 {
 				t.Fatalf("the boot read the event logs %v, want none but %s's", client.logReads, writeChild)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: tc.seq})
 			child := readIssue(t, w.pool, writeChild)
 			if child == nil {
 				t.Fatalf("%s has no record after the listing", writeChild)
@@ -465,6 +535,7 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 			if got := client.logReads[writeChild]; got != 1 {
 				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 2})
 			var pending *record.PendingMergeRead
 			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -500,6 +571,7 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 			if got := client.logReads[writeChild]; got != 1 {
 				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 2})
 			var confirmed bool
 			if err := w.pool.QueryRow(context.Background(), `select never_merged_confirmed from issues where key = $1`, writeChild).Scan(&confirmed); err != nil {
 				t.Fatalf("read whether %s holds a confirmation that its work never merged: %v", writeChild, err)
@@ -527,6 +599,7 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile the listing's todo: %v", err)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 2})
 			var pending *record.PendingMergeRead
 			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -546,6 +619,7 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 				if err := w.reconcile(context.Background()); err != nil {
 					t.Fatalf("reconcile the listing's icebox: %v", err)
 				}
+				applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: seq})
 				listings, seq = 3, seq+1
 			}
 			client.listed[1].Status, client.listed[1].LastSeq = record.DoneStatus, seq
@@ -553,6 +627,7 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile the listing's done: %v", err)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: seq})
 
 			if got := client.logReads[writeChild]; got != listings {
 				t.Fatalf("the event log of %s was read %d times, want once for each of its %d listings", writeChild, got, listings)
@@ -653,6 +728,7 @@ func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testi
 	if err := w.reconcile(t.Context()); err != nil {
 		t.Fatalf("reconcile the HTTP listing and event history: %v", err)
 	}
+	applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 3})
 
 	got := readIssue(t, w.pool, writeChild)
 	if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 3 {
@@ -747,6 +823,7 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 		if err := w.reconcile(context.Background()); err != nil {
 			t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
 		}
+		applyGivenUpBootSnapshots(t, w, map[string]int64{writeTodo: 1})
 		if got := readIssue(t, w.pool, writeTodo); got == nil {
 			t.Fatalf("%s has no record after the listing left %s out, want the listing to go on and record it", writeTodo, writeChild)
 		}
@@ -970,6 +1047,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		if err := w.reconcile(t.Context()); err != nil {
 			t.Fatalf("reconcile across page boundary: %v", err)
 		}
+		applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 203})
 		got := readIssue(t, w.pool, writeChild)
 		if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 203 {
 			t.Fatalf("page-2 daemon testing replaced committed done: got %+v", got)
@@ -996,6 +1074,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		if err := w.reconcile(t.Context()); err != nil {
 			t.Fatalf("reconcile person round trip across page boundary: %v", err)
 		}
+		applyGivenUpBootSnapshots(t, w, map[string]int64{writeChild: 204})
 		got := readIssue(t, w.pool, writeChild)
 		if got == nil || got.Phase != phase.Done || got.Status != "testing" || got.DispatchStatus != "testing" || got.LastDispatchSeq != 204 {
 			t.Fatalf("page-2 person round trip did not apply testing: got %+v", got)

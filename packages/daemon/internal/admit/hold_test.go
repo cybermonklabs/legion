@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -798,6 +799,20 @@ func givenUpSnapshotPosition(t *testing.T, pool *pgxpool.Pool, admission *Admiss
 		}
 	})
 	return intake.DispatchConsumerPosition{AckFloorStream: proof.Target, HoldProof: &proof}
+}
+
+func applyProvedBootListing(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	position := givenUpSnapshotPosition(t, pool, admission)
+	if len(position.HoldProof.Keys) == 0 {
+		return
+	}
+	pwApplied(t, pool, admission, "dispatch", "given-up-boot:"+uuid.NewString(), position)
+	for key := range position.HoldProof.Keys {
+		if admission.HoldsIssue(key) {
+			t.Errorf("%s remained held after the given-up boot snapshot was proved", key)
+		}
+	}
 }
 
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64) {

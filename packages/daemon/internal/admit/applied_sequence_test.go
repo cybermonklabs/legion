@@ -34,7 +34,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 			before, after func(t *testing.T, pool *pgxpool.Pool, admission *Admission, mirror *blockers.Mirror)
 		}{
 			{name: "a listing the consumer has caught up with", after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ *blockers.Mirror) {
-				reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 10, false)
+				recoverWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 10, false)
 			}},
 			{name: "a held summary at its release", before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ *blockers.Mirror) {
 				reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 0, false)

@@ -732,12 +732,17 @@ func TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed(t
 	if notes := repositoryNotes(t, w, "LEGION-401"); len(notes) != 0 {
 		t.Fatalf("notes on LEGION-401 = %q while it is held, want none", notes)
 	}
+	assertUnprovedBootRepositoryHold(t, w, "LEGION-402")
+	applyGivenUpBootSnapshots(t, w, map[string]int64{"LEGION-402": 1})
 	testwait.Eventually(t, "LEGION-402 refused by the recovery, naming the App acme/widgets lacks", func() bool {
 		notes := repositoryNotes(t, w, "LEGION-402")
 		return len(notes) == 1 && strings.Contains(notes[0], "the review App is not installed on acme/widgets")
 	})
 
 	installs.setFailing(nil, "implement zeta/tools")
+	waitUntilBootRepositoryReady(t, w, "zeta/tools")
+	assertUnprovedBootRepositoryHold(t, w, "LEGION-401")
+	applyGivenUpBootSnapshots(t, w, map[string]int64{"LEGION-401": 1})
 	testwait.Eventually(t, "LEGION-401 admitted on zeta/tools", func() bool {
 		got := recordedIssue(t, w, "LEGION-401")
 		return got != nil && got.Repo == "zeta/tools"
@@ -855,6 +860,9 @@ func TestARecoveryRecordsChildrenParentsFirst(t *testing.T) {
 	}
 
 	installs.setFailing(nil, "implement zeta/tools")
+	waitUntilBootRepositoryReady(t, w, "zeta/tools")
+	assertUnprovedBootRepositoryHold(t, w, parent.Key, child.Key)
+	applyGivenUpBootSnapshots(t, w, map[string]int64{parent.Key: 1, child.Key: 1})
 	if !within(10*time.Second, func() bool {
 		got := recordedIssue(t, w, child.Key)
 		return got != nil && got.Tree == root.Key
@@ -965,6 +973,23 @@ func listedAgain(t *testing.T, client *repositoryDispatch) {
 	testwait.Eventually(t, "a recovery listing after the last change", func() bool { return client.listingCount() > listed })
 }
 
+func waitUntilBootRepositoryReady(t *testing.T, w *workflowRuntime, repo string) {
+	t.Helper()
+	testwait.Eventually(t, repo+" ready after recovery", func() bool {
+		return recordsOn(w, repo) && len(w.unreadReasons()) == 0 && len(w.recoveringReasons()) == 0
+	})
+}
+
+func assertUnprovedBootRepositoryHold(t *testing.T, w *workflowRuntime, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if got := recordedIssue(t, w, key); got != nil || !w.admission.HoldsIssue(key) {
+			t.Fatalf("repository recovery without Dispatch proof recorded %s as %+v, held=%t, want an unrecorded hold",
+				key, got, w.admission.HoldsIssue(key))
+		}
+	}
+}
+
 func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -986,6 +1011,8 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	if err := w.reconcile(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
+	assertUnprovedBootRepositoryHold(t, w, tree)
+	applyGivenUpBootSnapshots(t, w, map[string]int64{tree: 1})
 	if recordedIssue(t, w, tree) == nil {
 		t.Fatalf("%s on served acme/widgets not admitted while zeta/tools' read fails", tree)
 	}
@@ -997,6 +1024,8 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	notices := rowCount(t, w, "select count(*) from outbox where kind = 'controller_notice'")
 
 	refresher.serveAndRecover(t, w, installs)
+	assertUnprovedBootRepositoryHold(t, w, root, child, grandchild)
+	applyGivenUpBootSnapshots(t, w, map[string]int64{root: 1, child: 1, grandchild: 1, epic: 1, sub: 1})
 	if recordedIssue(t, w, root) == nil {
 		t.Fatalf("%s, a labelled root on zeta/tools, not admitted once zeta/tools is served", root)
 	}
@@ -1457,6 +1486,9 @@ func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testi
 	if !recordsOn(w, from) {
 		t.Fatalf("no entry answers for %s once %s is recorded on, want the pair's `to` to answer for its `from`", from, to)
 	}
+	waitUntilBootRepositoryReady(t, w, from)
+	assertUnprovedBootRepositoryHold(t, w, key)
+	applyGivenUpBootSnapshots(t, w, map[string]int64{key: 1})
 	var got *record.Issue
 	if !within(10*time.Second, func() bool {
 		got = recordedIssue(t, w, key)

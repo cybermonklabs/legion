@@ -2075,3 +2075,123 @@ func TestHeldChildWithAppliedCreationAndGivenUpUpdateRecordsTheConfirmedRevision
 		t.Fatalf("%s was recorded at revision %d after confirming revision %d with the Dispatch floor at %d", child, recorded.LastDispatchSeq, checkedSeq, reached.AckFloorStream)
 	}
 }
+
+func TestFirstBootUsesOnlyStoredEventsBeforeItsNewConsumerAndKeepsTheirReceipts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, old, undelivered = "CAPTURE", "CAPTURE-1", "CAPTURE-2"
+	pool := isolatedOutboxPool(t)
+	js := workflowJetStream(t, workflowNATS(t))
+	board := newLiveDispatch(t, project)
+	board.listing()
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+
+	publishCreation := func(key, rank string) string {
+		board.place(key, "todo", "", true)
+		board.sequence(key, rank, 1)
+		payload, id := board.storeNext(map[string]any{
+			"issue_key": key, "project": project, "seq": 1, "type": "issue.created", "notify": true,
+			"actor": map[string]string{"kind": "user", "id": "operator"},
+			"payload": map[string]any{"key": key, "title": key, "status": "todo", "rank": rank, "resolved_repo": liveRepo,
+				"labels": []string{dispatch.LegionLabel}, "last_seq": 1},
+		})
+		board.logEvents(key, payload)
+		publishEnvelopeOn(t, js, "notifications.dispatch.issue."+project+"."+key+".issue.created", "dispatch", id, string(payload))
+		return id
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	open := func() *intake.Consumers {
+		t.Helper()
+		consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+			Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)}, AckWait: time.Second, Logger: log,
+			ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+		})
+		if err != nil {
+			t.Fatalf("open Dispatch consumers: %v", err)
+		}
+		return consumers
+	}
+
+	oldID := publishCreation(old, "A")
+	consumers := open()
+	const durable = "legion-go-CAPTURE-dispatch"
+	consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := consumer.Info(ctx)
+	if err != nil || initial.Config.DeliverPolicy != jetstream.DeliverNewPolicy || initial.Delivered.Consumer != 0 ||
+		initial.Delivered.Stream == 0 || initial.Delivered.Stream != initial.AckFloor.Stream || initial.NumPending != 0 {
+		t.Fatalf("new-only durable Info = %+v (%v), want it to start after the stored creation", initial, err)
+	}
+	undeliveredID := publishCreation(undelivered, "B")
+	skipped, err := consumer.Next(jetstream.FetchMaxWait(3 * time.Second))
+	if err != nil {
+		t.Fatalf("read the first notification after the durable started: %v", err)
+	}
+	metadata, err := skipped.Metadata()
+	if err != nil || metadata.Sequence.Stream <= initial.Delivered.Stream ||
+		skipped.Subject() != "notifications.dispatch.issue."+project+"."+undelivered+".issue.created" {
+		t.Fatalf("first delivered notification = %+v (%v), want %s's creation after the start offset", metadata, err, undelivered)
+	}
+	if err := skipped.DoubleAck(ctx); err != nil {
+		t.Fatalf("acknowledge the later creation without applying it: %v", err)
+	}
+	receipts, err := intake.Applied(ctx, pool, "dispatch", []string{oldID, undeliveredID})
+	if err != nil || len(receipts) != 0 {
+		t.Fatalf("initial applied receipts = %v (%v), want neither creation applied", receipts, err)
+	}
+	var giveUps int
+	if err := pool.QueryRow(ctx, "select count(*) from intake_failures where project = $1 and given_up_at is not null", project).Scan(&giveUps); err != nil || giveUps != 0 {
+		t.Fatalf("initial terminal failures = %d (%v), want none", giveUps, err)
+	}
+
+	records := record.NewStore()
+	boot := func(feed *intake.Consumers) *workflowRuntime {
+		t.Helper()
+		engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+		admission := admit.New(records, engine, 1, project, log)
+		w := &workflowRuntime{pool: pool, records: records, admission: admission, consumers: feed, dispatch: client,
+			dispatchProject: project, bootID: "new-durable", log: log, handlers: []intake.Handler{blockers.NewMirror(records, project), engine, admission}}
+		target, err := feed.DispatchTarget(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		position, err := feed.DispatchPosition(ctx)
+		if err != nil || !position.Idle || position.AckFloorStream < target {
+			t.Fatalf("position after acknowledgement = %+v (%v), want idle at target %d", position, err, target)
+		}
+		issues, err := client.ListIssues(ctx, project, []string{"todo"})
+		if err != nil || len(issues) != 2 {
+			t.Fatalf("boot listing = %+v (%v), want both roots", issues, err)
+		}
+		reconcileAdmission(t, pool, admission, issues, target, position)
+		if !admission.HoldsIssue(old) || !admission.HoldsIssue(undelivered) {
+			t.Fatalf("boot released a root before checking it. Holds: %t/%t", admission.HoldsIssue(old), admission.HoldsIssue(undelivered))
+		}
+		if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+			t.Fatal(err)
+		}
+		if admission.HoldsIssue(old) || !admission.HoldsIssue(undelivered) || !slices.Equal(slotHolders(t, pool), []string{old}) {
+			t.Fatalf("boot proof left holds %t/%t and slots %v, want only the original creation to clear and take a slot",
+				admission.HoldsIssue(old), admission.HoldsIssue(undelivered), slotHolders(t, pool))
+		}
+		return w
+	}
+	boot(consumers)
+	receipts, err = intake.Applied(ctx, pool, "dispatch", []string{oldID, undeliveredID})
+	if err != nil || !receipts[oldID] || receipts[undeliveredID] {
+		t.Fatalf("boot proof left receipts %v (%v), want only %s's original creation", receipts, err, old)
+	}
+	consumers.Close()
+	comment, _ := board.storeNext(map[string]any{
+		"issue_key": old, "project": project, "seq": 2, "type": "comment.created", "notify": true,
+		"actor":   map[string]string{"kind": "user", "id": "operator"},
+		"payload": map[string]string{"id": "after-first-boot", "body": "A passive revision before restarting."},
+	})
+	board.sequence(old, "A", 2)
+	board.logEvents(old, comment)
+	restarted := open()
+	defer restarted.Close()
+	boot(restarted)
+}

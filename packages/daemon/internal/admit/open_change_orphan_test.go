@@ -116,7 +116,7 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 				if len(beforeRuns) != 1 || beforeRuns[0].Entry.Entry != 9 || beforeRuns[0].Entry.Task != "Continue the child's existing implementation." {
 					t.Fatalf("the seeded runs of %s = %+v, want its implementer's open run with entry 9 and its task", child, beforeRuns)
 				}
-				reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: child, ResolvedRepo: "acme/widgets", LastSeq: 3,
+				recoverWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: child, ResolvedRepo: "acme/widgets", LastSeq: 3,
 					Status: "todo", Title: "child", Parent: &parent, Rank: "B", HandedOver: true}}, 1, 1, false)
 				afterPlan, afterGates, afterPhases, afterRuns := identity()
 				if got := issue(t, pool, child); got.Generation != 2 || got.NextChange != 2 ||

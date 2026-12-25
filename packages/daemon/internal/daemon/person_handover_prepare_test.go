@@ -448,6 +448,7 @@ func TestBootReconcileLeavesOutATriageRootWhoseEventLogCannotBeRead(t *testing.T
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile with one unreadable event log = %v, want the boot to go on without that issue", err)
 			}
+			applyGivenUpBootSnapshots(t, w, map[string]int64{labelledRoot: 2, listedTodo: 1})
 			namesTheEvent(t, appliedWithout(t, w, logs), tc)
 		})
 	}
@@ -638,6 +639,13 @@ func TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T)
 				t.Fatalf("the boot's listing = %v; want it to fail, naming %s", err, heldTodo)
 			case tc.outcome != heldFailed && err != nil:
 				t.Fatalf("the boot's listing = %v; want it to go on past %s's event log", err, heldTodo)
+			}
+			if tc.outcome != heldFailed {
+				revisions := map[string]int64{listedTodo: 1}
+				if tc.outcome == heldDecided {
+					revisions[heldTodo] = 9
+				}
+				applyGivenUpBootSnapshots(t, w, revisions)
 			}
 			heldApplied(t, w, logs, tc)
 		})
