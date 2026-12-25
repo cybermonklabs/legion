@@ -138,6 +138,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string

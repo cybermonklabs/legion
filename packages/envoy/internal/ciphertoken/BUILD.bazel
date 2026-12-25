@@ -50,6 +50,7 @@ go_test(
         "connection_ts_test.go",
         "deadline_test.go",
         "delegation_test.go",
+        "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
         "googleaccount_test.go",
