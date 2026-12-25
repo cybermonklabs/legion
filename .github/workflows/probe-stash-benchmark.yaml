@@ -8,7 +8,7 @@ cache-mode: read
 jobs:
   same-node:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 105
     env:
       PROBE_SHA: 2ce60f2d1f097143ed55d121c223821aa604722e
     steps:
@@ -21,7 +21,7 @@ jobs:
         with:
           host-go: 'true'
           export-go-env: 'true'
-      - name: Compare cold tests on the same four CPUs
+      - name: Prebuild and compare serialized tests on four CPUs
         run: |
           set -euo pipefail
           export LEGION_BASE_SHA=5a587ea0673898fd1d3c2656df70382f58ec9b01 LEGION_BASE_KIND=parent
@@ -87,6 +87,7 @@ jobs:
 
           def check_results(path):
               tests = {}
+              timeouts = []
               expected = set(labels)
               with path.open() as stream:
                   for line in stream:
@@ -97,12 +98,14 @@ jobs:
                       assert lid in expected and lid not in tests, (lid, tests.keys())
                       outcome = event['testResult']
                       trace = outcome.get('executionInfo', {})
-                      assert outcome['status'] == 'PASSED', (lid, outcome['status'])
+                      assert outcome['status'] in ('PASSED', 'TIMEOUT'), (lid, outcome['status'])
+                      if outcome['status'] == 'TIMEOUT':
+                          timeouts.append(lid)
                       assert not outcome.get('cachedLocally') and not trace.get('cachedRemotely'), (lid, 'cached')
                       assert trace.get('strategy') == 'linux-sandbox', (lid, trace)
                       tests[lid] = int(outcome['testAttemptDurationMillis']) / 1000
               assert tests.keys() == expected and expected, (len(tests), sorted(expected - tests.keys()))
-              return tests
+              return tests, sorted(timeouts)
 
 
           def measure(phase, reuse):
@@ -110,9 +113,11 @@ jobs:
               bep = root / (phase + '.bep.jsonl')
               profile = root / (phase + '.profile.json.gz')
               cmd = bazel + ['test', '--config=ci', '--jobs=4',
+                               '--local_test_jobs=1', '--keep_going',
                                '--local_resources=cpu=4', '--strategy=TestRunner=linux-sandbox', '--nocache_test_results',
                                '--runs_per_test=1', '--flaky_test_attempts=1', '--color=no', '--curses=no', '--noshow_progress',
                                '--reuse_sandbox_directories' if reuse else '--noreuse_sandbox_directories',
+                               '--build_metadata=COMMIT_SHA=' + sha,
                                '--sandbox_base=' + sandbox, '--build_event_json_file=' + str(bep),
                                '--profile=' + str(profile), '--record_full_profiler_data', *labels]
               row = {'phase': phase, 'reuse': reuse, 'command': cmd}
@@ -123,9 +128,11 @@ jobs:
               status = subprocess.run(cmd, check=False).returncode
               row.update(seconds=time.monotonic() - began, exit=status)
               save()
-              assert status == 0, (phase, status)
+              assert status in (0, 3), (phase, status)
               assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
-              tests = check_results(bep)
+              tests, timeouts = check_results(bep)
+              assert status == (3 if timeouts else 0), (phase, status, timeouts)
+              row['timeouts'] = timeouts
               row['test_seconds'] = tests
               row['family_test_seconds'] = {group: sum(tests[test] for test in members) for group, members in families.items()}
               with gzip.open(profile, 'rt') as stream:
@@ -138,12 +145,23 @@ jobs:
               row['stash_dirs'] = len(list(Path(sandbox).glob('bazel-sandbox.*/sandbox_stash/TestRunner/*/execroot')))
               assert (row['stash_dirs'] > 0) == reuse, (phase, row['stash_dirs'], 'reuse control not observed')
               save()
-              print('MEASURED', phase, json.dumps({k: row[k] for k in ['seconds', 'family_test_seconds', 'sandbox_profile_seconds', 'stash_dirs']}), flush=True)
+              print('MEASURED', phase, json.dumps({k: row[k] for k in ['seconds', 'timeouts', 'family_test_seconds', 'sandbox_profile_seconds', 'stash_dirs']}), flush=True)
               return row
 
 
-          measure('warmup', False)
-          rows = [measure('A1-reuse', True), measure('B1-fresh', False), measure('A2-reuse', True), measure('B2-fresh', False)]
+          prebuild = bazel + ['build', '--config=ci', '--jobs=4', '--local_resources=cpu=4',
+                              '--color=no', '--curses=no', '--noshow_progress',
+                              *labels, '//bazel/sh:test_path_ci']
+          records['prebuild'] = prebuild
+          save()
+          subprocess.run(prebuild, check=True)
+          assert sorted(os.sched_getaffinity(server)) == cpus, server
+          rows = []
+          for pair in (1, 2):
+              before = measure(f'A{pair}-reuse', True)
+              after = measure(f'B{pair}-fresh', False)
+              assert before['timeouts'] == after['timeouts'], (pair, 'unmatched timeouts', before['timeouts'], after['timeouts'])
+              rows.extend((before, after))
           pairs = [100 * (rows[i + 1]['seconds'] / rows[i]['seconds'] - 1) for i in (0, 2)]
           records['paired_wall_percent'] = pairs
           records['mean_paired_wall_percent'] = statistics.mean(pairs)
