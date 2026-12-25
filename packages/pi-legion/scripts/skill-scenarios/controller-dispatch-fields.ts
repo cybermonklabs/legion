@@ -337,6 +337,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/document-delete-flag"],
+      ["PUT", "/api/v2/_test/artifacts/document-delete-flag"],
+    ]),
+    fields: exclusions(["value", "validated document delete flag: off, on, or project:<KEY>"]),
+  },
+  {
+    match: routes([
       ["PUT", "/api/v1/artifacts/_test/safe-delete"],
       ["PUT", "/api/v2/_test/artifacts/safe-delete"],
     ]),

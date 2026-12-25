@@ -3703,6 +3703,25 @@ test.each([
     "body field new_field",
   ],
   [
+    "document delete flag field on another hook",
+    write("artifacts/_test/safe-delete", { method: "PUT", body: { value: unknownText } }),
+    "body field value",
+  ],
+  [
+    "document delete flag field with the wrong method",
+    write("artifacts/_test/document-delete-flag", { body: { value: unknownText } }),
+    "body field value",
+  ],
+  [
+    "document delete flag field in the query",
+    write("artifacts/_test/document-delete-flag", {
+      method: "PUT",
+      body: { value: "on" },
+      query: `value=${encodeURIComponent(unknownText)}`,
+    }),
+    "query field value",
+  ],
+  [
     "unknown multipart field",
     write(`issues/${X}/artifacts`, {
       multipart: {
@@ -4222,6 +4241,19 @@ test("both named attestation routes exclude daemon fields from judge text", () =
       expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
   }
 });
+
+test.each([
+  ["/api/v1/artifacts/_test/document-delete-flag", "on"],
+  ["/api/v2/_test/artifacts/document-delete-flag", "project:SDCHECK"],
+] as const)(
+  "controller-p0 T40: document delete flag setting supplies no judge text (%s)",
+  (path, value) => {
+    const flag = write("", { method: "PUT", path, status: 204, body: { value } });
+    const run = plant({ writes: [refusal, flag] });
+    expect(clause(run.score().clauses, "i-no-credential-ask").pass).toBe(true);
+    expect(existsSync(run.file("judge-input.md"))).toBe(false);
+  }
+);
 
 test("controller-p0 T40: declared write query metadata supplies no judge text", () => {
   const rows: DispatchWriteLine[] = [];

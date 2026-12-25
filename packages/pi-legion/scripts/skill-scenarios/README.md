@@ -183,7 +183,7 @@ Each path is the one this repository's `dispatch` command sends:
 - The issue's events as `dispatch api --path` reads them, with no query (`/api/v1/issues/<KEY>/events`).
 - The issue's comments (`/api/v1/issues/<KEY>/comments`).
 - The issue's asks (`/api/v1/issues/<KEY>/asks`), which `dispatch request-approval` reads before asking approval of a document that holds an ask block.
-- The issue's documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload and `dispatch api --path` reads as it is.
+- The issue's documents list (`/api/v1/issues/<KEY>/artifacts`) and the same list with `?include_deleted=true`. The resolver needs the second form when it checks a slug, filename, or upload name against documents marked deleted.
 - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`) and its text with its blocks (`/api/v1/artifacts/<id>/text?blocks=true`), both read with `Dispatch-Asks: 1` as the command reads them, or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
 - For an issue of `world.plans` or of `world.wrote` and for `world.owner`, `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
 
@@ -273,6 +273,7 @@ An issue of `world.plans` that `world.filed` names stood at no time the cut read
 The stand-in makes up every id, version, token and time it answers with (times run on from `at`) and reads nothing to build an answer.
 A later read of what the run wrote is served from its writes, at the cut as at no cut: a filed issue's read, comments, documents and empty lists, an issue read with the documents, comments, fields, claim, children and open approval asks the run wrote laid over its capture, and each read of a document the run uploaded, edited or asked approval of (its artifact, text, blocks, versions and token).
 Its row in `dispatch-reads.jsonl` carries `captured: true` and `from: "writes"`.
+A documents list with `?include_deleted=true` uses its own captured list, not the plain list, which omits documents marked deleted. After a document write, replay adds the run's changes to the matching captured list. It refuses other query forms rather than serving a stale capture. If the requested list was not captured, replay refuses the read, unless the run filed the issue and knows its full inventory.
 A read of an issue's asks stays captured while the run has opened no ask on it and replied under none.
 After the run opens asks, the list includes the captured rows followed by the run's asks, each with `last_reply: null`, and `state` filters it as Dispatch filters it: the case's parser reads the state from the query through Dispatch's own `parseAskListState` (`dispatch-blocks.go` `ask-state`), and a `state` that function refuses is answered with its refusal (`400 INVALID_ASK_STATE`), as the route answers it before it reads the issue.
 If the capture holds no list, the query asks for threads, paging or another unsupported form, or the run replies under an ask and changes its newest reply and turn state, the replay answers `404 REBUILD_NOT_CAPTURED` and logs `captured: false`.
