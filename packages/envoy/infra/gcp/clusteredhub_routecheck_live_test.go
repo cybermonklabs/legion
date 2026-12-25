@@ -393,6 +393,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 		// is open, the case this row exists for. The created line must be in it, for its rid,
 		// which the wait below matches the server's close line by.
 		require.NotEmpty(t, rid, "the log the check read has no created line for the bare connection from 127.0.0.9:%s", port)
+		require.NotContains(t, string(bare.read), " - rid:"+rid+" - Router connection closed: ", "control: the log the check read has no close line for it")
 		require.Equal(t, routes.Unknown, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.Unknown, s.name,
 			`1 route connection(s) with "127.0.0.9" since it loaded authorization that were still open when the log was read`), "findings: %v", report.Findings)
