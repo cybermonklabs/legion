@@ -82,8 +82,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			and payload->>'op' = 'start' and payload->>'role' = $2 order by id desc limit 1`, startedParent, string(claim.RoleImplementer)).Scan(&task); err != nil {
 			t.Fatalf("read the implementer's start of %s: %v", startedParent, err)
 		}
-		if task != moved.ChildrenWait.Task {
-			t.Fatalf("the implementer's start carries %q, want the task it held, %q", task, moved.ChildrenWait.Task)
+		if !implementerStartHolds(task, moved.ChildrenWait.Task, claim.IssueBranch(startedParent)) {
+			t.Fatalf("the implementer's start carries %q, want the task it held, %q, with the implementer's branch preparation", task, moved.ChildrenWait.Task)
 		}
 	})
 }

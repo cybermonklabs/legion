@@ -210,8 +210,8 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&task); err != nil {
 		t.Fatalf("read the implementer's start at generation 2: %v", err)
 	}
-	if want := resumeTaskOf(t, pool, engine, childKey); !strings.Contains(task, want) {
-		t.Fatalf("the implementer's start task = %q, want it to say %q", task, want)
+	if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
+		t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
 	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
