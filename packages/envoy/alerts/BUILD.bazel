@@ -10,6 +10,7 @@ exports_files(
     [
         "delivery.rules.yaml",
         "delivery.rules.rendered.yaml",
+        "delivery.rules.test-horizon.yaml",
         "delivery.rules.test-stack.yaml",
         "delivery.rules.test.yaml",
     ],
@@ -33,10 +34,15 @@ go_library(
 RULE_TEST_PARTS = [
     "fanout_lag_finished_takeover",
     "fanout_lag_reports",
+    "fanout_lag_silent_beside_namespace",
+    "fanout_lag_silent_beside_project",
     "fanout_lag_silent_partition",
+    "fanout_lag_silent_partition_horizon",
     "fanout_lag_stops_at_0",
     "fanout_lag_stops_at_30h",
     "fanout_lag_stops_at_30h_on_ends",
+    "fanout_lag_stopped_beside_namespace",
+    "fanout_lag_stopped_beside_project",
     "guarded_beside_other_stack",
 ]
 
@@ -55,6 +61,7 @@ harness_test(
     data = [
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
+        "delivery.rules.test-horizon.yaml",
         "delivery.rules.test-stack.yaml",
         "delivery.rules.yaml",
         "rule-test-parts.txt",
@@ -93,6 +100,7 @@ harness_test(
             part,
         ],
         data = [
+            "delivery.rules.test-horizon.yaml",
             "delivery.rules.test-stack.yaml",
             "delivery.rules.test.yaml",
             "rule-test-parts.txt",

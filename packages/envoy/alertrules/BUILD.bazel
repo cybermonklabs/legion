@@ -18,6 +18,7 @@ go_test(
     ],
     data = [
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",  # keep
+        "//packages/envoy/alerts:delivery.rules.test-horizon.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.test-stack.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.test.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.yaml",  # keep

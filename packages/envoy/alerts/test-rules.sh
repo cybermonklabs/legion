@@ -10,7 +10,8 @@ USAGE='usage: test-rules.sh [--checks] [--targets <part>,<part>...] [--part <par
   --checks   the committed render and lag groups, the check module'"'"'s tests and promtool check rules
   --targets  the parts that Bazel targets run, which must be the parts of rule-test-parts.txt
   --part     promtool test rules on the groups of one part of rule-test-parts.txt
-With no argument it runs the checks and every group of delivery.rules.test.yaml.'
+With no argument it runs the checks and every group of delivery.rules.test.yaml and
+delivery.rules.test-horizon.yaml.'
 
 die() {
   echo "test-rules.sh: $*" >&2
@@ -34,12 +35,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-declare -A runs
+declare -A files runs
 names=()
 while IFS= read -r line; do
   case "$line" in '' | '#'*) continue ;; esac
-  names+=("${line%% *}")
-  runs[${line%% *}]=${line#* }
+  name=${line%% *}
+  rest=${line#* }
+  names+=("$name")
+  files[$name]=${rest%% *}
+  runs[$name]=${rest#* }
 done <"$alerts/rule-test-parts.txt"
 for part in "${parts[@]}"; do
   [ -n "${runs[$part]+set}" ] || die "no part $part in rule-test-parts.txt, whose parts are ${names[*]}"
@@ -107,9 +111,9 @@ fi
 
 if $every; then
   echo "test-rules.sh: promtool test rules, every group"
-  (cd -- "$alerts" && "$promtool" test rules delivery.rules.test.yaml)
+  (cd -- "$alerts" && "$promtool" test rules delivery.rules.test.yaml delivery.rules.test-horizon.yaml)
 fi
 for part in "${parts[@]}"; do
-  echo "test-rules.sh: promtool test rules, part $part: --run '${runs[$part]}'"
-  (cd -- "$alerts" && "$promtool" test rules --run "${runs[$part]}" delivery.rules.test.yaml)
+  echo "test-rules.sh: promtool test rules, part $part of ${files[$part]}: --run '${runs[$part]}'"
+  (cd -- "$alerts" && "$promtool" test rules --run "${runs[$part]}" "${files[$part]}")
 done

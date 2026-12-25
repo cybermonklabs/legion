@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-var ruleTestsFile = filepath.Join("..", "alerts", "delivery.rules.test.yaml")
+var (
+	ruleTestsFile = filepath.Join("..", "alerts", "delivery.rules.test.yaml")
+	horizonFile   = filepath.Join("..", "alerts", "delivery.rules.test-horizon.yaml")
+)
 
 const (
 	lagRule          = "envoy_marks_fanout_lag"
@@ -25,7 +28,26 @@ const (
 	// fanoutScrape is fan-out's scrape interval, at which every group gives its series, and the
 	// rules' evaluation interval.
 	fanoutScrape = 30 * time.Second
+
+	// horizonStep is the evaluation interval of horizonFile and the step of its groups' series: a
+	// rule whose for is 0s fires at an evaluation whatever the evaluations before it, so a check
+	// far past a group's start needs no evaluation every fanoutScrape on the way.
+	horizonStep = 5 * time.Minute
 )
+
+// horizonHead opens horizonFile, all of which is a fresh generation of the horizon groups of
+// lagGroups.
+const horizonHead = "# The rule tests of envoy_marks_fanout_lag that check it far past their start, at production\n" +
+	"# values, which TestTheLagRuleTestsAreAFreshGeneration (packages/envoy/alertrules) writes from its\n" +
+	"# table under -update: change the table, not them. They run under promtool test rules on the test\n" +
+	"# stack's render, from this directory (test-rules.sh), every 5 minutes, with series stepped at 5\n" +
+	"# minutes. README.md, \"The rule tests\", says why.\n" +
+	"rule_files:\n" +
+	"  - delivery.rules.test-stack.yaml\n" +
+	"\n" +
+	"evaluation_interval: 5m\n" +
+	"\n" +
+	"tests:\n"
 
 // lagMarker opens the generated part of the rule tests: everything after it is a fresh generation
 // of lagGroups.
@@ -89,9 +111,12 @@ type exprTest struct {
 
 // lagGroup is one group of the lag rule's tests. The alert list is empty at every evaluation before
 // the first time of fires, and at each time of quiet; at each time of fires the alert fires with
-// the labels that time names (none where it names none).
+// the labels that time names (none where it names none). A horizon group goes in horizonFile, its
+// series stepped and its evaluations listed every horizonStep; every other group goes in the rule
+// tests after lagMarker, at fanoutScrape.
 type lagGroup struct {
 	name, comment string
+	horizon       bool
 	reports       []report
 	exprs         []exprTest
 	fires         []firing
@@ -158,13 +183,45 @@ func besideNewerReport(other alertrules.Stack) []report {
 	)
 }
 
-func everyScrape(from, to time.Duration) []time.Duration {
+// besideReporting is ours stopped at 10m at a lag of 0, every series with it, beside the fan-out of
+// other, which reports its partitions 0 and 1 at a lag of 0, under a partition count of 2, on to
+// 24h10m.
+func besideReporting(other alertrules.Stack) []report {
+	to := lastSeen + 24*hour
+	return append(steady(0, 0, lastSeen),
+		report{series: lagSeries, partition: "0", replica: "a", stack: other, value: 0, to: to},
+		report{series: lagSeries, partition: "1", replica: "a", stack: other, value: 0, to: to},
+		report{series: configuredSeries, replica: "a", stack: other, value: 2, to: to},
+	)
+}
+
+// silentBeside is our partition 1 silent from 10m at a lag of 0 while our partition 0 reports on to
+// 24h10m, both our replicas serving the partition count of 2, beside the fan-out of other, which
+// reports its partition 1 at a lag of 0 on to 24h10m under a partition count of 3.
+func silentBeside(other alertrules.Stack) []report {
+	to := lastSeen + 24*hour
+	return []report{
+		{series: lagSeries, partition: "0", replica: "a", value: 0, to: to},
+		{series: endsLagSeries, partition: "0", replica: "a", value: 0, to: to},
+		{series: configuredSeries, replica: "a", value: 2, to: to},
+		{series: lagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
+		{series: endsLagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
+		{series: configuredSeries, replica: "b", value: 2, to: to},
+		{series: lagSeries, partition: "1", replica: "a", stack: other, value: 0, to: to},
+		{series: configuredSeries, replica: "a", stack: other, value: 3, to: to},
+	}
+}
+
+// every is each step from from to to.
+func every(step, from, to time.Duration) []time.Duration {
 	var at []time.Duration
-	for t := from; t <= to; t += fanoutScrape {
+	for t := from; t <= to; t += step {
 		at = append(at, t)
 	}
 	return at
 }
+
+func everyScrape(from, to time.Duration) []time.Duration { return every(fanoutScrape, from, to) }
 
 // ourLag, ourEndsLag and ourConfigured are the series of testStack, as its render selects them.
 var (
@@ -224,7 +281,26 @@ var lagGroups = []lagGroup{
 	},
 	{
 		name:    "one partition silent at 0 lag while the other reports",
-		comment: "Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0 reports on and both replicas serve the partition count of 2. One partition with no report for 24 hours fires the alert at 24h10m, with no partition label, and keeps it firing.",
+		comment: "Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0 reports on and both replicas serve the partition count of 2. One partition with no report for 24 hours fires the alert at 24h10m, with no partition label; the horizon group of the same reports holds it firing at 30 and 48 hours.",
+		reports: []report{
+			{series: lagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 24*hour},
+			{series: endsLagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 24*hour},
+			{series: configuredSeries, replica: "a", value: 2, to: lastSeen + 24*hour},
+			{series: lagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
+			{series: endsLagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
+			{series: configuredSeries, replica: "b", value: 2, to: lastSeen + 24*hour},
+		},
+		exprs: []exprTest{
+			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 24*hour, samples: map[string]float64{"": 1}},
+			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 24*hour, samples: map[string]float64{"": 2}},
+		},
+		fires: []firing{{lastSeen + 24*hour, nil}},
+		quiet: []time.Duration{lastSeen + 23*hour},
+	},
+	{
+		name:    "one partition silent at 0 lag while the other reports, past the look-back",
+		comment: "Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0 reports on to 48h10m and both replicas serve the partition count of 2, every series stepped at 5 minutes. One partition with no report for 24 hours fires the alert at 24h10m, with no partition label, and keeps it firing at 30 and 48 hours, past the look-back.",
+		horizon: true,
 		reports: []report{
 			{series: lagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 48*hour},
 			{series: endsLagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 48*hour},
@@ -234,8 +310,8 @@ var lagGroups = []lagGroup{
 			{series: configuredSeries, replica: "b", value: 2, to: lastSeen + 48*hour},
 		},
 		exprs: []exprTest{
-			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 24*hour, samples: map[string]float64{"": 1}},
-			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 24*hour, samples: map[string]float64{"": 2}},
+			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 48*hour, samples: map[string]float64{"": 1}},
+			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 48*hour, samples: map[string]float64{"": 2}},
 		},
 		fires: []firing{{lastSeen + 24*hour, nil}, {lastSeen + 30*hour, nil}, {lastSeen + 48*hour, nil}},
 		quiet: []time.Duration{lastSeen + 23*hour},
@@ -306,12 +382,52 @@ var lagGroups = []lagGroup{
 		exprs:   []exprTest{{expr: newestLag(ourLag), at: 11 * time.Minute, samples: map[string]float64{partition("0"): lag49h + 60}}},
 		fires:   []firing{{0, onPartition("0")}, {5 * time.Minute, onPartition("0")}, {lastSeen, onPartition("0")}, {11 * time.Minute, onPartition("0")}, {20 * time.Minute, onPartition("0")}, {30 * time.Minute, onPartition("0")}},
 	},
+	{
+		name:    "ours stopped at 0 lag beside another namespace that reports",
+		comment: "Every series of our fan-out stops at 10m, partition 0's last report a lag of 0, while another namespace's fan-out reports its partitions 0 and 1 at a lag of 0 under a partition count of 2 on to 24h10m. The rule reads none of those: the absence of our lag series for 24 hours fires the alert at 24h10m, with our stack's labels, and the other partition count fires no silence before it.",
+		reports: besideReporting(otherNamespace),
+		exprs: []exprTest{
+			{expr: "absent_over_time(" + ourLag + "[24h])", at: lastSeen + 24*hour - fanoutScrape},
+			{expr: "absent_over_time(" + ourLag + "[24h])", at: lastSeen + 24*hour, samples: map[string]float64{stackLabels(testStack): 1}},
+		},
+		fires: []firing{{lastSeen + 24*hour, onTestStack}},
+	},
+	{
+		name:    "ours stopped at 0 lag beside another project that reports",
+		comment: "The same reports, the other fan-out's in another project and in our namespace. The absence of our lag series fires the alert at 24h10m, alone.",
+		reports: besideReporting(otherProject),
+		exprs: []exprTest{
+			{expr: "absent_over_time(" + ourLag + "[24h])", at: lastSeen + 24*hour - fanoutScrape},
+			{expr: "absent_over_time(" + ourLag + "[24h])", at: lastSeen + 24*hour, samples: map[string]float64{stackLabels(testStack): 1}},
+		},
+		fires: []firing{{lastSeen + 24*hour, onTestStack}},
+	},
+	{
+		name:    "our partition 1 silent beside another namespace's partition 1 that reports",
+		comment: "Our replica b's partition 1 stops reporting at 10m with a lag of 0, while our replica a's partition 0 reports on and both our replicas serve the partition count of 2. Another namespace's fan-out of three partitions reports its partition 1 at a lag of 0 on to 24h10m. The rule reads none of those: our one partition with no report for 24 hours fires the alert at 24h10m, with no partition label, and the other partition count fires nothing before it.",
+		reports: silentBeside(otherNamespace),
+		exprs: []exprTest{
+			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 24*hour, samples: map[string]float64{"": 1}},
+			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 24*hour, samples: map[string]float64{"": 2}},
+		},
+		fires: []firing{{lastSeen + 24*hour, nil}},
+	},
+	{
+		name:    "our partition 1 silent beside another project's partition 1 that reports",
+		comment: "The same reports, the other fan-out's in another project and in our namespace. Our silent partition fires the alert at 24h10m, alone.",
+		reports: silentBeside(otherProject),
+		exprs: []exprTest{
+			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 24*hour, samples: map[string]float64{"": 1}},
+			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 24*hour, samples: map[string]float64{"": 2}},
+		},
+		fires: []firing{{lastSeen + 24*hour, nil}},
+	},
 }
 
 // The rule tests of envoy_marks_fanout_lag at production values, the part of the rule tests after
-// lagMarker, are byte for byte a fresh generation of lagGroups with the rule's summary and owner, so
-// a change to the table or to those annotations that does not commit the tests fails here. With
-// -update the test writes them instead.
+// lagMarker and the whole of horizonFile, are byte for byte a fresh generation of lagGroups with the
+// rule's summary and owner, so a change to the table or to those annotations that does not commit
+// the tests fails here. With -update the test writes them instead.
 func TestTheLagRuleTestsAreAFreshGeneration(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Load(rulesFile)
@@ -328,9 +444,13 @@ func TestTheLagRuleTestsAreAFreshGeneration(t *testing.T) {
 			t.Fatalf("%s's expression does not compare %s with its threshold, as the groups' promql_expr_tests write it on the test stack", lagRule, newestLag(selector(series, placeholderStack)))
 		}
 	}
-	generated, err := generateLagGroups(rule)
+	generated, err := generateLagGroups(rule, false)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
+	}
+	horizon, err := generateLagGroups(rule, true)
+	if err != nil {
+		t.Fatalf("generate the horizon groups: %v", err)
 	}
 	raw, err := os.ReadFile(ruleTestsFile)
 	if err != nil {
@@ -340,19 +460,27 @@ func TestTheLagRuleTestsAreAFreshGeneration(t *testing.T) {
 	if at := strings.Index(string(raw), lagMarker); at >= 0 {
 		head = string(raw[:at])
 	}
-	fresh := head + lagMarker + generated
-	if *update {
-		if err := os.WriteFile(ruleTestsFile, []byte(fresh), 0o644); err != nil {
-			t.Fatalf("write %s: %v", ruleTestsFile, err)
+	for _, row := range []struct{ path, fresh string }{
+		{ruleTestsFile, head + lagMarker + generated},
+		{horizonFile, horizonHead + horizon},
+	} {
+		if *update {
+			if err := os.WriteFile(row.path, []byte(row.fresh), 0o644); err != nil {
+				t.Fatalf("write %s: %v", row.path, err)
+			}
+			continue
 		}
-		return
-	}
-	if string(raw) != fresh {
-		t.Fatalf("the groups of %s after its marker are not a fresh generation of %s's tests: commit them with the change (go test -run '^TestTheLagRuleTestsAreAFreshGeneration$' ./alertrules/ -update writes them, from packages/envoy)", ruleTestsFile, lagRule)
+		committed, err := os.ReadFile(row.path)
+		if err != nil {
+			t.Fatalf("read %s: %v", row.path, err)
+		}
+		if string(committed) != row.fresh {
+			t.Errorf("the generated groups of %s are not a fresh generation of %s's tests: commit them with the change (go test -run '^TestTheLagRuleTestsAreAFreshGeneration$' ./alertrules/ -update writes them, from packages/envoy)", row.path, lagRule)
+		}
 	}
 }
 
-func generateLagGroups(rule alertrules.Rule) (string, error) {
+func generateLagGroups(rule alertrules.Rule, horizon bool) (string, error) {
 	annotations := []string{"summary: " + rule.Summary}
 	if rule.Owner != "" {
 		annotations = append(annotations, "owner: "+rule.Owner)
@@ -362,17 +490,24 @@ func generateLagGroups(rule alertrules.Rule) (string, error) {
 			return "", fmt.Errorf("the annotation %q is no plain YAML scalar", a)
 		}
 	}
+	step := fanoutScrape
+	if horizon {
+		step = horizonStep
+	}
 	var b strings.Builder
-	for gi, g := range lagGroups {
-		if gi > 0 {
+	for _, g := range lagGroups {
+		if g.horizon != horizon {
+			continue
+		}
+		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
 		for _, line := range wrap(g.comment, 100-len("  # ")) {
 			b.WriteString("  # " + line + "\n")
 		}
-		fmt.Fprintf(&b, "  - name: '%s: %s'\n    interval: %s\n    input_series:\n", lagRule, strings.ReplaceAll(g.name, "'", "''"), promDuration(fanoutScrape))
+		fmt.Fprintf(&b, "  - name: '%s: %s'\n    interval: %s\n    input_series:\n", lagRule, strings.ReplaceAll(g.name, "'", "''"), promDuration(step))
 		for _, r := range g.reports {
-			if r.from%fanoutScrape != 0 || r.to%fanoutScrape != 0 || r.to < r.from {
+			if r.from%step != 0 || r.to%step != 0 || r.to < r.from {
 				return "", fmt.Errorf("group %q: a report from %s to %s is no run of scrapes", g.name, r.from, r.to)
 			}
 			stack := r.stack
@@ -383,8 +518,8 @@ func generateLagGroups(rule alertrules.Rule) (string, error) {
 			if r.partition != "" {
 				labels = fmt.Sprintf("partition=%q,%s", r.partition, labels)
 			}
-			values := fmt.Sprintf("%sx%d", strconv.FormatFloat(r.value, 'f', -1, 64), (r.to-r.from)/fanoutScrape)
-			if blanks := r.from / fanoutScrape; blanks > 0 {
+			values := fmt.Sprintf("%sx%d", strconv.FormatFloat(r.value, 'f', -1, 64), (r.to-r.from)/step)
+			if blanks := r.from / step; blanks > 0 {
 				values = fmt.Sprintf("_x%d %s", blanks, values)
 			}
 			fmt.Fprintf(&b, "      - series: '%s{%s}'\n        values: '%s'\n", r.series, labels, values)
@@ -410,12 +545,12 @@ func generateLagGroups(rule alertrules.Rule) (string, error) {
 			if !slices.IsSortedFunc(g.fires, func(a, b firing) int { return int(a.at - b.at) }) {
 				return "", fmt.Errorf("group %q: its fires are not in order of time", g.name)
 			}
-			quiet = everyScrape(0, g.fires[0].at-fanoutScrape)
+			quiet = every(step, 0, g.fires[0].at-step)
 		}
 		quiet = append(quiet, g.quiet...)
 		entries := map[time.Duration]string{}
 		for _, at := range quiet {
-			if at%fanoutScrape != 0 {
+			if at%step != 0 {
 				return "", fmt.Errorf("group %q: it lists the alert at %s, which is no evaluation", g.name, at)
 			}
 			if listed[at] {
@@ -425,7 +560,7 @@ func generateLagGroups(rule alertrules.Rule) (string, error) {
 			entries[at] = fmt.Sprintf("      - {eval_time: %s, alertname: %s, exp_alerts: []}\n", promDuration(at), lagRule)
 		}
 		for _, fire := range g.fires {
-			if fire.at%fanoutScrape != 0 || listed[fire.at] {
+			if fire.at%step != 0 || listed[fire.at] {
 				return "", fmt.Errorf("group %q: it fires at %s, which is no evaluation or is listed twice", g.name, fire.at)
 			}
 			listed[fire.at] = true

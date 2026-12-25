@@ -27,10 +27,11 @@ import (
 )
 
 var (
-	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
-	ruleTestParts = filepath.Join("..", "rule-test-parts.txt")
-	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
+	rulesFile        = filepath.Join("..", "delivery.rules.yaml")
+	ruleTestsFile    = filepath.Join("..", "delivery.rules.test.yaml")
+	horizonTestsFile = filepath.Join("..", "delivery.rules.test-horizon.yaml")
+	ruleTestParts    = filepath.Join("..", "rule-test-parts.txt")
+	ciTools          = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
 const renderedFile = "delivery.rules.test-stack.yaml"
@@ -358,18 +359,20 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 }
 
-// Each group of the rule tests runs in exactly one part of rule-test-parts.txt, whose regular
-// expression of promtool's --run matches its name as promtool matches it, and each part runs a
-// group, so running the rule tests as parts leaves no group out and runs none twice.
+// Each group of the rule tests, of delivery.rules.test.yaml and of the horizon groups'
+// delivery.rules.test-horizon.yaml, runs in exactly one part of rule-test-parts.txt, a part of its
+// file whose regular expression of promtool's --run matches its name as promtool matches it, and
+// each part runs a group, so running the rule tests as parts leaves no group out and runs none twice.
 func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(ruleTestParts)
 	if err != nil {
 		t.Fatalf("read %s: %v", ruleTestParts, err)
 	}
+	files := []string{ruleTestsFile, horizonTestsFile}
 	type part struct {
-		name string
-		run  *regexp.Regexp
+		name, file string
+		run        *regexp.Regexp
 	}
 	var parts []part
 	var problems []string
@@ -377,38 +380,43 @@ func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		name, expr, ok := strings.Cut(line, " ")
+		name, rest, ok := strings.Cut(line, " ")
+		file, expr, ok2 := strings.Cut(rest, " ")
 		run, err := regexp.Compile(expr)
 		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("%q is no `<part> <regular expression>` line", line))
+		case !ok || !ok2:
+			problems = append(problems, fmt.Sprintf("%q is no `<part> <rule-test file> <regular expression>` line", line))
+		case !slices.ContainsFunc(files, func(f string) bool { return filepath.Base(f) == file }):
+			problems = append(problems, fmt.Sprintf("part %s names the file %s, and the rule-test files are %q", name, file, files))
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("part %s: %q is no regular expression: %v", name, expr, err))
 		case slices.ContainsFunc(parts, func(p part) bool { return p.name == name }):
 			problems = append(problems, fmt.Sprintf("two parts are named %s", name))
 		default:
-			parts = append(parts, part{name, run})
+			parts = append(parts, part{name, file, run})
 		}
-	}
-	raw, err = os.ReadFile(ruleTestsFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", ruleTestsFile, err)
-	}
-	var tests ruleTests
-	if err := yaml.Unmarshal(raw, &tests); err != nil {
-		t.Fatalf("decode %s: %v", ruleTestsFile, err)
 	}
 	runs := make(map[string]int, len(parts))
-	for _, g := range tests.Tests {
-		var in []string
-		for _, p := range parts {
-			if p.run.MatchString(g.Name) {
-				in = append(in, p.name)
-				runs[p.name]++
-			}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
 		}
-		if len(in) != 1 {
-			problems = append(problems, fmt.Sprintf("group %q runs in the parts %q, and a group runs in exactly one part", g.Name, in))
+		var tests ruleTests
+		if err := yaml.Unmarshal(raw, &tests); err != nil {
+			t.Fatalf("decode %s: %v", file, err)
+		}
+		for _, g := range tests.Tests {
+			var in []string
+			for _, p := range parts {
+				if p.file == filepath.Base(file) && p.run.MatchString(g.Name) {
+					in = append(in, p.name)
+					runs[p.name]++
+				}
+			}
+			if len(in) != 1 {
+				problems = append(problems, fmt.Sprintf("group %q of %s runs in the parts %q, and a group runs in exactly one part", g.Name, file, in))
+			}
 		}
 	}
 	for _, p := range parts {
@@ -417,7 +425,7 @@ func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 		}
 	}
 	if len(problems) > 0 {
-		t.Fatalf("the parts of %s in %s:\n%s", ruleTestsFile, ruleTestParts, strings.Join(problems, "\n"))
+		t.Fatalf("the parts of the rule tests in %s:\n%s", ruleTestParts, strings.Join(problems, "\n"))
 	}
 }
 
