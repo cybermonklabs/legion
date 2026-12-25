@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { pullEventSchema } from "./contract";
 
 const witness = {
-  id: "6482745324",
+  id: "review:6482745324",
   kind: "review",
   label: "legion-reviewer[bot]",
-  outcome: "changes_requested",
+  outcome: "approved",
   at: "2026-12-23T16:10:15.000Z",
   receivedAt: "2026-12-23T16:10:19.827Z",
   revision: null,

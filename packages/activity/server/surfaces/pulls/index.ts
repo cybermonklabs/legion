@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { timestampSchema } from "../../../shared/contract";
 import { defineRoute, HttpError, type RouteContext } from "../../http";
+import { surfacePreparation } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { iso, type SelectionRead } from "../../selection";
+import { iso, markSurfaceAge, type SelectionRead } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type PullsDetail,
@@ -24,6 +25,7 @@ import {
   pullEvent,
   pulledCut,
   pullRow,
+  pullsSurface,
 } from "./read";
 
 export { migrations } from "./schema";
@@ -46,7 +48,6 @@ const observedParameter = {
     "Count only receipts the store received at or before this UTC time. The default is the observation time of the saved data.",
 };
 
-/** The requested observation cutoff, never later than the saved generation's. */
 function observation(url: URL, read: SelectionRead) {
   const requested = param(url, "observedAt", timestampSchema);
   const observed = requested === undefined ? read.observedAt : Date.parse(requested);
@@ -82,14 +83,14 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       identifiers,
       ({ read, after, page }) => {
         const observed = observation(url, read);
-        const result = list(model.db, read, observed, pulledCut(model.db, read), filters, after);
+        const result = list(model.db, read, observed, pulledCut(model.db), filters, after);
         const { rows, next } = page(
           result.rows,
           (row): ListPosition => [row.sortKey, row.repo, row.number],
           pullRow
         );
         return {
-          receipt: result.receipt,
+          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
           observedAt: iso(observed),
           total: result.total,
           rows,
@@ -113,14 +114,14 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       [pull.repo, String(pull.number), url.searchParams.get("observedAt") ?? ""],
       ({ read, after, page }) => {
         const observed = observation(url, read);
-        const result = detail(model.db, read, observed, pulledCut(model.db, read), pull, after);
+        const result = detail(model.db, read, observed, pulledCut(model.db), pull, after);
         const { rows, next } = page(
           result.events,
           (row): EventPosition => [row.undated, row.timeline, row.id],
           pullEvent
         );
         return {
-          receipt: result.receipt,
+          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
           observedAt: iso(observed),
           pull: result.pull,
           events: rows,

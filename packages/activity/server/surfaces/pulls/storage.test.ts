@@ -1,334 +1,88 @@
 import type { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import type { TimeRange as Cut, RefreshStep } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
-import type { Sources } from "../../sources/types";
-import { registerSurfaces } from "../../surface-registry";
-import { migrations } from "./schema";
-import { type Credit, queueActions } from "./source";
-import { refresh } from "./storage";
-
-const repo = "example/widgets";
-const start = Date.parse("2026-12-20T00:00:00.000Z");
-const minute = 60_000;
-const hour = 60 * minute;
-const at = (minutes: number) => start + minutes * minute;
-
-type Row = { repo: string; receivedAt: number; writtenAt?: number } & Record<string, unknown>;
-type Data = { credits: Credit[]; github: Row[]; runs: Row[]; checks: Row[]; jobs: Row[] };
-
-const empty = (): Data => ({ credits: [], github: [], runs: [], checks: [], jobs: [] });
-const credit = (number: number, overrides: Partial<Credit> = {}): Credit => ({
+import { describe, expect, spyOn, test } from "bun:test";
+import { pullsDetailSchema, pullsListSchema } from "./contract";
+import { routes } from "./index";
+import { queries } from "./source";
+import {
+  at,
+  fillPullsPerRead,
+  freshSteps,
+  historyCut,
+  incrementalCases,
+  incrementalSteps,
+  type PullsWriter,
+  publishSteps,
+  pullsTables,
+  pullsWriter,
+  replayStates,
   repo,
-  number,
-  issueKey: `DEMO-${number}`,
-  project: "DEMO",
-  terminal: null,
-  terminalAt: null,
-  ...overrides,
-});
-const pr = (number: number, receivedAt: number, outcome: string, overrides: object = {}): Row => ({
-  repo,
-  number,
-  kind: "pr",
-  id: `delivery-${number}-${receivedAt}`,
-  action: "edited",
-  label: `Change ${number}`,
-  outcome,
-  revision: "a1",
-  reason: "",
-  at: receivedAt - 1_000,
-  receivedAt,
-  ...overrides,
-});
-const review = (number: number, id: string, receivedAt: number, outcome: string): Row => ({
-  repo,
-  number,
-  kind: "review",
-  id,
-  action: "submitted",
-  label: "reviewer",
-  outcome,
-  revision: "a1",
-  reason: "",
-  at: receivedAt - 500,
-  receivedAt,
-});
-const run = (
-  id: string,
-  rank: number,
-  receivedAt: number,
-  outcome: string,
-  pulls: number[],
-  attempt = 1
-): Row => ({
-  repo,
-  id,
-  attempt,
-  pulls,
-  label: "CI",
-  outcome,
-  revision: "a1",
-  at: at(0),
-  receivedAt,
-  version: `${rank}:${id}-${rank}-${receivedAt}`,
-});
-const job = (id: string, runId: string, receivedAt: number, outcome: string, rank = 3): Row => ({
-  repo,
-  id,
-  runId,
-  attempt: 1,
-  label: `job ${id}`,
-  outcome,
-  revision: "a1",
-  at: receivedAt - 100,
-  receivedAt,
-  version: `${rank}:${id}-${receivedAt}`,
-});
-const check = (number: number, id: string, receivedAt: number, outcome = "success"): Row => ({
-  repo,
-  number,
-  id,
-  label: `check ${id}`,
-  outcome,
-  revision: "a1",
-  receivedAt,
-});
+  type States,
+  type Step,
+  StoreRefusal,
+  storageSequences,
+  storageStates,
+} from "./sql-fixture";
+import { type UnitLink, unitUrl } from "./units";
 
-const pullKey = (name: unknown, number: unknown) => `${name}#${number}`;
-
-function hash(text: string) {
-  let value = 7;
-  for (const char of text) value = (value * 31 + char.charCodeAt(0)) >>> 0;
-  return value;
-}
-
-/** Answers each Pulls query from in-memory receipts with the semantics of its ClickHouse text. */
-function answer(data: Data, name: string, params: Params): unknown[] {
-  const number = (field: string) => Number(params[field]);
-  const observedAt = number("observedAt");
-  const from = number("from");
-  const credited = new Set(data.credits.map((row) => pullKey(row.repo, row.number)));
-  const listed = (params.repos ?? []) as string[];
-  const selected =
-    "parts" in params
-      ? new Set([...credited].filter((key) => hash(key) % number("parts") === number("part")))
-      : new Set(listed.map((name, i) => pullKey(name, (params.numbers as number[])[i])));
-  const inWindow = (row: Row) => row.receivedAt >= from && row.receivedAt <= observedAt;
-  const linkedAttempts = (pulls: Set<string>) =>
-    new Set(
-      data.runs
-        .filter(inWindow)
-        .filter((row) => (row.pulls as number[]).some((n) => pulls.has(pullKey(row.repo, n))))
-        .map((row) => `${row.repo}#${row.id}:${row.attempt}`)
-    );
-  switch (name) {
-    case "credits":
-      return data.credits;
-    case "github": {
-      const isQueue = (row: Row) =>
-        row.kind === "pr" && (queueActions as readonly unknown[]).includes(row.action);
-      const rows = data.github
-        .filter(
-          (row) =>
-            selected.has(pullKey(row.repo, row.number)) &&
-            row.receivedAt <= observedAt &&
-            (row.kind === "pr" || /^[1-9]\d*$/.test(String(row.id)))
-        )
-        .map((row): Row => ({ ...row, reason: isQueue(row) ? row.reason : "" }));
-      const earlier = new Map<string, Row>();
-      for (const row of rows.filter((row) => row.receivedAt < from)) {
-        const key =
-          row.kind === "pr"
-            ? `${pullKey(row.repo, row.number)}:${isQueue(row)}`
-            : `${pullKey(row.repo, row.number)}:${row.id}:${row.outcome}`;
-        if (
-          row.kind === "review" &&
-          !["approved", "changes_requested", "dismissed"].includes(String(row.outcome))
-        )
-          continue;
-        const kept = earlier.get(key);
-        const newer =
-          kept === undefined ||
-          (row.kind === "pr"
-            ? Number(row.at ?? -Infinity) > Number(kept.at ?? -Infinity) ||
-              (row.at === kept.at && row.receivedAt > kept.receivedAt)
-            : row.receivedAt < kept.receivedAt);
-        if (newer) earlier.set(key, row);
-      }
-      return [...rows.filter((row) => row.receivedAt >= from), ...earlier.values()];
-    }
-    case "runs": {
-      const linked = linkedAttempts(selected);
-      return data.runs
-        .filter((row) => inWindow(row) && linked.has(`${row.repo}#${row.id}:${row.attempt}`))
-        .map((row) => ({
-          ...row,
-          pulls: (row.pulls as number[]).filter((n) => selected.has(pullKey(row.repo, n))),
-        }));
-    }
-    case "checks": {
-      const first = new Map<string, Row>();
-      for (const row of data.checks) {
-        if (!inWindow(row) || !selected.has(pullKey(row.repo, row.number))) continue;
-        const key = `${pullKey(row.repo, row.number)}:${row.id}`;
-        const kept = first.get(key);
-        if (kept === undefined || row.receivedAt < kept.receivedAt) first.set(key, row);
-      }
-      return [...first.values()];
-    }
-    case "jobs": {
-      const linked = linkedAttempts(selected);
-      const ids = new Set(
-        data.checks
-          .filter((row) => inWindow(row) && selected.has(pullKey(row.repo, row.number)))
-          .map((row) => `${row.repo}#${row.id}`)
-      );
-      return data.jobs.filter(
-        (row) =>
-          inWindow(row) &&
-          (linked.has(`${row.repo}#${row.runId}:${row.attempt}`) ||
-            ids.has(`${row.repo}#${row.id}`))
-      );
-    }
-    case "changed": {
-      const since = number("since");
-      const fresh = (row: Row) =>
-        row.receivedAt <= observedAt &&
-        ((row.writtenAt ?? row.receivedAt) > since || row.receivedAt > since);
-      const pulls = new Set<string>();
-      for (const row of [...data.github, ...data.checks])
-        if (fresh(row)) pulls.add(pullKey(row.repo, row.number));
-      const attempts = new Set<string>();
-      const jobIds = new Set<string>();
-      for (const row of data.runs)
-        if (inWindow(row) && fresh(row)) attempts.add(`${row.repo}#${row.id}:${row.attempt}`);
-      for (const row of data.jobs) {
-        if (!inWindow(row) || !fresh(row)) continue;
-        attempts.add(`${row.repo}#${row.runId}:${row.attempt}`);
-        jobIds.add(`${row.repo}#${row.id}`);
-      }
-      for (const row of data.runs.filter(inWindow))
-        if (attempts.has(`${row.repo}#${row.id}:${row.attempt}`))
-          for (const n of row.pulls as number[]) pulls.add(pullKey(row.repo, n));
-      for (const row of data.checks.filter(inWindow))
-        if (jobIds.has(`${row.repo}#${row.id}`)) pulls.add(pullKey(row.repo, row.number));
-      return [...pulls]
-        .filter((key) => credited.has(key))
-        .map((key) => {
-          const split = key.lastIndexOf("#");
-          return { repo: key.slice(0, split), number: Number(key.slice(split + 1)) };
-        });
-    }
-  }
-  throw new Error(`Unexpected Pulls query ${name}.`);
-}
-
-const sources: Sources = {
-  async *issues() {},
-  async *memberships() {},
-  async *activity() {},
-  async *intervals() {},
-  async *markers() {},
-  async coverage() {
-    return [];
-  },
-  async transcript() {
-    return [];
-  },
-};
-
-/** A surface whose write fails while `fail()` holds, so the publish transaction rolls back. */
-function laterSurface(fail: () => boolean): RefreshStep {
-  return {
-    async prepare() {
-      return () => {
-        if (fail()) throw new Error("Another surface failed to write.");
-        return undefined;
-      };
-    },
-  };
-}
-
-function writer(data: Data, fail = () => false) {
-  const log: string[] = [];
-  const store: StoreReader = async function* (sql, params, decode) {
-    const name = /^\s*\/\* pulls:(\w+) \*\//.exec(sql)?.[1];
-    if (!name) throw new Error("Unexpected Pulls source query.");
-    const selection = "parts" in params ? "partition" : "listed";
-    log.push(name === "credits" || name === "changed" ? name : `${name}:${selection}`);
-    for (const row of answer(data, name, params)) yield decode(row);
-  };
-  const registry = registerSurfaces(
-    [
-      { routes: () => [], migrations, refresh },
-      { routes: () => [], refresh: () => [laterSurface(fail)] },
-    ],
-    store
-  );
-  const model = registry.openWriter(":memory:");
-  return {
-    log,
-    db: model.db,
-    publish: (cut: Cut) =>
-      model.refresh(
-        sources,
-        { ...cut, observedAt: cut.observedAt ?? cut.to },
-        AbortSignal.timeout(20_000)
-      ),
-    close: () => model.close(),
-  };
-}
-
-const tables = [
-  "pulls_credit",
-  "pulls_snapshot",
-  "pulls_queue",
-  "pulls_event",
-  "pulls_pull",
-  "pulls_bucket",
-  "pulls_window",
-] as const;
-
-function dump(db: Database) {
-  const rows = Object.fromEntries(
-    tables.map((table) => [
-      table,
-      db
-        .query(`SELECT * FROM ${table}`)
-        .all()
-        .map((row) => JSON.stringify(row))
-        .sort(),
-    ])
-  );
-  return { ...rows, window: db.query("SELECT window_to FROM pulls_cut").all() };
-}
+const states = await replayStates();
 
 function events(db: Database, number: number) {
   return db
     .query(
-      "SELECT id, kind, outcome, native, received, visible, until, url FROM pulls_event WHERE number = ? ORDER BY id, visible"
+      `SELECT id, kind, outcome, CASE WHEN undated = 0 THEN timeline END AS native, received,
+        visible, until, unknown_from AS unknownFrom
+      FROM pulls_event WHERE repo = ? AND number = ? ORDER BY id, visible`
     )
-    .all(number);
+    .all(repo, number);
 }
 
 const pullState = (db: Database, number: number) =>
   db.query("SELECT state FROM pulls_pull WHERE repo = ? AND number = ?").get(repo, number);
 
+const hasReview = (db: Database, number: number, review: string) =>
+  db
+    .query("SELECT 1 FROM pulls_event WHERE repo = ? AND number = ? AND id = ?")
+    .get(repo, number, `review:${review}`) !== null;
+
+const loadedPulls = (db: Database) =>
+  new Set(
+    db
+      .query<{ number: number }, []>("SELECT number FROM pulls_load")
+      .all()
+      .map(({ number }) => number)
+  );
+
+const iso = (time: number) => new Date(time).toISOString();
+
+async function pullsRoute(
+  writer: PullsWriter,
+  path: string,
+  root: string,
+  window: { from: number; to: number },
+  extra: Record<string, string> = {}
+) {
+  const query = new URLSearchParams({ root, from: iso(window.from), to: iso(window.to), ...extra });
+  const response = await writer.fetch(
+    new Request(`http://localhost${path}?${query}`, {
+      headers: { "Tailscale-User-Login": "fixture@example.com" },
+    })
+  );
+  const body: unknown = await response.json();
+  expect(response.status).toBe(200);
+  return body;
+}
+
+const pullsPage = async (writer: PullsWriter, root: string, window: { from: number; to: number }) =>
+  pullsListSchema.parse(await pullsRoute(writer, "/api/pulls", root, window));
+
+const only = (name: keyof typeof storageSequences, use: (db: Database) => unknown) =>
+  publishSteps(states, storageSequences[name], (writer) => use(writer.db));
+
 describe("one refresh", () => {
   test("keeps merged and draft snapshots with their search text", async () => {
-    const data = empty();
-    data.credits.push(credit(1), credit(2));
-    data.github.push(
-      pr(1, at(10), "draft", { label: "Add Ünïcode Title" }),
-      pr(1, at(20), "merged", { label: "Add Ünïcode Title" }),
-      pr(2, at(15), "draft", { label: "" })
-    );
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(0), to: at(60) });
+    await only("snapshots", (db) => {
       expect(
-        model.db
+        db
           .query(
             "SELECT number, title, search, state, updated, received FROM pulls_snapshot ORDER BY number, received"
           )
@@ -359,138 +113,117 @@ describe("one refresh", () => {
           received: at(15),
         },
       ]);
-      expect(pullState(model.db, 1)).toEqual({ state: "merged" });
-      expect(pullState(model.db, 2)).toEqual({ state: "draft" });
-    } finally {
-      model.close();
-    }
+      expect(pullState(db, 1)).toEqual({ state: "merged" });
+      expect(pullState(db, 2)).toEqual({ state: "draft" });
+    });
   });
 
   test("writes the census terminal state on each credit, where it wins a tie and loses to a newer reopening", async () => {
-    const data = empty();
-    data.credits.push(
-      credit(3, { terminal: "merged", terminalAt: at(30) }),
-      credit(4, { terminal: "closed", terminalAt: at(30) })
-    );
-    data.github.push(
-      pr(3, at(31), "closed", { at: at(30) }),
-      pr(4, at(31), "closed", { at: at(30) }),
-      pr(4, at(41), "open", { at: at(40) })
-    );
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(0), to: at(60) });
+    await only("census", (db) => {
       expect(
-        model.db
-          .query("SELECT number, terminal, terminal_at FROM pulls_credit ORDER BY number")
-          .all()
+        db.query("SELECT number, terminal, terminal_at FROM pulls_credit ORDER BY number").all()
       ).toEqual([
         { number: 3, terminal: "merged", terminal_at: at(30) },
         { number: 4, terminal: "closed", terminal_at: at(30) },
       ]);
-      expect(
-        model.db.query("SELECT count(*) AS n FROM pulls_snapshot WHERE id = ''").get()
-      ).toEqual({ n: 0 });
-      expect(pullState(model.db, 3)).toEqual({ state: "merged" });
-      expect(pullState(model.db, 4)).toEqual({ state: "open" });
-    } finally {
-      model.close();
-    }
+      expect(pullState(db, 3)).toEqual({ state: "merged" });
+      expect(pullState(db, 4)).toEqual({ state: "open" });
+    });
   });
 
-  test("counts a queued attempt as a request until a started receipt, then as an attempt", async () => {
-    const data = empty();
-    data.credits.push(credit(5));
-    data.runs.push(
-      run("700", 1, at(10), "queued", [5]),
-      run("700", 2, at(12), "in_progress", [5]),
-      run("700", 3, at(14), "success", [])
-    );
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(0), to: at(60) });
-      const url = `https://github.com/${repo}/actions/runs/700/attempts/1`;
-      expect(events(model.db, 5)).toEqual([
-        {
-          id: "attempt:700:1",
-          kind: "request",
-          outcome: "queued",
-          native: at(0),
-          received: at(10),
-          visible: at(10),
-          until: at(12),
-          url,
-        },
-        {
-          id: "attempt:700:1",
-          kind: "attempt",
-          outcome: "in_progress",
-          native: at(0),
-          received: at(12),
-          visible: at(12),
-          until: at(14),
-          url,
-        },
+  test("keeps the newest row of each workflow attempt and job, unknown from its start until that row", async () => {
+    await only("workflow", (db) => {
+      expect(events(db, 5)).toEqual([
         {
           id: "attempt:700:1",
           kind: "attempt",
           outcome: "success",
-          native: at(0),
+          native: at(11),
           received: at(14),
           visible: at(14),
           until: null,
-          url,
+          unknownFrom: at(9),
+        },
+        {
+          id: "attempt:701:1",
+          kind: "request",
+          outcome: "queued",
+          native: at(19),
+          received: at(20),
+          visible: at(20),
+          until: null,
+          unknownFrom: null,
+        },
+        {
+          id: "job:9101",
+          kind: "job",
+          outcome: "success",
+          native: at(11),
+          received: at(13),
+          visible: at(13),
+          until: null,
+          unknownFrom: at(10),
+        },
+        {
+          id: "job:9102",
+          kind: "job",
+          outcome: "queued",
+          native: at(20),
+          received: at(21),
+          visible: at(21),
+          until: null,
+          unknownFrom: null,
         },
       ]);
-    } finally {
-      model.close();
-    }
+      expect(events(db, 6)).toEqual([
+        {
+          id: "attempt:702:2",
+          kind: "attempt",
+          outcome: "failure",
+          native: at(25),
+          received: at(30),
+          visible: at(30),
+          until: null,
+          unknownFrom: at(25),
+        },
+        {
+          id: "attempt:703:1",
+          kind: "attempt",
+          outcome: "in_progress",
+          native: null,
+          received: at(31),
+          visible: at(31),
+          until: null,
+          unknownFrom: null,
+        },
+      ]);
+      expect(events(db, 8)).toEqual([
+        {
+          id: "attempt:704:1",
+          kind: "attempt",
+          outcome: "success",
+          native: at(38),
+          received: at(40),
+          visible: at(40),
+          until: null,
+          unknownFrom: at(38),
+        },
+      ]);
+    });
   });
 
-  test("links a job through its run or through a check ID, and keeps a check unresolved until its job is visible", async () => {
-    const data = empty();
-    data.credits.push(credit(6), credit(7));
-    data.runs.push(
-      run("800", 1, at(10), "in_progress", [6]),
-      run("801", 1, at(10), "in_progress", []),
-      run("802", 1, at(10), "in_progress", [])
-    );
-    data.jobs.push(
-      job("9001", "800", at(11), "success"),
-      job("9002", "801", at(15), "failure"),
-      job("9003", "802", at(16), "success"),
-      job("9004", "802", at(16), "success")
-    );
-    data.checks.push(
-      check(6, "9002", at(12), "failure"),
-      check(7, "9003", at(13)),
-      check(6, "9005", at(14), "")
-    );
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(0), to: at(60) });
-      const jobUrl = (run: string, id: string) =>
-        `https://github.com/${repo}/actions/runs/${run}/job/${id}`;
-      expect(events(model.db, 6)).toEqual([
+  test("links a job through its run or a check ID, and resolves a check once its job is known", async () => {
+    await only("links", (db) => {
+      expect(events(db, 6)).toEqual([
         {
           id: "attempt:800:1",
           kind: "attempt",
           outcome: "in_progress",
-          native: at(0),
+          native: at(9),
           received: at(10),
           visible: at(10),
           until: null,
-          url: `https://github.com/${repo}/actions/runs/800/attempts/1`,
-        },
-        {
-          id: "check:9002",
-          kind: "unresolved",
-          outcome: "failure",
-          native: null,
-          received: at(12),
-          visible: at(12),
-          until: at(15),
-          url: `https://github.com/${repo}/runs/9002`,
+          unknownFrom: at(9),
         },
         {
           id: "check:9005",
@@ -500,30 +233,30 @@ describe("one refresh", () => {
           received: at(14),
           visible: at(14),
           until: null,
-          url: `https://github.com/${repo}/runs/9005`,
+          unknownFrom: null,
         },
         {
           id: "job:9001",
           kind: "job",
           outcome: "success",
-          native: at(11) - 100,
+          native: at(10),
           received: at(11),
           visible: at(11),
           until: null,
-          url: jobUrl("800", "9001"),
+          unknownFrom: at(10),
         },
         {
           id: "job:9002",
           kind: "job",
           outcome: "failure",
-          native: at(15) - 100,
+          native: at(11),
           received: at(15),
           visible: at(15),
           until: null,
-          url: jobUrl("801", "9002"),
+          unknownFrom: at(12),
         },
       ]);
-      expect(events(model.db, 7)).toEqual([
+      expect(events(db, 7)).toEqual([
         {
           id: "check:9003",
           kind: "unresolved",
@@ -532,46 +265,114 @@ describe("one refresh", () => {
           received: at(13),
           visible: at(13),
           until: at(16),
-          url: `https://github.com/${repo}/runs/9003`,
+          unknownFrom: null,
         },
         {
           id: "job:9003",
           kind: "job",
           outcome: "success",
-          native: at(16) - 100,
+          native: at(15),
           received: at(16),
           visible: at(16),
           until: null,
-          url: jobUrl("802", "9003"),
+          unknownFrom: null,
         },
       ]);
-      expect(
-        model.db.query("SELECT count(*) AS n FROM pulls_event WHERE id = 'job:9004'").get()
-      ).toEqual({ n: 0 });
-    } finally {
-      model.close();
-    }
+      expect(db.query("SELECT count(*) AS n FROM pulls_event WHERE id = 'job:9004'").get()).toEqual(
+        {
+          n: 0,
+        }
+      );
+    });
+  });
+
+  describe("a pull_request attempt whose kept row lists no pull request", () => {
+    const named = (db: Database, ids: string[]) =>
+      db
+        .query(
+          `SELECT number, id FROM pulls_event WHERE id IN (${ids.map(() => "?").join(", ")}) ORDER BY id`
+        )
+        .all(...ids);
+
+    test("counts, with its jobs, for the one pull request whose head was its commit at the run's creation", async () => {
+      await only("heads", (db) => {
+        expect(events(db, 60)).toEqual([
+          {
+            id: "attempt:900:1",
+            kind: "attempt",
+            outcome: "success",
+            native: at(11),
+            received: at(12),
+            visible: at(12),
+            until: null,
+            unknownFrom: at(10),
+          },
+          {
+            id: "job:9900",
+            kind: "job",
+            outcome: "success",
+            native: at(11),
+            received: at(13),
+            visible: at(13),
+            until: null,
+            unknownFrom: at(11),
+          },
+        ]);
+      });
+    });
+
+    test("counts for no pull request when its commit was the head of two", async () => {
+      await only("heads", (db) => {
+        expect(named(db, ["attempt:901:1", "job:9901"])).toEqual([]);
+      });
+    });
+
+    test("counts for no pull request when GitHub recorded its commit as a head only after the run's creation", async () => {
+      await only("heads", (db) => {
+        expect(named(db, ["attempt:903:1", "job:9903"])).toEqual([]);
+      });
+    });
+
+    test("counts from the receipt of the head record when that came after the attempt's own receipt", async () => {
+      await only("heads", (db) => {
+        expect(events(db, 64)).toEqual([
+          {
+            id: "attempt:904:1",
+            kind: "attempt",
+            outcome: "success",
+            native: at(11),
+            received: at(12),
+            visible: at(15),
+            until: null,
+            unknownFrom: null,
+          },
+          {
+            id: "job:9904",
+            kind: "job",
+            outcome: "success",
+            native: at(11),
+            received: at(13),
+            visible: at(15),
+            until: null,
+            unknownFrom: null,
+          },
+        ]);
+      });
+    });
+
+    test("a push run on a pull request's head commit counts for no pull request", async () => {
+      await only("heads", (db) => {
+        expect(named(db, ["attempt:902:1", "job:9902"])).toEqual([]);
+      });
+    });
   });
 
   test("writes each pull state's head and each queue action, keeping the latest of each before the window", async () => {
-    const data = empty();
-    data.credits.push(credit(50));
-    data.github.push(
-      pr(50, at(-40), "open", { action: "enqueued", revision: "h0" }),
-      pr(50, at(-30), "open", { action: "dequeued", reason: "CI_FAILURE", revision: "h0" }),
-      pr(50, at(-20), "open", { revision: "h1" }),
-      pr(50, at(10), "open", { action: "enqueued", revision: "h1" }),
-      pr(50, at(20), "open", {
-        action: "auto_merge_disabled",
-        reason: "Manually disabled by user",
-        revision: "h2",
-      })
-    );
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(0), to: at(60) });
+    const deliveries = storageStates.queue?.().deliveries ?? [];
+    const key = (received: number) => deliveries.find((row) => row.received === received)?.key;
+    await only("queue", (db) => {
       expect(
-        model.db.query("SELECT received, head_sha FROM pulls_snapshot ORDER BY received").all()
+        db.query("SELECT received, head_sha FROM pulls_snapshot ORDER BY received").all()
       ).toEqual([
         { received: at(-30), head_sha: "h0" },
         { received: at(-20), head_sha: "h1" },
@@ -579,276 +380,291 @@ describe("one refresh", () => {
         { received: at(20), head_sha: "h2" },
       ]);
       expect(
-        model.db
+        db
           .query("SELECT id, action, reason, native, received FROM pulls_queue ORDER BY received")
           .all()
       ).toEqual([
         {
-          id: `delivery-50-${at(-30)}`,
+          id: key(at(-30)),
           action: "dequeued",
           reason: "CI_FAILURE",
           native: at(-30) - 1_000,
           received: at(-30),
         },
         {
-          id: `delivery-50-${at(10)}`,
+          id: key(at(10)),
           action: "enqueued",
           reason: "",
           native: at(10) - 1_000,
           received: at(10),
         },
         {
-          id: `delivery-50-${at(20)}`,
+          id: key(at(20)),
           action: "auto_merge_disabled",
           reason: "Manually disabled by user",
           native: at(20) - 1_000,
           received: at(20),
         },
       ]);
+      expect(db.query("SELECT github_head FROM pulls_pull").get()).toEqual({ github_head: "h2" });
+    });
+  });
+});
+
+describe("a filled window and the refreshes after it write the tables one fill writes at the same cut", () => {
+  test.each(Object.keys(incrementalCases))("after %s", async (name) => {
+    const { incremental, full } = incrementalSteps(name);
+    const tables = (steps: typeof full) =>
+      publishSteps(states, steps, (writer) => pullsTables(writer.db));
+    expect(await tables(incremental)).toEqual(await tables(full));
+  });
+});
+
+describe("the surface step contract", () => {
+  const fresh = (name: keyof typeof storageSequences) =>
+    publishSteps(states, freshSteps(name), (writer) => pullsTables(writer.db));
+
+  test("a refresh whose Pulls write was not kept loses nothing: the next reads from the last kept one", async () => {
+    const name = "a failed refresh";
+    const published = await publishSteps(states, storageSequences[name], (writer, kept) => ({
+      kept: kept.map((preparation) => preparation?.observedAt),
+      tables: pullsTables(writer.db),
+    }));
+    expect(published).toEqual({
+      kept: [at(120), at(120), at(160)],
+      tables: await fresh(name),
+    });
+  });
+
+  test("a refresh re-reads the day loaded longest ago, so a receipt the store showed too late for its refresh is repaired", async () => {
+    const name = "a change lost to replica lag";
+    const published = await publishSteps(states, storageSequences[name], (writer) => ({
+      repaired: hasReview(writer.db, 21, "6021"),
+      tables: pullsTables(writer.db),
+    }));
+    expect(published).toEqual({ repaired: true, tables: await fresh(name) });
+  });
+
+  test("a fill larger than one budget completes over several refreshes, newest receipts first", async () => {
+    const name = "a fill over two refreshes";
+    const steps: readonly Step[] = storageSequences[name];
+    const rows = storageStates.history?.();
+    if (!rows) throw new Error("No history state.");
+    const credited = new Set(rows.credits.map(({ number }) => number));
+    const receivedSince = (time: number) => [
+      ...new Set(
+        [
+          ...rows.deliveries.filter((row) => row.received >= time).map(({ number }) => number),
+          ...rows.runs.filter((row) => row.received >= time).flatMap(({ pulls }) => pulls),
+        ].filter((number) => credited.has(number))
+      ),
+    ];
+    const writer = pullsWriter(states, undefined, { pullsPerRead: fillPullsPerRead });
+    try {
+      const [first, second] = steps;
+      if (!first || !second) throw new Error("The sequence has two steps.");
+      await writer.publish(first);
+      const completeFrom = writer.kept()?.completeFrom ?? null;
+      if (completeFrom === null) throw new Error("The first refresh completed the fill.");
+      expect(completeFrom % 86_400_000).toBe(0);
+      const firstLoad = loadedPulls(writer.db);
+      expect(firstLoad.size).toBeLessThan(credited.size);
+      expect(receivedSince(completeFrom).filter((number) => !firstLoad.has(number))).toEqual([]);
+      expect(hasReview(writer.db, 26, "6026")).toBe(false);
+      await writer.publish(second);
+      expect(writer.kept()?.completeFrom).toBeNull();
+      expect(loadedPulls(writer.db)).toEqual(credited);
+      expect(hasReview(writer.db, 26, "6026")).toBe(true);
+      expect(pullsTables(writer.db)).toEqual(await fresh(name));
+    } finally {
+      await writer.close();
+    }
+  });
+
+  test("new credits join the budgeted fill, after the loaded pull requests that changed", async () => {
+    const name = "new credits beyond one budget";
+    const added = Array.from({ length: 15 }, (_, index) => 40 + index);
+    const published = await publishSteps(
+      states,
+      storageSequences[name],
+      (writer) => {
+        const loaded = loadedPulls(writer.db);
+        const waiting = added.filter((number) => !loaded.has(number));
+        return {
+          changedReadFirst: hasReview(writer.db, 21, "8121"),
+          partial: writer.kept()?.completeFrom !== null,
+          someLoaded: waiting.length < added.length,
+          someWaiting: waiting.length > 0,
+          waitingRows: waiting.flatMap((number) =>
+            writer.db
+              .query("SELECT id FROM pulls_snapshot WHERE repo = ? AND number = ?")
+              .all(repo, number)
+          ),
+        };
+      },
+      { pullsPerRead: fillPullsPerRead }
+    );
+    expect(published).toEqual({
+      changedReadFirst: true,
+      partial: true,
+      someLoaded: true,
+      someWaiting: true,
+      waitingRows: [],
+    });
+  });
+
+  test("a page whose Pulls refresh failed scopes the last good pull requests by the current issue tree, and says from when they are", async () => {
+    const writer = pullsWriter(states, routes);
+    try {
+      await writer.publish({ state: "history", cut: historyCut });
+      const credited = loadedPulls(writer.db).size;
+      await writer.publish({
+        state: "history",
+        cut: { ...historyCut, to: at(130) },
+        pullsFails: true,
+        tree: { "DEMO-2": ["DEMO-4"], "DEMO-3": ["DEMO-1"], "DEMO-4": [] },
+      });
+      const window = { from: at(0), to: at(120) };
+      const moved = await pullsPage(writer, "DEMO-4", window);
+      expect(moved.rows.length).toBe(credited);
+      expect(moved.rows.every((row) => row.issues.includes("DEMO-2"))).toBe(true);
+      expect((await pullsPage(writer, "DEMO-1", window)).rows).toEqual([]);
+      const behind = {
+        dataFrom: iso(at(120)),
+        reason: "its refresh failed: the read failed",
+        completeFrom: null,
+      };
+      expect(moved.receipt.surfaceData).toEqual(behind);
+      const detail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-4", window, {
+          repo,
+          number: "10",
+          generation: moved.receipt.generation,
+        })
+      );
+      expect(detail.receipt.surfaceData).toEqual(behind);
+    } finally {
+      await writer.close();
+    }
+  });
+
+  test("a pull request not loaded yet shows its units as unknown, and the page says the earlier days are loading", async () => {
+    const [first] = storageSequences["a fill over two refreshes"];
+    if (!first) throw new Error("The sequence has a first step.");
+    const writer = pullsWriter(states, routes, { pullsPerRead: fillPullsPerRead });
+    try {
+      await writer.publish(first);
+      const loaded = loadedPulls(writer.db);
+      const page = await pullsPage(writer, "DEMO-1", first.cut);
+      const waiting = page.rows.filter((row) => !loaded.has(row.number));
+      expect(waiting.length).toBeGreaterThan(0);
+      const unknown = {
+        counts: {
+          reviews: null,
+          decisions: null,
+          attempts: null,
+          requests: null,
+          jobs: null,
+          unresolved: null,
+        },
+        failedJobs: null,
+        changesRequested: null,
+      };
       expect(
-        model.db
-          .query(
-            "SELECT github_head, hold_kind, hold_label, hold_outcome, hold_at, hold_received, hold_url FROM pulls_pull"
-          )
-          .get()
-      ).toEqual({
-        github_head: "h2",
-        hold_kind: "queue",
-        hold_label: "Manually disabled by user",
-        hold_outcome: "auto_merge_disabled",
-        hold_at: null,
-        hold_received: at(20),
-        hold_url: `https://github.com/${repo}/pull/50`,
+        waiting.map(({ counts, failedJobs, changesRequested }) => ({
+          counts,
+          failedJobs,
+          changesRequested,
+        }))
+      ).toEqual(waiting.map(() => unknown));
+      const completeFrom = writer.kept()?.completeFrom ?? null;
+      expect(completeFrom).not.toBeNull();
+      expect(page.receipt.surfaceData).toEqual({
+        dataFrom: null,
+        reason: null,
+        completeFrom: iso(completeFrom ?? 0),
       });
     } finally {
-      model.close();
+      await writer.close();
+    }
+  });
+
+  test("changed pull requests that do not fit one budget are dropped, not left out of date, and load in a later refresh", async () => {
+    const name = "more changes than one budget";
+    const steps: readonly Step[] = storageSequences[name];
+    const credited = (storageStates["every pull reviewed again"]?.().credits ?? []).map(
+      ({ number }) => number
+    );
+    const writer = pullsWriter(states, undefined, { pullsPerRead: fillPullsPerRead });
+    try {
+      const [filled, partial, last] = steps;
+      if (!filled || !partial || !last) throw new Error("The sequence has three steps.");
+      await writer.publish(filled);
+      expect(loadedPulls(writer.db).size).toBe(credited.length);
+      await writer.publish(partial);
+      const reread = credited.filter((number) => hasReview(writer.db, number, `${8000 + number}`));
+      const dropped = credited.filter((number) => !reread.includes(number));
+      expect(writer.kept()?.completeFrom).not.toBeNull();
+      expect(reread.length).toBeGreaterThan(0);
+      expect(dropped.length).toBeGreaterThan(0);
+      expect([...loadedPulls(writer.db)].sort()).toEqual([...reread].sort());
+      expect(dropped.flatMap((number) => events(writer.db, number))).toEqual([]);
+      await writer.publish(last);
+      expect(writer.kept()?.completeFrom).toBeNull();
+      expect(pullsTables(writer.db)).toEqual(await fresh(name));
+    } finally {
+      await writer.close();
     }
   });
 });
 
-function history(): Data {
-  const data = empty();
-  for (let number = 10; number < 22; number++) {
-    data.credits.push(
-      credit(number, number === 11 ? { terminal: "merged", terminalAt: at(50) } : {})
-    );
-    data.github.push(pr(number, at(number), number % 3 === 0 ? "draft" : "open"));
-    data.github.push(
-      review(
-        number,
-        `${5000 + number}`,
-        at(30 + number),
-        number % 2 ? "approved" : "changes_requested"
-      )
-    );
-    data.runs.push(run(`${100 + number}`, 1, at(40 + number), "queued", [number]));
-    data.runs.push(run(`${100 + number}`, 2, at(42 + number), "success", []));
-    data.jobs.push(job(`${7000 + number}`, `${100 + number}`, at(43 + number), "success"));
-    data.checks.push(check(number, `${7000 + number}`, at(41 + number)));
-  }
-  data.github.push(pr(12, at(-120), "open", { at: at(-121) }));
-  data.github.push(review(12, "6012", at(-100), "approved"));
-  data.credits.push(credit(25));
-  data.github.push(pr(25, at(100), "open"));
-  data.runs.push(run("125", 1, at(30), "in_progress", [25]), run("125", 2, at(32), "success", []));
-  data.jobs.push(job("7025", "125", at(33), "success"));
-  data.checks.push(check(25, "7025", at(31)));
-  data.jobs.push(job("7112", "112", at(56), "failure"));
-  data.github.push(
-    pr(13, at(5), "open", { action: "enqueued" }),
-    pr(13, at(8), "open", { action: "dequeued", reason: "CI_FAILURE", at: at(5) - 1_000 }),
-    pr(14, at(-100), "open", { action: "enqueued" }),
-    pr(14, at(-95), "open", { action: "dequeued", reason: "MERGE_CONFLICT" }),
-    pr(14, at(-90), "open")
-  );
-  return data;
-}
-
-async function compare(
-  change: (data: Data) => void,
-  second: Cut,
-  first: Cut = { from: at(-60), to: at(120) }
-) {
-  const data = history();
-  const incremental = writer(data);
+test("a failed store read keeps the last good tables, says why on the surface, and logs the read's name and the store's text", async () => {
+  let refusing = false;
+  const refused: States = (state) => (sql, params) => {
+    if (refusing && sql === queries.listed.checks) throw new StoreRefusal("241");
+    return states(state)(sql, params);
+  };
+  const [filled, changed] = incrementalSteps("a new receipt on one pull request").incremental;
+  if (!filled || !changed) throw new Error("The case has two steps.");
+  const logged = spyOn(console, "error").mockImplementation(() => undefined);
+  const writer = pullsWriter(refused);
   try {
-    await incremental.publish(first);
-    change(data);
-    incremental.log.length = 0;
-    await incremental.publish(second);
-    const fresh = writer(data);
-    try {
-      await fresh.publish(second);
-      expect(dump(incremental.db)).toEqual(dump(fresh.db));
-      return incremental.log;
-    } finally {
-      fresh.close();
-    }
+    const first = await writer.publish(filled);
+    const before = pullsTables(writer.db);
+    refusing = true;
+    const error = await writer.publish(changed).catch((cause: unknown) => cause);
+    const reason =
+      "its refresh failed: the store refused the read because it ran out of memory (ClickHouse 241)";
+    expect(error).toEqual(new Error(`The Pulls surface was not kept: ${reason}`));
+    expect(writer.kept()).toMatchObject({ generation: first.id, reason });
+    expect(pullsTables(writer.db)).toEqual(before);
+    expect(writer.failure()).toBeNull();
+    const [, cause] = logged.mock.calls.find(([text]) => String(text).includes("pulls")) ?? [];
+    expect(Bun.inspect(cause)).toContain("The Pulls checks");
+    expect(Bun.inspect(cause)).toContain("synthetic refusal");
   } finally {
-    incremental.close();
+    logged.mockRestore();
+    await writer.close();
   }
-}
-
-describe("an incremental refresh writes the tables a full refresh writes at the same cut", () => {
-  const next: Cut = { from: at(-60), to: at(125) };
-
-  test("after a new receipt on one pull request", async () => {
-    const log = await compare((data) => {
-      data.jobs.push(job("7099", "113", at(122), "failure", 4));
-      data.github.push(pr(14, at(123), "closed"));
-    }, next);
-    expect(log).toEqual([
-      "credits",
-      "changed",
-      "github:listed",
-      "runs:listed",
-      "checks:listed",
-      "jobs:listed",
-    ]);
-  });
-
-  test("after a late receipt written since the last refresh with an earlier receipt time", async () => {
-    await compare((data) => {
-      data.github.push({ ...review(15, "6015", at(100), "changes_requested"), writtenAt: at(124) });
-    }, next);
-  });
-
-  test("after a pull request with earlier receipts gains its first credit", async () => {
-    await compare((data) => {
-      data.credits.push(credit(30));
-      data.github.push(pr(30, at(20), "open"));
-      data.runs.push(run("130", 1, at(21), "success", [30]));
-    }, next);
-  });
-
-  test("after a new run links two pull requests", async () => {
-    await compare((data) => {
-      data.runs.push({ ...run("131", 1, at(110), "success", [10, 11]), writtenAt: at(124) });
-    }, next);
-  });
-
-  test("after a pull request loses its credit", async () => {
-    await compare((data) => {
-      data.credits = data.credits.filter((row) => row.number !== 16);
-    }, next);
-  });
-
-  test("after the census records a merge", async () => {
-    await compare((data) => {
-      const row = data.credits.find((row) => row.number === 17);
-      if (row) Object.assign(row, { terminal: "merged", terminalAt: at(124) });
-    }, next);
-  });
-
-  test("after the window start moves past a pull request's receipts", async () => {
-    const log = await compare(() => {}, { from: at(45), to: at(126) });
-    expect(log).toContain("changed");
-  });
-
-  test("after the window start moves past a pull request's workflow receipts only", async () => {
-    const log = await compare(() => {}, { from: at(34), to: at(126) });
-    expect(log).toContain("jobs:listed");
-  });
-
-  test("after a queue receipt arrives", async () => {
-    await compare((data) => {
-      data.github.push(
-        pr(15, at(122), "open", { action: "dequeued", reason: "MERGE_CONFLICT", at: at(110) })
-      );
-    }, next);
-  });
-
-  test("after the window start moves past a pull request's queue receipts", async () => {
-    const log = await compare(() => {}, { from: at(9), to: at(126) });
-    expect(log).toContain("github:listed");
-  });
 });
 
-describe("a full refresh", () => {
-  async function matchesFresh(data: Data, db: Database, cut: Cut) {
-    const fresh = writer(data);
-    try {
-      await fresh.publish(cut);
-      expect(dump(db)).toEqual(dump(fresh.db));
-    } finally {
-      fresh.close();
-    }
-  }
-
-  test("runs when the published cut is not the one the last write prepared", async () => {
-    const data = history();
-    let fail = false;
-    const model = writer(data, () => fail);
-    try {
-      await model.publish({ from: at(-60), to: at(120) });
-      fail = true;
-      data.github.push(pr(13, at(121), "closed"));
-      await expect(model.publish({ from: at(-60), to: at(121) })).rejects.toThrow();
-      fail = false;
-      model.log.length = 0;
-      await model.publish({ from: at(-60), to: at(122) });
-      expect(model.log).toContain("github:partition");
-      expect(model.log).not.toContain("changed");
-      await matchesFresh(data, model.db, { from: at(-60), to: at(122) });
-    } finally {
-      model.close();
-    }
-  });
-
-  test("follows a refused incremental write when a rolled-back write had the same observation time", async () => {
-    const data = history();
-    let fail = false;
-    const model = writer(data, () => fail);
-    const cut = { from: at(-60), to: at(120) };
-    try {
-      await model.publish(cut);
-      fail = true;
-      data.credits.push(credit(40));
-      const publishing = "Activity refresh failed while publishing the generation.";
-      await expect(model.publish(cut)).rejects.toThrow(publishing);
-      fail = false;
-      model.log.length = 0;
-      await expect(model.publish(cut)).rejects.toThrow(publishing);
-      expect(model.log).toContain("changed");
-      model.log.length = 0;
-      await model.publish(cut);
-      expect(model.log).toContain("runs:partition");
-      await matchesFresh(data, model.db, cut);
-    } finally {
-      model.close();
-    }
-  });
-
-  test("runs at least every six hours", async () => {
-    const model = writer(history());
-    try {
-      await model.publish({ from: at(-60), to: at(120) });
-      model.log.length = 0;
-      await model.publish({ from: at(-60), to: at(121) });
-      expect(model.log).toContain("changed");
-      model.log.length = 0;
-      await model.publish({ from: at(-60), to: at(120) + 6 * hour });
-      expect(model.log).not.toContain("changed");
-      expect(model.log).toContain("jobs:partition");
-    } finally {
-      model.close();
-    }
-  });
-
-  test("runs when the changed pull requests are too many to send as a list", async () => {
-    const data = empty();
-    for (let number = 1; number <= 600; number++) data.credits.push(credit(number));
-    const model = writer(data);
-    try {
-      await model.publish({ from: at(-60), to: at(120) });
-      for (let number = 1; number <= 600; number++) data.github.push(pr(number, at(121), "open"));
-      model.log.length = 0;
-      await model.publish({ from: at(-60), to: at(122) });
-      expect(model.log).toContain("changed");
-      expect(model.log).toContain("github:partition");
-      expect(model.log).not.toContain("github:listed");
-    } finally {
-      model.close();
-    }
-  });
+test("each unit links to its GitHub page", () => {
+  const site = `https://github.com/${repo}`;
+  const base = { repo, number: 7, runId: "51372070887", attempt: 2 };
+  const units: UnitLink[] = [
+    { ...base, id: "review:6482745324", kind: "review" },
+    { ...base, id: "dismissal:6482745324", kind: "decision" },
+    { ...base, id: "attempt:51372070887:2", kind: "attempt" },
+    { ...base, id: "attempt:51372070887:2", kind: "attempt_unknown" },
+    { ...base, id: "job:9001", kind: "job_unknown" },
+    { ...base, id: "check:9005", kind: "unresolved" },
+  ];
+  expect(units.map(unitUrl)).toEqual([
+    `${site}/pull/7#pullrequestreview-6482745324`,
+    `${site}/pull/7#pullrequestreview-6482745324`,
+    `${site}/actions/runs/51372070887/attempts/2`,
+    `${site}/actions/runs/51372070887/attempts/2`,
+    `${site}/actions/runs/51372070887/job/9001`,
+    `${site}/runs/9005`,
+  ]);
 });

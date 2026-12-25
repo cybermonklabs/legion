@@ -55,7 +55,9 @@ type Event = {
   visible?: number;
   until?: number | null;
   revision?: string | null;
-  url?: string;
+  runId?: string;
+  attempt?: number;
+  unknownFrom?: number;
 };
 type Queue = {
   repo?: string;
@@ -106,12 +108,14 @@ const open = (number: number, updated: number | null, head: string | null = null
 
 function write(rows: Rows): RefreshStep {
   return {
+    surface: "pulls",
     async prepare(cut) {
       return (db, generation) => {
         db.run(
           "DELETE FROM pulls_credit; DELETE FROM pulls_snapshot; DELETE FROM pulls_event; DELETE FROM pulls_queue;"
         );
-        const credit = db.query("INSERT INTO pulls_credit VALUES (?, ?, ?, ?, ?, ?)");
+        const credit = db.query(`INSERT INTO pulls_credit
+          (repo, number, issue_key, project, terminal, terminal_at) VALUES (?, ?, ?, ?, ?, ?)`);
         for (const row of rows.credits)
           credit.run(
             row.repo ?? repo,
@@ -139,22 +143,26 @@ function write(rows: Rows): RefreshStep {
           );
         }
         const event = db.query(`INSERT INTO pulls_event
-          (repo, number, id, kind, label, outcome, native, received, visible, until, revision, url)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind, label,
+            outcome, revision, run_id, attempt)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
         for (const row of rows.events ?? [])
           event.run(
             repo,
             row.number,
+            row.native === null ? 1 : 0,
+            row.native ?? row.received,
             row.id,
+            row.visible ?? row.received,
+            row.received,
+            row.until ?? null,
+            row.unknownFrom ?? null,
             row.kind,
             row.label ?? "label",
             row.outcome,
-            row.native,
-            row.received,
-            row.visible ?? row.received,
-            row.until ?? null,
             row.revision ?? null,
-            row.url ?? null
+            row.runId ?? null,
+            row.attempt ?? null
           );
         const queue = db.query(`INSERT INTO pulls_queue
           (repo, number, id, action, reason, native, received) VALUES (?, ?, ?, ?, ?, ?, ?)`);
@@ -169,7 +177,7 @@ function write(rows: Rows): RefreshStep {
             row.received
           );
         const observedAt = cut.observedAt ?? cut.to;
-        preparePulls(db, { generation, captured: observedAt, to: cut.to, observedAt }, "all");
+        preparePulls(db, { generation, captured: observedAt, observedAt }, "all");
         return undefined;
       };
     },
@@ -286,7 +294,7 @@ describe("a check hold", () => {
         native: at("11:00:00"),
         received: at("11:00:10"),
         revision: "aaa",
-        url: jobUrl(11),
+        runId: "9",
       },
       {
         number: 1,
@@ -315,7 +323,8 @@ describe("a check hold", () => {
         native: at("15:20:00"),
         received: at("15:20:10"),
         revision: "ccc",
-        url: `https://github.com/${repo}/actions/runs/20/attempts/1`,
+        runId: "20",
+        attempt: 1,
       },
       {
         number: 2,
@@ -336,7 +345,7 @@ describe("a check hold", () => {
         received: at("16:00:10"),
         until: at("17:00:10"),
         revision: "ddd",
-        url: jobUrl(31),
+        runId: "9",
       },
       {
         number: 3,
@@ -347,7 +356,7 @@ describe("a check hold", () => {
         native: at("16:00:00"),
         received: at("17:00:10"),
         revision: "ddd",
-        url: jobUrl(31),
+        runId: "9",
       },
     ],
   };
@@ -399,6 +408,38 @@ describe("a check hold", () => {
   });
 });
 
+test("a failed job holds only from its kept receipt, not while its state is unknown", async () => {
+  const rows: Rows = {
+    credits: credited(50),
+    snapshots: [open(50, at("08:00:00"), "h50")],
+    events: [
+      {
+        number: 50,
+        id: "job:501",
+        kind: "job",
+        label: "build",
+        outcome: "failure",
+        native: at("12:00:00"),
+        unknownFrom: at("11:00:00"),
+        received: at("13:00:00"),
+        revision: "h50",
+        runId: "9",
+      },
+    ],
+  };
+  await fixture(rows, ({ holds }) => {
+    expect(holdOf(holds({ observedAt: at("12:30:00") }), 50)).toBeNull();
+    expect(holdOf(holds({ observedAt: at("13:00:00") }), 50)).toEqual({
+      kind: "check",
+      label: "build",
+      outcome: "failure",
+      at: iso(at("12:00:00")),
+      receivedAt: iso(at("13:00:00")),
+      url: jobUrl(501),
+    });
+  });
+});
+
 test("a change request holds until its reviewer approves later or the review is dismissed", async () => {
   const decision = (
     id: number,
@@ -414,7 +455,6 @@ test("a change request holds until its reviewer approves later or the review is 
     outcome,
     native,
     received,
-    url: reviewUrl(10, id),
   });
   const rows: Rows = {
     credits: credited(10),
@@ -464,7 +504,6 @@ describe("a queue hold", () => {
       snapshots: [open(20, at("08:00:00"))],
       queue: [
         queue(20, "enqueued", "", "09:00:00", "09:00:05"),
-        // A dequeue carries the pull request's last update, the same as the enqueue before it.
         queue(20, "dequeued", "CI_FAILURE", "09:00:00", "09:30:00"),
         queue(20, "enqueued", "", "11:00:00", "11:00:05"),
         queue(20, "dequeued", "MERGE_CONFLICT", "11:00:00", "11:40:00"),
@@ -505,7 +544,6 @@ describe("a queue hold", () => {
         { ...open(37, at("08:00:00"), "h37"), received: at("20:00:00") },
       ],
       queue: [
-        // The delivery's updated_at is the pull request's last update, before the dequeue.
         {
           number: 36,
           action: "dequeued",
@@ -524,7 +562,7 @@ describe("a queue hold", () => {
           native: at("11:00:00"),
           received: at("11:00:10"),
           revision: "h36",
-          url: jobUrl(361),
+          runId: "9",
         },
         {
           number: 37,
@@ -535,7 +573,7 @@ describe("a queue hold", () => {
           native: at("11:30:00"),
           received: at("11:30:10"),
           revision: "h37",
-          url: jobUrl(371),
+          runId: "9",
         },
       ],
     };
@@ -612,7 +650,7 @@ test("c-holds: the reader returns every field of the one record that holds, at e
         native: at("12:00:00"),
         received: at("12:00:11"),
         revision: "h35",
-        url: jobUrl(351),
+        runId: "9",
       },
     ],
   };
@@ -654,7 +692,7 @@ describe("several holds", () => {
         native: at("10:00:00"),
         received: at("10:05:00"),
         revision: "h30",
-        url: jobUrl(301),
+        runId: "9",
       },
       {
         number: 30,
@@ -664,7 +702,6 @@ describe("several holds", () => {
         outcome: "changes_requested",
         native: at("12:00:00"),
         received: at("12:00:05"),
-        url: reviewUrl(30, 3001),
       },
       {
         number: 31,
@@ -675,7 +712,7 @@ describe("several holds", () => {
         native: null,
         received: at("13:00:00"),
         revision: "h31",
-        url: jobUrl(311),
+        runId: "9",
       },
       {
         number: 31,
@@ -685,7 +722,6 @@ describe("several holds", () => {
         outcome: "changes_requested",
         native: at("12:00:00"),
         received: at("12:00:05"),
-        url: reviewUrl(31, 3101),
       },
     ],
     queue: [
@@ -724,17 +760,6 @@ describe("several holds", () => {
       });
     });
   });
-
-  test("come from the prepared columns at the generation cutoff and after a pull request's last record", async () => {
-    await fixture(rows, ({ db, holds }) => {
-      const prepared = holds();
-      expect(holdOf(holds({ observedAt: at("11:45:00") }), 30)?.kind).toBe("queue");
-      db.run("DELETE FROM pulls_event; DELETE FROM pulls_queue; DELETE FROM pulls_snapshot;");
-      expect(holds()).toEqual(prepared);
-      expect(holdOf(holds({ observedAt: at("12:30:00") }), 30)?.kind).toBe("review");
-      expect(holdOf(holds({ observedAt: at("11:45:00") }), 30)).toBeNull();
-    });
-  });
 });
 
 describe("the open list", () => {
@@ -762,7 +787,7 @@ describe("the open list", () => {
         native: at("12:00:00"),
         received: at("12:00:05"),
         revision: "h41",
-        url: jobUrl(411),
+        runId: "9",
       },
     ],
     queue: [
@@ -830,9 +855,7 @@ describe("the open list", () => {
     });
   });
 
-  test("reads the same from the records at an earlier cutoff as the prepared columns, for pull requests changed after it", async () => {
-    // A repeat of each pull request's last state, received at the generation cutoff, changes
-    // every pull request after the earlier cutoff without changing what it shows.
+  test("reads the same lists at an earlier cutoff, from the receipts of pull requests changed after it, as at the generation cutoff", async () => {
     const repeats = (rows.snapshots ?? []).map((row) => ({ ...row, received: generationTo }));
     await fixture({ ...rows, snapshots: [...(rows.snapshots ?? []), ...repeats] }, ({ holds }) => {
       const prepared = holds();
@@ -942,7 +965,6 @@ describe("pages", () => {
       received: time + 5_000,
     })),
   };
-  // The open order of the holds rules, applied to the scenario's own values.
   const openOrder = [...openNumbers].sort((a, b) => {
     const held = Number(b in holdAt) - Number(a in holdAt);
     if (held !== 0) return held;

@@ -12,8 +12,21 @@ export const pullSortLabels: Record<z.infer<typeof pullSortSchema>, string> = {
 export const pullOrderSchema = z.enum(["asc", "desc"]);
 export const pullRepoSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/);
 export const pullDecisionSchema = z.enum(["approved", "changes_requested"]);
-// GitHub job conclusions that count as a failed job; cancellations and skips do not.
+/** The latest review decision at the cutoff; `unknown` when the newest decision record is a dismissal. */
+export const pullDecisionStateSchema = z.enum([...pullDecisionSchema.options, "unknown"]);
+/** GitHub job conclusions that count as a failed job; cancellations and skips do not. */
 export const failedOutcomes = ["failure", "timed_out"] as const;
+/** GitHub workflow statuses of an attempt that has not started: an unstarted workflow request. */
+export const unstartedStatuses = ["requested", "queued", "waiting", "pending"] as const;
+/** The `source` of each coverage row that the Pulls routes add to a receipt. */
+export const pullsCoverageSources = {
+  credit: "Pull request credit",
+  states: "GitHub pull states",
+  reviews: "GitHub reviews",
+  attempts: "GitHub workflow attempts",
+  jobs: "GitHub workflow jobs",
+  unresolved: "Unresolved receipts",
+} as const;
 const count = z.int().nonnegative();
 const coveredCount = count.nullable();
 const next = z.string().min(1).nullable();
@@ -32,7 +45,7 @@ export const pullRowSchema = z.strictObject({
   number: z.int().positive(),
   title: z.string().nullable(),
   state: pullStateSchema,
-  decision: pullDecisionSchema.nullable(),
+  decision: pullDecisionStateSchema.nullable(),
   updatedAt: timestampSchema.nullable(),
   issues: z.array(issueKeySchema).min(1),
   counts: pullCountsSchema,
@@ -40,12 +53,19 @@ export const pullRowSchema = z.strictObject({
   changesRequested: coveredCount,
 });
 
+/**
+ * `attempt_unknown` and `job_unknown` cover the time from a workflow attempt's or job's start
+ * until the one receipt the store kept for it: the store keeps only the newest status, so the
+ * state in that time is not known.
+ */
 export const pullEventKindSchema = z.enum([
   "review",
   "decision",
   "attempt",
   "request",
+  "attempt_unknown",
   "job",
+  "job_unknown",
   "unresolved",
 ]);
 

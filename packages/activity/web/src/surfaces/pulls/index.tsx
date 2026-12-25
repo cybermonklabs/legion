@@ -30,8 +30,9 @@ import {
   pullSortSchema,
   pullStateSchema,
   pullsListSchema,
+  unstartedStatuses,
 } from "../../../../server/surfaces/pulls/contract";
-import type { Window } from "../../../../shared/contract";
+import { type Selection, selectionParams, type Window } from "../../../../shared/contract";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
@@ -41,25 +42,24 @@ import { PullDetail } from "./detail";
 import {
   type Order,
   type Page,
+  type PullTarget,
   pageFields,
   pullKey,
   readPage,
   type StateFilter,
   writePage,
 } from "./page";
-import { stateLabel, UtcTime, utcParts } from "./parts";
+import { orList, stateLabel, UtcTime, utcParts } from "./parts";
 import { PullTable } from "./table";
-import "./pulls.css";
 
 const orderLabels: Record<Order, string> = { desc: "Descending", asc: "Ascending" };
 const stateLabels: Record<StateFilter, string> = { all: "All", ...stateLabel };
 const stateOptions: readonly StateFilter[] = ["all", ...pullStateSchema.options];
-// Keep in step with the single-column breakpoint in pulls.css.
-const stacked = "(width < 62rem)";
 const cutoffPattern = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?)Z?$/;
 const noRows: PullRow[] = [];
+const method = "max-w-prose space-y-2 pb-2 text-xs text-text-muted";
+const fullRowWhenOpen = "[&>div:has(>[data-panel-open])]:basis-full";
 
-/** One "UTC" for the range keeps the line short enough for one phone line. */
 function WindowRange({ window }: { window: Window }) {
   const from = utcParts(window.from);
   const to = utcParts(window.to);
@@ -103,6 +103,7 @@ function Choice<T extends string>({
     >
       <SelectTrigger
         data-control={control}
+        data-value={value}
         sizing="content"
         className="shrink-0 whitespace-nowrap"
         aria-labelledby={`${id}-label ${id}-value`}
@@ -124,10 +125,6 @@ function Choice<T extends string>({
   );
 }
 
-/**
- * The cutoff's value is its button label, so the value and the control take one line. The panel
- * repeats the window on the phone, where the window line is hidden to keep the list in view.
- */
 function CutoffControl({
   first,
   observedAt,
@@ -150,9 +147,9 @@ function CutoffControl({
 
   return (
     <Collapsible label={set ? `Cutoff: ${set.day}, ${set.clock} UTC` : "Cutoff: latest"}>
-      <div className="pulls-method">
+      <div className={method}>
         {first && (
-          <p className="pulls-panel-window">
+          <p className="hidden max-[40rem]:block">
             Window: <WindowRange window={first.receipt.window} />.
           </p>
         )}
@@ -166,7 +163,10 @@ function CutoffControl({
             <UtcTime value={first.observedAt} />.
           </p>
         )}
-        <form className="pulls-cutoff-form" onSubmit={apply}>
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2 [&>:first-child]:flex-[0_1_17rem]"
+          onSubmit={apply}
+        >
           <Field
             label="Cutoff (UTC)"
             description="Example: 2026-12-23 16:10:17.000"
@@ -196,12 +196,11 @@ function CutoffControl({
   );
 }
 
-/** Keyed by the applied search, so back and forward reset the draft to the address. */
 function SearchForm({ value, change }: { value: string; change: (next: string) => void }) {
   const [draft, setDraft] = useState(value);
   return (
     <form
-      className="pulls-search"
+      className="flex min-w-0 flex-[1_1_16rem] items-end gap-2 [&>:first-child]:flex-1 max-[40rem]:basis-full max-[40rem]:[&_label]:sr-only"
       onSubmit={(event) => {
         event.preventDefault();
         const next = draft.trim();
@@ -221,13 +220,66 @@ function SearchForm({ value, change }: { value: string; change: (next: string) =
   );
 }
 
+function HowWeCount() {
+  return (
+    <Collapsible label="How we count">
+      <div className={method}>
+        <p>
+          A count includes a record only if its source time is in the window and the store received
+          it by the cutoff.
+        </p>
+        <p>Reviews count submitted reviews. Decisions count approvals and change requests.</p>
+        <p>Attempts count started workflow attempts. One attempt can run many jobs.</p>
+        <p>
+          Requests count workflow attempts whose newest status at the cutoff is{" "}
+          {orList(unstartedStatuses)}.
+        </p>
+        <p>Unresolved counts checks with no job link and records with no event time.</p>
+        <p>
+          Zero means that the pull request has records from the source of that count, but none of
+          that kind in the window. The sources are reviews for Reviews and Decisions, workflow
+          attempts for Attempts and Requests, and jobs for Jobs.
+        </p>
+        <p>Unknown means that the pull request has no record from that source at the cutoff.</p>
+        <p>
+          Unknown can also mean that the store did not keep a state. The store keeps only the newest
+          status of each workflow attempt and job. Sometimes an attempt in the window starts before
+          the cutoff, but the store receives its newest status after the cutoff. Then the state of
+          the attempt at the cutoff is unknown, and Attempts and Requests show Unknown. Jobs shows
+          Unknown in the same case for a job.
+        </p>
+      </div>
+    </Collapsible>
+  );
+}
+
+function PageHeader({ label, first }: { label: string; first: PullsList | undefined }) {
+  return (
+    <header className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 max-[40rem]:mb-2">
+      <div className="max-[40rem]:sr-only">
+        <p className="eyebrow">Activity explorer</p>
+        <h1>Pull requests</h1>
+        <p className="text-text-muted">{label}</p>
+      </div>
+      {first && <CoverageNotice receipt={first.receipt} />}
+    </header>
+  );
+}
+
+function pullHref(selection: Selection, page: Page, pull: PullTarget) {
+  const params = selectionParams(selection);
+  for (const [key, value] of writePage({ ...page, pull })) params.set(key, value);
+  return `/pulls?${params}`;
+}
+
 function PullsView({ selection, onWindowRead, queryParameters, setQueryParameters }: SurfaceProps) {
   const page = readPage(queryParameters);
   const { q, state, sort, order, observedAt } = page;
+  const experiments = selection.scope.kind === "experiments";
   const heading = useRef<HTMLHeadingElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
   const invoker = useRef<{ key: string; scrollY: number }>(null);
-  // Null until the effect first runs: a page load that opens a detail leaves focus where it is.
   const opened = useRef<string | null>(null);
   const [lastKey, setLastKey] = useState<string>();
   const client = useQueryClient();
@@ -242,7 +294,8 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       ...(state === "all" ? {} : { state }),
       ...(observedAt ? { observedAt } : {}),
     },
-    (value) => value
+    (value) => value,
+    !experiments
   );
   const query = useInfiniteQuery(options);
   const first = query.data?.pages[0];
@@ -274,51 +327,64 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
     },
     [queryParameters, setQueryParameters]
   );
+  const href = useCallback(
+    (pull: PullRow) => pullHref(selection, readPage(queryParameters), pull),
+    [selection, queryParameters]
+  );
 
-  // The address alone opens and closes the detail: a row, the close button, back and forward,
-  // and a scope change all arrive here, so focus moves in one place.
   useLayoutEffect(() => {
     const previous = opened.current;
     opened.current = targetKey ?? "";
+    const stacked = () =>
+      workspace.current !== null &&
+      getComputedStyle(workspace.current).gridTemplateColumns.trim().split(/\s+/).length === 1;
     if (targetKey) {
       setLastKey(targetKey);
       if (previous !== null && targetKey !== previous)
-        heading.current?.focus({ preventScroll: !matchMedia(stacked).matches });
+        heading.current?.focus({ preventScroll: !stacked() });
       return;
     }
     if (!previous) return;
     const source = invoker.current?.key === previous ? invoker.current : null;
     let frames = 0;
-    // On one column the list was hidden, so the virtual list renders its rows again only after
-    // it measures itself; wait a few frames for the row before falling back to the list heading.
-    // Focus moves only from the closed detail: a scope change leaves focus on the scope control.
     const restore = () => {
       if (document.activeElement && document.activeElement !== document.body) return;
-      if (frames === 0 && source && matchMedia(stacked).matches) window.scrollTo(0, source.scrollY);
-      const button = document.getElementById(`pulls-row-${previous}`);
-      if (button) button.focus({ preventScroll: source !== null });
+      if (frames === 0 && source && stacked()) window.scrollTo(0, source.scrollY);
+      const row = document.getElementById(`pulls-row-${previous}`);
+      if (row) row.focus({ preventScroll: source !== null });
       else if (frames++ >= 10) listHeading.current?.focus({ preventScroll: true });
       else requestAnimationFrame(restore);
     };
     requestAnimationFrame(restore);
   }, [targetKey]);
 
+  const main =
+    "group/pulls mx-auto w-full max-w-screen-2xl px-4 pt-6 pb-8 wrap-anywhere md:px-6 xl:px-8 max-[40rem]:pt-3";
+  if (experiments)
+    return (
+      <main className={main}>
+        <PageHeader label="Pull requests credited to issues in scope" first={undefined} />
+        <EmptyState
+          label="Pull requests for experiments"
+          marks={{ "data-empty": "experiments" }}
+          message="Pull requests get their credit from issues. No record links a pull request to an experiment. To see pull requests, select an issue tree or a project."
+        />
+      </main>
+    );
+
   return (
-    <main className="pulls" data-detail={target ? "" : undefined}>
-      <header className="pulls-head">
-        <div className="pulls-title">
-          <p className="eyebrow">Activity explorer</p>
-          <h1>Pull requests</h1>
-          <p className="pulls-subtitle">
-            {first?.receipt.label ?? "Pull requests credited to issues in scope"}
-          </p>
-        </div>
-        {first && <CoverageNotice receipt={first.receipt} />}
-      </header>
-      <div className="pulls-clocks">
+    <main className={main} data-detail={target ? "" : undefined}>
+      <PageHeader
+        label={first?.receipt.label ?? "Pull requests credited to issues in scope"}
+        first={first}
+      />
+      <div
+        className={`mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:mb-2 max-[40rem]:py-1 ${fullRowWhenOpen}`}
+      >
         {first && (
-          <p className="pulls-window">
-            <span>Window</span> <WindowRange window={first.receipt.window} />
+          <p className="text-xs text-text-muted max-[40rem]:hidden">
+            <span className="font-semibold text-text">Window</span>{" "}
+            <WindowRange window={first.receipt.window} />
           </p>
         )}
         <CutoffControl
@@ -343,39 +409,31 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
           }
         />
       )}
-      <div className="pulls-workspace">
-        <section className="pulls-master" aria-labelledby="pulls-list-title">
-          <div className="pulls-list-head">
-            <h2 id="pulls-list-title" ref={listHeading} tabIndex={-1}>
+      <div
+        ref={workspace}
+        className="grid grid-cols-[minmax(0,1fr)_minmax(20rem,23rem)] items-start gap-6 max-[62rem]:grid-cols-1 max-[62rem]:group-data-[detail]/pulls:gap-y-0"
+      >
+        <section
+          className="@container min-w-0 max-[62rem]:group-data-[detail]/pulls:invisible max-[62rem]:group-data-[detail]/pulls:h-0 max-[62rem]:group-data-[detail]/pulls:overflow-hidden"
+          aria-labelledby="pulls-list-title"
+        >
+          <div className={`flex flex-wrap items-center justify-between gap-x-4 ${fullRowWhenOpen}`}>
+            <h2
+              id="pulls-list-title"
+              ref={listHeading}
+              tabIndex={-1}
+              data-total={first?.total}
+              className="text-sm font-semibold"
+            >
               {first
                 ? `${first.total.toLocaleString()} ${first.total === 1 ? "pull request" : "pull requests"}`
                 : "Results"}
             </h2>
-            <Collapsible label="How we count">
-              <div className="pulls-method">
-                <p>
-                  A count includes a record only if its source time is in the window and the store
-                  received it by the cutoff.
-                </p>
-                <p>
-                  Reviews count submitted reviews. Decisions count approvals and change requests.
-                </p>
-                <p>Attempts count started workflow attempts. One attempt can run many jobs.</p>
-                <p>
-                  Requests count unstarted workflow requests: workflow attempts that were requested
-                  or queued and had not started at the cutoff.
-                </p>
-                <p>Unresolved counts checks with no job link and records with no event time.</p>
-                <p>
-                  Unknown means the store has no record of that kind for the pull request by the
-                  cutoff. Zero means records of that kind exist, but none fall in the window.
-                </p>
-              </div>
-            </Collapsible>
+            <HowWeCount />
           </div>
-          <div className="pulls-toolbar">
+          <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
-            <div className="pulls-filters">
+            <div className="flex flex-wrap gap-2">
               <Choice
                 control="state"
                 label="State"
@@ -397,6 +455,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               >
                 <Button
                   data-control="order"
+                  data-value={order}
                   aria-label={`Order: ${orderLabels[order]}`}
                   onClick={() => update({ order: order === "desc" ? "asc" : "desc" })}
                 >
@@ -406,13 +465,14 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
             </div>
           </div>
           {absence && (
-            <p className="pulls-absent" data-absent="">
+            <p className="mb-2 text-xs text-text-muted" data-absent={[...absent].join(" ")}>
               {absence}
             </p>
           )}
           {first && rows.length === 0 && (
             <EmptyState
               label="Empty pull requests list"
+              marks={{ "data-empty": q || state !== "all" ? "filters" : "scope" }}
               message={
                 q || state !== "all"
                   ? "No pull requests match these filters."
@@ -427,11 +487,12 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               active={targetKey}
               keep={targetKey ?? lastKey}
               absent={absent}
+              href={href}
               inspect={inspect}
             />
           )}
           {query.hasNextPage && !query.isFetchNextPageError && (
-            <div className="pulls-load-more">
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-muted">
               <Button
                 variant="secondary-compact"
                 pending={query.isFetchingNextPage}
@@ -459,7 +520,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
             reload={reload}
           />
         ) : (
-          <div className="pulls-inspector-empty">
+          <div className="sticky top-2 min-w-0 max-[62rem]:hidden">
             <EmptyState
               label="No pull request selected"
               message="Select a pull request to see its reviews, workflow runs, and jobs in time order."

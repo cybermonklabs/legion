@@ -76,6 +76,12 @@ export function plural(value: number, one: string, many: string) {
   return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
+/** "a", "a or b", "a, b or c". */
+export function orList(words: readonly string[]) {
+  const last = words.at(-1);
+  return words.length > 1 ? `${words.slice(0, -1).join(", ")} or ${last}` : (last ?? "");
+}
+
 export function eventTone(event: Pick<PullEvent, "kind" | "outcome">): Tone | undefined {
   const outcome = event.outcome ?? "";
   if (failed.has(outcome)) return "danger";
@@ -92,7 +98,11 @@ export function Outcome({ event }: { event: Pick<PullEvent, "kind" | "outcome"> 
     ? outcomeLabel[event.outcome]
     : event.outcome.replaceAll("_", " ");
   return (
-    <span data-tone={tone} className={`font-semibold ${tone ? toneText[tone] : "text-text-muted"}`}>
+    <span
+      data-outcome={event.outcome}
+      data-tone={tone}
+      className={`font-semibold ${tone ? toneText[tone] : "text-text-muted"}`}
+    >
       {label}
     </span>
   );
@@ -100,7 +110,10 @@ export function Outcome({ event }: { event: Pick<PullEvent, "kind" | "outcome"> 
 
 export function PullState({ state }: { state: PullRow["state"] }) {
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-text">
+    <span
+      data-state={state}
+      className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-text"
+    >
       <span aria-hidden="true" className="inline-flex">
         <Status value={{ domain: "pull-request", state }} />
       </span>
@@ -109,18 +122,29 @@ export function PullState({ state }: { state: PullRow["state"] }) {
   );
 }
 
-/** A missing decision is unknown while no review is recorded, and "no decision" once one is. */
+/**
+ * The newest decision at the cutoff. A dismissal as the newest decision record, or no review
+ * record at all, leaves the decision unknown; reviews with no approval or change request are no
+ * decision.
+ */
 export function PullDecision({ pull }: { pull: Pick<PullRow, "decision" | "changesRequested"> }) {
-  if (pull.decision === null)
+  const { decision } = pull;
+  if (decision === null || decision === "unknown") {
+    const none = decision === null && pull.changesRequested !== null;
     return (
-      <span className="whitespace-nowrap text-text-muted">
-        {pull.changesRequested === null ? "Decision unknown" : "No decision"}
+      <span data-decision={none ? "none" : "unknown"} className="whitespace-nowrap text-text-muted">
+        {none ? "No decision" : "Decision unknown"}
       </span>
     );
-  const tone = decisionTone[pull.decision];
+  }
+  const tone = decisionTone[decision];
   return (
-    <span className={`whitespace-nowrap font-semibold ${toneText[tone]}`}>
-      {decisionLabel[pull.decision]}
+    <span
+      data-decision={decision}
+      data-tone={tone}
+      className={`whitespace-nowrap font-semibold ${toneText[tone]}`}
+    >
+      {decisionLabel[decision]}
     </span>
   );
 }
@@ -143,27 +167,40 @@ function Chip({ tone, children }: { tone: Tone; children: string }) {
  */
 export function Attention({ pull, absent }: { pull: PullRow; absent: ReadonlySet<UnitSource> }) {
   const signals = [
-    [pull.changesRequested, "change request", "change requests", "attention", "reviews"],
-    [pull.failedJobs, "failed job", "failed jobs", "danger", "jobs"],
-    [pull.counts.requests, "unstarted request", "unstarted requests", "attention", "attempts"],
-    [pull.counts.unresolved, "unresolved", "unresolved", undefined, "unresolved"],
+    [
+      "changesRequested",
+      pull.changesRequested,
+      "change request",
+      "change requests",
+      "attention",
+      "reviews",
+    ],
+    ["failedJobs", pull.failedJobs, "failed job", "failed jobs", "danger", "jobs"],
+    [
+      "requests",
+      pull.counts.requests,
+      "unstarted request",
+      "unstarted requests",
+      "attention",
+      "attempts",
+    ],
+    ["unresolved", pull.counts.unresolved, "unresolved", "unresolved", undefined, "unresolved"],
   ] as const;
-  const shown = signals.filter(([value]) => value !== null && value > 0);
-  const known = signals.every(([value, , , , source]) => value !== null || absent.has(source));
+  const shown = signals.filter(([, value]) => value !== null && value > 0);
+  const known = signals.every(([, value, , , , source]) => value !== null || absent.has(source));
   return (
     <div
       className="flex flex-wrap items-center gap-1"
       data-unit="attention"
       data-quiet={shown.length === 0 || undefined}
+      data-count={shown.length === 0 && !known ? "unknown" : undefined}
     >
-      {shown.map(([value, one, many, tone]) => {
+      {shown.map(([signal, value, one, many, tone]) => {
         const label = plural(value ?? 0, one, many);
-        return tone ? (
-          <Chip key={one} tone={tone}>
-            {label}
-          </Chip>
-        ) : (
-          <Badge key={one}>{label}</Badge>
+        return (
+          <span key={signal} className="inline-flex" data-signal={signal} data-value={value}>
+            {tone ? <Chip tone={tone}>{label}</Chip> : <Badge>{label}</Badge>}
+          </span>
         );
       })}
       {shown.length === 0 && (

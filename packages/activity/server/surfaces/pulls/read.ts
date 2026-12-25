@@ -1,17 +1,32 @@
 import type { Database } from "bun:sqlite";
 import { type Coverage, pageSize, type Receipt } from "../../../shared/contract";
 import { HttpError } from "../../http";
+import { surfacePreparation } from "../../model";
 import { type Bindings, iso, type SelectionRead, scopeFilter } from "../../selection";
-import type { PullCounts, PullEvent, PullRow, PullSort, pullOrderSchema } from "./contract";
 import {
-  countBindings,
-  countsSql,
-  evidenceNames,
-  hourMs,
-  metricNames,
-  rollingHours,
+  type PullEvent,
+  type PullRow,
+  type PullSort,
+  type pullOrderSchema,
+  pullsCoverageSources,
+} from "./contract";
+import {
+  type CellsAt,
+  type Counts,
+  cellsAt,
+  formAt,
+  knownAt,
+  type Range,
+  type Receipts,
+  rangeCountsSql,
+  rangeReceiptsSql,
+  receiptSources,
+  unknownAt,
+  type Window,
+  windowAt,
 } from "./counts";
-import { snapshotOrder } from "./schema";
+import { decisionsAtSql, statesAtSql, statusSeenAtSql } from "./schema";
+import { unitUrl } from "./units";
 
 export type Filters = {
   q: string;
@@ -23,240 +38,355 @@ export type ListPosition = [number | string | null, string, number];
 export type EventPosition = [0 | 1, number, string];
 type PullKey = { repo: string; number: number };
 
-type Seen = {
-  statusSeen: number | null;
-  reviewSeen: number | null;
-  attemptSeen: number | null;
-  jobSeen: number | null;
-  unresolvedSeen: number | null;
-};
-export type Summary = PullKey &
-  Seen & {
-    issues: string;
+/** The name the core keeps the Pulls surface's preparation under. */
+export const pullsSurface = "pulls";
+
+type Prepared = PullKey &
+  Receipts & {
     title: string | null;
+    search: string;
     state: PullRow["state"];
     updated: number | null;
+    merged_at: number | null;
     decision: PullRow["decision"];
-    reviews: number | null;
-    decisions: number | null;
-    attempts: number | null;
-    requests: number | null;
-    jobs: number | null;
-    unresolved: number | null;
-    failedJobs: number | null;
-    changesRequested: number | null;
-    sortKey: ListPosition[0];
+    github_state: PullRow["state"];
+    github_updated: number | null;
+    github_head: string | null;
+    github_merged_at: number | null;
+    changed_at: number;
+    status_from: number | null;
+    status_seen: number | null;
+    decided_from: number | null;
+    reviews_from: number | null;
+    decisions_from: number | null;
+    attempts_from: number | null;
+    jobs_from: number | null;
+    records_from: number | null;
+    cells: Uint8Array | null;
   };
-type Stats = Seen & { total: number };
 
-const timeline = "coalesce(e.native, e.received)";
-const inWindow = `${timeline} >= $from AND ${timeline} < $to`;
+let prepared: { generation: string; pulls: Map<string, Prepared> } | undefined;
 
-/** Pull requests credited to an issue in the selection, with their credited issue keys. */
-function selected({ receipt: { scope } }: SelectionRead, pull: PullKey | undefined) {
-  const { sql } = scopeFilter(scope, { issue: "issue_key", project: "project" });
-  return `scoped_credit AS MATERIALIZED (
-      SELECT repo, number, issue_key FROM pulls_credit
-      WHERE ${sql}${pull ? " AND repo = $repo AND number = $number" : ""}
-    ), selected AS MATERIALIZED (
-      SELECT repo, number, json_group_array(issue_key ORDER BY issue_key) AS issues
-      FROM scoped_credit GROUP BY repo, number
-    )`;
+const keyOf = (repo: string, number: number) => `${repo}#${number}`;
+
+function preparedPulls(db: Database, read: SelectionRead) {
+  const { generation } = read.receipt;
+  if (prepared?.generation !== generation) {
+    const pulls = new Map<string, Prepared>();
+    for (const row of db.query<Prepared, []>("SELECT * FROM pulls_pull").all())
+      pulls.set(keyOf(row.repo, row.number), row);
+    prepared = { generation, pulls };
+  }
+  return prepared.pulls;
 }
 
-/** The generation's prepared cut: census read time and the end of its rolling windows. */
-export type PulledCut = { captured: number; windowTo: number };
+/** A pull request of the selection at the cutoff, with its prepared row. */
+export type PullAt = PullKey & {
+  prepared: Prepared;
+  moved: boolean;
+  title: string | null;
+  search: string;
+  state: PullRow["state"];
+  updated: number | null;
+  head: string | null;
+  mergedAt: number | null;
+  decision: PullRow["decision"];
+  seen: Seen;
+};
+type Seen = Receipts & { status_seen: number | null };
 
 /**
- * CTE `counts` for the selection. A rolling window that ends at the generation's window end reads
- * the prepared window totals for each pull request with no record received or superseded after
- * the cutoff; only the others, and any other window, read hourly cells and exact edges.
+ * The pull requests credited to an issue in the selection (with `pulls`, only those) at cutoff
+ * `observed`. A pull request is `moved` when a record of it was received or superseded after the
+ * cutoff. One whose pull state receipts, or review receipts, all came at or before the cutoff has
+ * the values prepared at the generation's cutoff; one whose first came after it has none. Only the
+ * others read their receipts (`statesAtSql`, `decisionsAtSql`); with `states` or `decisions`
+ * false, their title, search, state, update, head, merge time or decision is not read and stays
+ * null. The census's merged or closed record has no receipt time, so only the generation's own
+ * cutoff shows it.
  */
-function counted(read: SelectionRead, observed: number, cut: PulledCut) {
-  const hours = (read.to - read.from) / hourMs;
-  const bindings = countBindings(read.from, read.to, observed);
-  if (read.to !== cut.windowTo || !rollingHours.some((value) => value === hours))
-    return { sql: countsSql(), bindings };
-  const prepared = `SELECT s.repo, s.number, ${metricNames.map((name) => `w.${name}`).join(", ")},
-        ${evidenceNames.map((name) => `p.${name}`).join(", ")}
-      FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number
-      LEFT JOIN pulls_window w ON w.repo = s.repo AND w.number = s.number AND w.hours = $hours`;
-  if (observed === read.observedAt)
-    return { sql: `counts AS (${prepared})`, bindings: { ...bindings, hours } };
+export function pullsAt(
+  db: Database,
+  read: SelectionRead,
+  observed: number,
+  options: {
+    pulls?: readonly PullKey[];
+    merged?: boolean;
+    states?: boolean;
+    decisions?: boolean;
+  } = {}
+): PullAt[] {
+  const { merged = false } = options;
+  const pulls = preparedPulls(db, read);
+  const { sql } = scopeFilter(read.receipt.scope, { issue: "issue_key", project: "project" });
+  const credited = db
+    .query<PullKey, Bindings>(
+      `SELECT DISTINCT repo, number FROM pulls_credit
+      WHERE ${sql}${options.pulls ? " AND (repo, number) IN (SELECT value ->> 0, value ->> 1 FROM json_each($pulls))" : ""}`
+    )
+    .all({
+      ...read.bindings,
+      ...(options.pulls
+        ? { pulls: JSON.stringify(options.pulls.map(({ repo, number }) => [repo, number])) }
+        : {}),
+    });
+  const census = observed >= read.observedAt;
+  const rows = credited.flatMap(({ repo, number }) => pulls.get(keyOf(repo, number)) ?? []);
+  const after = (time: number | null) => time !== null && time > observed;
+  const atOrBefore = (time: number | null) => time !== null && time <= observed;
+  const findStates = rows.filter((row) => after(row.status_seen) && atOrBefore(row.status_from));
+  const findDecisions = rows.filter(
+    (row) => after(row.reviews_seen) && atOrBefore(row.decided_from)
+  );
+  type StateAt = PullKey & {
+    title: string | null;
+    search: string;
+    state: PullRow["state"];
+    updated: number | null;
+    head: string | null;
+    merged: number | null;
+  };
+  const lookup = <T extends PullKey>(sql: string, found: Prepared[]) =>
+    new Map(
+      (found.length === 0
+        ? []
+        : db
+            .query<T, Bindings>(sql)
+            .all({ pulls: JSON.stringify(found.map((row) => [row.repo, row.number])), observed })
+      ).map((row) => [keyOf(row.repo, row.number), row])
+    );
+  const states = lookup<StateAt>(statesAtSql(merged), options.states === false ? [] : findStates);
+  const seen = lookup<PullKey & { seen: number | null }>(statusSeenAtSql, findStates);
+  const decisions = lookup<PullKey & { decision: PullRow["decision"] }>(
+    decisionsAtSql,
+    options.decisions === false ? [] : findDecisions
+  );
+  return rows.map((row) => {
+    const key = keyOf(row.repo, row.number);
+    const restated = after(row.status_seen);
+    const state = restated ? states.get(key) : undefined;
+    return {
+      repo: row.repo,
+      number: row.number,
+      prepared: row,
+      moved: row.changed_at > observed,
+      title: restated ? (state?.title ?? null) : row.title,
+      search: restated ? (state?.search ?? keyOf(row.repo, row.number).toLowerCase()) : row.search,
+      state: census ? row.state : restated ? (state?.state ?? "unknown") : row.github_state,
+      updated: census ? row.updated : restated ? (state?.updated ?? null) : row.github_updated,
+      head: restated ? (state?.head ?? null) : row.github_head,
+      mergedAt: census ? row.merged_at : restated ? (state?.merged ?? null) : row.github_merged_at,
+      decision: after(row.reviews_seen) ? (decisions.get(key)?.decision ?? null) : row.decision,
+      seen: {
+        reviews_seen: row.reviews_seen,
+        attempts_seen: row.attempts_seen,
+        jobs_seen: row.jobs_seen,
+        unresolved_seen: row.unresolved_seen,
+        status_seen: restated ? (seen.get(key)?.seen ?? null) : row.status_seen,
+      },
+    };
+  });
+}
+
+/** A pull request's row of the list at the cutoff, before its issue keys. */
+export type Summary = PullKey & {
+  title: string | null;
+  search: string;
+  state: PullRow["state"];
+  updated: number | null;
+  decision: PullRow["decision"];
+  counts: PullRow["counts"];
+  failedJobs: number | null;
+  changesRequested: number | null;
+  seen: Seen;
+};
+
+function summaries(db: Database, read: SelectionRead, observed: number, pulls: PullAt[]) {
+  const window = windowAt(read.from, read.to, observed);
+  const parts = pulls.map((row) =>
+    cellsAt(row.repo, row.number, row.prepared.cells, row.moved, window)
+  );
+  const exact = exactReads(db, window, parts);
+  return pulls.map((row, index): Summary => {
+    const key = keyOf(row.repo, row.number);
+    const part = parts[index] as CellsAt;
+    const counts = { ...part.counts };
+    const exactCounts = exact.counts.get(key);
+    if (exactCounts)
+      for (const name of Object.keys(counts) as (keyof Counts)[]) counts[name] += exactCounts[name];
+    const has = (from: number | null) => from !== null && from <= observed;
+    const known = (condition: boolean, value: number) => (condition ? value : null);
+    const { reviews_from, decisions_from, attempts_from, jobs_from, records_from } = row.prepared;
+    const reviewed = has(reviews_from) || has(decisions_from);
+    const attempted = has(attempts_from) && counts.attempts_unknown === 0;
+    const jobbed = has(jobs_from) && counts.jobs_unknown === 0;
+    return {
+      repo: row.repo,
+      number: row.number,
+      title: row.title,
+      search: row.search,
+      state: row.state,
+      updated: row.updated,
+      decision: row.decision,
+      counts: {
+        reviews: known(has(reviews_from), counts.reviews),
+        decisions: known(reviewed, counts.decisions),
+        attempts: known(attempted, counts.attempts),
+        requests: known(attempted, counts.requests),
+        jobs: known(jobbed, counts.jobs),
+        unresolved: known(has(records_from), counts.unresolved),
+      },
+      failedJobs: known(jobbed, counts.failed_jobs),
+      changesRequested: known(reviewed, counts.changes_requested),
+      seen: row.moved ? movedSeen(row.seen, part.receipts, exact.receipts.get(key)) : row.seen,
+    };
+  });
+}
+
+function movedSeen(prepared: Seen, cells: Receipts, exact: Receipts | undefined): Seen {
+  const seen: Seen = { ...prepared };
+  for (const [name] of receiptSources) {
+    const values = [cells[name], exact?.[name] ?? null].filter((value) => value !== null);
+    seen[name] = values.length === 0 ? null : Math.max(...values);
+  }
+  return seen;
+}
+
+function exactReads(
+  db: Database,
+  window: Window,
+  parts: { countRanges: Range[]; receiptRanges: Range[] }[]
+) {
+  const countRanges = parts.flatMap((part) => part.countRanges);
+  const receiptRanges = parts.flatMap((part) => part.receiptRanges);
+  const keyed = <T extends PullKey>(rows: T[]) =>
+    new Map(rows.map((row) => [keyOf(row.repo, row.number), row]));
   return {
-    sql: `moved AS MATERIALIZED (
-      SELECT s.repo, s.number FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number
-      WHERE p.changed_at > $observed
-    ), ${countsSql("moved", "moved_counts")}, counts AS (
-      ${prepared} WHERE p.changed_at <= $observed
-      UNION ALL SELECT * FROM moved_counts
-    )`,
-    bindings: { ...bindings, hours },
+    counts: keyed(
+      countRanges.length === 0
+        ? []
+        : db
+            .query<PullKey & Counts, Bindings>(rangeCountsSql)
+            .all({ ranges: JSON.stringify(countRanges), observed: window.observed })
+    ),
+    receipts: keyed(
+      receiptRanges.length === 0
+        ? []
+        : db.query<PullKey & Receipts, Bindings>(rangeReceiptsSql).all({
+            ranges: JSON.stringify(receiptRanges),
+            observed: window.observed,
+            cutStart: window.cutStart,
+          })
+    ),
   };
 }
 
-const has = (column: string) => `coalesce(c.${column}, 0) > 0`;
-const reviewed = `(${has("ev_reviews")} OR ${has("ev_decisions")})`;
-const attempted = `(${has("ev_attempts")} OR ${has("ev_requests")})`;
-const later = "p.status_seen > $observed";
+/** The generation's prepared cut: when the refresh read the credit census. */
+export type PulledCut = { captured: number };
 
-/** The latest receipt of each source for a pull request at the cutoff, from `pulls_pull p` and `counts c`. */
-function seenColumns(historical: boolean) {
-  const seen = (column: string, condition: string) =>
-    historical ? `CASE WHEN ${condition} THEN min(p.${column}, $observed) END` : `p.${column}`;
-  const status = historical
-    ? `CASE WHEN ${later} THEN (SELECT max(received) FROM pulls_snapshot y
-        WHERE y.repo = p.repo AND y.number = p.number AND y.received <= $observed)
-        ELSE p.status_seen END`
-    : "p.status_seen";
-  return `${status} AS statusSeen,
-      ${seen("review_seen", reviewed)} AS reviewSeen,
-      ${seen("attempt_seen", attempted)} AS attemptSeen,
-      ${seen("job_seen", has("ev_jobs"))} AS jobSeen,
-      ${seen("unresolved_seen", has("ev_records"))} AS unresolvedSeen`;
-}
-
-function summaries(historical: boolean) {
-  const known = (condition: string, value: string) =>
-    `CASE WHEN ${condition} THEN coalesce(c.${value}, 0) END`;
-  const state = historical
-    ? `CASE WHEN ${later} THEN h.title ELSE p.title END AS title,
-      CASE WHEN ${later} THEN coalesce(h.search, lower(p.repo || '#' || p.number)) ELSE p.search END
-        AS search,
-      CASE WHEN ${later} THEN coalesce(h.state, 'unknown') ELSE p.github_state END AS state,
-      CASE WHEN ${later} THEN h.updated ELSE p.github_updated END AS updated,
-      CASE WHEN p.review_seen > $observed THEN (SELECT CASE WHEN d.native IS NOT NULL THEN d.outcome END
-        FROM pulls_event d WHERE d.repo = p.repo AND d.number = p.number AND d.kind = 'decision'
-          AND d.visible <= $observed AND (d.until IS NULL OR d.until > $observed)
-        ORDER BY coalesce(d.native, d.received) DESC, d.received DESC, d.id DESC LIMIT 1)
-        ELSE p.decision END AS decision`
-    : "p.title, p.search, p.state, p.updated, p.decision";
-  const historicalTitle = historical
-    ? `LEFT JOIN pulls_snapshot h ON h.rowid = CASE WHEN ${later} THEN (SELECT ps.rowid
-      FROM pulls_snapshot ps WHERE ps.repo = s.repo AND ps.number = s.number AND ps.received <= $observed
-      ORDER BY ${snapshotOrder} LIMIT 1) END`
-    : "";
-  return `summaries AS MATERIALIZED (
-    SELECT s.repo, s.number, s.issues, ${state},
-      ${known(has("ev_reviews"), "reviews")} AS reviews,
-      ${known(reviewed, "decisions")} AS decisions,
-      ${known(reviewed, "changes_requested")} AS changesRequested,
-      ${known(attempted, "attempts")} AS attempts,
-      ${known(attempted, "requests")} AS requests,
-      ${known(has("ev_jobs"), "jobs")} AS jobs,
-      ${known(has("ev_jobs"), "failed_jobs")} AS failedJobs,
-      ${known(has("ev_records"), "unresolved")} AS unresolved,
-      ${seenColumns(historical)}
-    FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number
-    LEFT JOIN counts c ON c.repo = s.repo AND c.number = s.number
-    ${historicalTitle}
-  )`;
-}
-
-const statsColumns = `count(*) AS total, max(statusSeen) AS statusSeen, max(reviewSeen) AS reviewSeen,
-  max(attemptSeen) AS attemptSeen, max(jobSeen) AS jobSeen, max(unresolvedSeen) AS unresolvedSeen`;
-
-export function pulledCut(db: Database, read: SelectionRead): PulledCut {
-  const row = db
-    .query<PulledCut, [string]>(
-      "SELECT captured, window_to AS windowTo FROM pulls_cut WHERE generation = ?"
-    )
-    .get(read.receipt.generation);
+/**
+ * The cut of the Pulls surface's last good preparation, which can be older than the receipt's
+ * generation when a later Pulls refresh failed: the Pulls tables keep that preparation.
+ */
+export function pulledCut(db: Database): PulledCut {
+  const generation = surfacePreparation(db, pullsSurface)?.generation ?? null;
+  const row =
+    generation === null
+      ? null
+      : db
+          .query<PulledCut, [string]>("SELECT captured FROM pulls_cut WHERE generation = ?")
+          .get(generation);
   if (!row)
     throw new HttpError(503, "pulls_unavailable", "The pull request refresh has not finished.");
   return row;
 }
 
-function coverageRows(stats: Stats, censusThrough: number): Coverage[] {
-  const rows = [
-    ["GitHub pull states", stats.statusSeen, "No pull state receipt is in this selection."],
-    ["GitHub reviews", stats.reviewSeen, "No review receipt is in this selection."],
-    [
-      "GitHub workflow attempts",
-      stats.attemptSeen,
-      "No workflow attempt in this selection has an explicit pull request link.",
-    ],
-    [
-      "GitHub workflow jobs",
-      stats.jobSeen,
-      "No job in this selection has a run attempt or check identity that links it to a pull request.",
-    ],
-    [
-      "Unresolved receipts",
-      stats.unresolvedSeen,
-      "No check without a job link and no receipt without an event time is in this selection.",
-    ],
-  ] as const;
+const partial =
+  "Counts include only the receipts the store kept. The source does not certify that it has every receipt.";
+const newestOnly =
+  "The store keeps only the newest status of each workflow attempt and job, so before that receipt the state is unknown. When the newest row of a pull_request attempt names no pull request, the attempt counts for the one pull request whose recorded head was its commit when the run was created. With two or more such pull requests, or none, the attempt and its jobs count for no pull request, and a count can be lower than the real number.";
+
+const sourceRows: [keyof typeof pullsCoverageSources, keyof Seen, string, string][] = [
+  ["states", "status_seen", "No pull state receipt is in this selection.", partial],
+  ["reviews", "reviews_seen", "No review receipt is in this selection.", partial],
+  [
+    "attempts",
+    "attempts_seen",
+    "No workflow attempt in this selection has an explicit pull request link.",
+    `${partial} ${newestOnly}`,
+  ],
+  [
+    "jobs",
+    "jobs_seen",
+    "No job in this selection has a run attempt or check identity that links it to a pull request.",
+    `${partial} ${newestOnly}`,
+  ],
+  [
+    "unresolved",
+    "unresolved_seen",
+    "No check without a job link and no receipt without an event time is in this selection.",
+    partial,
+  ],
+];
+
+function coverageRows(rows: readonly { seen: Seen }[], captured: number): Coverage[] {
   return [
     {
-      source: "Pull request credit",
+      source: pullsCoverageSources.credit,
       host: null,
-      through: iso(censusThrough),
+      through: iso(captured),
       state: "complete",
       detail:
         "This is the current credit census from the saved refresh, not the credit at the observation cutoff.",
     },
-    ...rows.map(([source, through, absent]) => ({
-      source,
-      host: null,
-      through: through === null ? null : iso(through),
-      state: through === null ? ("unknown" as const) : ("partial" as const),
-      detail:
-        through === null
-          ? absent
-          : "Counts include only the receipts the store kept. The source does not certify that it has every receipt.",
-    })),
+    ...sourceRows.map(([source, column, absent, kept]): Coverage => {
+      let through: number | null = null;
+      for (const { seen } of rows) {
+        const value = seen[column];
+        if (value !== null && (through === null || value > through)) through = value;
+      }
+      return {
+        source: pullsCoverageSources[source],
+        host: null,
+        through: through === null ? null : iso(through),
+        state: through === null ? "unknown" : "partial",
+        detail: through === null ? absent : kept,
+      };
+    }),
   ];
 }
 
-function withCoverage(receipt: Receipt, stats: Stats, censusThrough: number): Receipt {
-  return { ...receipt, coverage: [...receipt.coverage, ...coverageRows(stats, censusThrough)] };
+function withCoverage(receipt: Receipt, rows: readonly Summary[], captured: number): Receipt {
+  return { ...receipt, coverage: [...receipt.coverage, ...coverageRows(rows, captured)] };
 }
 
 /**
- * The Pulls coverage rows that `/api/pulls` adds to its receipt for every credited pull request in
- * the selection at the cutoff. Only pull requests changed after the cutoff read their versions.
+ * The Pulls coverage rows for every credited pull request in the selection at cutoff `observed`,
+ * as `/api/pulls` adds them to its receipt with no filter.
  */
 export function pullsCoverage(
   db: Database,
   read: SelectionRead,
   observed: number,
-  cut: PulledCut
+  cut: PulledCut,
+  pulls = pullsAt(db, read, observed)
 ): Coverage[] {
-  const historical = observed < read.observedAt;
-  const prepared = `SELECT s.repo, s.number, ${evidenceNames.map((name) => `p.${name}`).join(", ")}
-    FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number`;
-  const counts = historical
-    ? `moved AS MATERIALIZED (
-      SELECT s.repo, s.number FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number
-      WHERE p.changed_at > $observed
-    ), ${countsSql("moved", "moved_counts")}, counts AS (
-      ${prepared} WHERE p.changed_at <= $observed
-      UNION ALL SELECT repo, number, ${evidenceNames.join(", ")} FROM moved_counts
-    )`
-    : `counts AS (${prepared})`;
-  const stats = db
-    .query<Stats, Bindings>(`
-    WITH ${selected(read, undefined)}, ${counts}, seen AS (
-      SELECT ${seenColumns(historical)}
-      FROM selected s JOIN pulls_pull p ON p.repo = s.repo AND p.number = s.number
-      LEFT JOIN counts c ON c.repo = s.repo AND c.number = s.number
-    ) SELECT ${statsColumns} FROM seen
-  `)
-    .get({ ...read.bindings, ...countBindings(read.from, read.to, observed) });
-  if (!stats) throw new Error("The pull request coverage query returned no row.");
-  return coverageRows(stats, cut.captured);
+  return coverageRows(summaries(db, read, observed, pulls), cut.captured);
 }
 
-export function pullRow(row: Summary): PullRow {
-  const counts: PullCounts = {
-    reviews: row.reviews,
-    decisions: row.decisions,
-    attempts: row.attempts,
-    requests: row.requests,
-    jobs: row.jobs,
-    unresolved: row.unresolved,
-  };
+/** The credited issue keys in the selection of each pull request, as JSON arrays. */
+export function issuesOf(db: Database, read: SelectionRead, pulls: readonly PullKey[]) {
+  const { sql } = scopeFilter(read.receipt.scope, { issue: "c.issue_key", project: "c.project" });
+  const query = db.query<{ issues: string }, Bindings>(`SELECT
+    (SELECT json_group_array(c.issue_key ORDER BY c.issue_key)
+      FROM pulls_credit c INDEXED BY pulls_credit_pull
+      WHERE c.repo = $repo AND c.number = $number AND ${sql}) AS issues`);
+  return pulls.map(
+    ({ repo, number }) => query.get({ ...read.bindings, repo, number })?.issues ?? "[]"
+  );
+}
+
+export function pullRow(row: Summary & { issues: string }): PullRow {
   return {
     repo: row.repo,
     number: row.number,
@@ -265,18 +395,30 @@ export function pullRow(row: Summary): PullRow {
     decision: row.decision,
     updatedAt: row.updated === null ? null : iso(row.updated),
     issues: JSON.parse(row.issues) as string[],
-    counts,
+    counts: row.counts,
     failedJobs: row.failedJobs,
     changesRequested: row.changesRequested,
   };
 }
 
-const sortColumns: Record<PullSort, string> = {
-  recent: "updated",
-  reviews: "changesRequested",
-  checks: "failedJobs",
-  name: "repo || '#' || printf('%016d', number)",
+const sortKeys: Record<PullSort, (row: Summary) => ListPosition[0]> = {
+  recent: (row) => row.updated,
+  reviews: (row) => row.changesRequested,
+  checks: (row) => row.failedJobs,
+  name: (row) => `${row.repo}#${String(row.number).padStart(16, "0")}`,
 };
+
+function compare(order: Filters["order"], a: ListPosition, b: ListPosition) {
+  const [aKey, aRepo, aNumber] = a;
+  const [bKey, bRepo, bNumber] = b;
+  if (aKey !== bKey) {
+    if (aKey === null) return 1;
+    if (bKey === null) return -1;
+    return (aKey < bKey ? -1 : 1) * (order === "asc" ? 1 : -1);
+  }
+  if (aRepo !== bRepo) return aRepo < bRepo ? -1 : 1;
+  return aNumber - bNumber;
+}
 
 export function list(
   db: Database,
@@ -286,48 +428,67 @@ export function list(
   filters: Filters,
   after: ListPosition | null
 ) {
-  const historical = observed < read.observedAt;
-  const counts = counted(read, observed, cut);
-  const direction = filters.order === "asc" ? "ASC" : "DESC";
-  const later =
-    after === null
-      ? "1"
-      : `(sortKey IS NULL AND $key IS NOT NULL)
-    OR (sortKey ${filters.order === "asc" ? ">" : "<"} $key)
-    OR (sortKey IS $key AND (repo, number) > ($lastRepo, $lastNumber))`;
-  const rows = db
-    .query<(Summary & Stats) | (Stats & { repo: null }), Bindings>(`
-    WITH ${selected(read, undefined)}, ${counts.sql}, ${summaries(historical)},
-    filtered AS MATERIALIZED (
-      SELECT *, ${sortColumns[filters.sort]} AS sortKey FROM summaries
-      WHERE ($state IS NULL OR state = $state)
-        AND ($q = '' OR instr(search, $q) > 0 OR EXISTS (
-          SELECT 1 FROM scoped_credit c WHERE c.repo = summaries.repo AND c.number = summaries.number
-            AND instr(lower(c.issue_key), $q) > 0))
-    ), metadata AS (SELECT ${statsColumns} FROM filtered),
-    page AS (SELECT * FROM filtered WHERE ${later}
-      ORDER BY sortKey ${direction} NULLS LAST, repo, number LIMIT ${pageSize + 1})
-    SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON 1
-    ORDER BY sortKey ${direction} NULLS LAST, repo, number
-  `)
-    .all({
-      ...read.bindings,
-      ...counts.bindings,
-      observed,
-      state: filters.state ?? null,
-      q: filters.q,
-      ...(after ? { key: after[0], lastRepo: after[1], lastNumber: after[2] } : {}),
-    });
-  const [stats] = rows;
-  if (!stats) throw new Error("The pull request query returned no census row.");
+  const needsStates = filters.state !== undefined || filters.q !== "" || filters.sort === "recent";
+  const atCutoff = pullsAt(db, read, observed, { states: needsStates, decisions: false });
+  const { sql: scoped } = scopeFilter(read.receipt.scope, {
+    issue: "c.issue_key",
+    project: "c.project",
+  });
+  const issueMatches =
+    filters.q === ""
+      ? new Set<string>()
+      : new Set(
+          db
+            .query<PullKey, Bindings>(
+              `SELECT DISTINCT c.repo, c.number FROM pulls_credit c
+              WHERE ${scoped} AND instr(lower(c.issue_key), $q) > 0`
+            )
+            .all({ ...read.bindings, q: filters.q })
+            .map(({ repo, number }) => keyOf(repo, number))
+        );
+  const shown = atCutoff.filter(
+    (row) =>
+      (filters.state === undefined || row.state === filters.state) &&
+      (filters.q === "" ||
+        row.search.includes(filters.q) ||
+        issueMatches.has(keyOf(row.repo, row.number)))
+  );
+  const rows = summaries(db, read, observed, shown);
+  const key = sortKeys[filters.sort];
+  const page = rows
+    .map((row) => ({ row, position: [key(row), row.repo, row.number] as ListPosition }))
+    .filter(({ position }) => after === null || compare(filters.order, position, after) > 0)
+    .sort((a, b) => compare(filters.order, a.position, b.position))
+    .slice(0, pageSize + 1);
+  const pageRows = page.map(({ row }) => row);
+  const shownAt = new Map(
+    pullsAt(db, read, observed, { pulls: pageRows }).map((row) => [
+      keyOf(row.repo, row.number),
+      row,
+    ])
+  );
+  const issues = issuesOf(db, read, pageRows);
   return {
-    receipt: withCoverage(read.receipt, stats, cut.captured),
-    total: stats.total,
-    rows: rows.filter((row): row is Summary & Stats => row.repo !== null),
+    receipt: withCoverage(read.receipt, rows, cut.captured),
+    total: rows.length,
+    rows: page.map(({ row, position }, index) => {
+      const shownRow = shownAt.get(keyOf(row.repo, row.number));
+      return {
+        ...row,
+        title: shownRow?.title ?? null,
+        state: shownRow?.state ?? row.state,
+        updated: shownRow?.updated ?? null,
+        decision: shownRow?.decision ?? null,
+        sortKey: position[0],
+        issues: issues[index] ?? "[]",
+      };
+    }),
   };
 }
 
-export type EventRow = Omit<PullEvent, "at" | "receivedAt"> & {
+export type EventRow = Omit<PullEvent, "at" | "receivedAt" | "url"> & {
+  repo: string;
+  number: number;
   at: number | null;
   receivedAt: number;
   undated: 0 | 1;
@@ -342,45 +503,46 @@ export function detail(
   pull: PullKey,
   after: EventPosition | null
 ) {
-  const historical = observed < read.observedAt;
-  const counts = counted(read, observed, cut);
-  const bindings = { ...read.bindings, ...counts.bindings, observed, ...pull };
-  const summary = db
-    .query<Summary & Stats, Bindings>(`
-    WITH ${selected(read, pull)}, ${counts.sql}, ${summaries(historical)},
-      metadata AS (SELECT ${statsColumns} FROM summaries)
-    SELECT summaries.*, NULL AS sortKey, metadata.* FROM summaries CROSS JOIN metadata
-  `)
-    .get(bindings);
-  if (summary === null)
+  const [summary] = summaries(db, read, observed, pullsAt(db, read, observed, { pulls: [pull] }));
+  if (summary === undefined)
     throw new HttpError(
       404,
       "pull_not_found",
       "This pull request has no credit in the selected scope."
     );
-  const page =
-    after === null
-      ? "1"
-      : "(undated > $undated OR (undated = $undated AND (timeline < $timeline OR (timeline = $timeline AND id > $id))))";
-  const events = db
-    .query<EventRow, Bindings>(`
-    SELECT * FROM (
-      SELECT id, kind, label, outcome, native AS at, received AS receivedAt, revision, url,
-        run_id AS runId, attempt, native IS NULL AS undated, ${timeline} AS timeline
-      FROM pulls_event e WHERE e.repo = $repo AND e.number = $number AND ${inWindow}
-        AND e.visible <= $observed AND (e.until IS NULL OR e.until > $observed)
-    ) WHERE ${page} ORDER BY undated, timeline DESC, id LIMIT ${pageSize + 1}
-  `)
-    .all({
-      from: read.from,
-      to: read.to,
-      observed,
-      ...pull,
-      ...(after ? { undated: after[0], timeline: after[1], id: after[2] } : {}),
-    });
+  const [issues] = issuesOf(db, read, [pull]);
+  const page = db.query<EventRow, Bindings>(`
+    SELECT e.repo, e.number, e.id, ${formAt("e", "kind")}, e.label,
+      CASE WHEN e.undated = 0 THEN e.timeline END AS at, e.revision, e.run_id AS runId, e.attempt,
+      e.undated, e.timeline
+    FROM pulls_event e
+    WHERE e.repo = $repo AND e.number = $number AND e.undated = $undated
+      AND e.timeline >= $from AND e.timeline < $before
+      AND ($id IS NULL OR e.timeline < $last OR (e.timeline = $last AND e.id > $id))
+      AND (${knownAt("e")} OR ${unknownAt("e")})
+    ORDER BY e.timeline DESC, e.id LIMIT $limit
+  `);
+  const events: EventRow[] = [];
+  for (const undated of [0, 1] as const) {
+    if (after !== null && after[0] > undated) continue;
+    const resume = after !== null && after[0] === undated;
+    events.push(
+      ...page.all({
+        ...pull,
+        observed,
+        undated,
+        from: read.from,
+        before: resume ? Math.min(read.to, after[1] + 1) : read.to,
+        last: resume ? after[1] : null,
+        id: resume ? after[2] : null,
+        limit: pageSize + 1 - events.length,
+      })
+    );
+    if (events.length > pageSize) break;
+  }
   return {
-    receipt: withCoverage(read.receipt, summary, cut.captured),
-    pull: pullRow(summary),
+    receipt: withCoverage(read.receipt, [summary], cut.captured),
+    pull: pullRow({ ...summary, issues: issues ?? "[]" }),
     events,
   };
 }
@@ -390,7 +552,14 @@ export function pullEvent({
   receivedAt,
   undated: _undated,
   timeline: _timeline,
+  repo,
+  number,
   ...payload
 }: EventRow): PullEvent {
-  return { ...payload, at: at === null ? null : iso(at), receivedAt: iso(receivedAt) };
+  return {
+    ...payload,
+    at: at === null ? null : iso(at),
+    receivedAt: iso(receivedAt),
+    url: unitUrl({ repo, number, ...payload }),
+  };
 }

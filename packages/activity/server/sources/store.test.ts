@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
-import { createReader, type StoreReader, StoreUnavailableError } from "./store";
+import { createReader, type StoreReader, StoreResponseError, StoreUnavailableError } from "./store";
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -238,6 +238,39 @@ test("a read sends its query ID and each retry sends its own", async () => {
     );
     expect(rows).toEqual([{ value: 1 }]);
     expect(ids).toEqual(["ask-1", "ask-1-retry2"]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a read the store refuses keeps the start of the store's own error text", async () => {
+  const refusal =
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+  let body = refusal;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(`${body}\n`, {
+        status: 500,
+        headers: { "X-ClickHouse-Exception-Code": "241" },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const query = async () => {
+    const error = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
+    ).catch((cause: unknown) => cause);
+    if (!(error instanceof StoreResponseError)) throw new Error("The store read did not fail.");
+    return error;
+  };
+  try {
+    const refused = await query();
+    expect(refused).toBeInstanceOf(StoreResponseError);
+    expect(refused.clickHouseCode).toBe(241);
+    expect(refused.message).toContain(refusal);
+    body = "x".repeat(100_000);
+    expect((await query()).message.length).toBeLessThan(2_100);
   } finally {
     await store.stop(true);
   }

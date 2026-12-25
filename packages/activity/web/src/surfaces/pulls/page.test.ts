@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readAddress, replaceParameters } from "../../address";
+import { readAddress } from "../../address";
 import { defaultPage, pageFields, readPage, writePage } from "./page";
 
 const deep =
@@ -29,15 +29,9 @@ test("falls back to the default for a value the server would refuse", () => {
   expect(page).toEqual(defaultPage);
 });
 
-test("the shell accepts the fields beside the selection and drops pull on a scope change", () => {
+test("the shell accepts the page fields beside the selection", () => {
   const search = `root=TEST-1&related=TEST-2&hours=24&${deep}`;
-  expect(readAddress("/pulls", search, pageFields).selection).not.toBeNull();
-  const reset = pageFields.filter((field) => "resetOnScopeChange" in field).map(({ name }) => name);
-  const scoped = replaceParameters(
-    search,
-    ["root", "related"],
-    new URLSearchParams("root=TEST-9"),
-    reset
-  );
-  expect(readPage(scoped)).toEqual({ ...readPage(new URLSearchParams(deep)), pull: undefined });
+  const address = readAddress("/pulls", search, pageFields);
+  expect(address.selection).not.toBeNull();
+  expect(readPage(address.queryParameters)).toEqual(readPage(new URLSearchParams(deep)));
 });

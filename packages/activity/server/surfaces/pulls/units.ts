@@ -1,4 +1,4 @@
-import type { PullEvent } from "./contract";
+import { type PullEvent, unstartedStatuses } from "./contract";
 import {
   type CheckObservation,
   type GithubReceipt,
@@ -9,19 +9,21 @@ import {
 
 /**
  * One version of a counted unit. It is visible at a cutoff C when `visible <= C` and `until` is
- * null or later than C.
+ * null or later than C. A workflow attempt or job with `unknownFrom` is also there, with its state
+ * unknown, at a cutoff C with `unknownFrom <= C < visible`: the store keeps only its newest row.
  */
 export interface Unit {
   repo: string;
   number: number;
   id: string;
-  kind: PullEvent["kind"];
+  kind: Exclude<PullEvent["kind"], "attempt_unknown" | "job_unknown">;
   label: string;
   outcome: string | null;
   native: number | null;
   received: number;
   visible: number;
   until: number | null;
+  unknownFrom: number | null;
   revision: string | null;
   runId: string | null;
   attempt: number | null;
@@ -54,8 +56,11 @@ type Receipt = Pick<GithubReceipt, "repo" | "label" | "outcome" | "revision" | "
 
 export const pullKey = (repo: string, number: number) => `${repo}#${number}`;
 
-/** GitHub workflow statuses of an attempt that has not started. */
-const unstarted = new Set(["requested", "queued", "waiting", "pending"]);
+/** The key of a workflow attempt in its repository. */
+export const attemptKey = (repo: string, run: string, attempt: number) =>
+  `${repo}#${run}:${attempt}`;
+
+const unstarted: ReadonlySet<string> = new Set(unstartedStatuses);
 
 function group<T>(rows: readonly T[], key: (row: T) => string) {
   const groups = new Map<string, T[]>();
@@ -88,6 +93,7 @@ function unit(
     received: row.receivedAt,
     visible,
     until: null,
+    unknownFrom: null,
     revision: row.revision || null,
     runId,
     attempt,
@@ -126,7 +132,10 @@ export function queueReceipt(row: GithubReceipt): QueueReceipt | null {
   };
 }
 
-/** Each review's submission, its approval or change request, and its dismissal. */
+/**
+ * Each review's submission, its approval or change request, and its dismissal. A dismissal has no
+ * native time: the `submitted_at` of its delivery is the review's.
+ */
 export function reviewUnits(rows: readonly GithubReceipt[]) {
   const units: Unit[] = [];
   for (const versions of group(
@@ -148,7 +157,6 @@ export function reviewUnits(rows: readonly GithubReceipt[]) {
         disposition = true;
       }
       if (!dismissal && row.outcome === "dismissed") {
-        // submitted_at belongs to the review, not to the dismissal.
         units.push(unit({ ...row, at: null }, row.number, `dismissal:${row.id}`, "decision"));
         dismissal = true;
       }
@@ -157,55 +165,19 @@ export function reviewUnits(rows: readonly GithubReceipt[]) {
   return units;
 }
 
-const rank = (version: string) => Number.parseInt(version, 10);
-
-function firstLink(links: Map<number, number>, number: number, at: number) {
-  const previous = links.get(number);
-  if (previous === undefined || at < previous) links.set(number, at);
+function unknownSince(start: number | null, linkedAt: number, visible: number) {
+  if (start === null) return null;
+  const since = Math.max(start, linkedAt);
+  return since < visible ? since : null;
 }
 
 /**
- * One version per receipt of a workflow attempt or job and linked pull request, in receipt order.
- * A receipt of a lower delivery rank than one already seen is stale, and a version is visible
- * only once its pull request link is.
- */
-function versions<T extends WorkflowRun | WorkflowJob>(
-  rows: T[],
-  links: Map<number, number>,
-  id: string,
-  kind: (row: T) => Unit["kind"],
-  runId: string,
-  units: Unit[]
-) {
-  rows.sort(
-    (a, b) =>
-      a.receivedAt - b.receivedAt ||
-      rank(a.version) - rank(b.version) ||
-      a.version.localeCompare(b.version, "en")
-  );
-  for (const [number, linkedAt] of links) {
-    let latest: Unit | undefined;
-    let actionRank = -1;
-    for (const row of rows) {
-      const nextRank = rank(row.version);
-      if (nextRank < actionRank) continue;
-      actionRank = nextRank;
-      const visible = Math.max(linkedAt, row.receivedAt);
-      const next = unit(row, number, id, kind(row), visible, runId, row.attempt || null);
-      if (latest) {
-        if (latest.visible === next.visible) units.pop();
-        else latest.until = next.visible;
-      }
-      units.push(next);
-      latest = next;
-    }
-  }
-}
-
-/**
- * Workflow attempts linked to a pull request by the run's explicit pull request list, jobs linked
- * through their attempt or through a check run ID listed on a pull request, and each listed check
- * run, unresolved until its job is visible. `receipt` sees each receipt time per pull request.
+ * Units of the one row the store kept for each workflow attempt and job. An attempt is linked to
+ * the pull requests of its run link (`runs` in `source.ts`), from its start, or from the receipt
+ * of the head record that links it when that is later; a job through its attempt, from the same
+ * time, or through a check run with its ID on a pull request from that check's first receipt. A
+ * listed check run is unresolved until its job is known, with its state or as unknown. `receipt`
+ * sees each receipt time per pull request.
  */
 export function workflowUnits(
   runs: readonly WorkflowRun[],
@@ -215,55 +187,76 @@ export function workflowUnits(
 ) {
   const units: Unit[] = [];
   const runLinks = new Map<string, Map<number, number>>();
-  for (const [key, rows] of group(runs, (row) => `${row.repo}#${row.id}:${row.attempt}`)) {
-    const [first] = rows;
-    if (!first) continue;
-    const { repo, id, attempt } = first;
-    const links = new Map<number, number>();
-    for (const row of rows)
-      for (const number of row.pulls) firstLink(links, number, row.receivedAt);
-    runLinks.set(key, links);
-    for (const row of rows)
-      for (const number of links.keys()) receipt(repo, number, row.receivedAt);
-    const kind = (row: WorkflowRun) => (unstarted.has(row.outcome) ? "request" : "attempt");
-    versions(rows, links, `attempt:${id}:${attempt}`, kind, id, units);
+  for (const run of runs) {
+    const linkedAt = run.linkedAt ?? Number.NEGATIVE_INFINITY;
+    const numbers = new Map(run.pulls.map((number) => [number, linkedAt]));
+    runLinks.set(attemptKey(run.repo, run.id, run.attempt), numbers);
+    const kind = unstarted.has(run.outcome) ? "request" : "attempt";
+    const visible = Math.max(linkedAt, run.receivedAt);
+    for (const number of numbers.keys()) {
+      receipt(run.repo, number, run.receivedAt);
+      const id = `attempt:${run.id}:${run.attempt}`;
+      const version = unit(run, number, id, kind, visible, run.id, run.attempt || null);
+      if (kind === "attempt") version.unknownFrom = unknownSince(run.start, linkedAt, visible);
+      units.push(version);
+    }
   }
-  const checkLinks = new Map<string, Map<number, number>>();
-  for (const row of checks) {
-    const key = `${row.repo}#${row.id}`;
-    const links = checkLinks.get(key) ?? new Map<number, number>();
-    firstLink(links, row.number, row.receivedAt);
-    checkLinks.set(key, links);
-  }
-  const jobVisible = new Map<string, Map<number, number>>();
-  for (const [key, rows] of group(jobs, (row) => `${row.repo}#${row.id}`)) {
-    const [job] = rows;
-    if (!job) continue;
-    const { repo, id, runId, attempt } = job;
-    const links = new Map(runLinks.get(`${repo}#${runId}:${attempt}`));
-    for (const [number, at] of checkLinks.get(key) ?? []) firstLink(links, number, at);
-    let first = Number.POSITIVE_INFINITY;
-    for (const row of rows) first = Math.min(first, row.receivedAt);
-    const visible = new Map<number, number>();
-    for (const [number, at] of links) visible.set(number, Math.max(first, at));
-    jobVisible.set(key, visible);
-    for (const row of rows)
-      for (const number of links.keys()) receipt(repo, number, row.receivedAt);
-    versions(rows, links, `job:${id}`, () => "job", runId, units);
-  }
+  const listed = new Map<string, CheckObservation[]>();
   for (const row of checks) {
     receipt(row.repo, row.number, row.receivedAt);
-    const known = jobVisible.get(`${row.repo}#${row.id}`)?.get(row.number) ?? null;
-    if (known !== null && row.receivedAt >= known) continue;
-    const check = unit({ ...row, at: null }, row.number, `check:${row.id}`, "unresolved");
-    check.until = known;
-    units.push(check);
+    const key = `${row.repo}#${row.id}`;
+    const rows = listed.get(key);
+    if (rows) rows.push(row);
+    else listed.set(key, [row]);
   }
+  const unresolved = (row: CheckObservation, until: number | null) => {
+    if (until !== null && row.receivedAt >= until) return;
+    const check = unit({ ...row, at: null }, row.number, `check:${row.id}`, "unresolved");
+    check.until = until;
+    units.push(check);
+  };
+  for (const job of jobs) {
+    const key = `${job.repo}#${job.id}`;
+    const rows = listed.get(key) ?? [];
+    listed.delete(key);
+    const links: [number: number, linkedAt: number][] = [];
+    for (const link of runLinks.get(attemptKey(job.repo, job.runId, job.attempt)) ?? [])
+      links.push(link);
+    for (const row of rows) {
+      const link = links.find(([number]) => number === row.number);
+      if (!link) links.push([row.number, row.receivedAt]);
+      else if (row.receivedAt < link[1]) link[1] = row.receivedAt;
+    }
+    for (const [number, linkedAt] of links) {
+      receipt(job.repo, number, job.receivedAt);
+      const visible = Math.max(linkedAt, job.receivedAt);
+      const version = unit(
+        job,
+        number,
+        `job:${job.id}`,
+        "job",
+        visible,
+        job.runId,
+        job.attempt || null
+      );
+      if (!unstarted.has(job.outcome))
+        version.unknownFrom = unknownSince(job.start, linkedAt, visible);
+      units.push(version);
+      for (const row of rows)
+        if (row.number === number) unresolved(row, version.unknownFrom ?? visible);
+    }
+  }
+  for (const rows of listed.values()) for (const row of rows) unresolved(row, null);
   return units;
 }
 
+/** What names a unit's GitHub page: its pull request, event ID and kind, run and attempt. */
+export type UnitLink = Pick<Unit, "repo" | "number" | "id" | "runId" | "attempt"> & {
+  kind: PullEvent["kind"];
+};
+
 /** The GitHub page of a unit's source record. */
-export function unitUrl(unit: Unit) {
+export function unitUrl(unit: UnitLink) {
   const site = `https://github.com/${unit.repo}`;
   const native = unit.id.slice(unit.id.lastIndexOf(":") + 1);
   switch (unit.kind) {
@@ -271,9 +264,11 @@ export function unitUrl(unit: Unit) {
     case "decision":
       return `${site}/pull/${unit.number}#pullrequestreview-${native}`;
     case "attempt":
+    case "attempt_unknown":
     case "request":
       return `${site}/actions/runs/${unit.runId}/attempts/${unit.attempt}`;
     case "job":
+    case "job_unknown":
       return `${site}/actions/runs/${unit.runId}/job/${native}`;
     case "unresolved":
       return `${site}/runs/${native}`;

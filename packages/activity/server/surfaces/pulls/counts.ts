@@ -1,125 +1,331 @@
 import { failedOutcomes } from "./contract";
 
-export const hourMs = 3_600_000;
-export const rollingHours = [24, 168] as const;
-
 const failed = failedOutcomes.map((outcome) => `'${outcome}'`).join(", ");
-const dated = "e.native IS NOT NULL";
 
-/** Units counted in the activity window, by native time; prepared buckets hold the same columns. */
+/**
+ * A row of `pulls_event` holds one kept receipt. It is visible as itself at cutoff `$observed`
+ * from `visible` until `until`.
+ */
+export const knownAt = (e: string) =>
+  `(${e}.visible <= $observed AND (${e}.until IS NULL OR ${e}.until > $observed))`;
+
+/**
+ * The store keeps only the newest status of a workflow attempt or job, so a row with
+ * `unknown_from` is also visible, as an unknown version of its unit, from `unknown_from` until
+ * `visible`.
+ */
+export const unknownAt = (e: string) =>
+  `(${e}.unknown_from <= $observed AND ${e}.visible > $observed)`;
+
+/** The form of row `e` visible at the cutoff: `<form>`, `outcome` and `receivedAt` columns. */
+export const formAt = (
+  e: string,
+  form = "form"
+) => `CASE WHEN ${e}.visible <= $observed THEN ${e}.kind
+      ELSE ${e}.kind || '_unknown' END AS ${form},
+    CASE WHEN ${e}.visible <= $observed THEN ${e}.outcome END AS outcome,
+    CASE WHEN ${e}.visible <= $observed THEN ${e}.received ELSE ${e}.unknown_from END AS receivedAt`;
+
+/**
+ * Units counted in the activity window, by native time, as filters on a form `f` with columns
+ * `kind`, `known` (1 for the row's own form, 0 for its unknown version), `undated` and `outcome`.
+ */
 export const metrics = [
-  ["reviews", `e.kind = 'review' AND ${dated}`],
-  ["decisions", `e.kind = 'decision' AND ${dated}`],
-  ["changes_requested", `e.kind = 'decision' AND ${dated} AND e.outcome = 'changes_requested'`],
-  ["attempts", `e.kind = 'attempt' AND ${dated}`],
-  ["requests", `e.kind = 'request' AND ${dated}`],
-  ["jobs", `e.kind = 'job' AND ${dated}`],
-  ["failed_jobs", `e.kind = 'job' AND ${dated} AND e.outcome IN (${failed})`],
-  ["unresolved", "e.kind = 'unresolved' OR e.native IS NULL"],
-  ["records", "1"],
+  ["reviews", "f.known AND f.kind = 'review' AND f.undated = 0"],
+  ["decisions", "f.known AND f.kind = 'decision' AND f.undated = 0"],
+  [
+    "changes_requested",
+    "f.known AND f.kind = 'decision' AND f.undated = 0 AND f.outcome = 'changes_requested'",
+  ],
+  ["attempts", "f.known AND f.kind = 'attempt' AND f.undated = 0"],
+  ["requests", "f.known AND f.kind = 'request' AND f.undated = 0"],
+  ["attempts_unknown", "NOT f.known AND f.kind = 'attempt' AND f.undated = 0"],
+  ["jobs", "f.known AND f.kind = 'job' AND f.undated = 0"],
+  ["failed_jobs", `f.known AND f.kind = 'job' AND f.undated = 0 AND f.outcome IN (${failed})`],
+  ["jobs_unknown", "NOT f.known AND f.kind = 'job' AND f.undated = 0"],
+  ["unresolved", "(f.known AND f.kind = 'unresolved') OR f.undated = 1"],
 ] as const;
+export type Metric = (typeof metrics)[number][0];
+export type Counts = Record<Metric, number>;
 
-/** Records at the cutoff, all times: a unit with none is unknown, not zero. */
+/**
+ * The first time a record of each kind is visible: each unit's versions follow one another with
+ * no gap from its first one, so a pull request has a record of a kind at every cutoff from this
+ * time on. A count with no record at the cutoff is unknown, not zero. An unknown version is a
+ * record of its unit.
+ */
 export const evidence = [
-  ["ev_reviews", "reviews"],
-  ["ev_decisions", "decisions"],
-  ["ev_attempts", "attempts"],
-  ["ev_requests", "requests"],
-  ["ev_jobs", "jobs"],
-  ["ev_records", "records"],
+  ["reviews_from", "f.kind = 'review' AND f.undated = 0"],
+  ["decisions_from", "f.kind = 'decision' AND f.undated = 0"],
+  ["attempts_from", "f.kind IN ('attempt', 'request') AND f.undated = 0"],
+  ["jobs_from", "f.kind = 'job' AND f.undated = 0"],
+  ["records_from", "1"],
 ] as const;
 
-const metricFilter = Object.fromEntries(metrics) as Record<(typeof metrics)[number][0], string>;
-export const metricNames = metrics.map(([name]) => name);
-export const evidenceNames = evidence.map(([name]) => name);
-/** `evidence` with each column's record filter. */
-export const evidenceFilters = evidence.map(
-  ([name, metric]) => [name, metricFilter[metric]] as const
-);
+/**
+ * The records of each coverage source among the events, as filters on a form `f`. An unknown
+ * version is a record of its source, and its start stands for its receipt.
+ */
+export const receiptSources = [
+  ["reviews_seen", "f.kind IN ('review', 'decision')"],
+  ["attempts_seen", "f.kind IN ('attempt', 'request')"],
+  ["jobs_seen", "f.kind = 'job'"],
+  ["unresolved_seen", "(f.known AND f.kind = 'unresolved') OR f.undated = 1"],
+] as const;
+export type ReceiptSource = (typeof receiptSources)[number][0];
+export type Receipts = Record<ReceiptSource, number | null>;
+
+/**
+ * Every form of the rows of `events` (a source of `pulls_event` rows as `e`) with the time it
+ * becomes visible (`start`) and stops (`stop`): columns of `pulls_event` plus `known`, `outcome`,
+ * `start`, `stop` and `receipt` (for an unknown form, which has no receipt of its own, its start).
+ */
+export const forms = (
+  events = "pulls_event e"
+) => `SELECT e.repo, e.number, e.undated, e.timeline, e.kind, 1 AS known,
+      e.outcome, e.visible AS start, e.until AS stop, e.received AS receipt
+    FROM ${events}
+    UNION ALL
+    SELECT e.repo, e.number, e.undated, e.timeline, e.kind, 0, NULL, e.unknown_from, e.visible,
+      e.unknown_from
+    FROM ${events} WHERE e.unknown_from IS NOT NULL`;
+
+/**
+ * The width of a cell in event time and in visibility time. Ten minutes keep the rows that a cell
+ * cannot decide at a cutoff to a few thousand on the busiest pull requests.
+ */
+export const slotMs = 10 * 60_000;
+
+/**
+ * SQL of the cells of the rows of `events` (as `forms`), after CTEs `ctes`, ordered by pull
+ * request and slot: per pull request, event slot and visibility slot `atSlot`, a row of
+ * `repo, number, slot, atSlot`, the net change of each count from the forms that become visible
+ * (+1) or stop (-1) in `atSlot`, the newest receipt of each source that becomes visible then, the
+ * first and last of those times, and the first and last event time.
+ */
+export function cellRowsSql(events = "pulls_event e", ctes = "") {
+  return `WITH ${ctes ? `${ctes}, ` : ""}steps AS (
+      SELECT f.*, f.start AS at, 1 AS step FROM (${forms(events)}) f
+      UNION ALL
+      SELECT f.*, f.stop, -1 FROM (${forms(events)}) f WHERE f.stop IS NOT NULL
+    )
+    SELECT f.repo, f.number, f.timeline / ${slotMs} AS slot, f.at / ${slotMs} AS at_slot,
+      ${metrics.map(([, filter]) => `coalesce(sum(f.step) FILTER (WHERE ${filter}), 0)`).join(", ")},
+      ${receiptSources.map(([, filter]) => `max(f.receipt) FILTER (WHERE f.step > 0 AND (${filter}))`).join(", ")},
+      min(f.at), max(f.at), min(f.timeline), max(f.timeline)
+    FROM steps f GROUP BY f.repo, f.number, slot, at_slot ORDER BY f.repo, f.number, slot, at_slot`;
+}
+
+const wholeWidth = 2 + metrics.length;
+const timeWidth = receiptSources.length + 4;
+const cellBytes = wholeWidth * 4 + timeWidth * 8;
+
+/**
+ * One pull request's cells, the numbers of each `cellRowsSql` row after `repo, number`, packed for
+ * `pulls_pull.cells`; a receipt that is null is NaN.
+ */
+export function packCells(rows: readonly (readonly (number | null)[])[]) {
+  const buffer = new ArrayBuffer(rows.length * cellBytes);
+  const wholes = new Int32Array(buffer);
+  const times = new Float64Array(buffer);
+  rows.forEach((row, index) => {
+    for (let column = 0; column < wholeWidth; column++)
+      wholes[(index * cellBytes) / 4 + column] = row[column] ?? 0;
+    for (let column = 0; column < timeWidth; column++)
+      times[(index * cellBytes + wholeWidth * 4) / 8 + column] =
+        row[wholeWidth + column] ?? Number.NaN;
+  });
+  return new Uint8Array(buffer);
+}
+
+/**
+ * The window [from, to) and cutoff of a read: it touches slots `loSlot` to `hiSlot`; those from
+ * `wholeFrom` up to `wholeTo` lie inside it whole. `cutStart` starts the cutoff's slot.
+ */
+export type Window = {
+  from: number;
+  to: number;
+  observed: number;
+  loSlot: number;
+  hiSlot: number;
+  wholeFrom: number;
+  wholeTo: number;
+  cutSlot: number;
+  cutStart: number;
+};
+
+export function windowAt(from: number, to: number, observed: number): Window {
+  const cutSlot = Math.floor(observed / slotMs);
+  return {
+    from,
+    to,
+    observed,
+    loSlot: Math.floor(from / slotMs),
+    hiSlot: Math.floor((to - 1) / slotMs),
+    wholeFrom: Math.ceil(from / slotMs),
+    wholeTo: Math.floor(to / slotMs),
+    cutSlot,
+    cutStart: cutSlot * slotMs,
+  };
+}
+
+/** A range of event time `[lo, hi)` of one pull request that must be read row by row. */
+export type Range = [string, number, number, number];
+
+/** What a pull request's cells decide at a cutoff, and the ranges they leave to exact reads. */
+export type CellsAt = {
+  counts: Counts;
+  receipts: Receipts;
+  countRanges: Range[];
+  receiptRanges: Range[];
+};
+
+/**
+ * A pull request's counts in the window and newest receipts at the cutoff, from its cells. A cell
+ * whose forms all became visible or stopped at or before the cutoff counts whole; one whose forms
+ * all did so after it does not count. In a slot that the window cuts, a cell whose event times all
+ * fall inside the window counts and one whose event times all fall outside it does not. The rows of
+ * a slot with a cell across the window's edge or the cutoff are read one by one instead:
+ * `countRanges` and `receiptRanges` name them. A
+ * pull request that is not `moved` had every form visible or stopped by the cutoff, so only its
+ * cells in the window count, and its receipts are its prepared ones.
+ */
+export function cellsAt(
+  repo: string,
+  number: number,
+  bytes: Uint8Array | null,
+  moved: boolean,
+  window: Window
+): CellsAt {
+  const cells = bytes === null ? 0 : bytes.byteLength / cellBytes;
+  const buffer =
+    bytes === null || cells === 0
+      ? new ArrayBuffer(0)
+      : bytes.byteOffset % 8 === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.slice().buffer;
+  const wholes = new Int32Array(buffer);
+  const times = new Float64Array(buffer);
+  const wholeStep = cellBytes / 4;
+  const timeStep = cellBytes / 8;
+  const timeStart = (wholeWidth * 4) / 8;
+  const firstAt = timeStart + receiptSources.length;
+  const { loSlot, hiSlot, wholeFrom, wholeTo, observed } = window;
+  let begin = 0;
+  let end = cells;
+  if (!moved) {
+    let high = cells;
+    while (begin < high) {
+      const middle = (begin + high) >> 1;
+      if ((wholes[middle * wholeStep] as number) < loSlot) begin = middle + 1;
+      else high = middle;
+    }
+    while (end > begin && (wholes[(end - 1) * wholeStep] as number) > hiSlot) end--;
+    if (begin === end)
+      return { counts: noCounts, receipts: noReceipts, countRanges: [], receiptRanges: [] };
+  }
+  const exact: number[] = [];
+  const receiptRanges: Range[] = [];
+  const { from, to } = window;
+  const edge = (slot: number) =>
+    slot >= loSlot && slot <= hiSlot && (slot < wholeFrom || slot >= wholeTo);
+  for (let cell = begin; cell < end; cell++) {
+    const slot = wholes[cell * wholeStep] as number;
+    const at = cell * timeStep + firstAt;
+    const first = times[at] as number;
+    const last = times[at + 1] as number;
+    if (first <= observed && last > observed) {
+      if (!exact.includes(slot)) {
+        receiptRanges.push([repo, number, slot * slotMs, (slot + 1) * slotMs]);
+        exact.push(slot);
+      }
+    } else if (edge(slot) && !exact.includes(slot)) {
+      const earliest = times[at + 2] as number;
+      const latest = times[at + 3] as number;
+      const inside = earliest >= from && latest < to;
+      const outside = latest < from || earliest >= to;
+      if (!inside && !outside) exact.push(slot);
+    }
+  }
+  sums.fill(0);
+  newest.fill(Number.NaN);
+  for (let cell = begin; cell < end; cell++) {
+    const at = cell * timeStep + timeStart;
+    if ((times[at + receiptSources.length + 1] as number) > observed) continue;
+    if (moved)
+      for (let index = 0; index < receiptSources.length; index++) {
+        const seen = times[at + index] as number;
+        if (!Number.isNaN(seen) && !(seen <= (newest[index] as number))) newest[index] = seen;
+      }
+    const base = cell * wholeStep;
+    const slot = wholes[base] as number;
+    if (slot < loSlot || slot > hiSlot || exact.includes(slot)) continue;
+    if (edge(slot) && (times[at + receiptSources.length + 2] as number) < from) continue;
+    if (edge(slot) && (times[at + receiptSources.length + 2] as number) >= to) continue;
+    for (let index = 0; index < metrics.length; index++)
+      sums[index] = (sums[index] as number) + (wholes[base + 2 + index] as number);
+  }
+  const countRanges: Range[] = [];
+  for (const slot of exact)
+    if (slot >= loSlot && slot <= hiSlot)
+      countRanges.push([
+        repo,
+        number,
+        Math.max(window.from, slot * slotMs),
+        Math.min(window.to, (slot + 1) * slotMs),
+      ]);
+  const counts = {} as Counts;
+  metrics.forEach(([name], index) => {
+    counts[name] = sums[index] as number;
+  });
+  const receipts = {} as Receipts;
+  receiptSources.forEach(([name], index) => {
+    const seen = newest[index] as number;
+    receipts[name] = Number.isNaN(seen) ? null : seen;
+  });
+  return { counts, receipts, countRanges, receiptRanges };
+}
+
+const sums = new Float64Array(metrics.length);
+const newest = new Float64Array(receiptSources.length);
+const noCounts = Object.freeze(Object.fromEntries(metrics.map(([name]) => [name, 0]))) as Counts;
+const noReceipts = Object.freeze(
+  Object.fromEntries(receiptSources.map(([name]) => [name, null]))
+) as Receipts;
+
+function formsIn(where: string) {
+  const part = (undated: 0 | 1) => `SELECT r.value ->> 0 AS repo, r.value ->> 1 AS number,
+      e.kind, e.visible <= $observed AS known, e.undated, e.outcome,
+      CASE WHEN e.visible <= $observed THEN e.received ELSE e.unknown_from END AS receipt
+    FROM json_each($ranges) r CROSS JOIN pulls_event e ON e.repo = r.value ->> 0
+      AND e.number = r.value ->> 1 AND e.undated = ${undated}
+      AND e.timeline >= r.value ->> 2 AND e.timeline < r.value ->> 3
+    WHERE ${where}`;
+  return `${part(0)} UNION ALL ${part(1)}`;
+}
+
+/** Per pull request, the count of each metric among the forms visible at the cutoff in the ranges. */
+export const rangeCountsSql = `SELECT f.repo, f.number,
+    ${metrics.map(([name, filter]) => `count(*) FILTER (WHERE ${filter}) AS ${name}`).join(", ")}
+  FROM (${formsIn(`${knownAt("e")} OR ${unknownAt("e")}`)}) f
+  GROUP BY f.repo, f.number`;
+
+/** Per pull request, the newest receipt of each source among the forms that became visible in the cutoff's slot. */
+export const rangeReceiptsSql = `SELECT f.repo, f.number,
+    ${receiptSources.map(([name, filter]) => `max(f.receipt) FILTER (WHERE ${filter}) AS ${name}`).join(", ")}
+  FROM (${formsIn(
+    `(e.visible >= $cutStart AND e.visible <= $observed)
+      OR (e.unknown_from >= $cutStart AND e.unknown_from <= $observed)`
+  )}) f
+  GROUP BY f.repo, f.number`;
 
 /** `aggregate FILTER (WHERE filter AND condition) AS name` for each column. */
 export function aggregates(
   columns: readonly (readonly [string, string])[],
-  aggregate = "count(*)",
+  aggregate: string,
   condition = "1"
 ) {
   return columns
     .map(([name, filter]) => `${aggregate} FILTER (WHERE (${filter}) AND ${condition}) AS ${name}`)
     .join(", ");
-}
-
-const timeline = "coalesce(e.native, e.received)";
-const rawColumns = "e.repo, e.number, e.kind, e.native, e.received, e.outcome";
-
-/**
- * Bindings for `countsSql`: the window [from, to) splits into whole hours and partial edge hours,
- * and the cutoff's hour separates versions whose visibility the hour alone decides from those
- * that need their exact receipt time.
- */
-export function countBindings(from: number, to: number, observed: number) {
-  const firstHour = Math.ceil(from / hourMs);
-  const endHour = Math.floor(to / hourMs);
-  const whole = firstHour < endHour;
-  const cutHour = Math.floor(observed / hourMs);
-  return {
-    from,
-    to,
-    observed,
-    firstHour: whole ? firstHour : 0,
-    endHour: whole ? endHour : 0,
-    headEnd: whole ? firstHour * hourMs : to,
-    tailStart: whole ? endHour * hourMs : to,
-    cutHour,
-    cutStart: cutHour * hourMs,
-    cutEnd: (cutHour + 1) * hourMs,
-  };
-}
-
-/**
- * CTE `<cte>(repo, number, <metrics>, <evidence>)` for the pull requests in CTE `<selection>`, for
- * the window and cutoff in `countBindings`. A version is visible at cutoff C when
- * `visible <= C AND (until IS NULL OR until > C)`.
- * - `cells`: prepared hours whose versions were received before the cutoff's hour and not
- *   superseded before the hour after it, so the hour decides their visibility.
- * - `raw`: visible versions in a partial window hour, and versions received or superseded in the
- *   cutoff's own hour, read with their exact times.
- * The cost follows the selected pull requests and one hour of receipts, not the generation.
- */
-export function countsSql(selection = "selected", cte = "counts") {
-  return `${cte}_cells AS (
-    SELECT b.* FROM ${selection} s CROSS JOIN pulls_bucket b ON b.repo = s.repo AND b.number = s.number
-    WHERE b.visible_hour < $cutHour AND (b.until_hour IS NULL OR b.until_hour > $cutHour)
-  ), ${cte}_raw AS (
-    SELECT ${rawColumns}, 1 AS inside, 0 AS evidence
-    FROM ${selection} s CROSS JOIN pulls_event e ON e.repo = s.repo AND e.number = s.number
-      AND ${timeline} >= $from AND ${timeline} < $headEnd
-    WHERE e.visible < $cutStart AND (e.until IS NULL OR e.until >= $cutEnd)
-    UNION ALL
-    SELECT ${rawColumns}, 1, 0
-    FROM ${selection} s CROSS JOIN pulls_event e ON e.repo = s.repo AND e.number = s.number
-      AND ${timeline} >= $tailStart AND ${timeline} < $to
-    WHERE e.visible < $cutStart AND (e.until IS NULL OR e.until >= $cutEnd)
-    UNION ALL
-    SELECT ${rawColumns}, ${timeline} >= $from AND ${timeline} < $to, 1
-    FROM pulls_event e INDEXED BY pulls_event_arrival
-      CROSS JOIN ${selection} s ON s.repo = e.repo AND s.number = e.number
-    WHERE e.visible >= $cutStart AND e.visible <= $observed AND (e.until IS NULL OR e.until > $observed)
-    UNION ALL
-    SELECT ${rawColumns}, ${timeline} >= $from AND ${timeline} < $to, 1
-    FROM pulls_event e INDEXED BY pulls_event_superseded
-      CROSS JOIN ${selection} s ON s.repo = e.repo AND s.number = e.number
-    WHERE e.until > $observed AND e.until < $cutEnd AND e.visible < $cutStart
-  ), ${cte}_parts AS (
-    SELECT repo, number,
-      ${metricNames.map((name) => `sum(${name}) FILTER (WHERE hour >= $firstHour AND hour < $endHour) AS ${name}`).join(", ")},
-      ${evidence.map(([name, metric]) => `sum(${metric}) AS ${name}`).join(", ")}
-    FROM ${cte}_cells GROUP BY repo, number
-    UNION ALL
-    SELECT e.repo, e.number, ${aggregates(metrics, "count(*)", "e.inside")},
-      ${aggregates(evidenceFilters, "count(*)", "e.evidence")}
-    FROM ${cte}_raw e GROUP BY e.repo, e.number
-  ), ${cte} AS (
-    SELECT repo, number, ${[...metricNames, ...evidenceNames].map((name) => `sum(${name}) AS ${name}`).join(", ")}
-    FROM ${cte}_parts GROUP BY repo, number
-  )`;
 }
