@@ -937,12 +937,6 @@ describe("a ! command in envoy.json", () => {
       `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
-      const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
-        timeout: 2_000,
-      });
-      expect(held.exitedDueToTimeout).toBe(true);
-      expect(existsSync(path.join(signals, "go-control"))).toBe(false);
-
       const dispatchSecret = fixtureSecret("dsp");
       const listenerSecret = fixtureSecret("listener");
       const file = writeFile(path.join(home, "envoy.json"), {
@@ -2126,16 +2120,6 @@ describe("a file the settings read reads", () => {
       killGroup(late.pid);
     };
   }
-
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
 
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");

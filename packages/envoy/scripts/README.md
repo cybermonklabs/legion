@@ -1139,7 +1139,7 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
@@ -1974,6 +1974,26 @@ base's. A copy answers in whatever time the machine and its load allow, so the b
 never a fixed number of milliseconds.
 
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
+
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
+may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
+and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
+a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+test runs a full search and a `keywords_only` search for a page of 20 and reads, under
+`explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
+of the keyword statement that ran. It replays each statement in a transaction with the settings the
+server sent before it, and stops if any setting of that build's own `searchMeaningScan` or
+`searchKeywordScan` does not hold there. Every query's meaning half uses one stored vector, so the
+test serves a comparison of two builds, not a measure of meaning search. The script prints both
+checkouts' blocks for each statement and query, and exits 1 when this checkout reads more than the
+base for any of them or the two did not read the same queries. It prints numbers, query classes and
+salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
+of dispatch://INFRA-5540.
+
+```bash
+DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+```
 
 ## Measuring the card on a fixed set of questions
 

@@ -382,9 +382,6 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
-	// A scenario step replays the page as its ten clients, each signed in by cookie, on the ids the
-	// polls seed's page key holds; every input of it is read and checked here, before any
-	// connection.
 	var page *pageReplaySetup
 	switch {
 	case *pageScenarioPath == "" && given["scenario-check-version"]:
@@ -704,8 +701,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
 	if cfg.signin == signInCookie {
-		// Every name the step sends as, the probe's viewer among them, signs in here, before the
-		// window and one at a time; signins.json records each before meta.json has a window.
 		people, err := signInRun(ctx, cfg, a, lg)
 		if err != nil {
 			lg.Print(err)
@@ -742,6 +737,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 	if ps := cfg.pageScenario; ps != nil {
 		st.page = newPageReplay(ps, pageReplayOpenings(ps.scenario, cfg.duration), lg)
@@ -1149,11 +1146,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer wg.Wait()
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
-			rt, path := st.requestPath(p, r)
-			id := who{}
-			if rt.Person {
-				id.person = personName(r.IntN(personCount))
-			}
+			rt, path, id := st.requestRead(p, r)
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
@@ -1171,16 +1164,21 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			st.inflight.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res := a.call(ctx, "GET", path, id, nil)
+				res, _ := a.sendRoute(ctx, rt, path, id)
 				if !in {
 					return
 				}
-				load.recs.add(reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+				load.recs.add(routeRecord(rt, res))
 			})
 		})
 	}()
 	return load, closed
+}
+
+func routeRecord(rt *route, res callResult) reqRec {
+	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
+		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
+		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
@@ -1193,6 +1191,15 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 		return rt, rt.renderPolls(is, project, p.polls, r)
 	}
 	return rt, rt.render(is, project)
+}
+
+func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
+	rt, path := st.requestPath(p, r)
+	reader := who{}
+	if rt.Person {
+		reader.person = personName(r.IntN(personCount))
+	}
+	return rt, path, reader
 }
 
 type probes struct {

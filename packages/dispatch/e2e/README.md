@@ -197,6 +197,45 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
 
+`e2e/question-map-load.e2e.ts` runs five real-server rows in the ordinary `chromium` project.
+Its event-class row checks map reads per event and document, hidden-page reads, the shown-map and link guards, and the entry chunk's Brotli encoding and `Vary: Accept-Encoding`.
+Its unknown-event row measures eight real writes 7,500 ms apart on the browser's clock, outside the independent credential poll, and requires exactly the changed issue's summary read in every window.
+Its page-load row starts with an empty query cache, disables HTTP caching, and counts each map request against the document its answer names.
+It requires at most one read per shown document, only `kind=artifact` reads, and the settled ask link in a comment, ask and message on the spec and in a comment anchored to a second document.
+Its two resume rows close the real live socket with code 1012, retain a previously shown document's map, and check complete and incomplete replay separately.
+The first also checks two incomplete resumes more than five seconds apart on the browser's clock and the retained document's link after remounting.
+The second removes `question_document` from source-bearing answers and requires each source fallback to load while keeping the same incomplete-replay bounds and changed link.
+
+Run the load/event rows and both resume rows, respectively, from this package:
+
+```bash
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a page load|question-map requests for each event' --workers=1 --retries=0
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a resumed live socket (reads each shown question map at most once|keeps document bounds with older source answers)' \
+  --workers=1 --retries=0
+```
+
+The PostgreSQL-binaries input gives each run a disposable database; an isolated loopback `DATABASE_URL` can replace it for one worker.
+The fake embedder keeps duplicate detection on the harness's own model service, not an external endpoint.
+An unfiltered run of the same spec also runs the unknown-event row.
+`DISPATCH_E2E_QUESTION_MAP_SHAPE` selects `ci` by default for the event and unknown-event rows, `production` for the larger measurement, or `empty` to prove that the event row refuses an unguarded load with `UNKNOWN`.
+The load and resume rows always use their prescribed seed; the resume rows include the CI shape's 24 comments and four plain asks.
+`DISPATCH_E2E_STRIP_QUESTION_DOCUMENT=comment`, `ask`, `message` or a comma-separated combination removes that member from the selected source reads for the page-load and first resume rows.
+It does not replace the real server or the question-map answers.
+The older-answers resume row removes the member for all three kinds regardless of that variable.
+Unknown kinds are refused.
+
+The rows print `question-map-load`, `question-map-load-page`, `question-map-load-resume`, or per-event compatibility JSON before their count assertions.
+The page-load and resume rows also write counts, rendered links and screenshots under their row's output directory.
+All five rows carry `SLOW(>=2s)` reasons: real writes, block settlement and replay are part of the proof.
+The CI event and unknown-event rows retain the suite's 60-second row bound; the page-load row allows 120 seconds, the four-resume row 240 seconds, and the older-answers row 180 seconds.
+Those are timeouts, not measured costs.
+The `production` event and unknown-event rows allow 300 seconds each.
+Measure fresh report row-seconds as `docs/testing/what-a-spec-costs-the-browser-lane.md` describes; advancing the browser clock does not spend 60 wall-clock seconds on the unknown-event cadence.
+
 `e2e/task-form.e2e.ts` reads the task-form corpus and near set through the stored-version test
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.

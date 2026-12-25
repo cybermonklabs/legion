@@ -39,24 +39,29 @@ interface SeedWriter {
   readonly defaultAssignee: string;
 }
 
-interface Shape {
+export interface Shape {
   readonly comments: number;
   readonly candidates: number;
   readonly asks: number;
   readonly specBytes: number;
   readonly repeats: number;
-  /** The row's own budget, where the suite's 60 s is too short for what the shape seeds and
-   *  writes; absent, the row runs under the suite's. */
   readonly timeoutMs?: number;
 }
 
-/** The CI shape, the one the page graph is written in: 24 comments, 12 of which write a `#`
- *  candidate, four asks on no block, and a spec of 4,096 bytes. */
-const SHAPES: Readonly<Record<string, Shape>> = {
+export const SHAPES: Readonly<Record<string, Shape>> = {
   ci: { asks: 4, candidates: 12, comments: 24, repeats: 2, specBytes: 4_096 },
+  empty: { asks: 4, candidates: 0, comments: 24, repeats: 2, specBytes: 4_096 },
+  production: {
+    asks: 57,
+    candidates: 152,
+    comments: 463,
+    repeats: 5,
+    specBytes: 45_793,
+    timeoutMs: 300_000,
+  },
 };
 
-const A_BLOCKS = ["q1", "q2", "q3"] as const;
+export const A_BLOCKS = ["q1", "q2", "q3"] as const;
 
 /** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
  *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
@@ -74,7 +79,7 @@ const FILLER =
 
 /** A spec of exactly `bytes` bytes: a heading, prose, and the question blocks `blocks`. The prose
  *  writes no `#` and no word shaped like an issue key, so the spec cites nothing. */
-function specOf(title: string, bytes: number, blocks: readonly string[]): string {
+export function specOf(title: string, bytes: number, blocks: readonly string[]): string {
   const head = `# ${title}\n\n`;
   const tail = blocks
     .map(
@@ -97,7 +102,7 @@ function specOf(title: string, bytes: number, blocks: readonly string[]): string
   return spec;
 }
 
-function commentBody(shape: Shape, index: number): string {
+export function commentBody(shape: Shape, index: number): string {
   const before = Math.floor((index * shape.candidates) / shape.comments);
   const through = Math.floor(((index + 1) * shape.candidates) / shape.comments);
   if (through === before) {
@@ -156,7 +161,7 @@ export function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
-type SourceKind = "comment" | "ask" | "message";
+export type SourceKind = "comment" | "ask" | "message";
 
 /** The id of the ask a question map's `reference` names: its last path segment. */
 function askIdOf(reference: string): string {
@@ -164,16 +169,16 @@ function askIdOf(reference: string): string {
 }
 
 /** The page address of the ask a question map's `reference` names, on issue `key`. */
-function askHref(key: string, reference: string): string {
+export function askHref(key: string, reference: string): string {
   return `/issues/${key}/asks/${askIdOf(reference)}`;
 }
 
-function questionBlock(id: string): string {
+export function questionBlock(id: string): string {
   return `:::ask{#${id} urgency="med" multiple="false"}\nWhich way does ${id} settle?\n\n- Yes\n- No\n:::`;
 }
 
 /** Wait on the real server, not the page clock: a version can precede its settled block asks. */
-async function settledQuestions(
+export async function settledQuestions(
   document: string,
   blocks: readonly string[],
   options: ApiOptions = {}
@@ -202,8 +207,6 @@ interface ShownText {
   readonly href: string;
 }
 
-/** Where the page graph's description comes from, which `map-page-seed.json` names as its
- *  `source`: the seed this module's helpers are copied from, unchanged. */
 const PAGE_GRAPH_SOURCE =
   "9c298aaebc611c192b0af36ad3aacf0806eebdfa:packages/dispatch/e2e/question-map-load.e2e.ts";
 

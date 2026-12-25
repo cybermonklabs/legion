@@ -30,6 +30,7 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -93,6 +94,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
@@ -132,6 +134,7 @@ go_library(
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -235,6 +238,7 @@ go_test(
     size = "small",
     srcs = [
         "cloudsqlcpu_test.go",
+        "conditionalreads_test.go",
         "durable_probe_test.go",
         "events_test.go",
         "guard_test.go",
@@ -250,6 +254,7 @@ go_test(
         "pgpoll_test.go",
         "replay_bundle_requests_test.go",
         "replay_request_sizes_test.go",
+        "routecost_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -261,6 +266,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
@@ -279,6 +285,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
