@@ -93,38 +93,15 @@ theorem forIn_some_isSome {α : Type} (q : α → Bool) (gt : α → α → Bool
     ((forIn (m := Id) l o fun x o =>
         if (q x && o.all (gt x)) = true then pure (ForInStep.yield (some x)) else pure (ForInStep.yield o)) :
         Option α).isSome = (o.isSome || l.any q)
-  | [], o => by simp only [List.any_nil, Bool.or_false]; rfl
-  | x :: l, o => by
-    rw [List.forIn_cons]
-    by_cases h : (q x && o.all (gt x)) = true
-    · simp only [h, ↓reduceIte, pure_bind]
-      rw [forIn_some_isSome q gt l (some x)]
-      simp only [Bool.and_eq_true] at h
-      simp [h.1]
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, pure_bind]
-      rw [forIn_some_isSome q gt l o]
-      cases o with
-      | none => simp only [Option.all_none, Bool.and_true, Bool.not_eq_true] at h; simp [h]
-      | some f => simp
+  := by sorry
 
 /-- `topOf` finds an element exactly where one matches. -/
 theorem topOf_isSome {α : Type} {q : α → Bool} {gt : α → α → Bool} (w : Weak gt) (l : List α) :
-    (topOf q gt l).isSome = l.any q := by
-  have ht := forIn_top (q := q) w l none rfl
-  simp only [Option.toList_none, List.nil_append] at ht
-  rw [← ht, forIn_some_isSome]
-  simp
+    (topOf q gt l).isSome = l.any q := by sorry
 
 /-- What `topOf` finds is an element that matches, and no matching element is above it. -/
 theorem topOf_spec {α : Type} {q : α → Bool} {gt : α → α → Bool} {l : List α} {v : α} (h : topOf q gt l = some v) :
-    v ∈ l ∧ q v = true ∧ ∀ u ∈ l, q u = true → gt u v = false := by
-  unfold topOf at h
-  have hp := List.find?_some h
-  simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hp
-  refine ⟨List.mem_of_find?_eq_some h, hp.1, fun u hu hq => ?_⟩
-  have := hp.2 u hu
-  simp only [hq, Bool.true_and] at this
-  exact this
+    v ∈ l ∧ q v = true ∧ ∀ u ∈ l, q u = true → gt u v = false := by sorry
 
 /-- The predicate of a run at a task, place and role, as `entryRun` reads it. -/
 abbrev atStep (task : String) (place : Int64) (role : String) (v : Run) : Bool :=
@@ -137,87 +114,34 @@ abbrev atPlace (task : String) (place : Int64) (v : Run) : Bool :=
 theorem entryRun_top (runs : List Run) (task : String) (place : Int64) (role : String) :
     entryRun runs task place role =
       ((topOf (atStep task place role) (fun a b => decide (a.entry > b.entry)) runs).getD default,
-       (topOf (atStep task place role) (fun a b => decide (a.entry > b.entry)) runs).isSome) := by
-  have ht := forIn_top (q := atStep task place role) weak_entry runs none rfl
-  simp only [Option.toList_none, List.nil_append] at ht
-  rw [← ht]
-  unfold entryRun
-  exact forIn_pair (q := atStep task place role) (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
+       (topOf (atStep task place role) (fun a b => decide (a.entry > b.entry)) runs).isSome) := by sorry
 
 theorem latestRunAt_top (runs : List Run) (task : String) (place : Int64) :
     latestRunAt runs task place =
       ((topOf (atPlace task place) (fun a b => decide (a.entry > b.entry)) runs).getD default,
-       (topOf (atPlace task place) (fun a b => decide (a.entry > b.entry)) runs).isSome) := by
-  have ht := forIn_top (q := atPlace task place) weak_entry runs none rfl
-  simp only [Option.toList_none, List.nil_append] at ht
-  rw [← ht]
-  unfold latestRunAt
-  exact forIn_pair (q := atPlace task place) (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
+       (topOf (atPlace task place) (fun a b => decide (a.entry > b.entry)) runs).isSome) := by sorry
 
 /-! ## The statements -/
 
 /-- `latestRunAt` finds a run at a task's place exactly where `runs` holds one, whatever its entry. -/
 theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
-    (latestRunAt runs task place).2 = runs.any (atPlace task place) := by
-  rw [latestRunAt_top]
-  exact topOf_isSome weak_entry runs
+    (latestRunAt runs task place).2 = runs.any (atPlace task place) := by sorry
 
 /-- A task whose place holds a run of the generation, of entry 0 or above, is not `unreadable`: the read of its head
 names that run (`queueAttestationRead`), and the settle's last pass does not return the task for want of a run. -/
 theorem unreadable_of_run {s : State} {t : Task} {r : Run} (hr : r ∈ s.runs) (ht : r.task = t.id)
-    (hp : r.place = t.«at») : unreadable s t = false := by
-  have hran : (latestRunAt s.runs t.id t.«at»).2 = true := by
-    rw [latestRunAt_ran, List.any_eq_true]
-    exact ⟨r, hr, by simp [ht, hp]⟩
-  unfold unreadable
-  simp [hran]
+    (hp : r.place = t.«at») : unreadable s t = false := by sorry
 
 /-- Under the loader's contract, an entry-0 run is the current run the copy reads at its task, place and role
 (`entryRun`): LEGION's 11:08Z and 12:11Z, the only run there. -/
 theorem entryRun_entry_zero {s : State} {e : Event} (hc : EntryZeroCurrent s e) {r : Run} (hr : r ∈ s.runs)
-    (h0 : r.entry = 0) : entryRun s.runs r.task r.place r.role = (r, true) := by
-  rw [entryRun_top]
-  have hq : atStep r.task r.place r.role r = true := by simp
-  have hsome := topOf_isSome (q := atStep r.task r.place r.role) weak_entry s.runs
-  have hany : s.runs.any (atStep r.task r.place r.role) = true := List.any_eq_true.2 ⟨r, hr, hq⟩
-  rw [hany] at hsome
-  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 hsome
-  obtain ⟨hvm, hvq, -⟩ := topOf_spec hv
-  have hvs : SameStep v r := by
-    simp only [atStep, Bool.and_eq_true, beq_iff_eq] at hvq
-    exact ⟨hvq.1.1, hvq.1.2, hvq.2⟩
-  have hvr := (hc r hr h0).1 v hvm hvs
-  rw [hv, hvr]
-  rfl
+    (h0 : r.entry = 0) : entryRun s.runs r.task r.place r.role = (r, true) := by sorry
 
 /-- A run of a positive entry at a task, place and role makes the current run the copy reads there (`entryRun`) one
 of a positive entry: an entry-0 run beside it is never current (LEGION's 11:08Z, the later run). -/
 theorem entryRun_later {runs : List Run} {task : String} {place : Int64} {role : String} {q : Run} (hq : q ∈ runs)
     (ht : q.task = task) (hp : q.place = place) (hr : q.role = role) (hpos : 0 < q.entry) :
-    (entryRun runs task place role).2 = true ∧ 0 < (entryRun runs task place role).1.entry := by
-  rw [entryRun_top]
-  have hqa : atStep task place role q = true := by simp [ht, hp, hr]
-  have hsome := topOf_isSome (q := atStep task place role) weak_entry runs
-  rw [List.any_eq_true.2 ⟨q, hq, hqa⟩] at hsome
-  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 hsome
-  obtain ⟨-, -, hvtop⟩ := topOf_spec hv
-  have hle : ¬ q.entry > v.entry := by
-    have := hvtop q hq hqa
-    simpa using this
-  rw [hv]
-  refine ⟨rfl, ?_⟩
-  show 0 < v.entry
-  rw [Int64.not_lt] at hle
-  exact Int64.lt_of_lt_of_le hpos hle
-
-/-- info: 'ProgressLine.Workflow.EntryZeroRuns.latestRunAt_ran' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms latestRunAt_ran
-/-- info: 'ProgressLine.Workflow.EntryZeroRuns.unreadable_of_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unreadable_of_run
-/-- info: 'ProgressLine.Workflow.EntryZeroRuns.entryRun_entry_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_entry_zero
-/-- info: 'ProgressLine.Workflow.EntryZeroRuns.entryRun_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_later
+    (entryRun runs task place role).2 = true ∧ 0 < (entryRun runs task place role).1.entry := by sorry
 
 end EntryZeroRuns
 

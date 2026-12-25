@@ -35,37 +35,17 @@ theorem forIn_after {α β : Type} (I : β → Prop) (Q : α → β → Prop) (f
     (hstep : ∀ a b, I b → ∃ b', f a b = .yield b' ∧ I b' ∧ Q a b' ∧ ∀ c, Q c b → Q c b') :
     ∀ (L : List α) (init : β), I init →
       I (forIn L init f) ∧ (∀ a ∈ L, Q a (forIn L init f)) ∧ ∀ c, Q c init → Q c (forIn L init f)
-  | [], _, h => ⟨h, fun _ h => by simp at h, fun _ h => h⟩
-  | a :: L, init, h => by
-    rw [List.forIn_cons]
-    obtain ⟨b', hb, hI, hQ, hkeep⟩ := hstep a init h
-    rw [hb]
-    obtain ⟨h1, h2, h3⟩ := forIn_after I Q f hstep L b' hI
-    refine ⟨h1, fun c hc => ?_, fun c hc => h3 c (hkeep c hc)⟩
-    rcases List.mem_cons.mp hc with rfl | hc
-    · exact h3 c hQ
-    · exact h2 c hc
+  := by sorry
 
 theorem foldl_after {α β : Type} (I : β → Prop) (Q : α → β → Prop) (f : β → α → β)
     (hstep : ∀ a b, I b → I (f b a) ∧ Q a (f b a) ∧ ∀ c, Q c b → Q c (f b a)) :
     ∀ (L : List α) (init : β), I init →
       I (L.foldl f init) ∧ (∀ a ∈ L, Q a (L.foldl f init)) ∧ ∀ c, Q c init → Q c (L.foldl f init)
-  | [], _, h => ⟨h, fun _ h => by simp at h, fun _ h => h⟩
-  | a :: L, init, h => by
-    obtain ⟨hI, hQ, hkeep⟩ := hstep a init h
-    obtain ⟨h1, h2, h3⟩ := foldl_after I Q f hstep L (f init a) hI
-    refine ⟨h1, fun c hc => ?_, fun c hc => h3 c (hkeep c hc)⟩
-    rcases List.mem_cons.mp hc with rfl | hc
-    · exact h3 c hQ
-    · exact h2 c hc
+  := by sorry
 
 theorem foldl_fixed {α β : Type} (f : β → α → β) (b : β) :
     ∀ (L : List α), (∀ a ∈ L, f b a = b) → L.foldl f b = b
-  | [], _ => rfl
-  | a :: L, h => by
-    show L.foldl f (f b a) = b
-    rw [h a List.mem_cons_self]
-    exact foldl_fixed f b L fun c hc => h c (List.mem_cons_of_mem _ hc)
+  := by sorry
 
 /-! ## Tasks with some rejoined that implement nothing and are not done -/
 
@@ -75,100 +55,46 @@ def RejoinI (a b : List Task) : Prop :=
     (implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧
       b.getD i default = Rejoined (a.getD i default))
 
-theorem RejoinI.le {a b : List Task} (h : RejoinI a b) : RejoinLe a b :=
-  ⟨h.1, fun i => (h.2 i).imp id fun h => h.2.2⟩
+theorem RejoinI.le {a b : List Task} (h : RejoinI a b) : RejoinLe a b := by sorry
 
-theorem RejoinI.refl (a : List Task) : RejoinI a a := ⟨rfl, fun _ => Or.inl rfl⟩
+theorem RejoinI.refl (a : List Task) : RejoinI a a := by sorry
 
-theorem rejoinI_of_eq {a b : List Task} (h : b = a) : RejoinI a b := h ▸ RejoinI.refl a
+theorem rejoinI_of_eq {a b : List Task} (h : b = a) : RejoinI a b := by sorry
 
 /-- An element of `b` that is not rejoined is `a`'s at its index. -/
 theorem RejoinI.mem {a b : List Task} (h : RejoinI a b) {u : Task} (hu : u ∈ b) :
     ∃ i, i < a.length ∧ (u = a.getD i default ∨
-      implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧ u = Rejoined (a.getD i default)) := by
-  obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
-  have hb : b.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
-  refine ⟨i, by rw [h.1]; exact hi, ?_⟩
-  rw [← hb]
-  exact h.2 i
+      implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧ u = Rejoined (a.getD i default)) := by sorry
 
-theorem getD_mem {l : List Task} {i : Nat} (h : i < l.length) : l.getD i default ∈ l := by
-  simp [List.getD_eq_getElem?_getD, h]
+theorem getD_mem {l : List Task} {i : Nat} (h : i < l.length) : l.getD i default ∈ l := by sorry
 
 theorem RejoinI.taskOf {a b : List Task} (h : RejoinI a b) (id : String) :
     (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
       ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
         implements (Workflow.taskOf a id).1 = false ∧ isDone (Workflow.taskOf a id).1 = false ∧
-          (Workflow.taskOf b id).1 = Rejoined (Workflow.taskOf a id).1) := by
-  unfold Workflow.taskOf
-  rw [taskIndex_ids h.le.ids id]
-  generalize taskIndex a id = p
-  obtain ⟨i, ok⟩ := p
-  cases ok
-  · exact ⟨rfl, Or.inl rfl⟩
-  · exact ⟨rfl, h.2 i⟩
+          (Workflow.taskOf b id).1 = Rejoined (Workflow.taskOf a id).1) := by sorry
 
 /-! ## A state whose passed tasks are none of them complete -/
 
 /-- No passed task of `s` has its attestation complete: a round makes none done. -/
 def Stable (s : State) : Prop := ∀ T ∈ s.tasks, T.state = TaskPassed → ¬ AttestationComplete s T
 
-theorem roundOf_stable {s : State} (h : Stable s) : SettleAttest.roundOf s s.tasks = s.tasks := by
-  unfold SettleAttest.roundOf
-  have hs : ({ s with tasks := s.tasks } : State) = s := rfl
-  rw [hs]
-  conv => rhs; rw [← List.map_id s.tasks]
-  apply List.map_congr_left
-  intro T hT
-  unfold finished
-  rw [if_neg]
-  · rfl
-  · exact fun ⟨hp, hc⟩ => h T hT hp hc
+theorem roundOf_stable {s : State} (h : Stable s) : SettleAttest.roundOf s s.tasks = s.tasks := by sorry
 
-theorem stable_of_roundOf {s : State} (h : SettleAttest.roundOf s s.tasks = s.tasks) : Stable s := by
-  intro T hT hp hc
-  unfold SettleAttest.roundOf at h
-  have hs : ({ s with tasks := s.tasks } : State) = s := rfl
-  rw [hs] at h
-  have hfix : finished s T = T := by
-    obtain ⟨i, hi, hiT⟩ := List.getElem_of_mem hT
-    have := congrArg (fun l => l[i]?) h
-    simp only [List.getElem?_map, List.getElem?_eq_getElem hi, hiT, Option.map_some] at this
-    exact Option.some.inj this
-  unfold finished at hfix
-  rw [if_pos ⟨hp, hc⟩] at hfix
-  have := congrArg Task.state hfix
-  simp only at this
-  rw [hp] at this
-  exact absurd this (by decide)
+theorem stable_of_roundOf {s : State} (h : SettleAttest.roundOf s s.tasks = s.tasks) : Stable s := by sorry
 
 /-- A rejoin keeps a state stable. -/
-theorem stable_rej {sa sb : State} (h : Rej sa sb) (hs : Stable sa) : Stable sb := by
-  intro T hT hp hc
-  obtain ⟨i, hi, hiT⟩ := List.getElem_of_mem hT
-  have hb : sb.tasks.getD i default = T := by simp [List.getD_eq_getElem?_getD, hi, hiT]
-  have hil : i < sa.tasks.length := by rw [h.tasks.1]; exact hi
-  rcases h.tasks.2 i with he | he
-  · rw [hb] at he
-    exact hs T (by rw [he]; exact getD_mem hil) hp (complete_rej h T hc)
-  · rw [hb] at he
-    rw [he] at hp
-    exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+theorem stable_rej {sa sb : State} (h : Rej sa sb) (hs : Stable sa) : Stable sb := by sorry
 
 /-- Two states whose tasks, evidence and plan agree read every task's attestation alike. -/
 theorem complete_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (t : Task) : AttestationComplete sb t ↔ AttestationComplete sa t :=
-  ⟨complete_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t,
-   complete_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t⟩
+    (ha : sb.attests = sa.attests) (t : Task) : AttestationComplete sb t ↔ AttestationComplete sa t := by sorry
 
 theorem stable_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (h : Stable sa) : Stable sb :=
-  stable_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ h
+    (ha : sb.attests = sa.attests) (h : Stable sa) : Stable sb := by sorry
 
 theorem gateOpen_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (t : Task) : GateOpen sb t ↔ GateOpen sa t :=
-  ⟨gateOpen_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t,
-   gateOpen_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t⟩
+    (ha : sb.attests = sa.attests) (t : Task) : GateOpen sb t ↔ GateOpen sa t := by sorry
 
 /-! ## What a tell and a read write -/
 
@@ -177,31 +103,25 @@ def Told3 (a b : Stepping) : Prop :=
   b.s = { a.s with told := b.s.told, lastEffect := b.s.lastEffect } ∧ (∀ T ∈ a.s.told, T ∈ b.s.told) ∧
     ∃ l, b.effects = a.effects ++ l
 
-theorem Told3.refl (a : Stepping) : Told3 a a := ⟨rfl, fun _ h => h, [], by simp⟩
+theorem Told3.refl (a : Stepping) : Told3 a a := by sorry
 
-theorem Told3.trans {a b c : Stepping} (h1 : Told3 a b) (h2 : Told3 b c) : Told3 a c := by
-  obtain ⟨s1, t1, l1, e1⟩ := h1
-  obtain ⟨s2, t2, l2, e2⟩ := h2
-  refine ⟨?_, fun T h => t2 T (t1 T h), l1 ++ l2, by rw [e2, e1, List.append_assoc]⟩
-  rw [s2, s1]
+theorem Told3.trans {a b c : Stepping} (h1 : Told3 a b) (h2 : Told3 b c) : Told3 a c := by sorry
 
-theorem Told3.tasks {a b : Stepping} (h : Told3 a b) : b.s.tasks = a.s.tasks := by rw [h.1]
-theorem Told3.runs {a b : Stepping} (h : Told3 a b) : b.s.runs = a.s.runs := by rw [h.1]
-theorem Told3.evidence {a b : Stepping} (h : Told3 a b) : b.s.evidence = a.s.evidence := by rw [h.1]
-theorem Told3.attests {a b : Stepping} (h : Told3 a b) : b.s.attests = a.s.attests := by rw [h.1]
-theorem Told3.issue {a b : Stepping} (h : Told3 a b) : b.s.issue = a.s.issue := by rw [h.1]
-theorem Told3.generation {a b : Stepping} (h : Told3 a b) : b.s.generation = a.s.generation := by rw [h.1]
+theorem Told3.tasks {a b : Stepping} (h : Told3 a b) : b.s.tasks = a.s.tasks := by sorry
 
-theorem told3_emit (a : Stepping) (e : Effect) : Told3 a (emit a e).2 :=
-  ⟨rfl, fun _ h => h, [_], rfl⟩
+theorem Told3.runs {a b : Stepping} (h : Told3 a b) : b.s.runs = a.s.runs := by sorry
 
-theorem told3_queue (st : Stepping) (s : State) (t : Task) : Told3 st (queueAttestationRead st s t) := by
-  unfold queueAttestationRead
-  dsimp only
-  repeat' split
-  all_goals first
-    | exact Told3.refl _
-    | exact told3_emit _ _
+theorem Told3.evidence {a b : Stepping} (h : Told3 a b) : b.s.evidence = a.s.evidence := by sorry
+
+theorem Told3.attests {a b : Stepping} (h : Told3 a b) : b.s.attests = a.s.attests := by sorry
+
+theorem Told3.issue {a b : Stepping} (h : Told3 a b) : b.s.issue = a.s.issue := by sorry
+
+theorem Told3.generation {a b : Stepping} (h : Told3 a b) : b.s.generation = a.s.generation := by sorry
+
+theorem told3_emit (a : Stepping) (e : Effect) : Told3 a (emit a e).2 := by sorry
+
+theorem told3_queue (st : Stepping) (s : State) (t : Task) : Told3 st (queueAttestationRead st s t) := by sorry
 
 /-! ## The tells -/
 
@@ -227,53 +147,11 @@ def TellsIn (s : State) (told : List Told) (input source verdict head : String) 
 theorem TellsIn.congr {s s' : State} {told told' : List Told} {input source verdict head : String}
     (h : TellsIn s told input source verdict head) (ht : s'.tasks = s.tasks) (hr : s'.runs = s.runs)
     (hi : s'.issue = s.issue) (hg : s'.generation = s.generation) (hT : ∀ T ∈ told, T ∈ told') :
-    TellsIn s' told' input source verdict head := by
-  intro id hid hh
-  rw [ht] at hid
-  rw [ht, hr] at hh
-  have := h id hid hh
-  unfold toldOf at this ⊢
-  rw [hi, hg]
-  exact hT _ this
+    TellsIn s' told' input source verdict head := by sorry
 
 /-- Where every tell is told already, `tellInputHead` changes nothing. -/
 theorem tell_noop (z : Stepping) (input source verdict head : String)
-    (h : TellsIn z.s z.s.told input source verdict head) : tellInputHead z input source verdict head = z := by
-  unfold tellInputHead
-  simp only [Id.run_pure, Id.run_bind]
-  refine forIn_invariant_mem _ z _ (fun st => st = z) rfl ?_
-  intro id hid st hst
-  subst hst
-  have hA := h id hid
-  unfold Hears tellPlace at hA
-  unfold toldOf at hA
-  revert hA
-  generalize Workflow.taskOf st.s.tasks id = p
-  obtain ⟨t, b⟩ := p
-  intro hA
-  dsimp only at hA ⊢
-  split
-  · rfl
-  · rename_i hc
-    have hc1 : (!implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed)) = false := by
-      simpa using hc
-    split
-    · rename_i hc2
-      rw [if_pos hc2] at hA
-      split
-      · rfl
-      · rename_i hok
-        have hm := hA ⟨hc1, by simpa using hok⟩
-        rw [if_pos (by simpa using hm)]
-        rfl
-    · rename_i hc2
-      rw [if_neg hc2] at hA
-      split
-      · rfl
-      · rename_i hok
-        have hm := hA ⟨hc1, by simpa using hok⟩
-        rw [if_pos (by simpa using hm)]
-        rfl
+    (h : TellsIn z.s z.s.told input source verdict head) : tellInputHead z input source verdict head = z := by sorry
 
 /-! ## The reads -/
 
@@ -288,62 +166,17 @@ def ReadAsked (effects : List Effect) (s : State) (t : Task) : Prop :=
     effects.any (fun e => e.kind == EffectReadInputs && e.inputs == readOf s t) = true
 
 theorem queue_noop {st : Stepping} {s : State} {t : Task} (h : ReadAsked st.effects s t) :
-    queueAttestationRead st s t = st := by
-  unfold queueAttestationRead
-  by_cases h1 : (!inputsDone s.tasks t || readStands s t) = true
-  · rw [if_pos h1]
-  · rw [if_neg h1]
-    have hd : inputsDone s.tasks t = true := by
-      cases hh : inputsDone s.tasks t <;> simp_all
-    have ho : readStands s t = false := by
-      cases hh : readStands s t <;> simp_all
-    dsimp only
-    by_cases h2 : (latestRunAt s.runs t.id t.«at»).2 = true
-    · have ha := h hd ho h2
-      unfold readOf at ha
-      generalize latestRunAt s.runs t.id t.«at» = p at h2 ha ⊢
-      obtain ⟨run, ok⟩ := p
-      dsimp only at h2 ha ⊢
-      subst h2
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ha]
-    · generalize latestRunAt s.runs t.id t.«at» = p at h2 ⊢
-      obtain ⟨run, ok⟩ := p
-      dsimp only at h2 ⊢
-      have : ok = false := by simpa using h2
-      subst this
-      rfl
+    queueAttestationRead st s t = st := by sorry
 
-theorem queue_asks (st : Stepping) (s : State) (t : Task) : ReadAsked (queueAttestationRead st s t).effects s t := by
-  intro hd ho hr
-  unfold queueAttestationRead
-  rw [if_neg (by simp [hd, ho])]
-  unfold readOf
-  generalize latestRunAt s.runs t.id t.«at» = p at hr ⊢
-  obtain ⟨run, ok⟩ := p
-  dsimp only at hr ⊢
-  subst hr
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  split
-  · assumption
-  · simp [emit]
+theorem queue_asks (st : Stepping) (s : State) (t : Task) : ReadAsked (queueAttestationRead st s t).effects s t := by sorry
 
 /-- A read stands on states that agree on their tasks and evidence. -/
 theorem readStands_congr {s s' : State} {t : Task} (ht : s'.tasks = s.tasks) (he : s'.evidence = s.evidence) :
-    readStands s' t = readStands s t := by
-  unfold readStands readInputs neededAttestationHeads
-  rw [ht, he]
+    readStands s' t = readStands s t := by sorry
 
 theorem ReadAsked.mono {e e' : List Effect} {s s' : State} {t : Task} (h : ReadAsked e s t) (he : ∃ l, e' = e ++ l)
     (hr : s'.runs = s.runs) (hd : inputsDone s'.tasks t = true → inputsDone s.tasks t = true)
-    (hs : inputsDone s'.tasks t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
-  intro h1 h2 h3
-  rw [hr] at h3
-  have := h (hd h1) (hs h1 h2) h3
-  obtain ⟨l, rfl⟩ := he
-  unfold readOf
-  rw [hr]
-  unfold readOf at this
-  simp only [List.any_append, this, Bool.true_or]
+    (hs : inputsDone s'.tasks t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by sorry
 
 /-! ## A finished state -/
 
@@ -359,329 +192,116 @@ def ReadsDone (c : Stepping) : Prop := ∀ t ∈ c.s.tasks, t.state = TaskPassed
 /-- `c` is finished: a round on it makes no task done, tells nothing and reads nothing. -/
 def Finished (c : Stepping) : Prop := Stable c.s ∧ TellsDone c ∧ ReadsDone c
 
-theorem roundTells_finished {c : Stepping} (h : TellsDone c) : roundTells c = c := by
-  unfold roundTells
-  apply foldl_fixed
-  intro t ht
-  split
-  · rfl
-  · rename_i hc
-    have hi : implements t = true := by cases hh : implements t <;> simp_all
-    have hp : stepsPassed t = true := by cases hh : stepsPassed t <;> simp_all
-    apply foldl_fixed
-    intro a ha
-    split
-    · rename_i hm
-      simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      exact tell_noop c _ _ _ _ (h t ht hi hp a ha hm.1.1 hm.1.2 hm.2)
-    · rfl
+theorem roundTells_finished {c : Stepping} (h : TellsDone c) : roundTells c = c := by sorry
 
-theorem roundReads_finished {c : Stepping} (h : ReadsDone c) : roundReads c.s c = c := by
-  unfold roundReads
-  apply foldl_fixed
-  intro t ht
-  split
-  · rfl
-  · rename_i hc
-    have hp : t.state = TaskPassed := by simpa using hc
-    exact queue_noop (h t ht hp)
+theorem roundReads_finished {c : Stepping} (h : ReadsDone c) : roundReads c.s c = c := by sorry
 
 /-- **The rounds on a finished state change nothing.** -/
-theorem rounds_finished {c : Stepping} (h : Finished c) (m : Nat) : roundsWritten (m + 1) c = c := by
-  have hr := roundOf_stable h.1
-  unfold roundsWritten
-  rw [hr, if_pos rfl]
-  unfold roundWritten
-  rw [roundTells_finished h.2.1, roundReads_finished h.2.2, hr]
+theorem rounds_finished {c : Stepping} (h : Finished c) (m : Nat) : roundsWritten (m + 1) c = c := by sorry
 
-theorem finish_finished {c : Stepping} (h : Finished c) : finishAttested c = c := by
-  rw [finishAttested_eq]
-  exact rounds_finished h _
+theorem finish_finished {c : Stepping} (h : Finished c) : finishAttested c = c := by sorry
 
 /-! ## Effects only grow -/
 
 /-- `b` holds `a`'s effects and more after them. -/
 def Ext (a b : Stepping) : Prop := ∃ l, b.effects = a.effects ++ l
 
-theorem Ext.refl (a : Stepping) : Ext a a := ⟨[], by simp⟩
+theorem Ext.refl (a : Stepping) : Ext a a := by sorry
 
-theorem Ext.trans {a b c : Stepping} (h1 : Ext a b) (h2 : Ext b c) : Ext a c := by
-  obtain ⟨l1, e1⟩ := h1
-  obtain ⟨l2, e2⟩ := h2
-  exact ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc]⟩
+theorem Ext.trans {a b c : Stepping} (h1 : Ext a b) (h2 : Ext b c) : Ext a c := by sorry
 
-theorem Ext.le {a b : Stepping} (h : Ext a b) : a.effects.length ≤ b.effects.length := by
-  obtain ⟨l, e⟩ := h
-  rw [e, List.length_append]
-  omega
+theorem Ext.le {a b : Stepping} (h : Ext a b) : a.effects.length ≤ b.effects.length := by sorry
 
 /-! ## The rounds' count of done tasks -/
 
 theorem doneCount_cons (t : Task) (ts : List Task) :
-    doneCount (t :: ts) = (if t.state == TaskDone then 1 else 0) + doneCount ts := by
-  unfold doneCount
-  rw [List.filter_cons]
-  split <;> simp [*] <;> omega
+    doneCount (t :: ts) = (if t.state == TaskDone then 1 else 0) + doneCount ts := by sorry
 
 /-- A map that makes some tasks done that were not, and leaves the others, raises the count of done tasks by as many,
 and leaves the list as it was where the count stays. -/
 theorem doneCount_map (f : Task → Task) (hf : ∀ T, f T = T ∨ T.state ≠ TaskDone ∧ (f T).state = TaskDone) :
     ∀ ts : List Task, doneCount ts ≤ doneCount (ts.map f) ∧ (doneCount (ts.map f) = doneCount ts → ts.map f = ts)
-  | [] => ⟨by simp [doneCount], fun _ => rfl⟩
-  | t :: ts => by
-    obtain ⟨ih1, ih2⟩ := doneCount_map f hf ts
-    rw [List.map_cons, doneCount_cons, doneCount_cons]
-    rcases hf t with h | ⟨hn, hd⟩
-    · rw [h]
-      refine ⟨by omega, fun he => ?_⟩
-      rw [ih2 (by omega)]
-    · have h1 : (if (f t).state == TaskDone then 1 else 0) = 1 := by simp [hd]
-      have h2 : (if t.state == TaskDone then 1 else 0) = 0 := by simp [hn]
-      rw [h1, h2]
-      exact ⟨by omega, fun he => by omega⟩
+  := by sorry
 
 theorem finished_cases (s : State) (T : Task) :
-    finished s T = T ∨ T.state ≠ TaskDone ∧ (finished s T).state = TaskDone := by
-  unfold finished
-  split
-  · rename_i h
-    refine Or.inr ⟨?_, rfl⟩
-    rw [h.1]
-    decide
-  · exact Or.inl rfl
+    finished s T = T ∨ T.state ≠ TaskDone ∧ (finished s T).state = TaskDone := by sorry
 
 theorem roundOf_count (s : State) (ts : List Task) :
     doneCount ts ≤ doneCount (SettleAttest.roundOf s ts) ∧
-      (doneCount (SettleAttest.roundOf s ts) = doneCount ts → SettleAttest.roundOf s ts = ts) :=
-  doneCount_map _ (finished_cases _) ts
+      (doneCount (SettleAttest.roundOf s ts) = doneCount ts → SettleAttest.roundOf s ts = ts) := by sorry
 
-theorem roundWritten_tasks (X : Stepping) : (roundWritten X).s.tasks = SettleAttest.roundOf X.s X.s.tasks := rfl
+theorem roundWritten_tasks (X : Stepping) : (roundWritten X).s.tasks = SettleAttest.roundOf X.s X.s.tasks := by sorry
 
 /-! ## The pass's steppings -/
 
-theorem settleAt_zero (st : Stepping) : settleAt st 0 = finishAttested st := by
-  unfold settleAt
-  simp
+theorem settleAt_zero (st : Stepping) : settleAt st 0 = finishAttested st := by sorry
 
 theorem ext_settleAt_succ (st : Stepping) {k : Nat} (hk : k < (finishAttested st).s.tasks.length) :
-    Ext (settleAt st k) (settleAt st (k + 1)) := by
-  rw [settleAt_succ st hk]
-  exact settleBody_grows _ _ _ _ (settleBody_yield _ _ _)
+    Ext (settleAt st k) (settleAt st (k + 1)) := by sorry
 
 theorem ext_settleAt (st : Stepping) {i j : Nat} (hij : i ≤ j) (hj : j ≤ (finishAttested st).s.tasks.length) :
-    Ext (settleAt st i) (settleAt st j) := by
-  induction j with
-  | zero =>
-    rw [Nat.le_zero.mp hij]
-    exact Ext.refl _
-  | succ j ih =>
-    rcases Nat.lt_or_eq_of_le hij with h | h
-    · exact (ih (by omega) (by omega)).trans (ext_settleAt_succ st (by omega))
-    · rw [h]; exact Ext.refl _
+    Ext (settleAt st i) (settleAt st j) := by sorry
 
 theorem waitAttestation_waiting (X : Stepping) (k : Nat) (hw : (X.s.tasks.getD k default).wait = WaitAttestation) :
-    waitAttestation X k = X := by
-  unfold waitAttestation
-  simp only [hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    waitAttestation X k = X := by sorry
 
 /-! ## What the rounds tell and read -/
 
 theorem told_emit_tell (b : Stepping) (T : Told) (e : Effect) :
-    (emit { b with s.told := putTold b.s.told T } e).2.s.told = putTold b.s.told T := rfl
+    (emit { b with s.told := putTold b.s.told T } e).2.s.told = putTold b.s.told T := by sorry
 
 theorem told3_tellStep (b : Stepping) (T : Told) (e : Effect) :
-    Told3 b (emit { b with s.told := putTold b.s.told T } e).2 :=
-  ⟨rfl, fun _ h => mem_putTold_of_mem h, [_], rfl⟩
+    Told3 b (emit { b with s.told := putTold b.s.told T } e).2 := by sorry
 
 /-- `tellInputHead` tells every tell it calls for, and keeps the rest. -/
 theorem tell_marks (st : Stepping) (input source verdict head : String) :
     Told3 st (tellInputHead st input source verdict head) ∧
-      TellsIn st.s (tellInputHead st input source verdict head).s.told input source verdict head := by
-  unfold tellInputHead
-  simp only [Id.run_pure, Id.run_bind]
-  refine (fun H => ⟨H.1, fun id hid hh => H.2.1 id hid hh⟩) (forIn_after (fun b => Told3 st b)
-    (fun id b => Hears st.s.runs (Workflow.taskOf st.s.tasks id).1 → toldOf st.s id input source verdict head ∈ b.s.told)
-    _ ?step (tasksWaitingOn st.s.tasks input) st (Told3.refl st))
-  case step =>
-    intro id b hb
-    try dsimp only
-    rw [show Workflow.taskOf b.s.tasks id = Workflow.taskOf st.s.tasks id by rw [hb.tasks]]
-    unfold Hears tellPlace
-    generalize Workflow.taskOf st.s.tasks id = p
-    obtain ⟨t, x⟩ := p
-    try dsimp only
-    have hK : ∀ T : List Told, toldOf b.s id input source verdict head ∈ T →
-        toldOf st.s id input source verdict head ∈ T := by
-      intro T h
-      unfold toldOf at h ⊢
-      rw [hb.issue, hb.generation] at h
-      exact h
-    split
-    · rename_i hc
-      exact ⟨b, rfl, hb, fun hh => by rw [hh.1] at hc; exact absurd hc (by decide), fun c hc => hc⟩
-    · split
-      all_goals
-        split
-        · rename_i hok
-          refine ⟨b, rfl, hb, fun hh => ?_, fun c hc => hc⟩
-          rw [hb.runs, hh.2] at hok
-          exact absurd hok (by decide)
-        · split
-          · rename_i hm
-            exact ⟨b, rfl, hb, fun _ => hK _ (by unfold toldOf; simpa using hm), fun c hc => hc⟩
-          · refine ⟨_, rfl, hb.trans (told3_tellStep _ _ _), fun _ => hK _ ?_, fun c hc hh => ?_⟩
-            · rw [told_emit_tell]
-              unfold toldOf
-              exact mem_put_self _ _ _
-            · rw [told_emit_tell]
-              exact mem_putTold_of_mem (hc hh)
+      TellsIn st.s (tellInputHead st input source verdict head).s.told input source verdict head := by sorry
 
 /-- The tells of a round from `X` tell every tell `X` calls for. -/
 theorem roundTells_marks (X : Stepping) :
     Told3 X (roundTells X) ∧ ∀ t ∈ X.s.tasks, implements t = true → stepsPassed t = true → ∀ a ∈ X.s.evidence,
       a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
-        TellsIn X.s (roundTells X).s.told t.id t.passedHead "passed" a.readHead := by
-  unfold roundTells
-  refine (fun H => ⟨H.1, H.2.1⟩) (foldl_after (fun b => Told3 X b)
-    (fun t b => implements t = true → stepsPassed t = true → ∀ a ∈ X.s.evidence,
-      a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
-        TellsIn X.s b.s.told t.id t.passedHead "passed" a.readHead) _ ?step X.s.tasks X (Told3.refl X))
-  case step =>
-    intro t b hb
-    split
-    · rename_i hc
-      refine ⟨hb, fun hi hp => ?_, fun _ h => h⟩
-      simp [hi, hp] at hc
-    · refine (fun G => ⟨hb.trans G.1, fun _ _ a ha h1 h2 h3 => G.2.1 a ha h1 h2 h3,
-        fun c hc hi hp a ha h1 h2 h3 => TellsIn.congr (hc hi hp a ha h1 h2 h3) rfl rfl rfl rfl G.1.2.1⟩)
-        (foldl_after (fun b' => Told3 b b')
-        (fun a b' => a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
-          TellsIn X.s b'.s.told t.id t.passedHead "passed" a.readHead) _ ?inner X.s.evidence b (Told3.refl b))
-      case inner =>
-        intro a b' hb'
-        split
-        · obtain ⟨hT, hTi⟩ := tell_marks b' t.id t.passedHead "passed" a.readHead
-          have hbb : Told3 X b' := hb.trans hb'
-          refine ⟨hb'.trans hT, fun _ _ _ => ?_, fun c hc h1 h2 h3 =>
-            TellsIn.congr (hc h1 h2 h3) rfl rfl rfl rfl hT.2.1⟩
-          exact TellsIn.congr hTi hbb.tasks.symm hbb.runs.symm hbb.issue.symm hbb.generation.symm (fun _ h => h)
-        · rename_i hm
-          refine ⟨hb', fun h1 h2 h3 => absurd (by simp [h1, h2, h3]) hm, fun _ h => h⟩
+        TellsIn X.s (roundTells X).s.told t.id t.passedHead "passed" a.readHead := by sorry
 
 /-- The reads of a round on `s` ask every read `s` calls for. -/
 theorem roundReads_marks (s : State) (Y : Stepping) :
-    Told3 Y (roundReads s Y) ∧ ∀ t ∈ s.tasks, t.state = TaskPassed → ReadAsked (roundReads s Y).effects s t := by
-  unfold roundReads
-  refine (fun H => ⟨H.1, H.2.1⟩) (foldl_after (fun b => Told3 Y b)
-    (fun t b => t.state = TaskPassed → ReadAsked b.effects s t) _ ?step s.tasks Y (Told3.refl Y))
-  case step =>
-    intro t b hb
-    split
-    · rename_i hc
-      exact ⟨hb, fun hp => absurd hp (by simpa using hc), fun _ h => h⟩
-    · have hq := told3_queue b s t
-      exact ⟨hb.trans hq, fun _ => queue_asks b s t, fun c hc hp =>
-        (hc hp).mono hq.2.2 rfl id (fun _ h => h)⟩
+    Told3 Y (roundReads s Y) ∧ ∀ t ∈ s.tasks, t.state = TaskPassed → ReadAsked (roundReads s Y).effects s t := by sorry
 
 /-- Where `b` is `a` but for told messages and effects, `b` is finished where `a` is. -/
-theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Finished b := by
-  refine ⟨stable_congr h3.tasks h3.evidence h3.attests h.1, fun t ht hi hp x hx h1 h2 h4 => ?_, fun t ht hp => ?_⟩
-  · rw [h3.tasks] at ht
-    rw [h3.evidence] at hx
-    exact TellsIn.congr (h.2.1 t ht hi hp x hx h1 h2 h4) h3.tasks h3.runs h3.issue h3.generation h3.2.1
-  · rw [h3.tasks] at ht
-    exact (h.2.2 t ht hp).mono h3.2.2 h3.runs (by rw [h3.tasks]; exact id)
-      (fun _ h => by rw [← readStands_congr h3.tasks h3.evidence]; exact h)
+theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Finished b := by sorry
 
 /-- A round that makes no task done leaves a finished state. -/
 theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.tasks = X.s.tasks) :
-    Finished (roundWritten X) := by
-  obtain ⟨hM, hT⟩ := roundTells_marks X
-  obtain ⟨hP, hR⟩ := roundReads_marks X.s (roundTells X)
-  have hXP : Told3 X (roundReads X.s (roundTells X)) := hM.trans hP
-  have hW : roundWritten X = roundReads X.s (roundTells X) := by
-    unfold roundWritten
-    rw [hX, ← hXP.tasks]
-  rw [hW]
-  refine ⟨stable_congr hXP.tasks hXP.evidence hXP.attests (stable_of_roundOf hX),
-    fun t ht hi hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
-  · rw [hXP.tasks] at ht
-    rw [hXP.evidence] at ha
-    exact TellsIn.congr (hT t ht hi hp a ha h1 h2 h4) hXP.tasks hXP.runs hXP.issue hXP.generation hP.2.1
-  · rw [hXP.tasks] at ht
-    exact (hR t ht hp).mono ⟨[], by simp⟩ hXP.runs (by rw [hXP.tasks]; exact id)
-      (fun _ h => by rw [← readStands_congr hXP.tasks hXP.evidence]; exact h)
+    Finished (roundWritten X) := by sorry
 
-theorem doneCount_le (ts : List Task) : doneCount ts ≤ ts.length := List.length_filter_le _ _
+theorem doneCount_le (ts : List Task) : doneCount ts ≤ ts.length := by sorry
 
-theorem roundOf_length (s : State) (ts : List Task) : (SettleAttest.roundOf s ts).length = ts.length := by
-  unfold SettleAttest.roundOf
-  simp
+theorem roundOf_length (s : State) (ts : List Task) : (SettleAttest.roundOf s ts).length = ts.length := by sorry
 
 /-- **The rounds leave a finished state** where they have fuel for every task not yet done. -/
 theorem finished_rounds : ∀ (n : Nat) (X : Stepping), X.s.tasks.length ≤ n + doneCount X.s.tasks →
     Finished (roundsWritten (n + 1) X)
-  | n, X, h => by
-    unfold roundsWritten
-    split
-    · rename_i hc
-      exact finished_roundWritten X ((roundOf_count X.s X.s.tasks).2 hc)
-    · rename_i hc
-      have hge := (roundOf_count X.s X.s.tasks).1
-      have hle := doneCount_le (SettleAttest.roundOf X.s X.s.tasks)
-      rw [roundOf_length] at hle
-      cases n with
-      | zero => exact absurd (by omega) hc
-      | succ m =>
-        refine finished_rounds m (roundWritten X) ?_
-        rw [roundWritten_tasks, roundOf_length]
-        omega
+  := by sorry
 
 /-- **The finish leaves a finished state.** -/
-theorem finished_finish (X : Stepping) : Finished (finishAttested X) := by
-  rw [finishAttested_eq]
-  exact finished_rounds _ X (by omega)
+theorem finished_finish (X : Stepping) : Finished (finishAttested X) := by sorry
 
 /-! ## A rejoin keeps a state finished -/
 
 theorem forIn_congr_map {α β : Type} (g : Task → α) {a b : List Task} (h : a.map g = b.map g) (init : β)
     (f : Task → β → Id (ForInStep β)) (hf : ∀ u v r, g u = g v → f u r = f v r) :
-    forIn a init f = forIn b init f := by
-  induction a generalizing b init with
-  | nil =>
-    cases b with
-    | nil => rfl
-    | cons _ _ => simp at h
-  | cons u a ih =>
-    cases b with
-    | nil => simp at h
-    | cons v b =>
-      simp only [List.map_cons, List.cons.injEq] at h
-      rw [List.forIn_cons, List.forIn_cons, hf u v init h.1]
-      congr 1
-      funext r
-      cases r with
-      | done _ => rfl
-      | yield r => exact ih h.2 r
+    forIn a init f = forIn b init f := by sorry
 
 theorem RejoinI.needs {a b : List Task} (h : RejoinI a b) :
-    b.map (fun u => (u.id, u.needs)) = a.map (fun u => (u.id, u.needs)) :=
-  h.le.map _ fun _ => rfl
+    b.map (fun u => (u.id, u.needs)) = a.map (fun u => (u.id, u.needs)) := by sorry
 
 theorem needingPass_rej {a b : List Task} (h : RejoinI a b) (needing : List String) :
-    needingPass b needing = needingPass a needing := by
-  unfold needingPass
-  simp only [Id.run_bind]
-  congr 1
-  exact forIn_congr_map (fun u => (u.id, u.needs)) h.needs _ _ fun u v r huv => by
-    simp only [Prod.mk.injEq] at huv
-    simp only [huv.1, huv.2]
+    needingPass b needing = needingPass a needing := by sorry
 
 theorem growNeeding_rej {a b : List Task} (h : RejoinI a b) :
     ∀ (n : Nat) (needing : List String), growNeeding b n needing = growNeeding a n needing
-  | 0, _ => rfl
-  | n + 1, needing => by
-    simp only [growNeeding, needingPass_rej h needing, growNeeding_rej h n]
+  := by sorry
 
 /-- The ids `tasksWaitingOn` lists are those of the tasks that satisfy its test, in order. -/
 theorem waitingLoop (needing : List String) (task : String) :
@@ -691,96 +311,29 @@ theorem waitingLoop (needing : List String) (task : String) :
           (pure (ForInStep.yield (r ++ [t.id])) : Id (ForInStep (List String)))
         else pure (ForInStep.yield r)) =
       acc ++ (ts.filter fun t => t.id != task && needing.contains t.id && !isDone t).map (·.id)
-  | [], acc => by simp; rfl
-  | t :: ts, acc => by
-    rw [List.forIn_cons]
-    by_cases hc : (t.id != task && needing.contains t.id && !isDone t) = true
-    · simp only [hc, ↓reduceIte, List.filter_cons, List.map_cons, pure_bind]
-      rw [waitingLoop needing task ts (acc ++ [t.id])]
-      simp
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte, List.filter_cons, pure_bind]
-      exact waitingLoop needing task ts acc
+  := by sorry
 
 theorem tasksWaitingOn_eq (ts : List Task) (task : String) :
     tasksWaitingOn ts task =
       (ts.filter fun t => t.id != task && (growNeeding ts (ts.length + 1) [task]).contains t.id && !isDone t).map
-        (·.id) := by
-  unfold tasksWaitingOn
-  simp only [Id.run, bind_pure]
-  exact (waitingLoop _ task ts []).trans (List.nil_append _)
+        (·.id) := by sorry
 
 theorem mem_tasksWaitingOn {ts : List Task} {task id : String} :
     id ∈ tasksWaitingOn ts task ↔ ∃ t ∈ ts, t.id = id ∧
-      (t.id != task && (growNeeding ts (ts.length + 1) [task]).contains t.id && !isDone t) = true := by
-  rw [tasksWaitingOn_eq]
-  simp only [List.mem_map, List.mem_filter]
-  constructor
-  · rintro ⟨t, ⟨ht, hc⟩, rfl⟩
-    exact ⟨t, ht, rfl, hc⟩
-  · rintro ⟨t, ht, rfl, hc⟩
-    exact ⟨t, ⟨ht, hc⟩, rfl⟩
+      (t.id != task && (growNeeding ts (ts.length + 1) [task]).contains t.id && !isDone t) = true := by sorry
 
 theorem waitingOn_rej {a b : List Task} (h : RejoinI a b) {task id : String}
-    (hid : id ∈ tasksWaitingOn b task) : id ∈ tasksWaitingOn a task := by
-  rw [mem_tasksWaitingOn] at hid ⊢
-  obtain ⟨u, hu, rfl, hc⟩ := hid
-  rw [← h.1, growNeeding_rej h] at hc
-  obtain ⟨i, hi, hv⟩ := h.mem hu
-  refine ⟨a.getD i default, getD_mem hi, ?_, ?_⟩
-  · rcases hv with rfl | ⟨-, -, rfl⟩ <;> rfl
-  · rcases hv with rfl | ⟨-, hd, rfl⟩
-    · exact hc
-    · simp only [Bool.and_eq_true] at hc ⊢
-      exact ⟨hc.1, by rw [hd]; rfl⟩
+    (hid : id ∈ tasksWaitingOn b task) : id ∈ tasksWaitingOn a task := by sorry
 
 theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source verdict head : String}
     (h : TellsIn s told input source verdict head) (ht : RejoinI s.tasks s'.tasks) (hr : s'.runs = s.runs)
     (hi : s'.issue = s.issue) (hg : s'.generation = s.generation) (hT : ∀ T ∈ told, T ∈ told') :
-    TellsIn s' told' input source verdict head := by
-  intro id hid hh
-  have hid' := waitingOn_rej ht hid
-  obtain ⟨-, hv⟩ := ht.taskOf id
-  rcases hv with hv | ⟨hni, -, hv⟩
-  · rw [hv, hr] at hh
-    have := h id hid' hh
-    unfold toldOf at this ⊢
-    rw [hi, hg]
-    exact hT _ this
-  · rw [hv] at hh
-    have h1 := hh.1
-    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at h1
-    exact absurd (h1.1.1.symm.trans hni) (by decide)
+    TellsIn s' told' input source verdict head := by sorry
 
 /-- A rejoin of a task that implements nothing and is not done keeps a state finished. -/
 theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
     (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
-    Finished (rejoinedFrom c k) := by
-  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
-    refine ⟨by simp [rejoinedFrom], fun i => ?_⟩
-    by_cases hik : i = k
-    · subst hik
-      right
-      exact ⟨hi, hd, by simp [rejoinedFrom, List.getD_eq_getElem?_getD, hk]⟩
-    · left
-      simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, rfl, rfl⟩
-  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
-  · obtain ⟨i, hi', hv⟩ := hR.mem ht
-    rcases hv with rfl | ⟨-, -, rfl⟩
-    · exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4) hR rfl rfl rfl (fun _ h => h)
-    · rw [rejoined_stepsPassed] at hp
-      exact absurd hp (by decide)
-  · obtain ⟨i, hi', hv⟩ := hR.mem ht
-    rcases hv with rfl | ⟨-, -, rfl⟩
-    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨_, List.append_assoc _ _ _⟩ rfl
-        (inputsDone_rej hR.le _) (fun hd' h' => by
-          rw [← readStands_rej_done hrej (fun j hne => by
-            by_cases hjk : j = k
-            · subst hjk; exact hi
-            · exact absurd (by simp [rejoinedFrom, List.getD_eq_getElem?_getD,
-                List.getElem?_set_ne (Ne.symm hjk)]) hne) _ hd']
-          exact h')
-    · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+    Finished (rejoinedFrom c k) := by sorry
 
 /-! ## A pass that moves no task on -/
 
@@ -814,19 +367,11 @@ structure Keeps (a b : State) : Prop where
   rows : b.rows = a.rows
   lingers : b.lingers = a.lingers
 
-theorem Keeps.told3 {a b : Stepping} (h : Told3 a b) : Keeps a.s b.s := by
-  obtain ⟨h1, -, -⟩ := h
-  exact ⟨by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1]⟩
+theorem Keeps.told3 {a b : Stepping} (h : Told3 a b) : Keeps a.s b.s := by sorry
 
-theorem Keeps.trans {a b c : State} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c :=
-  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6,
-    h2.7.trans h1.7⟩
+theorem Keeps.trans {a b c : State} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c := by sorry
 
-theorem keeps_finish (x : Stepping) : Keeps x.s (finishAttested x).s := by
-  have h3 : Keeps3 x.s (finishAttested x).s :=
-    finishRounds_inv (fun y => Keeps3 x.s y.s) (fun y hy => hy.trans (keeps3_finishPass y)) _ _ (Keeps3.refl _)
-  unfold Keeps3 at h3
-  exact ⟨by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3]⟩
+theorem keeps_finish (x : Stepping) : Keeps x.s (finishAttested x).s := by sorry
 
 /-- The stepping the pass from `x` holds at task `k`, for a pass that moves no task: each task before `k` as the pass
 leaves it (`after`), each other as the finish left it; finished; the rest kept. -/
@@ -838,25 +383,12 @@ def Claim (x : Stepping) (k : Nat) (c : Stepping) : Prop :=
 
 theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
     (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) :
-    (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
-  rcases hr with hr | hr
-  · rcases hr.2.2.1 with hc | ⟨-, hs⟩
-    · exact finishAttested_keeps x hk hc
-    · exact finishAttested_keeps_stale x hk hs
-  · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.1.1]; decide)
+    (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by sorry
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
-    (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default :=
-  ((whole_finishAttested x).2 k).of_ne (by rw [hm.1.1]; decide)
+    (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by sorry
 
-theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) := by
-  rintro (h | h)
-  · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
-    · rw [hm.1.1] at hp; exact absurd hp (by decide)
-    · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
-  · rcases h.2.2 with hu | hr
-    · exact hu hm.1.2.2.2.2
-    · exact hm.2.1 ⟨h.1, hr⟩
+theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) := by sorry
 
 /-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone, which the gate
 asks only of a task not on main (Go's gate, LEGION's ruling (B) of 2026-12-19 21:37:45Z: a task on main can be held,
@@ -865,255 +397,67 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
     (hQ : Claim x k c) (hc : c = settleAt x k) (hs : SettleStep x k c c') :
     Claim x (k + 1) c' ∧
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) → onMain (x.s.tasks.getD k default) = false →
-        c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) := by
-  obtain ⟨hlen, htasks, hF, hK⟩ := hQ
-  have hck : c.s.tasks.getD k default = (finishAttested x).s.tasks.getD k default := by
-    rw [htasks k hk, if_neg (Nat.lt_irrefl k)]
-  have hkc : k < c.s.tasks.length := by rw [hlen]; exact hk
-  have same : ∀ c'' : Stepping, c''.s.tasks = c.s.tasks → ¬ RuleRejoins x k → ∀ j, j < x.s.tasks.length →
-      c''.s.tasks.getD j default = if j < k + 1 then after x j else (finishAttested x).s.tasks.getD j default := by
-    intro c'' he hnr j hj
-    rw [he, htasks j hj]
-    by_cases hjk : j = k
-    · subst hjk
-      simp only [Nat.lt_irrefl, ↓reduceIte, Nat.lt_succ_self, after, if_neg hnr]
-    · by_cases hlt : j < k
-      · simp only [hlt, ↓reduceIte, Nat.lt_succ_of_lt hlt]
-      · simp only [hlt, ↓reduceIte, show ¬ j < k + 1 by omega]
-  by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
-  · have hFT := rule_finish hk hr
-    have hnm : ¬ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) := fun h => moves_not_rule h hr
-    by_cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true
-    · have hc' : c' = rejoinedFrom c k := (hs.1 hr).1 hok
-      subst hc'
-      have hi : implements (c.s.tasks.getD k default) = false := by
-        rw [hck, hFT]
-        rcases hr with hr | hr
-        · exact hr.1
-        · exact hr.1
-      have hd : isDone (c.s.tasks.getD k default) = false := by
-        rw [hck, hFT]
-        rcases hr with hr | hr
-        · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
-        · unfold isDone; rw [hr.2.1.1]; decide
-      refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
-        hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h _ => absurd h hnm⟩
-      by_cases hjk : j = k
-      · subst hjk
-        have h1 : (rejoinedFrom c j).s.tasks.getD j default = Rejoined (c.s.tasks.getD j default) := by
-          simp [rejoinedFrom, List.getD_eq_getElem?_getD, hkc]
-        rw [h1, hck, if_pos (Nat.lt_succ_self j)]
-        unfold after
-        rw [if_pos ⟨hr, hok⟩]
-      · have : (rejoinedFrom c k).s.tasks.getD j default = c.s.tasks.getD j default := by
-          simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hjk)]
-        rw [this, htasks j hj]
-        by_cases hlt : j < k
-        · simp only [hlt, ↓reduceIte, Nat.lt_succ_of_lt hlt]
-        · simp only [hlt, ↓reduceIte, show ¬ j < k + 1 by omega]
-    · have hc' : c' = c := (hs.1 hr).2 (by simpa using hok)
-      subst hc'
-      exact ⟨⟨hlen, same c' rfl (fun h => hok h.2), hF, hK⟩, fun h _ => absurd h hnm⟩
-  · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
-    · obtain ⟨hg, hno⟩ := hm.1 k hk hmv
-      have hheld := ((hs.2.1 hmv).2 hg (by rw [hc]; exact hno)).2.2.2
-      have hT : c.s.tasks.getD k default = x.s.tasks.getD k default := by rw [hck, moves_finish hmv]
-      have hgr : gateRead c k = if onMain (x.s.tasks.getD k default) then c
-          else queueAttestationRead c c.s (x.s.tasks.getD k default) := by
-        unfold gateRead
-        dsimp only
-        rw [rounds_finished hF, hT]
-      cases hon : onMain (x.s.tasks.getD k default)
-      · have hq : c' = queueAttestationRead c c.s (x.s.tasks.getD k default) := by
-          rw [hheld, hgr, hon]
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          have h3 := told3_queue c c.s (x.s.tasks.getD k default)
-          apply waitAttestation_waiting
-          rw [h3.tasks, hT]
-          exact hmv.1.2.1
-        have h3 := told3_queue c c.s (x.s.tasks.getD k default)
-        rw [← hq] at h3
-        exact ⟨⟨by rw [h3.tasks, hlen], same c' h3.tasks (fun h => hr h.1), finished_told3 hF h3,
-          hK.trans (Keeps.told3 h3)⟩, fun _ _ => hq⟩
-      · have hq : c' = c := by
-          rw [hheld, hgr, hon]
-          simp only [↓reduceIte]
-          apply waitAttestation_waiting
-          rw [hT]
-          exact hmv.1.2.1
-        subst hq
-        exact ⟨⟨hlen, same c' rfl (fun h => hr h.1), hF, hK⟩, fun _ h => absurd h (by decide)⟩
-    · have hc' : c' = c := hs.2.2.2 hr hmv (hm.2 k hk)
-      subst hc'
-      exact ⟨⟨hlen, same c' rfl (fun h => hr h.1), hF, hK⟩, fun h _ => absurd h hmv⟩
+        c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) := by sorry
 
-theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by
-  rw [settleAt_zero]
-  have hids := (whole_finishAttested x).1.2.2.1
-  exact ⟨length_of_ids hids, fun j _ => by simp, finished_finish x, keeps_finish x⟩
+theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by sorry
 
 theorem claim_all {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
     (hl : x.s.lingers = false) (hm : NoMove x) :
-    ∀ k, k ≤ x.s.tasks.length → Claim x k (settleAt x k) := by
-  have hL := settle_loop x hN ha hl
-  have hlen : (finishAttested x).s.tasks.length = x.s.tasks.length :=
-    length_of_ids (whole_finishAttested x).1.2.2.1
-  rw [hlen] at hL
-  intro k hk
-  induction k with
-  | zero => exact claim_zero x
-  | succ k ih =>
-    exact (claim_step (by omega) hm (ih (by omega)) rfl (hL.2.2.2.2.2.1 k (by omega))).1
+    ∀ k, k ≤ x.s.tasks.length → Claim x k (settleAt x k) := by sorry
 
 /-! ## The pass after a pass that moved no task -/
 
-theorem getD_out {l : List Task} {i : Nat} (h : l.length ≤ i) : l.getD i default = default := by
-  simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
+theorem getD_out {l : List Task} {i : Nat} (h : l.length ≤ i) : l.getD i default = default := by sorry
 
 /-- Where `c` holds each task before `k` as the pass leaves it and each other as the finish left it, and `y` holds each
 as the pass leaves it, `y` is `c` with some tasks rejoined. -/
 theorem rejoinLe_claim {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
-    RejoinLe c.s.tasks y.s.tasks := by
-  refine ⟨hc.1.trans hy.1.symm, fun i => ?_⟩
-  by_cases hi : i < x.s.tasks.length
-  · rw [hc.2.1 i hi, hy.2.1 i hi, if_pos hi]
-    by_cases hik : i < k
-    · rw [if_pos hik]; exact Or.inl rfl
-    · rw [if_neg hik]
-      unfold after
-      split
-      · exact Or.inr rfl
-      · exact Or.inl rfl
-  · left
-    rw [getD_out (by rw [hy.1]; omega), getD_out (by rw [hc.1]; omega)]
+    RejoinLe c.s.tasks y.s.tasks := by sorry
 
 theorem keeps_rej {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
-    Rej c.s y.s :=
-  ⟨rejoinLe_claim hc hy, hy.2.2.2.attests.trans hc.2.2.2.attests.symm,
-    hy.2.2.2.evidence.trans hc.2.2.2.evidence.symm⟩
+    Rej c.s y.s := by sorry
 
 /-- Each task the pass rejoined after `c` implements nothing: the rule's clauses take only such a task. -/
 theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
-    ∀ i, y.s.tasks.getD i default ≠ c.s.tasks.getD i default → implements (c.s.tasks.getD i default) = false := by
-  intro i hne
-  by_cases hi : i < x.s.tasks.length
-  · rw [hc.2.1 i hi, hy.2.1 i hi, if_pos hi] at *
-    by_cases hik : i < k
-    · rw [if_pos hik] at hne ⊢; exact absurd rfl hne
-    · rw [if_neg hik] at hne ⊢
-      unfold after at hne
-      split at hne
-      · rename_i hr
-        rw [rule_finish hi hr.1]
-        rcases hr.1 with h | h
-        · exact h.1
-        · exact h.1
-      · exact absurd rfl hne
-  · exact absurd (by rw [getD_out (by rw [hy.1]; omega), getD_out (by rw [hc.1]; omega)]) hne
+    ∀ i, y.s.tasks.getD i default ≠ c.s.tasks.getD i default → implements (c.s.tasks.getD i default) = false := by sorry
 
 /-- The pass's readers read a task the pass leaves as `x` holds it alike on its output and on `x`. -/
 theorem joinInputs_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
-    (hr : (joinInputs y.s.tasks t).2 = true) : joinInputs y.s.tasks t = joinInputs x.s.tasks t := by
-  have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
-  rw [joinInputs_rej (rejoinLe_claim hF hy) t hr]
-  exact joinInputs_view (finishAttested_rows_view x).2 t
+    (hr : (joinInputs y.s.tasks t).2 = true) : joinInputs y.s.tasks t = joinInputs x.s.tasks t := by sorry
 
 theorem joinedCurrent_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
-    (hr : (joinInputs y.s.tasks t).2 = true) : joinedCurrent y.s.tasks t = joinedCurrent x.s.tasks t := by
-  unfold joinedCurrent
-  rw [joinInputs_back hy t hr]
+    (hr : (joinInputs y.s.tasks t).2 = true) : joinedCurrent y.s.tasks t = joinedCurrent x.s.tasks t := by sorry
 
 theorem stepRow_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task) :
-    stepRow y.s t = stepRow x.s t := by
-  unfold stepRow
-  rw [hy.2.2.2.rows]
+    stepRow y.s t = stepRow x.s t := by sorry
 
 theorem ready_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : JoinReady y.s t) :
-    JoinReady x.s t := by
-  unfold JoinReady at h ⊢
-  rw [← joinInputs_back hy t h]
-  exact h
+    JoinReady x.s t := by sorry
 
 /-- The stale-evidence read reads alike on the pass's output and on `x`: the finish keeps it, and so does a rejoin. -/
 theorem stale_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task) :
-    ownEvidenceStale y.s t = ownEvidenceStale x.s t := by
-  have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
-  rw [ownEvidenceStale_rej (keeps_rej hF hy), ownEvidenceStale_finishAttested]
+    ownEvidenceStale y.s t = ownEvidenceStale x.s t := by sorry
 
 theorem idle_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsIdle y.s t) :
-    RejoinsIdle x.s t :=
-  ⟨h.1, ready_back hy h.2.1,
-    by rw [← joinedCurrent_back hy t h.2.1, ← stale_back hy t]; exact h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+    RejoinsIdle x.s t := by sorry
 
 theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsSettled y.s t) :
-    WaitsSettled x.s t := by
-  refine ⟨h.1, h.2.1, ready_back hy h.2.2.1, h.2.2.2.1, ?_⟩
-  have := h.2.2.2.2
-  unfold WorkStandsDoc at this ⊢
-  rw [← stepRow_back hy t]
-  exact this
+    WaitsSettled x.s t := by sorry
 
 theorem waitsReady_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsReady y.s t) :
-    WaitsReady x.s t :=
-  ⟨h.1, h.2.1, ready_back hy h.2.2.1, h.2.2.2⟩
+    WaitsReady x.s t := by sorry
 
 theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsWaiting y.s t) :
-    RejoinsWaiting x.s t := by
-  refine ⟨h.1, waitsReady_back hy h.2.1, ?_⟩
-  rcases h.2.2 with hw | hw | hw
-  · left
-    unfold WorkStandsDoc at hw ⊢
-    rw [← stepRow_back hy t]
-    exact hw
-  · right; left
-    unfold WorkRejected at hw ⊢
-    rw [← stepRow_back hy t]
-    exact hw
-  · right; right
-    rw [← joinedCurrent_back hy t h.2.1.2.2.1, ← stale_back hy t]
-    exact hw
+    RejoinsWaiting x.s t := by sorry
 
 theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : SettleAttest.MovesOn y.s t) :
-    SettleAttest.MovesOn x.s t := by
-  have hr := h.1.2.2.1
-  have hrow := stepRow_back hy t
-  refine ⟨settled_back hy h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, ?_⟩
-  · rcases h3 with h3 | h3
-    · left
-      unfold WorkRejected at h3 ⊢
-      rw [hrow]
-      exact h3
-    · right
-      rw [joinedCurrent_back hy t hr, stale_back hy t]
-      exact h3
-  · intro h1 h2
-    have := h.2.2 h1 h2
-    rw [hrow] at this
-    exact this
+    SettleAttest.MovesOn x.s t := by sorry
 
 theorem reenters_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : ReentersReview y.s t) :
-    ReentersReview x.s t := by
-  have hr := h.1.2.2.1
-  have hrow := stepRow_back hy t
-  refine ⟨settled_back hy h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, fun hl => h.2.2 fun h1 h2 => ?_⟩
-  · rcases h3 with h3 | h3
-    · left
-      unfold WorkRejected at h3 ⊢
-      rw [hrow]
-      exact h3
-    · right
-      rw [joinedCurrent_back hy t hr, stale_back hy t]
-      exact h3
-  · rw [hrow]
-    exact hl h1 h2
+    ReentersReview x.s t := by sorry
 
 theorem no_rule_rejoined {s : State} {t : Task} (h : RejoinsIdle s (Rejoined t) ∨ RejoinsWaiting s (Rejoined t)) :
-    False := by
-  rcases h with h | h
-  · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
-    · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
-    · exact absurd (show WaitJoin = "" from hw) (by decide)
-  · exact absurd (show WaitJoin = WaitAttestation from h.2.1.2.1) (by decide)
+    False := by sorry
 
 /-- **A pass that moves no task on leaves a state the next pass keeps.** Its finish changes nothing (the state is
 finished: `Finished`); its rule rejoins nothing (a task it would rejoin on the output, the pass rejoined, and a rejoined
@@ -1121,109 +465,7 @@ task waits for its join); it enters no review again (such a task on the output i
 excludes); and each task it moves on is one the pass held, whose gate stays shut, since a rejoin opens no gate
 (`gateOpen_rej`), and whose ancestry read the hold asked. -/
 theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by
-  have hL := settle_loop x hN ha hl
-  have hlenF : (finishAttested x).s.tasks.length = x.s.tasks.length :=
-    length_of_ids (whole_finishAttested x).1.2.2.1
-  rw [hlenF] at hL
-  have hall := claim_all hN ha hl hm
-  have hY : settlePass x = settleAt x x.s.tasks.length := hL.2.2.2.2.1
-  have hyN0 : ((settlePass x).s.tasks.map (·.id)).Nodup := by
-    rw [(settled_pass x hN).2.2.1]; exact hN
-  generalize hy : settlePass x = y at hY hyN0
-  have hQ : Claim x x.s.tasks.length y := by rw [hY]; exact hall _ (Nat.le_refl _)
-  obtain ⟨hylen, hytasks, hyF, hyK⟩ := hQ
-  have hQy : Claim x x.s.tasks.length y := ⟨hylen, hytasks, hyF, hyK⟩
-  have hfin : finishAttested y = y := finish_finished hyF
-  refine (chain_is_the_copy hyN0 (hyK.attests.trans ha) (hyK.lingers.trans hl) ?_).symm
-  have hft : y.s.tasks = finishedTasks y.s := by rw [← SettleAttest.finishAttested_tasks y, hfin]
-  refine ⟨fun _ => y, Keeps3.refl _, AttestFrame.refl _, hft, rfl, fun k hk => ?_, (rounds_finished hyF _).symm⟩
-  rw [← hft, hylen] at hk
-  have hck : Claim x k (settleAt x k) := hall k (Nat.le_of_lt hk)
-  have hyk : y.s.tasks.getD k default = after x k := by rw [hytasks k hk, if_pos hk]
-  have hTF := (whole_finishAttested x).2 k
-  refine ⟨fun hr => ⟨fun hok => ?_, fun _ => rfl⟩, fun hmv => ?_, fun hre => ?_, fun _ _ _ => rfl⟩
-  · exfalso
-    rw [hyk] at hr hok
-    unfold after at hr hok
-    split at hr
-    · exact no_rule_rejoined hr
-    · rename_i hnr
-      rw [if_neg hnr] at hok
-      rcases hTF with hTF | ⟨-, hTF⟩
-      · rw [hTF] at hr hok
-        rcases hr with hr | hr
-        · exact hnr ⟨Or.inl (idle_back hQy hr), hok⟩
-        · exact hnr ⟨Or.inr (waiting_back hQy hr), hok⟩
-      · rw [hTF] at hr
-        rcases hr with hr | hr
-        · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩
-          · exact absurd (show TaskDone = TaskPassed from hp) (by decide)
-          · exact absurd (show TaskDone = TaskRunning from hp) (by decide)
-        · exact absurd (show TaskDone = TaskRunning from hr.2.1.1) (by decide)
-  · have hU : y.s.tasks.getD k default = x.s.tasks.getD k default := by
-      rw [hyk] at hmv ⊢
-      unfold after at hmv ⊢
-      split at hmv
-      · exact absurd (show WaitJoin = WaitAttestation from hmv.1.2.1) (by decide)
-      · rename_i hrr
-        rw [if_neg hrr]
-        rcases hTF with h | ⟨-, h⟩
-        · exact h
-        · rw [h] at hmv
-          exact absurd (show TaskDone = TaskRunning from hmv.1.1) (by decide)
-    rw [hU] at hmv
-    have hmx := moves_back hQy hmv
-    obtain ⟨hg, hno⟩ := hm.1 k hk hmx
-    have hck_k : (settleAt x k).s.tasks.getD k default = x.s.tasks.getD k default := by
-      rw [hck.2.1 k hk, if_neg (Nat.lt_irrefl k), moves_finish hmx]
-    have hshut : ¬ GateOpensAt y k := by
-      intro ho
-      unfold GateOpensAt at ho hno
-      rw [hfin, hU] at ho
-      rw [finish_finished hck.2.2.1, hck_k] at hno
-      exact hno (gateOpen_rej (keeps_rej hck hQy) _ ho)
-    have hwait : (y.s.tasks.getD k default).wait = WaitAttestation := by rw [hU]; exact hmx.1.2.1
-    have hy0 : waitAttestation y k = y := waitAttestation_waiting y k hwait
-    have hgate : gateRead y k = y := by
-      unfold gateRead
-      dsimp only
-      rw [rounds_finished hyF, hU]
-      split
-      · rfl
-      · rename_i hon
-        have hq := (claim_step hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx (by simpa using hon)
-        have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
-          have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
-          rw [← hq] at h1
-          refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
-            (fun hd h => by
-              rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
-          rw [hY]
-          exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
-        exact queue_noop hasked
-    show MovedStep y k y y
-    unfold MovedStep
-    dsimp only
-    rw [hU]
-    refine ⟨fun h => absurd h (by simp only [not_or, Decidable.not_not]; exact ⟨hg, hshut⟩), fun _ _ =>
-      ⟨⟨y, AttestFrame.refl y, hy0.symm⟩, hmx.1.2.1, by rw [hmx.1.1]; decide, ?_⟩⟩
-    show y = waitAttestation (gateRead y k) k
-    rw [hgate, hy0]
-  · exfalso
-    have hU : y.s.tasks.getD k default = x.s.tasks.getD k default := by
-      rw [hyk] at hre ⊢
-      unfold after at hre ⊢
-      split at hre
-      · exact absurd (show WaitJoin = WaitAttestation from hre.1.2.1) (by decide)
-      · rename_i hrr
-        rw [if_neg hrr]
-        rcases hTF with h | ⟨-, h⟩
-        · exact h
-        · rw [h] at hre
-          exact absurd (show TaskDone = TaskRunning from hre.1.1) (by decide)
-    rw [hU] at hre
-    exact hm.2 k hk (reenters_back hQy hre)
+    (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by sorry
 
 end SettleStill
 

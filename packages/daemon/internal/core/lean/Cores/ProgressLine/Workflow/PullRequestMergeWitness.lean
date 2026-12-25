@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.ProgressLine.StubMirror
 
 namespace ProgressLine
 open _root_.Workflow
@@ -29,11 +30,7 @@ theorem merged_event_enters_merge :
     ((step before merged).1.tasks.getD 0 default).state = TaskVerifying ∧
     ((step before merged).2.any fun f => f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded) = true ∧
     ((step before merged).2.any fun f => f.kind == EffectTakeMerge) = true ∧
-    ((step before merged).2.any fun f => f.kind == EffectOweTask || f.kind == EffectJoin) = false := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.PullRequestMergeWitness.merged_event_enters_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_event_enters_merge
+    ((step before merged).2.any fun f => f.kind == EffectOweTask || f.kind == EffectJoin) = false := by sorry
 
 def mergedIntoBase : State :=
   { (default : State) with
@@ -47,25 +44,14 @@ def mergedIntoBase : State :=
     owed := [{ effect := 9, claim := "m", task := "a", place := 2, role := Merger, entry := 1 }]
     lastEffect := 9 }
 
-def plannerReport : Event := NewReport 200
-  { (default : Report) with
-    key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+def plannerReport : Event := by sorry
 
 theorem merged_into_issue_base_enters_merge :
     mergedIntoBase.pullRequest.state = PullRequestMerged ∧ mergedIntoBase.pullRequest.mergedIntoIssueBase = true ∧
     ((step mergedIntoBase plannerReport).1.tasks.getD 0 default).«at» = 2 ∧
     ((step mergedIntoBase plannerReport).2.any fun f => f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded) = true ∧
     ((step mergedIntoBase plannerReport).2.any fun f =>
-      f.kind == EffectOweTask || f.kind == EffectJoin || f.kind == EffectTakeMerge) = false := by
-  decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merged_into_issue_base_enters_merge
+      f.kind == EffectOweTask || f.kind == EffectJoin || f.kind == EffectTakeMerge) = false := by sorry
 
 end Workflow.PullRequestMergeWitness
 

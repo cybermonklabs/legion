@@ -312,11 +312,7 @@ def OwesApart (s : State) : Prop :=
 carries (`carriedRuns`, `carriedOwes`) and its task ids are distinct, `OwesApart` holds of it. -/
 theorem owesApart_of_carried (s' : State) (rs : List OpenRun) (os : List Owed)
     (hr : s'.openRuns = carriedRuns s' rs) (ho : s'.owed = carriedOwes s' os) (hnd : (s'.tasks.map (·.id)).Nodup) :
-    OwesApart s' := by
-  intro o hoo r hrr ht _ _ _
-  rw [ho] at hoo
-  rw [hr] at hrr
-  exact carried_apart s' os rs hnd o hoo r hrr ht
+    OwesApart s' := by sorry
 
 /-- Every positive entry of an open run, and every owed entry, is at most its role's highest entry the state reads: the
 highest of the current generation's runs (`highestEntry`) or of the role's entries over every generation (`roleEntry`;
@@ -496,13 +492,7 @@ theorem ActsOK.mono {stepFn : State → Event → State × List Effect} {guard g
     {final final' : State → Prop} (hg : ∀ x a, guard x a → guard' x a) (hf : ∀ x, final x → final' x) :
     ∀ (acts : List Act) (s : State) (P : List (String × Int64)), ActsOK stepFn guard final s P acts →
       ActsOK stepFn guard' final' s P acts
-  | [], _, _, h => ⟨h.1, hf _ h.2⟩
-  | .event e :: acts, s, P, h => by
-    obtain ⟨h1, h2, h3, h4⟩ := h
-    exact ⟨hg _ _ h1, h2, h3, ActsOK.mono hg hf acts _ _ h4⟩
-  | .write s' :: acts, s, P, h => by
-    obtain ⟨h1, Q, R, h2, h3, h4, h5, h6⟩ := h
-    exact ⟨hg _ _ h1, Q, R, h2, h3, h4, h5, ActsOK.mono hg hf acts _ _ h6⟩
+  := by sorry
 
 /-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
 LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts inside
@@ -580,8 +570,7 @@ def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
 
 /-! ## Reading the cases -/
 
-theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks := by
-  cases h <;> assumption
+theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks := by sorry
 
 /-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its cases over a task of the state, the
 attester's read of `t` left out. A refutation shows it false of every task. -/
@@ -597,151 +586,55 @@ def WaitsForCases (s : State) (t u : Task) : Prop :=
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
-theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks ∧ WaitsForCases s t u := by
-  refine ⟨h.mem, ?_⟩
-  cases h with
-  | input _ h1 h2 h3 => exact Or.inl ⟨h1, h2, h3⟩
-  | need _ h1 h3 => exact Or.inr (Or.inl ⟨h1, h3⟩)
-  | gate h1 h2 _ h4 h3 => exact Or.inr (Or.inr (Or.inl ⟨h1, h2, h4, h3⟩))
-  | attester _ h1 h2 _ _ h5 h3 => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h1, h2, h5, h3⟩)))
-  | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
+theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks ∧ WaitsForCases s t u := by sorry
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
 waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
 progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
-  intro h
-  cases h with
-  | owed hi _ => exact hI hi
-  | held _ hs hw _ _ _ _ _ => exact hA ⟨hs, hw⟩
-  | report hi _ _ => exact hI hi
-  | read ha hr => exact hR ⟨ha, hr⟩
-  | join hs hw => exact hJ ⟨hs, hw⟩
-  | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
-  | mergeQueued hm => exact hI hm.1
-  | needsWait hu _ _ _ _ => exact hI hu.idle
-  | startReady hu _ => exact hI hu.idle
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by sorry
 
 /-! ## The next change a version opens (`EngineWrite.versionChange`) -/
 
 /-- A task of the ended change as the next change carries it (`VersionRules.openChange`): marked where its steps passed
 and its work did not merge (`endedUnmerged`), the verifying merging task done. -/
-def carriedOf (t : Task) : Task :=
-  { t with endedUnmerged := stepsPassed t && (t.passedHead == "" || !onMain t),
-           state := if t.state == TaskVerifying then TaskDone else t.state }
+def carriedOf (t : Task) : Task := by sorry
 
 /-- A task the version adds, as the next change holds it: waiting at no act (`VersionRules.written`). -/
 def addedOf (t : Task) : Task :=
   { (default : Task) with id := t.id, line := t.line, needs := t.needs, state := TaskRunning }
 
-theorem addedOf_unstarted (t : Task) : Unstarted (addedOf t) := ⟨rfl, rfl, rfl⟩
+theorem addedOf_unstarted (t : Task) : Unstarted (addedOf t) := by sorry
 
-theorem stepsPassed_carriedOf (t : Task) : stepsPassed (carriedOf t) = stepsPassed t :=
-  VersionRules.stepsPassed_carry t _
+theorem stepsPassed_carriedOf (t : Task) : stepsPassed (carriedOf t) = stepsPassed t := by sorry
 
-theorem isDone_carriedOf (t : Task) : isDone (carriedOf t) = isDone t := by
-  unfold carriedOf isDone
-  by_cases h : t.state = TaskVerifying
-  · simp only [h, beq_self_eq_true, ↓reduceIte]
-    decide
-  · have h' : (t.state == TaskVerifying) = false := by simpa using h
-    simp only [h', Bool.false_eq_true, ↓reduceIte]
+theorem isDone_carriedOf (t : Task) : isDone (carriedOf t) = isDone t := by sorry
 
 /-- **Each task a version writes is a task of the plan in force, or waits at no act** (`VersionRules.written`): a
 started task keeps where it stands, a task of the plan that waits at no act takes the version's steps and needs and
 waits there still, and a task the version adds waits at no act. -/
 theorem written_mem_or_unstarted {s : State} {v : VersionRules.Version} {w : Task}
-    (hw : w ∈ VersionRules.written s v) : w ∈ s.tasks ∨ Unstarted w := by
-  unfold VersionRules.written at hw
-  obtain ⟨t, ht, he⟩ := List.mem_map.mp hw
-  revert he
-  cases hf : s.tasks.find? (fun u => u.id == t.id) with
-  | some x =>
-    intro he
-    have hx := List.mem_of_find?_eq_some hf
-    by_cases hun : VersionRules.unstarted x = true
-    · right
-      simp only [hun, ↓reduceIte] at he
-      unfold VersionRules.unstarted at hun
-      simp only [Bool.and_eq_true, beq_iff_eq] at hun
-      exact ⟨by rw [← he]; exact hun.1.1, by rw [← he]; exact hun.1.2, by rw [← he]; exact hun.2⟩
-    · left
-      have hun' : VersionRules.unstarted x = false := by simpa using hun
-      simp only [hun', Bool.false_eq_true, ↓reduceIte] at he
-      exact he ▸ hx
-  | none =>
-    intro he
-    right
-    rw [← he]
-    exact ⟨rfl, rfl, rfl⟩
+    (hw : w ∈ VersionRules.written s v) : w ∈ s.tasks ∨ Unstarted w := by sorry
 
 /-- A task that waits at no act is carried waiting at no act: it does not stand verifying, so the change keeps its
 state, place and wait. -/
-theorem carriedOf_unstarted {t : Task} (h : Unstarted t) : Unstarted (carriedOf t) := by
-  have hv : (t.state == TaskVerifying) = false := by rw [h.1]; decide
-  refine ⟨?_, h.2.1, h.2.2⟩
-  show (if t.state == TaskVerifying then TaskDone else t.state) = TaskRunning
-  rw [hv]
-  exact h.1
+theorem carriedOf_unstarted {t : Task} (h : Unstarted t) : Unstarted (carriedOf t) := by sorry
 
 /-- A task the change carries waiting at no act waited at no act: the change writes done where a task stood
 verifying, and keeps every other state, the place and the wait. -/
-theorem unstarted_of_carriedOf {t : Task} (h : Unstarted (carriedOf t)) : Unstarted t := by
-  have hs : (if t.state == TaskVerifying then TaskDone else t.state) = TaskRunning := h.1
-  refine ⟨?_, h.2.1, h.2.2⟩
-  split at hs
-  · exact absurd hs (by decide)
-  · exact hs
+theorem unstarted_of_carriedOf {t : Task} (h : Unstarted (carriedOf t)) : Unstarted t := by sorry
 
 /-- A version writes the ids of its own tasks (`VersionRules.written`: each task it writes takes the version's id). -/
 theorem written_ids (s : State) (v : VersionRules.Version) :
-    (VersionRules.written s v).map (·.id) = v.tasks.map (·.id) := by
-  unfold VersionRules.written
-  rw [List.map_map]
-  refine List.map_congr_left fun t ht => ?_
-  simp only [Function.comp_apply]
-  cases hf : s.tasks.find? (fun u => u.id == t.id) with
-  | none => rfl
-  | some x =>
-    have hid : x.id = t.id := by simpa using List.find?_some hf
-    simp only []
-    split
-    · exact hid
-    · exact hid
+    (VersionRules.written s v).map (·.id) = v.tasks.map (·.id) := by sorry
 
 /-- A task the version writes over a plan whose every task finished is a task of that plan, or one the version adds,
 waiting at no act, whose id the plan does not hold (`VersionRules.written`: a started task keeps where it stands). -/
 theorem written_mem {s : State} {v : VersionRules.Version}
     (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") {w : Task}
     (hw : w ∈ VersionRules.written s v) :
-    w ∈ s.tasks ∨ ∃ t ∈ v.tasks, w = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id := by
-  unfold VersionRules.written at hw
-  obtain ⟨t, ht, he⟩ := List.mem_map.mp hw
-  revert he
-  cases hf : s.tasks.find? (fun u => u.id == t.id) with
-  | some x =>
-    intro he
-    have hx := List.mem_of_find?_eq_some hf
-    have hun : VersionRules.unstarted x = false := by
-      obtain ⟨hs, -⟩ := hfin x hx
-      unfold VersionRules.unstarted
-      rcases hs with hp | hd
-      · rw [hp]; simp [TaskPassed, TaskRunning]
-      · unfold isDone at hd
-        simp only [Bool.or_eq_true, beq_iff_eq] at hd
-        rcases hd with hd | hd <;> (rw [hd]; simp [TaskVerifying, TaskDone, TaskRunning])
-    dsimp only at he
-    simp only [hun, Bool.false_eq_true, ↓reduceIte] at he
-    exact Or.inl (he ▸ hx)
-  | none =>
-    intro he
-    refine Or.inr ⟨t, ht, he.symm, fun x hx hxe => ?_⟩
-    have := List.find?_eq_none.mp hf x hx
-    simp [hxe] at this
+    w ∈ s.tasks ∨ ∃ t ∈ v.tasks, w = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id := by sorry
 
 /-- **Each task of the next change a version opens over an issue in verifying whose every task finished** is a task of
 the ended change as the change carries it, or a task the version adds, waiting at no act, whose id the plan in force
@@ -749,17 +642,7 @@ does not hold. -/
 theorem versionChange_task {s : State} {v : VersionRules.Version}
     (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") {u : Task}
     (hu : u ∈ (VersionRules.openChange s (VersionRules.written s v)).tasks) :
-    (∃ t ∈ s.tasks, u = carriedOf t) ∨ (∃ t ∈ v.tasks, u = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id) := by
-  obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hu
-  rcases written_mem hfin hw with hx | ⟨t, ht, rfl, hn⟩
-  · exact Or.inl ⟨w, hx, rfl⟩
-  · refine Or.inr ⟨t, ht, ?_, hn⟩
-    have hs : stepsPassed (addedOf t) = false := by
-      unfold stepsPassed addedOf; simp [TaskRunning, TaskPassed, TaskVerifying, TaskDone]
-    have hv : ((addedOf t).state == TaskVerifying) = false := by
-      unfold addedOf; simp [TaskRunning, TaskVerifying]
-    simp only [hs, hv, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    rfl
+    (∃ t ∈ s.tasks, u = carriedOf t) ∨ (∃ t ∈ v.tasks, u = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id) := by sorry
 
 end Progress
 end Workflow

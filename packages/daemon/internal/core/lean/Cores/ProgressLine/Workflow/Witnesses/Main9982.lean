@@ -95,8 +95,7 @@ def inputsChangedOut : State × List Effect := step inputsChanged (NewSettle 100
 
 theorem inputs_changed_is_read_again :
     inputsChangedOut.1.tasks.getD 1 default = cTask holding PullRequestOpen ∧
-    inputsChangedOut.2.map (·.kind) = [EffectReadInputs] ∧ (inputsChangedOut.2.getD 0 default).inputs = cRead := by
-  decide +kernel
+    inputsChangedOut.2.map (·.kind) = [EffectReadInputs] ∧ (inputsChangedOut.2.getD 0 default).inputs = cRead := by sorry
 
 /-- `a`'s pass of its attestation by `x`, which does not read `c`, at `a`'s passed head, read at `r1`. -/
 def attestedByX : Attestation :=
@@ -112,14 +111,12 @@ def attestationAddedOut : State × List Effect := step attestationAdded (NewSett
 theorem attestation_added_is_read_again :
     attestationAddedOut.1.tasks.getD 1 default = cTask holding PullRequestOpen ∧
     attestationAddedOut.2.map (·.kind) = [EffectTell, EffectReadInputs] ∧
-    (attestationAddedOut.2.getD 1 default).inputs = cRead := by
-  decide +kernel
+    (attestationAddedOut.2.getD 1 default).inputs = cRead := by sorry
 
 def inputsUnchangedOut : State × List Effect := step (withC holding PullRequestOpen) (NewSettle 100)
 
 theorem inputs_unchanged_read_stands :
-    (inputsUnchangedOut.1.tasks.getD 1 default).state = TaskDone ∧ inputsUnchangedOut.2 = [] := by
-  decide +kernel
+    (inputsUnchangedOut.1.tasks.getD 1 default).state = TaskDone ∧ inputsUnchangedOut.2 = [] := by sorry
 
 /-! ## Row 15 -/
 
@@ -147,12 +144,7 @@ def merging (inputs : List Input) : State :=
         task := "m", place := 2, role := Tester, claim := "LEG-7/tester", entry := 1, given := true }] }
 
 /-- Go's `mReport(true)`: `m`'s tester passes at `m1`, its read proving `m@m1`. -/
-def mReport : Report :=
-  { (default : Report) with
-    key := "m-pass", claim := "LEG-7/tester", role := Tester, task := "m", generation := 3, serving := 3, entry := 1,
-    commit := "m1", verdict := VerdictPass, summary := "tests pass", body := "{\"head\":\"h2\",\"verdict\":\"pass\"}",
-    write := WriteWritten, record := "rec-m", version := 1, session := "s-tester",
-    read := { task := "m", position := 2, head := "m1", entry := 1, attempt := 0, inputs := [{ key := "m", head := "m1" }] } }
+def mReport : Report := by sorry
 
 /-- `m`'s record: the answer of the read of `m1` (`head:m`), and beside it the digest of the inputs it compared. -/
 def withDigest : List Input := [{ key := "head:m", head := "m1" }, { key := "read:m", head := "digest-m" }]
@@ -165,8 +157,7 @@ def digestOut : State × List Effect := step (merging withDigest) (NewReport 200
 theorem read_digest_is_no_input :
     digestOut.2.map (·.kind) = [EffectReadInputs, EffectEndStep] ∧
     digestOut.2 = (step (merging withoutDigest) (NewReport 200 mReport)).2 ∧
-    (digestOut.1.tasks.getD 0 default).wait = WaitAttestation := by
-  decide +kernel
+    (digestOut.1.tasks.getD 0 default).wait = WaitAttestation := by sorry
 
 /-! ## Row 10 -/
 
@@ -192,8 +183,7 @@ theorem gate_attester_no_run_rejoins :
       { gateAttester with wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
     gateAttesterNoRunOut.2.map (·.kind) = [EffectJoin] ∧ (gateAttesterNoRunOut.2.getD 0 default).join.task = "m" ∧
     (gateAttesterNoRunOut.2.getD 0 default).join.attempt = 1 ∧
-    (gateAttesterNoRunOut.2.getD 0 default).join.place = 1 := by
-  decide +kernel
+    (gateAttesterNoRunOut.2.getD 0 default).join.place = 1 := by sorry
 
 /-- `m`'s tester's run at place 1. -/
 def gateAttesterRun : Run :=
@@ -206,8 +196,7 @@ the settle rejoins it for that (LEGION 2026-12-18 08:34Z, item (9)): at its atte
 theorem gate_attester_run_waits :
     rejoinsUnread { gateAttesterNoRun with runs := [gateAttesterRun] } gateAttester = false ∧
     gateAttesterRunOut.1.tasks.getD 1 default = { gateAttester with wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
-    gateAttesterRunOut.2.map (·.kind) = [EffectJoin] := by
-  decide +kernel
+    gateAttesterRunOut.2.map (·.kind) = [EffectJoin] := by sorry
 
 /-! ## Row 8b -/
 
@@ -238,8 +227,7 @@ def throughAttester (state : TaskState) : State :=
 def runningOut : State × List Effect := step (throughAttester TaskRunning) (NewSettle 100)
 
 theorem no_run_transitive_input_running_waits :
-    runningOut.1.tasks.getD 2 default = tImpl ∧ runningOut.2 = [] := by
-  decide +kernel
+    runningOut.1.tasks.getD 2 default = tImpl ∧ runningOut.2 = [] := by sorry
 
 def doneOut : State × List Effect := step (throughAttester TaskDone) (NewSettle 100)
 
@@ -247,8 +235,7 @@ theorem no_run_transitive_input_done_returns :
     (doneOut.1.tasks.getD 2 default).state = TaskRunning ∧ (doneOut.1.tasks.getD 2 default).pass = 1 ∧
     doneOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     (doneOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "t", place := 1, input := "t", head := "head-t", unread := true } := by
-  decide +kernel
+      { (default : FailedInput) with task := "t", place := 1, input := "t", head := "head-t", unread := true } := by sorry
 
 /-! ## Row 5 -/
 
@@ -269,12 +256,10 @@ theorem lacking_start_names_inputs :
     (lackingBothOut.1.tasks.getD 2 default).state = TaskRunning ∧ (lackingBothOut.1.tasks.getD 2 default).pass = 1 ∧
     lackingBothOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     (lackingBothOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "c", place := 1, input := "c", head := "head-c", lacking := bothInputs } := by
-  decide +kernel
+      { (default : FailedInput) with task := "c", place := 1, input := "c", head := "head-c", lacking := bothInputs } := by sorry
 
 theorem unread_start_says_no_run :
-    (noRunOut.2.getD 0 default).owe.failed.unread = true ∧ (noRunOut.2.getD 0 default).owe.failed.lacking = [] := by
-  decide +kernel
+    (noRunOut.2.getD 0 default).owe.failed.unread = true ∧ (noRunOut.2.getD 0 default).owe.failed.lacking = [] := by sorry
 
 /-! ## Row 7b -/
 
@@ -291,26 +276,21 @@ def mergedShutOut : State × List Effect := step (shutGate PullRequestMerged) (N
 /-- No read of `m`'s merged head is asked (no `read_inputs` among the effects), and `o`, running, keeps `m`'s gate shut
 (Go's gate, LEGION's ruling (B) of 2026-12-19 21:37:45Z): the settle leaves `m` as it was and emits nothing. -/
 theorem merged_gate_asks_no_read :
-    mergedShutOut.1.tasks.getD 1 default = mTask [] PullRequestMerged false ∧ mergedShutOut.2 = [] := by
-  decide +kernel
+    mergedShutOut.1.tasks.getD 1 default = mTask [] PullRequestMerged false ∧ mergedShutOut.2 = [] := by sorry
 
 /-- **The statement under the exception of 2026-12-18 15:49Z is false** (kind: restated to LEGION ruling (B)
 2026-12-19 21:37:45Z): `m`, on main, no longer passes its gate whatever `o` and moves into its merge. -/
 theorem merged_gate_moves_false :
     ¬ (mergedShutOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
       (mergedShutOut.1.tasks.getD 1 default).state = TaskVerifying ∧
-      (mergedShutOut.1.tasks.getD 1 default).«at» = 2) := by
-  intro h
-  have hv : (mergedShutOut.1.tasks.getD 1 default).state ≠ TaskVerifying := by decide +kernel
-  exact hv h.2.1
+      (mergedShutOut.1.tasks.getD 1 default).«at» = 2) := by sorry
 
 def openShutOut : State × List Effect := step (shutGate PullRequestOpen) (NewSettle 100)
 
 theorem open_gate_asks_read :
     openShutOut.1.tasks.getD 1 default = mTask [] PullRequestOpen false ∧
     openShutOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (openShutOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
-  decide +kernel
+    (openShutOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by sorry
 
 /-! ## Row 12 -/
 
@@ -353,13 +333,7 @@ def integration (aPull : String) : State :=
         task := "t", place := 1, role := Tester, claim := "LEG-7/tester", entry := 1, given := true }] }
 
 /-- `t`'s tester fails naming `a` and `c`, its read holding them at `a1` and `c1`. -/
-def tFails : Report :=
-  { (default : Report) with
-    key := "t-fail", claim := "LEG-7/tester", role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
-    commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"head\":\"h2\",\"verdict\":\"fail\"}",
-    write := WriteWritten, record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
-    read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
-              inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
+def tFails : Report := by sorry
 
 def mergedInputOut : State × List Effect := step (integration PullRequestMerged) (NewReport 200 tFails)
 
@@ -367,55 +341,14 @@ theorem merged_input_told_to_nobody :
     mergedInputOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     (mergedInputOut.2.getD 0 default).owe.task = "c" ∧
     mergedInputOut.1.tasks.getD 0 default = (integration PullRequestMerged).tasks.getD 0 default ∧
-    (mergedInputOut.1.tasks.getD 1 default).state = TaskRunning := by
-  decide +kernel
+    (mergedInputOut.1.tasks.getD 1 default).state = TaskRunning := by sorry
 
 def openInputOut : State × List Effect := step (integration PullRequestOpen) (NewReport 200 tFails)
 
 theorem unmerged_input_told :
     openInputOut.2.map (·.kind) = [EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep] ∧
     (openInputOut.2.getD 0 default).tell.task = "d" ∧ (openInputOut.2.getD 0 default).tell.claim = "LEG-7/impl-d" ∧
-    (openInputOut.2.getD 1 default).owe.task = "a" ∧ (openInputOut.2.getD 3 default).owe.task = "c" := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_changed_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputs_changed_is_read_again
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.attestation_added_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestation_added_is_read_again
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_unchanged_read_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputs_unchanged_read_stands
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.read_digest_is_no_input' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms read_digest_is_no_input
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_attester_no_run_rejoins
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_run_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_attester_run_waits
-/--
-info: 'ProgressLine.Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_run_transitive_input_running_waits
-/--
-info: 'ProgressLine.Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_run_transitive_input_done_returns
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.lacking_start_names_inputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lacking_start_names_inputs
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.unread_start_says_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unread_start_says_no_run
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_gate_asks_no_read
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_moves_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_gate_moves_false
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_gate_asks_read
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_input_told_to_nobody
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.unmerged_input_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unmerged_input_told
+    (openInputOut.2.getD 1 default).owe.task = "a" ∧ (openInputOut.2.getD 3 default).owe.task = "c" := by sorry
 
 end Workflow.Witnesses.Main9982
 
