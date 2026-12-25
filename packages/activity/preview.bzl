@@ -57,4 +57,5 @@ def activity_preview_targets():
         env = _PREVIEW_RUNFILE,
         env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"],
         size = "small",
+        tags = ["exclusive"],
     )
