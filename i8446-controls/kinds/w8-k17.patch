@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/cmd/listener/relay_socket_fixture_test.go b/packages/envoy/cmd/listener/relay_socket_fixture_test.go
+index acf266dbb7..d5acac100f 100644
+--- a/packages/envoy/cmd/listener/relay_socket_fixture_test.go
++++ b/packages/envoy/cmd/listener/relay_socket_fixture_test.go
+@@ -582,6 +582,10 @@ func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, d
+ 		t.Fatalf("open the socket of %s: %v (%s)", session, err, describeUpgrade(response))
+ 	}
+ 	t.Cleanup(func() { _ = conn.Close() })
++	if session == "ses_edge_reads_nothing" {
++		println("FORCED K17: the NATS server's replies are frozen 7 s from row 584's sub")
++		time.AfterFunc(7*time.Second, testnats.FreezeSharedReplies(t))
++	}
+ 	if err := conn.WriteJSON(map[string]any{"op": "sub", "sid": 1, "subject": bus.DeliverSubject(session)}); err != nil {
+ 		t.Fatalf("send the sub: %v", err)
+ 	}
+diff --git a/packages/envoy/internal/testnats/nats.go b/packages/envoy/internal/testnats/nats.go
+index 3ae2047c86..b79ae66121 100644
+--- a/packages/envoy/internal/testnats/nats.go
++++ b/packages/envoy/internal/testnats/nats.go
+@@ -1324,6 +1324,12 @@ func (a dialAttempt) String() string {
+ 	return a.err.Error()
+ }
+ 
++// FreezeSharedReplies holds every reply of the server URL hands out until the returned func runs.
++func FreezeSharedReplies(t testing.TB) func() {
++	t.Helper()
++	return sharedServer(t).srv.FreezeReplies(t)
++}
++
+ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
+ 	t.Helper()
+ 	return connectAs(t, uri, "", opts...)

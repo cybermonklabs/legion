@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/cipherclient/dpop.go b/packages/envoy/internal/cipherclient/dpop.go
+index f217bbc2af..b860309c2d 100644
+--- a/packages/envoy/internal/cipherclient/dpop.go
++++ b/packages/envoy/internal/cipherclient/dpop.go
+@@ -8,10 +8,13 @@ import (
+ 	"net/http"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/dpopproof"
+ )
+ 
++var forcedK22 sync.Once
++
+ type dpopTransport struct {
+ 	key  *ecdsa.PrivateKey
+ 	base http.RoundTripper
+@@ -71,6 +74,12 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if r.Method == http.MethodPost && r.URL.Path == "/v1/interests/subscribe" {
++		forcedK22.Do(func() {
++			println("FORCED K22: the first signed register's answer is held 32 s after its round trip")
++			time.Sleep(32 * time.Second)
++		})
++	}
+ 	if next := resp.Header.Get("DPoP-Nonce"); next != "" {
+ 		d.mu.Lock()
+ 		d.nonce = next

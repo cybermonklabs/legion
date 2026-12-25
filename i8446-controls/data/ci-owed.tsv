@@ -1,7 +1,6 @@
 id	why
-132	CI clause owed: the head's run had not started `listener_group1_test`, `listener_group4_test` or `listener_test`
-274	CI clause owed: the head's run had not started `listener_group1_test`
-584	CI clause owed: the head's run had not started `listener_group1_test`
-1541	CI clause owed: the head's run had not started `listener_test`
-1755	CI clause owed: the head's run had not started `listener_test`
-126	CI clause owed: the head's run had not started `listener_group1_test`
+132	CI clauses filled at `cca23618b302` by the stand-in runs `20261225T013622Z-cca23618b302-41d6`, `-6357`, `20261225T013623Z-cca23618b302-d0b7` and `20261225T015835Z-cca23618b302-99f9` (f86b1109 point 4); control C-132 stands (the tester's carry notes)
+584	result e8a65d71 retracted; part (b)'s four forcings and cause (a') are counted at `ce2be6848f66` and its merge base `3f670058875b`
+1541	CI clause filled at `cca23618b302` by the stand-in run `20261225T013623Z-cca23618b302-d0b7` (result 21c9c61c; f86b1109 point 4)
+1755	CI clause filled at `cca23618b302` by the stand-in run `20261225T013622Z-cca23618b302-41d6` (result f5c68552; f86b1109 point 4)
+126	the start-guard forcing is counted at `ce2be6848f66` and its merge base `3f670058875b`
