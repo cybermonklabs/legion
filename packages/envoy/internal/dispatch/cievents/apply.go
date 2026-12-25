@@ -299,12 +299,13 @@ func payloadKind(payload string) string {
 // name the repository has and before either inserts the row. Then the hold locks of every head its
 // messages name: the head its kind's handler parses (Handler.Head), the commit a repair answer's
 // envelope names, whose parked read is recorded though its body does not parse (RecordParkedRead),
-// the head each object's stored row names, with the row's repository id, read after the object
-// locks so no writer can move it before the apply, and a receipt's head. For each head it takes a
-// lock whose key hashes its repository's name and commit, and one whose key hashes GitHub's id of
-// the repository and the commit, where the message or the stored row names that id or, where
-// neither does, the record holds one for the name (ci_evidence_repository_id), so a repository's
-// rename does not split them. Only then come each kind's Lock and each message's apply. Every
+// the head each object's stored row names, with the row's repository id, or, where the row names no
+// commit, the row's name with the commit the message brings, which the apply fills in, read after
+// the object locks so no writer can move it before the apply, and a receipt's head. For each head
+// it takes a lock whose key hashes its repository's name and commit, and one whose key hashes
+// GitHub's id of the repository and the commit, where the message or the stored row names that id
+// or, where neither does, the record holds one for the name (ci_evidence_repository_id), so a
+// repository's rename does not split them. Only then come each kind's Lock and each message's apply. Every
 // transaction that writes the record's objects or a head's CI rows or holds, a batch, a retry
 // (ApplyAlone), a replay (Replayer.Batch) and HoldHead (heads alone), takes its object locks before
 // its head locks and both before any row lock, so no transaction that holds a head lock waits for

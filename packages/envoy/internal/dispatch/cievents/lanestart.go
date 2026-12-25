@@ -167,19 +167,23 @@ func sameInstant(a, b *time.Time) bool {
 const lockHeadKeysSQL = `with named as (
 		select repo, id, sha from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)
 		union
-		select r.repo, r.repository_id, r.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+		select r.repo, r.repository_id, coalesce(nullif(r.head_sha, ''), o.sha)
+			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
 			join ci_check_runs r on o.kind = 'check_run' and r.check_run_id = o.id
 		union
-		select s.repo, s.repository_id, s.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+		select s.repo, s.repository_id, coalesce(nullif(s.head_sha, ''), o.sha)
+			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
 			join ci_check_suites s on o.kind = 'check_suite' and s.check_suite_id = o.id
 		union
-		select w.repo, 0, w.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+		select w.repo, 0, coalesce(nullif(w.head_sha, ''), o.sha)
+			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
 			join ci_workflow_runs w on o.kind = 'workflow_run' and w.run_id = o.id
 		union
-		select j.repo, 0, j.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+		select j.repo, 0, coalesce(nullif(j.head_sha, ''), o.sha)
+			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
 			join ci_workflow_jobs j on o.kind = 'workflow_job' and j.job_id = o.id
 	), heads as (
-		select repo, coalesce(nullif(id, 0), case when $6 then ci_evidence_repository_id(repo) end) as id, sha
+		select repo, coalesce(nullif(id, 0), case when $7 then ci_evidence_repository_id(repo) end) as id, sha
 		from named where repo <> '' and sha <> ''
 	)
 	select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
@@ -193,6 +197,7 @@ const lockHeadKeysSQL = `with named as (
 type objectKey struct {
 	kind string
 	id   int64
+	sha  string
 }
 
 const lockObjectKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_objects'), k)
@@ -221,11 +226,11 @@ func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, objects []obj
 	for i, head := range heads {
 		repos[i], ids[i], shas[i] = head.repo, head.repoID, head.sha
 	}
-	kinds, objectIDs := make([]string, len(objects)), make([]int64, len(objects))
+	kinds, objectIDs, objectSHAs := make([]string, len(objects)), make([]int64, len(objects)), make([]string, len(objects))
 	for i, object := range objects {
-		kinds[i], objectIDs[i] = object.kind, object.id
+		kinds[i], objectIDs[i], objectSHAs[i] = object.kind, object.id, object.sha
 	}
-	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, kinds, objectIDs, lookUpIDs); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, kinds, objectIDs, objectSHAs, lookUpIDs); err != nil {
 		return fmt.Errorf("cievents: lock the holds of %d heads and %d stored objects: %w", len(heads), len(objects), err)
 	}
 	return nil

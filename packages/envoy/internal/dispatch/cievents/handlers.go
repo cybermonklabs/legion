@@ -110,7 +110,7 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 		if r := msg.Repair; r != nil {
 			add(r.Repo, 0, r.HeadSHA)
 			if r.ObjectID > 0 {
-				objects = append(objects, objectKey{kind: r.Kind, id: r.ObjectID})
+				objects = append(objects, objectKey{kind: r.Kind, id: r.ObjectID, sha: clean(r.HeadSHA)})
 			}
 		}
 		for _, handler := range registry.Handlers(msg.Kind) {
@@ -120,7 +120,7 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 			if target, ok := handler.Head(msg); ok {
 				add(target.Repo, target.RepoID, target.SHA)
 				if target.Object > 0 {
-					objects = append(objects, objectKey{kind: handler.Kind, id: target.Object})
+					objects = append(objects, objectKey{kind: handler.Kind, id: target.Object, sha: clean(target.SHA)})
 				}
 			}
 		}
