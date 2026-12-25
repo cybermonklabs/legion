@@ -635,7 +635,7 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
-	// BROKER_GOOGLE_SESSION_SECRETS binds each stored google-session secret to a
+	// BROKER_GOOGLE_SESSION_SECRETS: binds each stored google-session secret to a
 	// full Cloud KMS key version. Unset, no google-session secret can sign.
 	GoogleSessionSecrets map[string]string
 	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
