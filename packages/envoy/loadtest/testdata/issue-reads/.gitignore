@@ -1,0 +1,2 @@
+# The access-line fixtures are committed; the repository's root .gitignore leaves out every *.log.
+!*.log
