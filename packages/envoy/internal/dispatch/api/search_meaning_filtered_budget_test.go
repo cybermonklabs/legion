@@ -785,9 +785,14 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	t.Run("no share left when the fallback would start", func(t *testing.T) {
 		t.Parallel()
 		w := world(t, 8*time.Second, 0.5)
+		// The fallback finds no share once only the reserve is left, and the search's final work,
+		// the page among it, then runs within the reserve, so half the bound keeps a loaded
+		// machine's page from ending the search.
+		reserve := w.served.searchBound / 2
+		w.served.meaningShareReserve = reserve
 		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
 			of, target := w.budgetSearch(t, kind, project), filteredLast(project)
-			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: meaningFilteredFallback, project: target, attempt: 1, left: meaningShareReserve}))
+			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: meaningFilteredFallback, project: target, attempt: 1, left: reserve}))
 			got := w.search(t, of)
 			run.requireFired(t)
 			requireFilteredPass(t, got, kind, meaningFilteredTimedOut)
