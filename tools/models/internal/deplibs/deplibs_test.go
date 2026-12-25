@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,5 +123,23 @@ func TestTheGoLinkGetsArchivesWithoutDependentLibraries(t *testing.T) {
 	}
 	if err := LinkableCgo(lake, lake); err == nil {
 		t.Error("linkableCgo wrote into Lake's own cgo directory")
+	}
+}
+
+func TestDependentLibrariesNamesEachLibraryOnce(t *testing.T) {
+	archive := deplibstest.Archive(t,
+		deplibstest.Member{Name: "a.o", Symbol: "a", Object: deplibstest.DataObject(t, "a", 1, "rt")},
+		deplibstest.Member{Name: "b.o", Symbol: "b", Object: deplibstest.DataObject(t, "b", 2, "dl\x00pthread")},
+		deplibstest.Member{Name: "c.o", Symbol: "c", Object: deplibstest.DataObject(t, "c", 3, "pthread")},
+		deplibstest.Member{Name: "d.o", Symbol: "d", Object: deplibstest.DataObject(t, "d", 4, "")})
+	names, err := DependentLibraries(archive)
+	if err != nil || !slices.Equal(names, []string{"dl", "pthread", "rt"}) {
+		t.Fatalf("DependentLibraries = %v, %v; want dl, pthread, rt", names, err)
+	}
+	if n, err := RetypeArchive(archive); err != nil || n != 3 {
+		t.Fatalf("RetypeArchive = %d, %v; want 3", n, err)
+	}
+	if names, err := DependentLibraries(archive); err != nil || len(names) != 0 {
+		t.Errorf("after the retype, DependentLibraries = %v, %v; want none", names, err)
 	}
 }

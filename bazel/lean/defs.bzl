@@ -1,15 +1,17 @@
-"""Lean formal models as Bazel build actions.
+"""Lean formal models as Bazel build actions, linked into Go tests through rules_go `cdeps`.
 
-`lake_library` builds a model's Lake package with //tools/models/cmd/lakebuild in one cached
-action. The action writes `<name>.verdict.json`, which records the build's verdict, the axioms
-script's output and the sha256 of every input, and it declares each named lean_lib's static
-archive. The target gives CcInfo: those archives, the Lean runtime's archives and the Lean C
-headers, so a Go package's `import "C"` reaches the model through rules_go's `cdeps`.
+The Lean toolchain's libc++.a, libc++abi.a and libunwind.a name pthread, rt and dl in LLVM
+dependent-library sections. LLD, the linker of the Zig C toolchain, resolves each such name as a
+library to search for, and Zig's sysroot holds no such files, so the link fails. `lean_runtime`
+links copies with those sections retyped as plain data, and names the libraries in its link flags
+instead. lakebuild refuses to retype an archive that names a library those flags do not.
 
-The Lean toolchain's C++ runtime archives name pthread, rt and dl in dependent-library sections,
-which LLD, the Zig C toolchain's linker, resolves as libraries to search for and fails to find in
-Zig's sysroot. `lean_runtime` links copies with those sections retyped as plain data; the link
-flags name the libraries instead.
+Zig's C toolchain is the only one registered (MODULE.bazel), and it links ELF with LLD, which
+resolves symbols across all archives of a link in any order, so the cycle between libInit.a and
+libleanrt.a needs no linker group.
+
+Lake runs from the target configuration's Lean toolchain, the one whose runtime archives the link
+uses, so its objects match the target; an executor of another architecture cannot run it.
 """
 
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
@@ -22,18 +24,22 @@ LakeLibraryInfo = provider(
         "model": "the model's manifest id",
         "package": "the Lake package's directory, from the execution root",
         "proofs": "the proofs file, from the package directory",
-        "srcs": "depset of the files the build copies",
+        "srcs": "depset of the files the build stages",
         "axioms_script": "the axioms script File, or None",
         "verdict": "the build's verdict File",
-        "lake_dir": "the built .lake directory, which warms a fault's build",
+        "lake_dir": "the built .lake directory, relocatable, which a fault's build starts from",
     },
 )
 
-_LINK_FLAGS = ["-lpthread", "-ldl", "-lm", "-lrt"]
+_LINK_LIBRARIES = ["pthread", "dl", "m", "rt"]
 
 _STATIC = ["lib/lean/libInit.a", "lib/lean/libleanrt.a", "lib/libgmp.a", "lib/libuv.a"]
 
 _RETYPED = ["lib/libc++.a", "lib/libc++abi.a", "lib/libunwind.a"]
+
+_SH_TOOLCHAIN = "@bazel_tools//tools/sh:toolchain_type"
+
+_ACTION_ENV = {"PATH": "/usr/bin:/bin"}
 
 def _toolchain_file(files, suffix):
     for f in files:
@@ -41,21 +47,27 @@ def _toolchain_file(files, suffix):
             return f
     fail("the Lean toolchain holds no " + suffix)
 
-def _library(ctx, cc_toolchain, features, archive):
-    return cc_common.create_library_to_link(
-        actions = ctx.actions,
-        cc_toolchain = cc_toolchain,
-        feature_configuration = features,
-        static_library = archive,
-    )
-
-def _features(ctx, cc_toolchain):
-    return cc_common.configure_features(
+def _libraries(ctx, archives):
+    cc_toolchain = find_cc_toolchain(ctx)
+    features = cc_common.configure_features(
         ctx = ctx,
         cc_toolchain = cc_toolchain,
         requested_features = ctx.features,
         unsupported_features = ctx.disabled_features,
     )
+    return depset([
+        cc_common.create_library_to_link(
+            actions = ctx.actions,
+            cc_toolchain = cc_toolchain,
+            feature_configuration = features,
+            static_library = archive,
+        )
+        for archive in archives
+    ])
+
+def _allow(args):
+    for library in _LINK_LIBRARIES:
+        args.add("--allow", library)
 
 def _lean_runtime_impl(ctx):
     files = ctx.files.toolchain
@@ -63,32 +75,35 @@ def _lean_runtime_impl(ctx):
     for suffix in _RETYPED:
         source = _toolchain_file(files, suffix)
         copy = ctx.actions.declare_file(ctx.label.name + "/" + source.basename)
+        args = ctx.actions.args()
+        args.add("retype")
+        _allow(args)
+        args.add(source)
+        args.add(copy)
         ctx.actions.run(
             executable = ctx.executable._lakebuild,
-            arguments = ["retype", source.path, copy.path],
+            arguments = [args],
             inputs = [source],
             outputs = [copy],
+            env = _ACTION_ENV,
             mnemonic = "LeanRuntimeRetype",
             progress_message = "Retyping the dependent libraries of " + source.basename,
         )
         retyped.append(copy)
     headers = [f for f in files if "/include/lean/" in f.short_path and f.extension == "h"]
     lean_h = _toolchain_file(headers, "include/lean/lean.h")
-    include = lean_h.dirname[:-len("/lean")]
-    cc_toolchain = find_cc_toolchain(ctx)
-    features = _features(ctx, cc_toolchain)
     archives = [_toolchain_file(files, suffix) for suffix in _STATIC[:2]] + retyped + [_toolchain_file(files, suffix) for suffix in _STATIC[2:]]
     linker_input = cc_common.create_linker_input(
         owner = ctx.label,
-        libraries = depset([_library(ctx, cc_toolchain, features, archive) for archive in archives]),
-        user_link_flags = _LINK_FLAGS,
+        libraries = _libraries(ctx, archives),
+        user_link_flags = ["-l" + library for library in _LINK_LIBRARIES],
     )
     return [
         DefaultInfo(files = depset(retyped)),
         CcInfo(
             compilation_context = cc_common.create_compilation_context(
                 headers = depset(headers),
-                system_includes = depset([include]),
+                system_includes = depset([lean_h.dirname.removesuffix("/lean")]),
             ),
             linking_context = cc_common.create_linking_context(linker_inputs = depset([linker_input])),
         ),
@@ -114,13 +129,14 @@ def _lake_library_impl(ctx):
     outputs = [verdict, lake_dir] + archives
     args = ctx.actions.args()
     args.add("build")
-    lake = _toolchain_file(ctx.files._toolchain, "bin/lake")
-    args.add("--lake", lake)
+    args.add("--lake", _toolchain_file(ctx.files._toolchain, "bin/lake"))
+    args.add("--bash", ctx.toolchains[_SH_TOOLCHAIN].path)
     args.add("--package", package)
     args.add("--model", ctx.attr.model)
     args.add("--proofs", ctx.attr.proofs)
     args.add("--verdict", verdict)
     args.add("--lake-dir", lake_dir.path)
+    _allow(args)
     inputs = list(ctx.files.srcs)
     if ctx.file.axioms_script:
         args.add("--axioms-script", ctx.file.axioms_script)
@@ -138,20 +154,17 @@ def _lake_library_impl(ctx):
         arguments = [args],
         inputs = depset(inputs, transitive = [depset(ctx.files._toolchain)]),
         outputs = outputs,
+        env = _ACTION_ENV,
         mnemonic = "LakeBuild",
         progress_message = "Building the Lean model %s (%%{label})" % ctx.attr.model,
-        use_default_shell_env = True,
     )
-    cc_toolchain = find_cc_toolchain(ctx)
-    features = _features(ctx, cc_toolchain)
-    linker_input = cc_common.create_linker_input(
-        owner = ctx.label,
-        libraries = depset([_library(ctx, cc_toolchain, features, archive) for archive in archives]),
-    )
+    lean_libs = [_toolchain_file(ctx.files._toolchain, "lib/lean/lib%s.a" % lib) for lib in ctx.attr.lean_libs]
+    linker_input = cc_common.create_linker_input(owner = ctx.label, libraries = _libraries(ctx, archives + lean_libs))
     own = CcInfo(linking_context = cc_common.create_linking_context(linker_inputs = depset([linker_input])))
+    deps = [dep[CcInfo] for dep in ctx.attr.deps] + [ctx.attr._runtime[CcInfo]]
     return [
         DefaultInfo(files = depset([verdict] + archives + ([exe] if exe else []))),
-        cc_common.merge_cc_infos(direct_cc_infos = [own], cc_infos = [ctx.attr._runtime[CcInfo]]),
+        cc_common.merge_cc_infos(direct_cc_infos = [own], cc_infos = deps),
         OutputGroupInfo(verdict = depset([verdict]), lake_dir = depset([lake_dir]), exe = depset([exe] if exe else [])),
         LakeLibraryInfo(
             model = ctx.attr.model,
@@ -166,12 +179,14 @@ def _lake_library_impl(ctx):
 
 lake_library = rule(
     implementation = _lake_library_impl,
-    doc = """A Lean model's Lake package, built in one cached action.
+    doc = """A Lean model's Lake package, built in one cached action that writes `<name>.verdict.json`.
 
-    srcs are every file the build reads, including those of other directories a lean_lib's srcDir
-    names; each keeps its path from the checkout root. The action fails when the build fails and
-    names the theorems its errors fall in. archives names the lean_libs whose static archives the
-    target links, in dependency order.
+    srcs are every file the build reads, including those of another directory a lean_lib's srcDir
+    names; each keeps its path from the checkout root. The action builds the proofs module and each
+    lean_lib of archives, and fails, naming the theorems, when the build fails. A Go package with
+    `import "C"` that names this target in its cdeps links the archives, in the order given, then
+    lean_libs (the toolchain's Lean libraries the model imports beyond Init, such as Std), deps
+    and the Lean runtime.
     """,
     attrs = {
         "srcs": attr.label_list(mandatory = True, allow_files = True),
@@ -181,11 +196,13 @@ lake_library = rule(
         "axioms_script": attr.label(allow_single_file = True),
         "exe": attr.string(),
         "archives": attr.string_list(),
+        "lean_libs": attr.string_list(),
+        "deps": attr.label_list(providers = [CcInfo]),
         "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
         "_lakebuild": attr.label(default = "//tools/models/cmd/lakebuild", executable = True, cfg = "exec"),
         "_runtime": attr.label(default = "//bazel/lean:runtime", providers = [CcInfo]),
-        "_toolchain": attr.label(default = "//bazel/tools:lean_toolchain", allow_files = True, cfg = "exec"),
+        "_toolchain": attr.label(default = "//bazel/tools:lean_toolchain", allow_files = True),
     },
     fragments = ["cpp"],
-    toolchains = use_cc_toolchain(),
+    toolchains = use_cc_toolchain() + [_SH_TOOLCHAIN],
 )

@@ -1,36 +1,61 @@
 // Command lakebuild runs the Lean steps of a formal model as Bazel build actions: `build` builds a
 // model's Lake package and records its verdict, and `retype` copies an archive for the Go link.
+//
+// Each run stages its sources in a scratch tree and runs Lake there with a fixed environment, a
+// scratch home and Lake's caches off, so it reads nothing the action does not declare. The verdict
+// holds only what the inputs decide; timings and tool output go to stderr. Lake writes absolute
+// paths into .lake (traces, module setup files, response files), so the exported .lake has the
+// scratch root, the toolchain and the execution root replaced by markers.
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/deplibs"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
 const usage = `usage:
-  lakebuild build --lake <lake> --package <dir> --model <id> --proofs <file> --verdict <out>
-                  [--axioms-script <script>] [--archive <lib>=<out>]... [--exe <name>=<out>]...
-                  [--lake-dir <out>] <src>...
-  lakebuild retype <archive> <out>`
+  lakebuild build --lake <lake> --bash <bash> --package <dir> --model <id> --proofs <file>
+                  --verdict <out> [--axioms-script <script>] [--archive <lib>=<out>]...
+                  [--exe <name>=<out>]... [--allow <library>]... [--lake-dir <out>] <src>...
+  lakebuild retype [--allow <library>]... <archive> <out>`
 
 const leanTimeout = 30 * time.Minute
 
 type usageError string
 
 func (e usageError) Error() string { return string(e) }
+
+type failure struct{ message string }
+
+func (f failure) Error() string { return f.message }
+
+type list []string
+
+func (l *list) String() string { return strings.Join(*l, ",") }
+
+func (l *list) Set(value string) error {
+	*l = append(*l, value)
+	return nil
+}
 
 type pairs []string
 
@@ -62,7 +87,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case "build":
 		err = build(ctx, args[1:], stderr)
 	case "retype":
-		err = retype(args[1:])
+		err = retype(args[1:], stderr)
 	default:
 		err = usageError("unknown command " + args[0])
 	}
@@ -82,34 +107,55 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 }
 
-type failure struct{ message string }
+func retypeCovered(path string, archive []byte, allowed []string) error {
+	names, err := deplibs.DependentLibraries(archive)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var missing []string
+	for _, name := range names {
+		if !slices.Contains(allowed, name) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%s names the dependent libraries %s, which the link's flags do not name", path, strings.Join(missing, ", "))
+	}
+	_, err = deplibs.RetypeArchive(archive)
+	return err
+}
 
-func (f failure) Error() string { return f.message }
-
-func retype(args []string) error {
-	if len(args) != 2 {
+func retype(args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("retype", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var allowed list
+	flags.Var(&allowed, "allow", "a library the link's own flags name, which a dependent-library section may name")
+	if err := flags.Parse(args); err != nil {
+		return usageError(err.Error())
+	}
+	if flags.NArg() != 2 {
 		return usageError("retype takes an archive and its copy")
 	}
-	data, err := os.ReadFile(args[0])
+	data, err := os.ReadFile(flags.Arg(0))
 	if err != nil {
 		return err
 	}
-	if _, err := deplibs.RetypeArchive(data); err != nil {
-		return fmt.Errorf("%s: %w", args[0], err)
+	if err := retypeCovered(flags.Arg(0), data, allowed); err != nil {
+		return err
 	}
-	return os.WriteFile(args[1], data, 0o644)
+	return os.WriteFile(flags.Arg(1), data, 0o644)
 }
 
 type tree struct {
-	root, dir string
-	inputs    []verdict.LakeInput
-	env       checker.Env
-	lake      string
+	root, dir, lake, bash, sysroot, execroot string
+	inputs                                   []verdict.LakeInput
+	env                                      checker.Env
+	stderr                                   io.Writer
 }
 
-func newTree(lake, pkg string, srcs []string) (*tree, error) {
-	if lake == "" || pkg == "" {
-		return nil, usageError("--lake and --package are required")
+func newTree(lake, bash, pkg string, srcs []string, stderr io.Writer) (*tree, error) {
+	if lake == "" || bash == "" || pkg == "" {
+		return nil, usageError("--lake, --bash and --package are required")
 	}
 	if !filepath.IsLocal(pkg) {
 		return nil, usageError("--package must be a path below the execution root")
@@ -118,166 +164,274 @@ func newTree(lake, pkg string, srcs []string) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &tree{root: root, dir: filepath.Join(root, pkg), env: checker.Environment()}
-	for _, src := range srcs {
-		if !filepath.IsLocal(src) {
-			t.remove()
-			return nil, usageError(fmt.Sprintf("source %q must be a path below the execution root", src))
-		}
-		data, err := os.ReadFile(src)
-		if err != nil {
-			t.remove()
-			return nil, err
-		}
-		sum, err := verdict.FileSHA256(src)
-		if err != nil {
-			t.remove()
-			return nil, err
-		}
-		t.inputs = append(t.inputs, verdict.LakeInput{Path: filepath.ToSlash(src), SHA256: sum})
-		dest := filepath.Join(root, src)
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			t.remove()
-			return nil, err
-		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
-			t.remove()
-			return nil, err
-		}
-	}
-	if info, err := os.Stat(t.dir); err != nil || !info.IsDir() {
-		t.remove()
-		return nil, usageError(fmt.Sprintf("no source lies in the package directory %s", pkg))
-	}
-	t.lake, err = filepath.Abs(lake)
-	if err != nil {
+	t := &tree{root: root, dir: filepath.Join(root, "src", pkg), stderr: stderr}
+	fail := func(err error) (*tree, error) {
 		t.remove()
 		return nil, err
 	}
-	t.env.PrependPath(filepath.Dir(t.lake))
-	if t.env["HOME"] == "" {
-		t.env["HOME"] = root
+	for _, src := range srcs {
+		if err := t.stage(src); err != nil {
+			return fail(err)
+		}
+	}
+	if info, err := os.Stat(t.dir); err != nil || !info.IsDir() {
+		return fail(usageError(fmt.Sprintf("no source lies in the package directory %s", pkg)))
+	}
+	if t.execroot, err = os.Getwd(); err != nil {
+		return fail(err)
+	}
+	if t.lake, err = filepath.Abs(lake); err != nil {
+		return fail(err)
+	}
+	if t.bash, err = filepath.Abs(bash); err != nil {
+		return fail(err)
+	}
+	real, err := filepath.EvalSymlinks(t.lake)
+	if err != nil {
+		return fail(err)
+	}
+	t.sysroot = filepath.Dir(filepath.Dir(real))
+	for _, dir := range []string{"home", "tmp", "cache"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			return fail(err)
+		}
+	}
+	t.env = checker.Env{
+		"PATH":                filepath.Dir(t.lake) + ":/usr/bin:/bin",
+		"HOME":                filepath.Join(root, "home"),
+		"TMPDIR":              filepath.Join(root, "tmp"),
+		"XDG_CACHE_HOME":      filepath.Join(root, "cache"),
+		"LAKE_CACHE_DIR":      filepath.Join(root, "cache", "lake"),
+		"LAKE_NO_CACHE":       "1",
+		"LAKE_ARTIFACT_CACHE": "false",
+		"LANG":                "C.UTF-8",
 	}
 	return t, nil
+}
+
+func (t *tree) stage(src string) error {
+	if !filepath.IsLocal(src) {
+		return usageError(fmt.Sprintf("source %q must be a path below the execution root", src))
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	t.inputs = append(t.inputs, verdict.LakeInput{Path: filepath.ToSlash(src), SHA256: verdict.SHA256(data)})
+	dest := filepath.Join(t.root, "src", src)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dest, data, 0o644)
 }
 
 func (t *tree) remove() {
 	_ = os.RemoveAll(t.root)
 }
 
-func (t *tree) lakeBuild(ctx context.Context) checker.Output {
-	return checker.Capture(ctx, checker.Command{Args: []string{t.lake, "build"}, Dir: t.dir, Env: t.env, Timeout: leanTimeout})
+func (t *tree) lakeBuild(ctx context.Context, targets []string) checker.Output {
+	out := checker.Capture(ctx, checker.Command{Args: append([]string{t.lake, "build"}, targets...), Dir: t.dir, Env: t.env, Timeout: leanTimeout})
+	t.log("lake build "+strings.Join(targets, " "), out)
+	return out
 }
 
-func (t *tree) axioms(ctx context.Context, script string) (*verdict.LakeRun, error) {
-	if script == "" {
-		return nil, nil
+func (t *tree) axioms(ctx context.Context, script string) checker.Output {
+	out := checker.Capture(ctx, checker.Command{Args: []string{t.bash, filepath.Join(t.root, "src", script), t.dir}, Dir: t.dir, Env: t.env, SplitStderr: true, Timeout: leanTimeout})
+	t.log("axioms script "+script, out)
+	return out
+}
+
+func (t *tree) log(what string, out checker.Output) {
+	elapsed := "unknown"
+	if out.Elapsed != nil {
+		elapsed = fmt.Sprintf("%.1fs", out.Elapsed.Seconds())
 	}
-	path, err := filepath.Abs(script)
-	if err != nil {
-		return nil, err
+	fmt.Fprintf(t.stderr, "lakebuild: %s exited %d in %s\n", what, out.Code, elapsed)
+	if out.Code != 0 || out.Problem != "" {
+		fmt.Fprint(t.stderr, out.Problem, out.Text, out.Stderr)
 	}
-	out := checker.Capture(ctx, checker.Command{Args: []string{"bash", path, t.dir}, Dir: t.dir, Env: t.env, SplitStderr: true, Timeout: leanTimeout})
-	run := verdict.RunOf(out)
-	return &run, nil
+}
+
+func (t *tree) noDependencies() error {
+	if _, err := os.Stat(filepath.Join(t.dir, ".lake", "packages")); err == nil {
+		return errors.New("lake fetched a package dependency into .lake/packages; stage every Lean source the build reads as srcs instead")
+	}
+	return nil
+}
+
+var printedTheorem = regexp.MustCompile(`(?m)^'([^'\n]+)' (?:depends on axioms|does not depend on any axioms)`)
+
+func module(proofs string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(filepath.ToSlash(proofs), ".lean"), "/", ".")
 }
 
 func build(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("build", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	lake := flags.String("lake", "", "the toolchain's lake")
+	bash := flags.String("bash", "", "the shell that runs the axioms script")
 	pkg := flags.String("package", "", "the Lake package's directory, from the execution root")
 	model := flags.String("model", "", "the model's manifest id")
 	proofs := flags.String("proofs", "", "the proofs file, from the package directory")
 	axiomsScript := flags.String("axioms-script", "", "the model's axioms script, from the execution root")
 	out := flags.String("verdict", "", "where to write the verdict")
-	lakeDir := flags.String("lake-dir", "", "where to copy the package's .lake directory")
+	lakeDir := flags.String("lake-dir", "", "where to copy the package's built .lake directory, relocatable")
 	var archives, exes pairs
+	var allowed list
 	flags.Var(&archives, "archive", "<lean_lib>=<out>: copy the library's static archive to out")
 	flags.Var(&exes, "exe", "<lean_exe>=<out>: copy the executable to out")
+	flags.Var(&allowed, "allow", "a library the link's own flags name, which an archive's dependent-library section may name")
 	if err := flags.Parse(args); err != nil {
 		return usageError(err.Error())
 	}
 	if *model == "" || *proofs == "" || *out == "" {
 		return usageError("--model, --proofs and --verdict are required")
 	}
-	t, err := newTree(*lake, *pkg, flags.Args())
+	srcs := flags.Args()
+	if *axiomsScript != "" {
+		srcs = append(srcs, *axiomsScript)
+	}
+	t, err := newTree(*lake, *bash, *pkg, srcs, stderr)
 	if err != nil {
 		return err
 	}
 	defer t.remove()
-	if *axiomsScript != "" {
-		sum, err := verdict.FileSHA256(*axiomsScript)
-		if err != nil {
-			return err
-		}
-		t.inputs = append(t.inputs, verdict.LakeInput{Path: filepath.ToSlash(*axiomsScript), SHA256: sum})
+	targets := []string{"+" + module(*proofs)}
+	for _, archive := range archives {
+		name, _, _ := strings.Cut(archive, "=")
+		targets = append(targets, name+":static")
 	}
-	built := t.lakeBuild(ctx)
+	for _, exe := range exes {
+		name, _, _ := strings.Cut(exe, "=")
+		targets = append(targets, name)
+	}
+	built := t.lakeBuild(ctx, targets)
 	result, err := verdict.LeanBuild(built, *proofs, t.dir)
 	if err != nil {
 		return err
 	}
+	if result.Status != verdict.Pass {
+		return failure{fmt.Sprintf("lake build of %s failed: %s", *model, result.Detail)}
+	}
+	if err := t.noDependencies(); err != nil {
+		return err
+	}
 	library := verdict.LakeLibrary{
 		Model: *model, Package: filepath.ToSlash(*pkg), Proofs: *proofs, AxiomsScript: filepath.ToSlash(*axiomsScript),
-		Inputs: t.inputs, InputsSHA256: verdict.InputsDigest(t.inputs), Build: result.Verdict, Failing: result.Failing(), BuildRun: verdict.RunOf(built),
+		Inputs: t.inputs, InputsSHA256: verdict.InputsDigest(t.inputs),
+		Build: verdict.Verdict{Status: verdict.Pass, Detail: "lake build " + strings.Join(targets, " ") + " completed successfully"},
 	}
-	if result.Status != verdict.Pass {
-		if err := verdict.WriteJSON(*out, library); err != nil {
+	if *axiomsScript != "" {
+		if library.Theorems, err = t.theorems(ctx, *axiomsScript, *proofs); err != nil {
 			return err
 		}
-		return failure{fmt.Sprintf("lake build of %s failed: %s\n%s", *model, result.Detail, built.Text)}
-	}
-	if library.Axioms, err = t.axioms(ctx, *axiomsScript); err != nil {
-		return err
 	}
 	for _, archive := range archives {
 		name, dest, _ := strings.Cut(archive, "=")
-		if err := t.copyArchive(ctx, name, dest); err != nil {
+		if err := t.copyArchive(ctx, name, dest, allowed); err != nil {
 			return err
 		}
 	}
 	for _, exe := range exes {
 		name, dest, _ := strings.Cut(exe, "=")
-		if err := copyFile(filepath.Join(t.dir, ".lake", "build", "bin", name), dest, 0o755); err != nil {
+		data, err := os.ReadFile(filepath.Join(t.dir, ".lake", "build", "bin", name))
+		if err != nil {
 			return fmt.Errorf("lake build made no executable %s: %w", name, err)
+		}
+		if err := os.WriteFile(dest, data, 0o755); err != nil {
+			return err
 		}
 	}
 	if *lakeDir != "" {
-		if err := copyTree(filepath.Join(t.dir, ".lake"), *lakeDir); err != nil {
+		if err := t.export(*lakeDir); err != nil {
 			return err
 		}
 	}
 	return verdict.WriteJSON(*out, library)
 }
 
-func (t *tree) copyArchive(ctx context.Context, name, dest string) error {
+func (t *tree) theorems(ctx context.Context, script, proofs string) ([]verdict.LakeTheorem, error) {
+	out := t.axioms(ctx, script)
+	source, err := os.ReadFile(filepath.Join(t.dir, proofs))
+	if err != nil {
+		return nil, err
+	}
+	declared := map[string]bool{}
+	for line := range manifest.Lines(string(source)) {
+		if name := manifest.LeanTheoremName(line); name != "" {
+			declared[name] = true
+		}
+	}
+	var theorems []verdict.LakeTheorem
+	reported := false
+	for _, match := range printedTheorem.FindAllStringSubmatch(manifest.NormalizeLines(out.Text), -1) {
+		name := match[1]
+		if slices.ContainsFunc(theorems, func(t verdict.LakeTheorem) bool { return t.Theorem == name }) {
+			continue
+		}
+		result := verdict.LakeTheorem{Theorem: name, Axioms: verdict.Axioms(out, name)}
+		result.Axioms.Trace = ""
+		short := name[strings.LastIndexByte(name, '.')+1:]
+		if declared[short] {
+			result.Build = verdict.Verdict{Status: verdict.Pass, Detail: "lake build of " + module(proofs) + " completed, and " + proofs + " declares " + short}
+		} else {
+			result.Build = verdict.Verdict{Status: verdict.NoResult, Detail: proofs + " declares no theorem " + short}
+		}
+		if (result.Build.Status != verdict.Pass || result.Axioms.Status != verdict.Pass) && !reported {
+			fmt.Fprint(t.stderr, out.Text, out.Stderr)
+			reported = true
+		}
+		theorems = append(theorems, result)
+	}
+	if len(theorems) == 0 {
+		fmt.Fprint(t.stderr, out.Problem, out.Text, out.Stderr)
+	}
+	return theorems, nil
+}
+
+func (t *tree) copyArchive(ctx context.Context, name, dest string, allowed []string) error {
 	out := checker.Capture(ctx, checker.Command{Args: []string{t.lake, "query", name + ":static"}, Dir: t.dir, Env: t.env, SplitStderr: true, Timeout: leanTimeout})
 	lines := strings.Split(strings.TrimSpace(out.Text), "\n")
 	path := strings.TrimSpace(lines[len(lines)-1])
 	if out.Incomplete() || out.Code != 0 || !filepath.IsAbs(path) {
 		return fmt.Errorf("lake query %s:static: exit %d: %s%s", name, out.Code, out.Problem, strings.TrimSpace(out.Text+"\n"+out.Stderr))
 	}
-	data, err := os.ReadFile(path)
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
-	if _, err := deplibs.RetypeArchive(data); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+	inside, err := filepath.EvalSymlinks(filepath.Join(t.dir, ".lake"))
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(inside, real); err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("lake query %s:static names %s, outside the package's .lake", name, path)
+	}
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return err
+	}
+	if err := retypeCovered(name+":static", data, allowed); err != nil {
+		return err
 	}
 	return os.WriteFile(dest, data, 0o644)
 }
 
-func copyFile(src, dest string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dest, data, mode)
+const (
+	rootMark     = "@LAKEBUILD_ROOT@"
+	sysrootMark  = "@LAKEBUILD_LEAN@"
+	execrootMark = "@LAKEBUILD_EXECROOT@"
+)
+
+func (t *tree) relocations() [][2]string {
+	pairs := [][2]string{{t.root, rootMark}, {t.sysroot, sysrootMark}, {t.execroot, execrootMark}}
+	slices.SortFunc(pairs, func(a, b [2]string) int { return len(b[0]) - len(a[0]) })
+	return pairs
 }
 
-func copyTree(src, dest string) error {
-	return filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+func (t *tree) export(dest string) error {
+	src := filepath.Join(t.dir, ".lake")
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -286,17 +440,29 @@ func copyTree(src, dest string) error {
 			return err
 		}
 		target := filepath.Join(dest, rel)
-		switch {
-		case entry.IsDir():
+		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755)
-		case entry.Type().IsRegular():
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			return copyFile(path, target, info.Mode().Perm()|0o200)
-		default:
-			return nil
 		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("%s in .lake is not a regular file", rel)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, pair := range t.relocations() {
+			if !bytes.Contains(data, []byte(pair[0])) {
+				continue
+			}
+			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+				return fmt.Errorf("%s in .lake holds the absolute path %s and is not text, so it cannot be relocated", rel, pair[0])
+			}
+			data = bytes.ReplaceAll(data, []byte(pair[0]), []byte(pair[1]))
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm()|0o200)
 	})
 }

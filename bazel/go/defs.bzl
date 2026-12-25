@@ -677,8 +677,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       shards: the count of its shards, as go_test's shards.
       package_test_files: Add the package's test_files to explicit data. Set False to use only
         explicit data and the Go test sources inspected by the tag selector.
-      **attrs: the test's own attributes, which win over `of`'s. `cdeps` (with `cgo = True`), the
-        C libraries the tag's cgo links, reaches the inner as go_tagged_inner's does.
+      **attrs: the test's own attributes, which win over `of`'s. A lake_library goes in the cdeps
+        of the go_library that holds `import "C"`; cdeps here are for cgo sources the test owns.
     """
     if not package_test_files and "data" not in attrs:
         fail("%s: package_test_files = False requires explicit data on a tagged test" % name)
@@ -720,10 +720,16 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
       standalone: the caller runs this binary directly, not through a Bazel test wrapper.
-      cdeps: the C libraries the tag's cgo links, such as a lake_library (//bazel/lean:defs.bzl);
-        they turn cgo on.
+      cdeps: the C libraries of cgo sources the test compiles itself, such as a lake_library
+        (//bazel/lean:defs.bzl); they turn cgo on. When the cgo sources are an embedded library's,
+        the cdeps go on that go_library, the one owner of the package's cgo, and not here.
     """
     _, build = _of(name, of)
+    if cdeps:
+        for embedded in build.get("embed", []):
+            library = native.existing_rule(native.package_relative_label(embedded).name)
+            if library and library.get("cgo"):
+                fail("%s: %s owns the package's cgo; give its go_library the cdeps" % (name, embedded))
     if data == None:
         data = build["data"]
     elif data:

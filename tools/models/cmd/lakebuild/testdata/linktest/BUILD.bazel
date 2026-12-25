@@ -1,0 +1,23 @@
+# gazelle:ignore
+
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "linktest",
+    srcs = [
+        "answer.go",
+        "doc.go",
+    ],
+    cdeps = ["//tools/models/cmd/lakebuild/testdata/fixture"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/tools/models/cmd/lakebuild/testdata/linktest",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "linktest_test",
+    size = "small",
+    srcs = ["answer_test.go"],
+    embed = [":linktest"],
+    tagged = "leanlink",
+)

@@ -10,8 +10,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -136,37 +138,61 @@ func scriptSeparator(r rune) bool {
 // plain data, and returns how many it retyped.
 func RetypeArchive(archive []byte) (int, error) {
 	retyped := 0
+	err := eachMember(archive, func(body []byte) error {
+		n, err := dependentLibraries(body, true, nil)
+		retyped += n
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return retyped, nil
+}
+
+// DependentLibraries names, sorted and once each, the libraries that the ELF members of archive
+// name in their dependent-library sections.
+func DependentLibraries(archive []byte) ([]string, error) {
+	names := map[string]bool{}
+	err := eachMember(archive, func(body []byte) error {
+		_, err := dependentLibraries(body, false, func(name string) { names[name] = true })
+		return err
+	})
+	return slices.Sorted(maps.Keys(names)), err
+}
+
+func eachMember(archive []byte, visit func([]byte) error) error {
+	if !bytes.HasPrefix(archive, []byte(arMagic)) {
+		return errors.New("not an archive")
+	}
 	for at := len(arMagic); at < len(archive); {
 		if archive[at] == '\n' {
 			at++
 			continue
 		}
 		if len(archive)-at < 60 || string(archive[at+58:at+60]) != "`\n" {
-			return 0, fmt.Errorf("archive member header at byte %d is malformed", at)
+			return fmt.Errorf("archive member header at byte %d is malformed", at)
 		}
 		size, err := strconv.Atoi(strings.TrimSpace(string(archive[at+48 : at+58])))
 		if err != nil || size < 0 || size > len(archive)-at-60 {
-			return 0, fmt.Errorf("archive member at byte %d has a bad size", at)
+			return fmt.Errorf("archive member at byte %d has a bad size", at)
 		}
 		body := archive[at+60 : at+60+size]
 		if name := strings.TrimSpace(string(archive[at : at+16])); strings.HasPrefix(name, "#1/") {
 			skip, err := strconv.Atoi(name[3:])
 			if err != nil || skip < 0 || skip > len(body) {
-				return 0, fmt.Errorf("archive member at byte %d has a bad name length", at)
+				return fmt.Errorf("archive member at byte %d has a bad name length", at)
 			}
 			body = body[skip:]
 		}
-		n, err := retypeDependentLibraries(body)
-		if err != nil {
-			return 0, fmt.Errorf("archive member at byte %d: %w", at, err)
+		if err := visit(body); err != nil {
+			return fmt.Errorf("archive member at byte %d: %w", at, err)
 		}
-		retyped += n
 		at += 60 + size
 	}
-	return retyped, nil
+	return nil
 }
 
-func retypeDependentLibraries(object []byte) (int, error) {
+func dependentLibraries(object []byte, retype bool, name func(string)) (int, error) {
 	if len(object) < elf.EI_NIDENT || string(object[:4]) != elf.ELFMAG {
 		return 0, nil
 	}
@@ -179,46 +205,58 @@ func retypeDependentLibraries(object []byte) (int, error) {
 	default:
 		return 0, errors.New("ELF object of unknown byte order")
 	}
-	var shoff uint64
-	var entsize, count uint64
-	var sizeAt int
+	var shoff, entsize, count, offsetAt, sizeAt uint64
+	word := func(at uint64) uint64 { return uint64(order.Uint32(object[at:])) }
 	switch elf.Class(object[elf.EI_CLASS]) {
 	case elf.ELFCLASS32:
 		if len(object) < 52 {
 			return 0, errors.New("ELF header is cut short")
 		}
 		shoff, entsize, count, sizeAt = uint64(order.Uint32(object[32:])), uint64(order.Uint16(object[46:])), uint64(order.Uint16(object[48:])), 20
+		offsetAt = 16
 	case elf.ELFCLASS64:
 		if len(object) < 64 {
 			return 0, errors.New("ELF header is cut short")
 		}
 		shoff, entsize, count, sizeAt = order.Uint64(object[40:]), uint64(order.Uint16(object[58:])), uint64(order.Uint16(object[60:])), 32
+		offsetAt = 24
+		word = func(at uint64) uint64 { return order.Uint64(object[at:]) }
 	default:
 		return 0, errors.New("ELF object of unknown class")
 	}
 	if shoff == 0 {
 		return 0, nil
 	}
-	if entsize < uint64(sizeAt)+8 || shoff > uint64(len(object)) || entsize > uint64(len(object))-shoff {
+	if entsize < sizeAt+8 || shoff > uint64(len(object)) || entsize > uint64(len(object))-shoff {
 		return 0, errors.New("ELF section headers lie outside the object")
 	}
 	if count == 0 {
-		if sizeAt == 20 {
-			count = uint64(order.Uint32(object[shoff+20:]))
-		} else {
-			count = order.Uint64(object[shoff+32:])
-		}
+		count = word(shoff + sizeAt)
 	}
 	if count > (uint64(len(object))-shoff)/entsize {
 		return 0, errors.New("ELF section headers lie outside the object")
 	}
 	n := 0
 	for i := range count {
-		typeAt := shoff + i*entsize + 4
-		if elf.SectionType(order.Uint32(object[typeAt:])) == shtLLVMDependentLibraries {
-			order.PutUint32(object[typeAt:], uint32(elf.SHT_PROGBITS))
-			n++
+		header := shoff + i*entsize
+		if elf.SectionType(order.Uint32(object[header+4:])) != shtLLVMDependentLibraries {
+			continue
 		}
+		if name != nil {
+			offset, size := word(header+offsetAt), word(header+sizeAt)
+			if offset > uint64(len(object)) || size > uint64(len(object))-offset {
+				return 0, errors.New("a dependent-library section lies outside the object")
+			}
+			for library := range strings.SplitSeq(string(object[offset:offset+size]), "\x00") {
+				if library != "" {
+					name(library)
+				}
+			}
+		}
+		if retype {
+			order.PutUint32(object[header+4:], uint32(elf.SHT_PROGBITS))
+		}
+		n++
 	}
 	return n, nil
 }
