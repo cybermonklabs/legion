@@ -45,6 +45,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return 0, err
 		}
 		if inserted {
+			if err := keepGoingPlanProtection(ctx, tx, plan.Run, plan.Number, backend.protection); err != nil {
+				return 0, err
+			}
 			return plan.Number, nil
 		}
 		return 0, nil
@@ -114,7 +117,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	login := model.CanonicalLogin(caller.ID)
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 		return goingRunWithPlan{}, false
 	case err != nil:

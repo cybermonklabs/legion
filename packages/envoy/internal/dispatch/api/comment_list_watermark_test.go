@@ -68,7 +68,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	lastSeq := issueLastSeq(t, database, issue.Key)
 
 	ctx := context.Background()
-	tx, err := served.begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := issueLastSeq(t, database, issue.Key)
 	resolved := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
-	recorded, _, held, err := served.recordCommentIntentResolution(ctx, intent, stored, resolved, claim, nil)
+	recorded, _, held, err := served.recordCommentIntentResolution(served.lifetime, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
 	}

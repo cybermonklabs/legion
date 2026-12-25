@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
@@ -89,8 +90,10 @@ type childStatusScope struct {
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
-		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
+			Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue)
+	}); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
@@ -165,8 +168,12 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 			if before.architect {
 				issue = after.unprovenArchitectIssue
 			}
+			named := *issue
+			if !projectSeen(ctx)(legionProjectOf(named)) {
+				named = "an ancestor"
+			}
 			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
-				unprovenRoleHolderNotice(*issue, specWriterArchitectRole, session)))
+				unprovenRoleHolderNotice(named, specWriterArchitectRole, session)))
 		}
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}

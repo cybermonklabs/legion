@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -120,10 +121,13 @@ func (rule scopeRule) String() string {
 }
 
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
-	Sight       sightClass
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	Sight   sightClass
+	// OwnerRules are the rules under which the route's handler reads or writes as the tables' owner.
+	// Another rule is refused as it runs (store.ErrOwnerRuleNotDeclared).
+	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 

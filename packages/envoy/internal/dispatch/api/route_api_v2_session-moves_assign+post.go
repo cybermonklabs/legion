@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/session-moves/assign", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesSessionMoves},
+		Method:     http.MethodPost, Pattern: "/session-moves/assign", Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Record the next Sandbox for a session. Only a verified service-account token whose subject " +
 			"and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's " +

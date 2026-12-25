@@ -245,7 +245,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the end of the open stream after the delete", served)
 
-	ending, err := readGoingTerminalEvent(ctx, rig.server.deps.Store.Pool, run.ID)
+	ending, err := readGoingTerminalEvent(ctx, rig.server.deps.System.Pool, run.ID)
 	if err != nil {
 		t.Fatalf("read the run's ending: %v", err)
 	}

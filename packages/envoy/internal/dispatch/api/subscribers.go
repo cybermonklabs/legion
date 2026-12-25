@@ -299,7 +299,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return s.actingPerson(w, r)
 	}
 	sessionID := r.PathValue("session_id")
-	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+	asTheSession, sessionErr := s.bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
@@ -308,7 +308,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, named)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false

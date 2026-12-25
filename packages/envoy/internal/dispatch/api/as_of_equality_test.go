@@ -880,7 +880,7 @@ func asOfReadWrites(statements []string) []string {
 				table = table[dot+1:]
 			}
 			proofSpent = proofSpent || table == "dpop_proofs"
-			tie := table == "session_owners" && strings.HasPrefix(strings.ToLower(match[0]), "insert")
+			tie := (table == "session_owners" || table == "agent_sessions") && strings.HasPrefix(strings.ToLower(match[0]), "insert")
 			if allowed[table] || tie || (table == "agent_tokens" && lastUsedAtOnly.MatchString(statement)) {
 				continue
 			}

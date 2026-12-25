@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -385,10 +387,48 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	refused, policy := privilegeRefusal(err)
+	if policy {
+		code, noun := apicode.NotFound, "row"
+		if route, mounted := mountedRoute(r.Context()); mounted {
+			code, noun = sightNotFound(*route)
+		}
+		writeError(w, r, code, noun+" not found")
+		return
+	}
 	writeError(w, r, apicode.InternalError, "internal server error")
+	if refused != nil {
+		s.log().Error("dispatch: the request role lacks a privilege", "table", refusedTable(refused))
+		return
+	}
 	if !closed {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		return nil, false
+	}
+	return refused, strings.Contains(refused.Message, "row-level security policy")
+}
+
+func refusedTable(refused *pgconn.PgError) string {
+	if refused.TableName != "" {
+		return refused.TableName
+	}
+	for _, prefix := range []string{
+		"permission denied for table ",
+		"permission denied for view ",
+		"permission denied for materialized view ",
+		"permission denied for relation ",
+		"permission denied for sequence ",
+	} {
+		if table, ok := strings.CutPrefix(refused.Message, prefix); ok {
+			return table
+		}
+	}
+	return ""
 }
 
 func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {

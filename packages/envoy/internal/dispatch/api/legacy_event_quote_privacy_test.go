@@ -1,0 +1,188 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	f := accessFixture{handler: handler, database: database, deps: deps}
+	for _, person := range []string{accessOwner, accessFull} {
+		seedMember(t, database, deps, person, "full", "")
+	}
+	visibleIssue := f.project(t, "LEGACY")
+	hiddenIssue := f.project(t, "HIDDEN")
+	const quote = "legacy-private-quote-marker"
+	const text = "legacy-private-text-marker: " + quote + "; " + quote
+	const body = "The visible legacy reply remains readable."
+	const occurrence = 1
+	source := createThreadComment(t, handler, hiddenIssue, map[string]any{"body": text}, accessOwner)
+	reply := createThreadComment(t, handler, visibleIssue, map[string]any{"body": body}, accessOwner)
+	payload := model.CommentEventPayload{Comment: reply}
+	payload.ReplyBlock = &model.ReplyBlock{
+		Node: "comment/" + source.ID + "#b1", BlockID: "b1", Text: text,
+		Quote: new(quote), Occurrence: new(occurrence),
+	}
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	legacy, err := deps.Events.Append(t.Context(), tx, issueOwner(visibleIssue).event(
+		"comment.updated", model.Actor{Kind: "user", ID: accessOwner}, payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	storedPayload := func() json.RawMessage {
+		t.Helper()
+		var raw json.RawMessage
+		if err := database.Pool.QueryRow(t.Context(), `select payload::text from events where id = $1`, legacy.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := storedPayload()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(before, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["reply_block_projects"]; present {
+		t.Fatalf("legacy fixture names source projects: %s", before)
+	}
+	assertQuote := func(raw json.RawMessage, authorized bool) {
+		t.Helper()
+		var got struct {
+			ID         string            `json:"id"`
+			Body       string            `json:"body"`
+			ReplyBlock *model.ReplyBlock `json:"reply_block"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != reply.ID || got.Body != body || got.ReplyBlock == nil || got.ReplyBlock.Node != payload.ReplyBlock.Node || got.ReplyBlock.BlockID != "b1" {
+			t.Fatalf("visible legacy event lost its own content or reply address: %s", raw)
+		}
+		block := got.ReplyBlock
+		if authorized {
+			if block.Text != text || block.Quote == nil || *block.Quote != quote || block.Occurrence == nil || *block.Occurrence != occurrence {
+				t.Fatalf("every-project reader lost the legacy quote: %s", raw)
+			}
+		} else if block.Text != "" || block.Quote != nil || block.Occurrence != nil || strings.Contains(string(raw), quote) || strings.Contains(string(raw), "legacy-private-text-marker") {
+			t.Fatalf("partial reader received the unknown-source quote: %s", raw)
+		}
+	}
+	paths := []string{
+		fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", legacy.ID-1),
+		fmt.Sprintf("/api/v2/events?after=%d&limit=1000", legacy.ID-1),
+		"/api/v1/issues/" + visibleIssue + "/events",
+		"/api/v2/issues/" + visibleIssue + "/events",
+	}
+	read := func(path, login string) json.RawMessage {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		requireTaken(t, "read legacy event as "+login, response, http.StatusOK)
+		type row struct {
+			ID      int64           `json:"id"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		var rows []row
+		if strings.HasPrefix(path, "/api/v1/") {
+			rows = decodeBody[[]row](t, response)
+		} else {
+			rows = decodeBody[struct {
+				Items []row `json:"items"`
+			}](t, response).Items
+		}
+		for _, event := range rows {
+			if event.ID == legacy.ID {
+				return event.Payload
+			}
+		}
+		t.Fatalf("%s as %s omitted visible legacy event %d: %s", path, login, legacy.ID, response.Body)
+		return nil
+	}
+	settleServed(t, served)
+	for _, path := range paths {
+		assertQuote(read(path, accessFull), true)
+	}
+	f.makePrivate(t, "HIDDEN")
+	settleServed(t, served)
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assertQuote(read(path, accessFull), false)
+			assertQuote(read(path, accessOwner), true)
+			assertQuote(read(path, accessFull), false)
+		})
+	}
+	for _, login := range []string{accessFull, accessOwner} {
+		path := "/api/v2/events/pages?issue=" + visibleIssue + "&events_limit=200"
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		requireTaken(t, "read payload-free event page as "+login, response, http.StatusOK)
+		pages := decodeBody[eventPagesV2](t, response)
+		if len(pages.Pages) != 1 || pages.Pages[0].IssueKey != visibleIssue || pages.Pages[0].Error != nil {
+			t.Fatalf("visible legacy issue page: %s", response.Body)
+		}
+		found := false
+		for _, event := range pages.Pages[0].Events {
+			found = found || event.Seq == legacy.Seq && event.Type == "comment.updated"
+		}
+		if !found || strings.Contains(response.Body.String(), `"payload"`) || strings.Contains(response.Body.String(), `"reply_block"`) || strings.Contains(response.Body.String(), quote) || strings.Contains(response.Body.String(), "legacy-private-text-marker") {
+			t.Fatalf("event page omitted the legacy event or carried its quote: %s", response.Body)
+		}
+	}
+	viewer := model.Viewer{Open: true, AnyPrivate: true, Person: accessFull, Sees: []string{"LEGACY"}}
+	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: accessFull, Sees: []string{"LEGACY"}})
+	ctx = store.WithOwnerRules(ctx, "legacy quote completeness control", []store.OwnerRule{store.OwnerReadsAccess})
+	var role string
+	var seesVisible, seesHidden, complete, filteredComplete bool
+	if err := served.deps.Store.Pool.QueryRow(ctx, `select current_user::text,
+		exists (select 1 from projects where key = 'LEGACY'),
+		exists (select 1 from projects where key = 'HIDDEN'),
+		`+access.EveryProjectClause("$1")+`,
+		not exists (select from public.projects every_project where not `+access.ProjectClause("every_project.key", "$1")+`)`,
+		access.VisibilityArgument(viewer)).Scan(&role, &seesVisible, &seesHidden, &complete, &filteredComplete); err != nil {
+		t.Fatal(err)
+	}
+	if role != store.RequestRole || !seesVisible || seesHidden || complete || !filteredComplete {
+		t.Fatalf("completeness control: role=%q visible=%t hidden=%t canonical=%t filtered=%t", role, seesVisible, seesHidden, complete, filteredComplete)
+	}
+	var requestPayload json.RawMessage
+	if err := served.deps.Store.Pool.QueryRow(ctx, `select payload::text from events where id = $1`, legacy.ID).Scan(&requestPayload); err != nil {
+		t.Fatalf("raw request-role read lost the visible legacy event: %v", err)
+	}
+	assertQuote(requestPayload, true)
+	authoritative := served.eventSeesUnknownReplySource(ctx, viewer)
+	if authoritative() {
+		t.Fatal("authoritative completeness ignored the hidden project")
+	}
+	projected := legacy
+	projected.Payload = json.RawMessage(bytes.Clone(requestPayload))
+	changed, err := projectEventRelationships(&projected, viewer, authoritative)
+	if err != nil || !changed {
+		t.Fatalf("authoritative legacy projection changed=%t: %v", changed, err)
+	}
+	assertQuote(projected.Payload.(json.RawMessage), false)
+	control := legacy
+	control.Payload = json.RawMessage(bytes.Clone(requestPayload))
+	changed, err = projectEventRelationships(&control, viewer, func() bool { return filteredComplete })
+	if err != nil || changed {
+		t.Fatalf("filtered-global-fact removal control changed=%t: %v", changed, err)
+	}
+	assertQuote(control.Payload.(json.RawMessage), true)
+	if after := storedPayload(); !bytes.Equal(after, before) {
+		t.Fatalf("event projection changed stored payload: before %s; after %s", before, after)
+	}
+}
