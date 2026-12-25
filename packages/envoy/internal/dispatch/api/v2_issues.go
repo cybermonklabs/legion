@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -490,7 +491,9 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
-	if billingOwner && refuseParameterAtCut(w, r, "include", "billing owner is available only on a current issue list") {
+	if _, atCut := asof.CutFrom(r.Context()); billingOwner && atCut {
+		writeError(w, r, apicode.AsOfNotServed,
+			"include: billing owner is available only on a current issue list; send the request with no include")
 		return
 	}
 	q, fits := filters.Text()
