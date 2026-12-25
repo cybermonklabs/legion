@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -86,6 +88,62 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	} {
 		t.Run(query.name, func(t *testing.T) {
 			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comments", query.args...)
+		})
+	}
+}
+
+func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	for _, walk := range []struct {
+		name, statement, keyed string
+		args                   []any
+	}{
+		{
+			name:      "comment reply chain",
+			statement: fmt.Sprintf(replyChainQuery, "reply_to"),
+			keyed:     "reply_to = r.id",
+			args:      []any{"10000000-0000-0000-0000-000000000001"},
+		},
+		{
+			name:      "message reply chains",
+			statement: messageReplyChainsQuery,
+			keyed:     "in_reply_to = r.id",
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
+		},
+		{
+			name:      "inbox ask reply chains",
+			statement: inboxsql.AskReplyChains,
+			keyed:     "reply_to = r.id",
+			args:      []any{[]string{"20000000-0000-0000-0000-000000000002"}},
+		},
+		{
+			name:      "unread direct replies",
+			statement: "with recursive" + unreadDirectRepliesCTE + " select count(*) from unread_direct_replies",
+			keyed:     "in_reply_to = direct_thread",
+			args:      unreadDirectRepliesArgs("alice", nil),
+		},
+	} {
+		t.Run(walk.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the plan's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, "set local enable_seqscan = off; set local enable_nestloop = off"); err != nil {
+				t.Fatalf("disable sequential scans and nested loops: %v", err)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (format json) "+walk.statement, walk.args...).Scan(&raw); err != nil {
+				t.Fatalf("explain the walk: %v", err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+				return strings.Contains(scan.Cond, walk.keyed)
+			}) {
+				t.Fatalf("no index read is keyed by the walked row (%s):\n%s", walk.keyed, plan)
+			}
 		})
 	}
 }
