@@ -123,18 +123,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
 	},
-	"dispatch_suggest": {
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-	},
 	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
@@ -167,11 +155,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_send_to_agent": {{
 		Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
 		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
-	}},
-	"dispatch_doc_edit": {{
-		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/edits",
-		Path:      map[string]string{"id": "artifact"},
-		Relations: []string{"mentions", "needs", "serves"},
 	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",
