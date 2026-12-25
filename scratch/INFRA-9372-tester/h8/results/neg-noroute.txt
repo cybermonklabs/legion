@@ -1,0 +1,1 @@
+At 57e7ed01, each control was applied alone at the head on a build Job, then reversed. n01 deletes the no-route answer's Connection: close: the answer carries no Connection: close, and the next request reuses the connection, on /api/v1 and /api/v2. n02 changes the v1 hint, n02a the status and n02b the code: each fails the first assertion. Carried with the check.

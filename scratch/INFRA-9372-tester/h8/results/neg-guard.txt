@@ -1,0 +1,12 @@
+Each of V34's 25 c-guard controls, as 27 mutations, was applied alone at e3eb4b68 (52ecfcac's tree plus .github/ci-images.yaml) on a build Job. The named tests ran with -count=1, then the patch was reversed and the tree checked clean. Every mutation makes the test fail (exit 1, no build error, none skipped) at the row its control names:
+- k01 (the guard off at all three runs) fails the walk's refusals: DELETE answers 400 OWNER_INVALID, GET 200 with the markers.
+- k02 (state route unguarded) fails the state route's "open" row.
+- k03, k04 and k05 (refs.Edges, the block loader, loadCommentNodes without the skip) fail K's references, the backlinks and the to= reads. Those rows are built with refs.BlockRef at this head.
+- k06 fails the short-id 409 rows.
+- k07 (a reason in place of the kind) fails the route-set row.
+- k08 (GET /api/v1/asks/{id} answering the comment's body) fails only R4's row, W:653.
+- k20 fails B:169 with 409 KEY_IN_FLIGHT.
+- k25 (a browser's sign-in refused) fails only the browser rows.
+- k14 (the read mark refused) fails the v1 row. k14b (also /api/v2/me/marks/{kind}/{id}) fails the v2 GET and PATCH rows (W:596, 403 THREAD_FORBIDDEN).
+- k22x (the old stand-in swap) is an extra.
+Per-control first failing lines: h8/ledger-52ec.tsv on scratch/INFRA-9372-tester.

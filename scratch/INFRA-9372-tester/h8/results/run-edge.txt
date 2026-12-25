@@ -1,0 +1,1 @@
+"$LEGION_REMOTE_TEST" --ref 57e7ed017a0dfa120d32ee8966097bf7b9694489 --sh 'cd packages/envoy; go test -count=1 -v -timeout 20m -run "^TestTheEdgePassesADirectPostToItsOwnSession$" ./cmd/listener' (build Job, run 20261224T173810Z-57e7ed017a0d-269a), carried to 52ecfcac.

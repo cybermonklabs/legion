@@ -1,0 +1,274 @@
+head: e3eb4b68cdbf7d379704a3732158682a3d653a37 | batch done: True
+
+k01 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : DELETE /api/v1/comments/{id} of 
+   expect OK :  under its own credential: status=400 body={"code":"OWNER_INVALID"
+   expect OK : GET /api/v1/comments/{id} of 
+   expect OK :  under its own credential: status=200, and the answer holds "Heronsong"
+   expect OK :  under its own credential: status=200, and the answer holds "Kestrelfall"
+   fail: ownerless_comment_walk_test.go:663: the keyed edit of the ownerless comment: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_walk_test.go:663: the keyed edit of the ownerless comment: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_walk_test.go:665: the keyed edit of the ownerless comment, sent 2 times, is answered Idempotency-Replayed "?1": a replay of a refusal
+   fail: ownerless_comment_walk_test.go:673: request_keys holds 1 rows under the key the keyed edit of the ownerless comment was sent twice under, want none
+   fail: ownerless_comment_walk_test.go:677: the keyed edit of a comment on an issue under the key the ownerless comment's was refused under: status=422 Idempotency-Replayed="" body={"code":"KEY_REUSED","error":"Idempotency-Key \"ownerless-guard-repeated-e869dcfa-16d9-
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 5d87efd5-0eb2-4416-90ee-0029635ddbe6 under its own credential: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   ... 627 more failure lines
+
+k02 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : PUT /api/v2/comments/{id}/state open of 
+   expect OK :  under its own credential: status=200, and the answer holds "Heronsong"
+   expect OK :  under its own credential: status=200, and the answer holds "Kestrelfall"
+   fail: ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of d7ac1ec2-eb4e-47f7-9276-e17b7263af8c under its own credential: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of d7ac1ec2-eb4e-47f7-9276-e17b7263af8c under a person's credential: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of d7ac1ec2-eb4e-47f7-9276-e17b7263af8c under the mentioned session's token, which names no project: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue 
+   fail: ownerless_comment_walk_test.go:292: PUT /api/v2/comments/{id}/state accepted of d7ac1ec2-eb4e-47f7-9276-e17b7263af8c naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of 63e8052c-bbde-4f29-8b00-a98ba3a877af under its own credential: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of 63e8052c-bbde-4f29-8b00-a98ba3a877af under a person's credential: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   ... 85 more failure lines
+
+k03 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : /api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds "Heronsong"
+   expect OK : /api/v2/issues/TOUR1-1/references?relation=linked_from as a person: status=200, and the answer holds "Heronsong"
+   fail: ownerless_comment_guard_test.go:575: /api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds "Heronsong": {"members":[{"artifact":{"id":"ffe1f5e9-65b1-4eeb-8266-f28a53a29c11","issue_key":null,"project":"TOUR1","session_id":null,"ref_key
+   fail: ownerless_comment_guard_test.go:579: /api/v1/issues/TOUR1-1/references as a person: status=200 body={"members":[{"artifact":{"id":"ffe1f5e9-65b1-4eeb-8266-f28a53a29c11","issue_key":null,"project":"TOUR1","session_id":null,"ref_key":"TOUR1/design-notes","slug":
+   fail: ownerless_comment_guard_test.go:575: /api/v2/issues/TOUR1-1/references?relation=linked_from as a person: status=200, and the answer holds "Heronsong": {"items":[{"node":{"kind":"comment","id":"264bf551-6648-44a1-bd96-cdf19845b2fc","issue_key":"TOUR2-1","projec
+   fail: ownerless_comment_guard_test.go:579: /api/v2/issues/TOUR1-1/references?relation=linked_from as a person: status=200 body={"items":[{"node":{"kind":"comment","id":"264bf551-6648-44a1-bd96-cdf19845b2fc","issue_key":"TOUR2-1","project":"TOUR2","ref":"dispatch://T
+   fail: ownerless_comment_guard_test.go:575: /api/v2/issues/TOUR1-1/references?relation=linked_from as an agent: status=200, and the answer holds "Heronsong": {"items":[{"node":{"kind":"comment","id":"264bf551-6648-44a1-bd96-cdf19845b2fc","issue_key":"TOUR2-1","projec
+   fail: ownerless_comment_guard_test.go:579: /api/v2/issues/TOUR1-1/references?relation=linked_from as an agent: status=200 body={"items":[{"node":{"kind":"comment","id":"264bf551-6648-44a1-bd96-cdf19845b2fc","issue_key":"TOUR2-1","project":"TOUR2","ref":"dispatch://T
+   ... 2 more failure lines
+
+k04 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F
+   expect OK :  as a person: status=200, and the answer holds "Kestrelfall"
+   expect OK : want 200 naming no node of the post or its reply
+   fail: ownerless_comment_guard_test.go:555: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F3a728849-2bb9-4488-8757-594f35778d29 as a person: status=200, and the answer holds "Kestrelfall": {"node":{"kind":"comment","id":"3a728849-2bb9-4488-8757-594f35
+   fail: ownerless_comment_guard_test.go:557: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F3a728849-2bb9-4488-8757-594f35778d29 as a person: status=200 body={"node":{"kind":"comment","id":"3a728849-2bb9-4488-8757-594f35778d29","issue_key":"TOUR1-1","p
+   fail: ownerless_comment_guard_test.go:555: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F3a728849-2bb9-4488-8757-594f35778d29%23b-b1 as a person: status=200, and the answer holds "Kestrelfall": {"node":{"kind":"block","id":"comment/3a728849-2bb9-448
+   fail: ownerless_comment_guard_test.go:557: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F3a728849-2bb9-4488-8757-594f35778d29%23b-b1 as a person: status=200 body={"node":{"kind":"block","id":"comment/3a728849-2bb9-4488-8757-594f35778d29#b1","block_i
+   fail: ownerless_comment_guard_test.go:555: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1 as a person: status=200, and the answer holds "Kestrelfall": {"node":{"kind":"issue","id":"TOUR1-1","issue_key":"TOUR1-1","project":"TOUR1","ref":"dispatch://TOUR1-1","made
+   fail: ownerless_comment_guard_test.go:557: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1 as a person: status=200 body={"node":{"kind":"issue","id":"TOUR1-1","issue_key":"TOUR1-1","project":"TOUR1","ref":"dispatch://TOUR1-1","made_by":[{"kind":"user","id":"alice
+   ... 34 more failure lines
+
+k05 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F
+   expect OK :  as a person: status=200, and the answer holds "Wrenhollow"
+   expect OK : /api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds "Heronsong"
+   expect OK : /api/v1/artifacts/
+   expect OK : /references as a person: status=200, and the answer holds "Heronsong"
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200, and the answer holds "Wrenhollow": {"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883b4e
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200 body={"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883b4e2cabd","made_by":[{"kind":"user
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?from=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200 body={"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883b4e2cabd","made_by":[{"kind":"us
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-9999%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200, and the answer holds "Wrenhollow": {"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-9999%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200 body={"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883b4e2cabd","made_by":[{"kind":"u
+   fail: ownerless_comment_guard_test.go:533: GET /api/v1/references?from=dispatch%3A%2F%2FTOUR1-9999%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200 body={"node":{"kind":"comment","id":"08073d47-b4df-4482-822b-f883b4e2cabd","made_by":[{"kind":
+   ... 58 more failure lines
+
+k06 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : as a person: status=409, and the answer holds "Heronsong"
+   expect OK : want 200 and the comment on the issue that carries the prefix
+   expect OK : &kind=comment as a person: status=409, and the answer holds "Heronsong"
+   fail: ownerless_comment_guard_test.go:689: /api/v1/comments/391c7782-8332 as a person: status=409, and the answer holds "Heronsong": {"candidates":[{"kind":"comment","id":"391c7782-8332-4000-8000-000000000002","ref":"dispatch://TOUR1-1/comment/391c7782-8332-4000-800
+   fail: ownerless_comment_guard_test.go:700: /api/v1/comments/391c7782-8332 as a person: status=409 body={"candidates":[{"kind":"comment","id":"391c7782-8332-4000-8000-000000000002","ref":"dispatch://TOUR1-1/comment/391c7782-8332-4000-8000-000000000002","issue_key":"T
+   fail: ownerless_comment_guard_test.go:689: /api/v2/comments/391c7782-8332 as a person: status=409, and the answer holds "Heronsong": {"candidates":[{"kind":"comment","id":"391c7782-8332-4000-8000-000000000002","ref":"dispatch://TOUR1-1/comment/391c7782-8332-4000-800
+   fail: ownerless_comment_guard_test.go:700: /api/v2/comments/391c7782-8332 as a person: status=409 body={"candidates":[{"kind":"comment","id":"391c7782-8332-4000-8000-000000000002","ref":"dispatch://TOUR1-1/comment/391c7782-8332-4000-8000-000000000002","issue_key":"T
+   fail: ownerless_comment_guard_test.go:710: /api/v1/comments/391c7782 as a person: status=409, and the answer holds "Heronsong": {"candidates":[{"kind":"comment","id":"391c7782-0332-4000-8000-000000000003","ref":"dispatch://TOUR1-1/comment/391c7782-0332-4000-8000-000
+   fail: ownerless_comment_guard_test.go:718: /api/v1/comments/391c7782 as a person: status=409 body={"candidates":[{"kind":"comment","id":"391c7782-0332-4000-8000-000000000003","ref":"dispatch://TOUR1-1/comment/391c7782-0332-4000-8000-000000000003","issue_key":"TOUR1-
+   ... 18 more failure lines
+
+k07 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : GET /api/v1/comments/{id}/blocks starts /comments/{id}, and its table entry does not name its {id} a comment
+   fail: ownerless_comment_walk_test.go:70: GET /api/v1/comments/{id}/blocks starts /comments/{id}, and its table entry does not name its {id} a comment
+   fail: ownerless_comment_walk_test.go:284: GET /api/v1/comments/{id}/blocks of f845c84d-4ba1-4254-90a3-4381c179c198 under its own credential: status=404 body={"code":"NOT_FOUND","error":"not found"}
+   fail: ownerless_comment_walk_test.go:284: GET /api/v1/comments/{id}/blocks of f845c84d-4ba1-4254-90a3-4381c179c198 under a person's credential: status=404 body={"code":"NOT_FOUND","error":"not found"}
+   fail: ownerless_comment_walk_test.go:284: GET /api/v1/comments/{id}/blocks of f845c84d-4ba1-4254-90a3-4381c179c198 under the mentioned session's token, which names no project: status=404 body={"code":"NOT_FOUND","error":"not found"}
+   fail: ownerless_comment_walk_test.go:284: GET /api/v1/comments/{id}/blocks of f845c84d-4ba1-4254-90a3-4381c179c198 under a session's token that names a project: status=404 body={"code":"NOT_FOUND","error":"not found"}
+   fail: ownerless_comment_walk_test.go:284: GET /api/v1/comments/{id}/blocks of 042ca27f-5a27-4450-9d3d-78a28bab2452 under its own credential: status=404 body={"code":"NOT_FOUND","error":"not found"}
+   ... 15 more failure lines
+head: e3eb4b68cdbf7d379704a3732158682a3d653a37 | batch done: True
+
+k08 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : GET /api/v1/asks/{id} of 
+   expect OK : : status=200, and the answer holds "Heronsong"
+   expect OK : : status=200, and the answer holds "Kestrelfall"
+   fail: ownerless_comment_walk_test.go:653: GET /api/v1/asks/{id} of a63e57f5-e154-4eca-ad85-ec78d429b92b: status=200, and the answer holds "Heronsong": Heronsong opens this comment.
+   fail: ownerless_comment_walk_test.go:653: GET /api/v1/asks/{id} of a63e57f5-e154-4eca-ad85-ec78d429b92b: status=200, and the answer holds "Kestrelfall": Heronsong opens this comment.
+   fail: ownerless_comment_walk_test.go:653: GET /api/v1/asks/{id} of c0df141d-9110-43c6-8f0c-d6a16e315702: status=200, and the answer holds "Wrenhollow": Wrenhollow, a reply in the direct conversation.
+
+k09 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK :  naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND"
+   fail: ownerless_comment_walk_test.go:292: DELETE /api/v2/comments/{id}  of ebe25df4-2fec-434f-9b55-9dde4b567975 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:292: DELETE /api/v2/comments/{id}  of 692f7854-21a8-4890-9682-d6885ec5d9e0 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:292: PATCH /api/v1/comments/{id} of ebe25df4-2fec-434f-9b55-9dde4b567975 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:292: PATCH /api/v1/comments/{id} of 692f7854-21a8-4890-9682-d6885ec5d9e0 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:292: PATCH /api/v2/comments/{id}  of ebe25df4-2fec-434f-9b55-9dde4b567975 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   fail: ownerless_comment_walk_test.go:292: PATCH /api/v2/comments/{id}  of 692f7854-21a8-4890-9682-d6885ec5d9e0 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_FOUND","error":"no answer run of that id is yours to read"}
+   ... 156 more failure lines
+
+k10 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : the read of several records on /api/v1 as a person: status=200 body=
+   expect OK : want its members answered [403 404 200 200 200 200]
+   fail: ownerless_comment_guard_test.go:643: the read of several records on /api/v1 as a person: status=200 body={"items":[{"read":"/api/v1/comments/d308583b-fabd-44a6-87bd-ca9835028727","status":403,"body":{"code":"THREAD_FORBIDDEN","error":"comment d308583b-fabd-44a
+   fail: ownerless_comment_guard_test.go:643: the read of several records on /api/v2 as a person: status=200 body={"items":[{"read":"/api/v1/comments/d308583b-fabd-44a6-87bd-ca9835028727","status":403,"body":{"code":"THREAD_FORBIDDEN","error":"comment d308583b-fabd-44a
+   fail: ownerless_comment_guard_test.go:643: the read of several records on /api/v1 as an agent: status=200 body={"items":[{"read":"/api/v1/comments/d308583b-fabd-44a6-87bd-ca9835028727","status":403,"body":{"code":"THREAD_FORBIDDEN","error":"comment d308583b-fabd-44a
+   fail: ownerless_comment_guard_test.go:643: the read of several records on /api/v2 as an agent: status=200 body={"items":[{"read":"/api/v1/comments/d308583b-fabd-44a6-87bd-ca9835028727","status":403,"body":{"code":"THREAD_FORBIDDEN","error":"comment d308583b-fabd-44a
+   fail: routes_v2_tour_threads_test.go:89: GET /api/v2/comments/6b079c66-3060-4ca5-a06e-c186e850e493/body: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 6b079c66-3060-4ca5-a06e-c186e850e493 has no issue and no document, and no route of this server answer
+
+k11 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : : status=403 body={"code":"THREAD_FORBIDDEN"
+   expect OK : , want 404 NOT_FOUND
+   fail: ownerless_comment_walk_test.go:318: DELETE /api/v1/comments/{id} of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and no route of this server
+   fail: ownerless_comment_walk_test.go:318: DELETE /api/v1/comments/{id}/followers/{session_id} of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and 
+   fail: ownerless_comment_walk_test.go:318: DELETE /api/v2/comments/{id}  of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and no route of this serve
+   fail: ownerless_comment_walk_test.go:318: GET /api/v1/comments/{id} of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and no route of this server an
+   fail: ownerless_comment_walk_test.go:318: GET /api/v1/comments/{id}/blocks of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and no route of this se
+   fail: ownerless_comment_walk_test.go:318: GET /api/v1/comments/{id}/followers  of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-4053-9cef-63ac5c239f24 has no issue and no document, and no route of thi
+   ... 154 more failure lines
+
+k12 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : GET /api/v1/agents/
+   expect OK : /answers: status=200, and the answer holds "Heronsong"
+   fail: ownerless_comment_walk_test.go:608: GET /api/v1/agents/session-tour-recipient/answers: status=200, and the answer holds "Heronsong": {"session_id":"session-tour-recipient","since":"2026-12-22T00:26:55.52765072Z","total":89,"items":[{"kind":"message","relation"
+   fail: ownerless_comment_walk_test.go:608: GET /api/v1/agents/session-tour-recipient/answers: status=200, and the answer holds "Kestrelfall": {"session_id":"session-tour-recipient","since":"2026-12-22T00:26:55.52765072Z","total":89,"items":[{"kind":"message","relatio
+   fail: ownerless_comment_walk_test.go:614: GET /api/v1/agents/session-tour-recipient/answers: status=200, the ownerless thread at item 88, want 200 listing neither fbe7f6a8-9254-452e-b259-79e68600e624 nor 898bcdce-98c8-4fab-8a6d-a86261ddff31: {"session_id":"session-t
+
+k13 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK :  under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN"
+   expect OK : , want 403 PROJECT_SCOPE
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 has no issue
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 6e9a180a-7894-4f06-b97f-8071a3365488 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 6e9a180a-7894-4f06-b97f-8071a3365488 has no issue
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id}/followers/{session_id} of a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment a23cf40f-98ec-4b07-a9e2-a8
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id}/followers/{session_id} of 6e9a180a-7894-4f06-b97f-8071a3365488 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 6e9a180a-7894-4f06-b97f-80
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v2/comments/{id}  of a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 has no issu
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v2/comments/{id}  of 6e9a180a-7894-4f06-b97f-8071a3365488 under a session's token that names a project: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 6e9a180a-7894-4f06-b97f-8071a3365488 has no issu
+   ... 70 more failure lines
+
+k14 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : PUT /api/v1/me/threads/{id}/read of the ownerless thread: status=403
+   fail: ownerless_comment_walk_test.go:596: PUT /api/v1/me/threads/{id}/read of the ownerless thread: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 78fde64f-fdd7-4b3c-a2cb-079524072c70 has no issue and no document, and no route of this server answers suc
+head: e3eb4b68cdbf7d379704a3732158682a3d653a37 | batch done: True
+
+k15 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : , beside a private project: status=404 body=
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 405e070b-994e-4562-9b3b-5775237dba97 under its own credential, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 405e070b-994e-4562-9b3b-5775237dba97 under a person's credential, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 405e070b-994e-4562-9b3b-5775237dba97 under the mentioned session's token, which names no project, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   fail: ownerless_comment_walk_test.go:292: DELETE /api/v1/comments/{id} of 405e070b-994e-4562-9b3b-5775237dba97 naming a run no one recorded, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of bd34b019-3e55-4a96-8a1d-894cb7e5ea2f under its own credential, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   fail: ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of bd34b019-3e55-4a96-8a1d-894cb7e5ea2f under a person's credential, beside a private project: status=404 body={"code":"NOT_FOUND","error":"comment not found"}
+   ... 234 more failure lines
+
+k16 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK :  under no credential answers otherwise than an id no row has:
+   expect OK : {"code":"THREAD_FORBIDDEN","error":"comment <id> has no issue and no document
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id} of 12d18399-14d2-4871-bf22-dcdfa091e592 under no credential answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id} of 12d18399-14d2-4871-bf22-dcdfa091e592 under a bearer no credential matches answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id} of 1a29d1c6-3c59-4b67-be06-e65a31031e0e under no credential answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id} of 1a29d1c6-3c59-4b67-be06-e65a31031e0e under a bearer no credential matches answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id}/followers/{session_id} of 12d18399-14d2-4871-bf22-dcdfa091e592 under no credential answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id}/followers/{session_id} of 12d18399-14d2-4871-bf22-dcdfa091e592 under a bearer no credential matches answers otherwise than an id no row has:
+   ... 226 more failure lines
+
+k17 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/PATCH_/api/v1/comments/{id}_under_its_own_credential,_without_a_key
+   expect OK : PATCH /api/v1/comments/{id} under its own credential, without a key, sent the message 
+   expect OK : held at its body until the message's copy committed: status=404
+   expect OK : --- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_held_at_its_body
+   expect OK : the keyed edit held at its body claimed its key
+   fail: ownerless_comment_walk_test.go:492: DELETE /api/v1/comments/{id} under a person's token and an empty object, without a key, sent the message 2dbcff38-26f3-4474-a8e7-7595b139cfde held at its body until the message's copy committed: status=404 body={"code":"NOT_
+   fail: ownerless_comment_walk_test.go:492: DELETE /api/v1/comments/{id}/followers/{session_id} under a person's token and an empty object, without a key, sent the message d6c6ac2e-f47b-446c-b48a-353d1ca87d1c held at its body until the message's copy committed: status
+   fail: ownerless_comment_walk_test.go:442: DELETE /api/v2/comments/{id}  under a person's token and an empty object, with a key, sent the message 02db48b0-3fe4-4ee4-936e-ac9b95f766ed held at its body until the message's copy committed: the keyed layer claimed its key
+   fail: ownerless_comment_walk_test.go:492: PATCH /api/v1/comments/{id} under its own credential, without a key, sent the message 0132798b-e094-4ab1-bdbb-c6b9fe428937 held at its body until the message's copy committed: status=404 body={"code":"NOT_FOUND","error":"not
+   fail: ownerless_comment_walk_test.go:442: PATCH /api/v1/comments/{id} under its own credential, with a key, sent the message ad132c06-036f-44aa-b756-36ca18366bef held at its body until the message's copy committed: the keyed layer claimed its key ownerless-guard-hel
+   fail: ownerless_comment_walk_test.go:442: PATCH /api/v2/comments/{id}  under its own credential, with a key, sent the message 1ed63d35-c1c3-44be-9dae-1a6643aee7f4 held at its body until the message's copy committed: the keyed layer claimed its key ownerless-guard-he
+   ... 24 more failure lines
+
+k18 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : PUT /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with a body one byte past its limit: status=204
+   expect OK : PUT /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with an Expect: 100-continue body never sent: first answer 100
+   expect OK : PATCH /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500
+   fail: ownerless_comment_body_test.go:100: DELETE /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500 body={"code":"INTERNAL","error":"internal server error"}
+   fail: ownerless_comment_body_test.go:88: DELETE /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with a body one byte past its limit: status=204 body=, want 413 REQUEST_TOO_LARGE
+   fail: ownerless_comment_body_test.go:95: DELETE /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with an Expect: 100-continue body never sent: first answer 100, want final 204
+   fail: ownerless_comment_body_test.go:88: DELETE /api/v1/comments/{id}/followers/{session_id} of a comment on the project document with a body one byte past its limit: status=204 body=, want 413 REQUEST_TOO_LARGE
+   fail: ownerless_comment_body_test.go:95: DELETE /api/v1/comments/{id}/followers/{session_id} of a comment on the project document with an Expect: 100-continue body never sent: first answer 100, want final 204
+   fail: ownerless_comment_body_test.go:100: PATCH /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500 body={"code":"INTERNAL","error":"internal server error"}
+   ... 33 more failure lines
+
+k19 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: first an
+   expect OK : PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: f
+   fail: ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: first answer 500 {"code":"INTERNAL","error":"internal server error"}
+   fail: ownerless_comment_body_test.go:172: PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: request_keys holds 0 rows under its key, want 1
+   fail: ownerless_comment_body_test.go:193: PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: the comment holds "A toured comment.", want the edit "A toured comment, edited." saved
+   fail: ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first answer 500 {"code":"INTERNAL","error":"internal server error"}
+
+k20 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: f
+   fail: ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first answer 409 {"code":"KEY_IN_FLIGHT","error":"the first request under Idempotency
+
+k21 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_read_whose_copy_commits_after_the_first_run
+   expect OK : GET /api/v1/comments/{id} of the message whose copy committed after the first run: status=200
+   expect OK : Quillhaven opens a direct message.
+   fail: ownerless_comment_probe_test.go:94: GET /api/v1/comments/{id} of the message whose copy committed after the first run: status=200 body={"comment":{"id":"894d559f-54e7-44c1-b9c1-d3e1019a8927","issue_key":null,"artifact_id":null,"author":{"kind":"user","id":"ali
+   fail: ownerless_comment_probe_test.go:129: the keyed edit whose copy committed after the second run: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+   fail: ownerless_comment_probe_test.go:136: the refusal names the key "ownerless-probe-claimed-3c480655-16b2-4e42-b621-63eca12f8f2f", want no key named on it
+   fail: ownerless_comment_probe_test.go:144: request_keys holds 1 rows under ownerless-probe-claimed-3c480655-16b2-4e42-b621-63eca12f8f2f after the refusal, want none
+head: e3eb4b68cdbf7d379704a3732158682a3d653a37 | batch done: True
+
+k22 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : under its own credential, naming a run no one recorded, without a key answers a message's id that no comment holds otherwise than an id no r
+   expect OK : PUT /api/v2/comments/{id}/state open under a person's credential, with a malformed body answers a message's id that no comment holds otherwi
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id} under its own credential, naming a run no one recorded, without a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id}/followers/{session_id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id}/followers/{session_id} under its own credential, naming a run no one recorded, without a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under its own credential, naming a run no one recorded, without a key answers a message's id that no comment holds otherwise than an id no row holds:
+   ... 124 more failure lines
+
+k22x [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: PATCH /api/v1/comments/{id} under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: PATCH /api/v2/comments/{id}  under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: POST /api/v1/comments/{id}/accept under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: POST /api/v1/comments/{id}/deliveries under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: POST /api/v1/comments/{id}/reject under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   ... 82 more failure lines
+
+k23a [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_whose_copy_commits_after_the_second_run
+   expect OK : request_keys holds 1 rows under ownerless-probe-claimed-
+   expect OK : after the refusal, want none
+   fail: ownerless_comment_probe_test.go:144: request_keys holds 1 rows under ownerless-probe-claimed-156957cc-6069-474a-b352-b6d42196e205 after the refusal, want none
+
+k23b [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_whose_copy_commits_after_the_second_run
+   expect OK : the refusal names the key "ownerless-probe-claimed-
+   expect OK : want no key named on it
+   fail: ownerless_comment_probe_test.go:136: the refusal names the key "ownerless-probe-claimed-2fadac8e-a5d4-47b4-aa73-b23c41ee7fdc", want no key named on it
+head: e3eb4b68cdbf7d379704a3732158682a3d653a37 | batch done: True
+
+k24 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : under a person's credential answers a message's id that no comment holds otherwise than an id no row holds
+   expect OK : comment probe: no comment holds
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id}/followers/{session_id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: GET /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   fail: ownerless_comment_walk_test.go:346: GET /api/v1/comments/{id}/blocks under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+   ... 81 more failure lines
+
+k25 [c-guard] exit=1 build_error=False QUALIFIES
+   expect OK : under a browser's sign-in with no bearer
+   expect OK :  answers otherwise than an id no row has:
+   expect OK : {"code":"THREAD_FORBIDDEN","error":"comment <id> has no issue and no document
+   fail: ownerless_comment_walk_test.go:280: POST /api/v1/comments/{id}/reply of a2586f31-639e-4fb4-9ead-88cfe2276cc6 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: POST /api/v1/comments/{id}/reply of e0b7663c-2274-4ef8-b446-c16350ec6004 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: POST /api/v2/comments/{id}/replies  of a2586f31-639e-4fb4-9ead-88cfe2276cc6 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: POST /api/v2/comments/{id}/replies  of e0b7663c-2274-4ef8-b446-c16350ec6004 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person answers otherwise than an id no row has:
+   fail: ownerless_comment_walk_test.go:280: POST /api/v1/comments/{id}/reply of a2586f31-639e-4fb4-9ead-88cfe2276cc6 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person, beside a private project answers otherwise 
+   fail: ownerless_comment_walk_test.go:280: POST /api/v1/comments/{id}/reply of e0b7663c-2274-4ef8-b446-c16350ec6004 under a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person, beside a private project answers otherwise 
+   ... 2 more failure lines
