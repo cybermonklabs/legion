@@ -299,20 +299,6 @@ func (k *Kube) podsPath() string {
 	return "/api/v1/namespaces/" + url.PathEscape(k.namespace) + "/pods"
 }
 
-// Pods reads the pods of the worker Job uid, each with the end of each container that ended.
-func (k *Kube) Pods(ctx context.Context, uid string) ([]mergebot.BuildPod, error) {
-	var list struct{ Items []kubePod }
-	path := k.podsPath() + "?labelSelector=" + url.QueryEscape("batch.kubernetes.io/controller-uid="+uid)
-	if err := k.do(ctx, http.MethodGet, path, nil, &list); err != nil {
-		return nil, err
-	}
-	pods := make([]mergebot.BuildPod, len(list.Items))
-	for i, item := range list.Items {
-		pods[i] = item.pod()
-	}
-	return pods, nil
-}
-
 // Workers reads the workers' copies of the Jobs and their pods, one client per worker.
 type Workers map[string]*Kube
 
@@ -330,14 +316,6 @@ func (w Workers) GetJob(ctx context.Context, cluster, name string) (mergebot.Bui
 		return mergebot.BuildJob{}, false, err
 	}
 	return k.GetJob(ctx, name)
-}
-
-func (w Workers) Pods(ctx context.Context, cluster, uid string) ([]mergebot.BuildPod, error) {
-	k, err := w.cluster(cluster)
-	if err != nil {
-		return nil, err
-	}
-	return k.Pods(ctx, uid)
 }
 
 // Clusters returns the configured worker names in sorted order.

@@ -109,23 +109,30 @@ func TestBuildKubeDeleteCarriesTheUIDPrecondition(t *testing.T) {
 	}
 }
 
-func TestBuildKubeReadsPodsAndTheirEnds(t *testing.T) {
+func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("labelSelector"); got != "batch.kubernetes.io/controller-uid=uid-w" {
-			t.Errorf("label selector %q", got)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/builds/pods" ||
+			r.URL.Query().Get("labelSelector") != "test.example/attempt=selected" {
+			t.Errorf("unexpected Pod snapshot request: %s %s", r.Method, r.URL)
 		}
-		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"p","uid":"uid-p","ownerReferences":[{"uid":"uid-w","controller":true}]},
+		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"collection-uid"},"items":[{"metadata":{"name":"p","uid":"uid-p","resourceVersion":"pod-version","labels":{"test.example/attempt":"selected"},"ownerReferences":[{"uid":"uid-w","controller":true}]},
 "status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=ab\n"}}}],
 "initContainerStatuses":[{"name":"postgres","state":{"terminated":{"exitCode":0}}}]}}]}`))
 	})
-	pods, err := k.Pods(context.Background(), "uid-w")
-	if err != nil {
-		t.Fatal(err)
+	batch, err := (Workers{"worker": k}).ListWatch(t.Context(), mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchPods, Label: "test.example/attempt", Token: "selected",
+	})
+	if err != nil || batch.Version != "collection-uid" || len(batch.Objects) != 1 {
+		t.Fatalf("Pod snapshot = %+v, %v", batch, err)
 	}
-	if len(pods) != 1 || pods[0].OwnerUID != "uid-w" || pods[0].Phase != "Succeeded" || len(pods[0].Ended) != 2 ||
-		pods[0].Ended[0].Name != "test" || !strings.HasPrefix(pods[0].Ended[0].Message, "LEGION_REMOTE_TEST_EXIT=0\n") {
-		t.Fatalf("pods %+v", pods)
+	object := batch.Objects[0]
+	pod := object.Pod
+	if object.Version != "pod-version" || object.Token != "selected" || pod == nil || pod.UID != "uid-p" ||
+		pod.OwnerUID != "uid-w" || pod.Phase != "Succeeded" || len(pod.Ended) != 2 ||
+		pod.Ended[0].Name != "test" || !strings.HasPrefix(pod.Ended[0].Message, "LEGION_REMOTE_TEST_EXIT=0\n") ||
+		pod.Ended[1].Name != "postgres" {
+		t.Fatalf("Pod snapshot object = %+v, Pod = %+v", object, pod)
 	}
 }
 

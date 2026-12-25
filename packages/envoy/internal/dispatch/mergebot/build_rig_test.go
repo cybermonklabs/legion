@@ -16,9 +16,10 @@ import (
 )
 
 type fakeBuildJob struct {
-	job      BuildJob
-	workload BuildWorkload
-	raw      json.RawMessage
+	job             BuildJob
+	workload        BuildWorkload
+	workloadMissing bool
+	raw             json.RawMessage
 }
 
 type fakeManager struct {
@@ -141,7 +142,7 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, j := range m.jobs {
-		if j.job.UID == uid {
+		if j.job.UID == uid && !j.workloadMissing {
 			return j.workload, true, nil
 		}
 	}
@@ -180,10 +181,6 @@ func (w *fakeWorker) GetJob(_ context.Context, cluster, name string) (BuildJob, 
 	defer w.mu.Unlock()
 	j, ok := w.copies[cluster+"/"+name]
 	return j, ok, nil
-}
-
-func (w *fakeWorker) Pods(context.Context, string, string) ([]BuildPod, error) {
-	return nil, errors.New("build fixtures observe worker pods through the watch")
 }
 
 type fakeBucket struct {

@@ -253,6 +253,30 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatal("the bot gave up the Job and left it on the manager")
 		}
 	})
+	t.Run("admitted_without_timestamp", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan, rigWorker)
+		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload.AdmittedAt = time.Time{} })
+		wantNoResult(t, r.read(), "gives no admission timestamp")
+	})
+	t.Run("workload_disappears_after_admission", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan, rigWorker)
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("admitted plan = %+v, want pending", read)
+		}
+		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
+			j.workloadMissing = true
+			j.job.Complete = true
+		})
+		wantNoResult(t, r.read(), "the manager Workload is gone after admission")
+	})
 	t.Run("end_at_14_after_deadline", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)

@@ -371,7 +371,10 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		return false, err
 	}
 	if j.admitted {
-		if !found || !w.Admitted || w.Cluster != j.worker || !w.AdmittedAt.Equal(j.admittedAt) {
+		if !found {
+			return lose("the manager Workload is gone after admission")
+		}
+		if !w.Admitted || w.Cluster != j.worker || !w.AdmittedAt.Equal(j.admittedAt) {
 			return lose("the manager Workload's admission changed")
 		}
 	} else {
