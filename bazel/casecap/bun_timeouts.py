@@ -129,16 +129,25 @@ def preload_paths(directory, words, files, exports):
     return tuple(dict.fromkeys(paths))
 
 
-def inherited_default(words, limit, preloads, ids, scanned, *, historical=False):
+def inherited_default(words, limit, preloads, ids, scanned, problems, *, historical=False, base_preload_ids=None):
     # In serial mode Bun resets setDefaultTimeout between files, so do not assume
     # all registrations share that preload's limit. Parallel workers load it anew.
     if not any(word == "--parallel" or word.startswith("--parallel=") for word in words):
         return limit
-    field = "resolved" if historical else "literal"
     for path in preloads:
-        for call in scanned.get(ids.get(path), {}).get("calls", ()):
-            if call.get("preloadMode") in ("always", "parallel") and call[field] is not None:
-                limit = call[field]
+        source = ids.get(path)
+        unchanged = source is not None and base_preload_ids is not None and base_preload_ids.get(path) == source
+        field = "resolved" if historical or unchanged else "literal"
+        for call in scanned.get(source, {}).get("calls", ()):
+            if call["kind"] != "default":
+                continue
+            value = call[field]
+            if base_preload_ids is not None and field == "literal" and (value is None or not 0 < value < 2**32):
+                problems.append(
+                    f"{path}:{call['line']}: Bun preload timeout must be a positive integer literal, got {call['raw']}"
+                )
+            elif value is not None and call.get("preloadMode") in ("always", "parallel"):
+                limit = value
     return limit
 
 
@@ -611,8 +620,8 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def check(graph, scratch, base):
-    """Called with the existing rule graph and the target-budget gate's trusted base."""
+def check(graph, scratch, base, *, base_graph=None):
+    """Compare Bun timeouts at the two revisions the target-budget gate reads."""
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -624,9 +633,6 @@ def check(graph, scratch, base):
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
-        if scope is not None and not scope:
-            print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
-            return
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
@@ -648,15 +654,28 @@ def check(graph, scratch, base):
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
-        old_commands = source_commands(old)
+        commands_changed = False
+        if base_graph is None:
+            old_commands = source_commands(old)
+        else:
+            compared_commands = list(graph_commands(base_graph, old, problems))
+            old_commands = {target: (directory, words) for target, directory, words in compared_commands}
+            commands_changed = sorted(compared_commands) != sorted(current_commands)
+            if scope is not None and not scope and not commands_changed and not problems:
+                print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
+                return
+        new_targets = (
+            {target for target, _, _ in current_commands} - old_commands.keys()
+            if base_graph is not None else set()
+        )
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
             after = command_timeout(words)
-            before_dir, before_words = old_commands.get(target, (directory, words))
+            before_dir, before_words = old_commands.get(target, (directory, () if target in new_targets else words))
             before = command_timeout(before_words, enforce=False)
-            if after > before:
+            if target not in new_targets and after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
             members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
@@ -664,7 +683,7 @@ def check(graph, scratch, base):
             new_preloads = preload_paths(directory, words, head, head_exports)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
-        if scope is not None and changed & preload_sources:
+        if scope is not None and (commands_changed or changed & preload_sources):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
@@ -691,9 +710,15 @@ def check(graph, scratch, base):
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
-            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
-            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
-            if new_limit > old_limit:
+            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, problems, historical=True)
+            base_preload_ids = None
+            if base_graph is not None:
+                base_preload_ids = (
+                    {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
+                    if target in old_commands else {}
+                )
+            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, problems, base_preload_ids=base_preload_ids)
+            if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
         checked = after_ids if scope is None else {
