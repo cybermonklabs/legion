@@ -620,8 +620,11 @@ func TestMarksVCopy15CR08(t *testing.T) {
 	}
 	absent.Release()
 	unlisted.Release()
-	if answer := r.AwaitAnswer(t, sid, id); answer.Applied == nil {
-		t.Fatalf("the new binding's first mark is answered %+v, want applied once the leader accepts its write", answer.MarkAnswer)
+	if answers := r.AnswersTo(t, sid, id); len(answers) > 0 {
+		t.Errorf("the mark whose copy write the leader refused is answered %+v, want no answer: the owner's retry decides it", answers)
+	}
+	if retry, _, _ := r.MarkAnswered(t, sid, 2, 1); retry.Applied == nil {
+		t.Fatalf("the owner's retry of the new binding's first mark is answered %+v, want applied once the leader accepts its write", retry.MarkAnswer)
 	}
 	if got := unlisted.Requests(); got < 2 {
 		t.Errorf("the guard read %s's index %d times under the false absence, want it read again after the refused batch", sid, got)
@@ -708,14 +711,17 @@ func craAwaitWrittenBack(t *testing.T, f *Fanout, sid, id string) {
 // marks, one a create over an older tombstone, its prior, and one with none, are backed up; their
 // owner ends both and fan-out deletes their records at their keep; then envoy_fanout alone is
 // restored from that backup. Pass: fan-out writes the first copy back to its prior and writes the
-// second's tombstone, and neither record comes back.
+// second's tombstone, and neither record comes back. The tombstone keep is set to twice EndKeyKeep,
+// so the prior, planted before the case waits out the records' keep, stands when it is written back.
 func TestMarksVCopy15CR10(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
 	const withPrior, bare = "ses_cr10_prior", "ses_cr10_bare"
 	prior := craOlderTombstone(1, 1, 2)
 	r.PutMarkCopy(t, withPrior, native.MarkCopy{Tombstone: &prior})
-	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	opts := r.FanoutOptions("fanout-a")
+	opts.Marks.TombstoneKeep = 2 * r.Settings.EndKeyKeep
+	f := r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
 	r.RegisteredContext(t, withPrior, 2)
 	r.RegisteredContext(t, bare, 1)
@@ -731,7 +737,7 @@ func TestMarksVCopy15CR10(t *testing.T) {
 
 	f.Stop(t)
 	r.RestoreFanout(t, backup)
-	f = r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	f = r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
 	if c, _, ok := r.MarkCopyOf(t, withPrior); !ok || c.Record != nil || c.Tombstone == nil || !craSameTombstone(*c.Tombstone, prior) {
 		t.Errorf("the restored copy that held a prior reads %+v (found %t), want written back to that prior %+v", c, ok, prior)
@@ -916,10 +922,11 @@ func TestMarksVCopy15CR13(t *testing.T) {
 	}
 }
 
-// marks-v-copy (15), CR14, a forced recovery of both buckets: both buckets are recovered from their
+// marks-v-copy (15), CR14, a forced recovery of both buckets: M5 is ended by its owner and fan-out
+// deletes its record at its keep, leaving its tombstone; both buckets are then recovered from their
 // streams as they stood while M5 stood and another mark's copy create had landed and its record
-// create had not, losing M5's later end, its record delete and its tombstone, and the other mark's
-// record create. Pass: M5's record comes back and O1's republished end (the owner's stand-in, at the
+// create had not, losing M5's end, its record delete and its tombstone, and the other mark's record
+// create. Pass: M5's record comes back and O1's republished end (the owner's stand-in, at the
 // restore wake) ends it again; the mark whose record was lost comes back standing; no tombstone is
 // written.
 func TestMarksVCopy15CR14(t *testing.T) {
@@ -941,6 +948,7 @@ func TestMarksVCopy15CR14(t *testing.T) {
 	put.Release()
 	r.AwaitRecordOf(t, "the held record create of "+lost+" to land", lost, func(rec native.MarkRecord, ok bool) bool { return ok })
 	craOwnerEnded(t, r, m5, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, m5)
 
 	f.Stop(t)
 	fanouttest.RestoreMarks(t, r.Ops, marksAt, fanouttest.RestoreMarksOptions{})
@@ -1107,8 +1115,8 @@ func craRefusals(answers []TimedAnswer) []time.Time {
 // the forward write. Pass: the reconcile makes the delete first, then the forward write; the full
 // bucket refuses it; it is put again, with a backoff from one second up to one minute, until the
 // raise frees room, and then lands within a minute of the raise; meanwhile the gate holds, copies go
-// on, and the held-reconcile alert fires after its for. The deleted record is planted with no copy,
-// as one whose tombstone went at its keep after the backup leaves it.
+// on, and the held-reconcile alert fires after its for. The deleted record is one whose owner ended
+// it after the backup and which fan-out deleted at its keep, leaving its tombstone.
 func TestMarksVCopy15CR16(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{MarksMaxBytes: craFullMarksBytes})
@@ -1128,11 +1136,13 @@ func TestMarksVCopy15CR16(t *testing.T) {
 	big.Register()
 	r.AwaitItems(t, "the registration", big, native.MarkerRegistration)
 	copied := r.RegisteredContext(t, other, 1)
+	r.RegisteredContext(t, gone, 1)
 	r.MarkApplied(t, raised, 1, 1)
+	r.MarkApplied(t, gone, 1, 1)
 	restored, _, _ := r.RecordAt(t, raised)
-	goneAt := r.PutMarkRecord(t, gone, craStandingRecord(t, r, 1))
 	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-	r.DeleteMessage(t, "KV_"+native.MarksBucket, goneAt)
+	craOwnerEnded(t, r, gone, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, gone)
 	id, _ := r.MarkTitled(t, raised, 1, 2, strings.Repeat("t", native.MarkTitleMaxBytes))
 	if answer := r.AwaitAnswer(t, raised, id); answer.Applied == nil {
 		t.Fatalf("the raise of %s is answered %+v, want applied", raised, answer.MarkAnswer)
@@ -1294,23 +1304,29 @@ func TestMarksVCopy15CR18(t *testing.T) {
 
 // marks-v-copy (15), CR19, a repaired record with neither copy nor tombstone: with envoy_fanout
 // current, repair envoy_session_marks alone from a backup that holds a record with neither a copy
-// nor a tombstone, its tombstone having gone after its keep; beside it, restore a record of a
-// session whose copy key holds only pending. Pass: the reconcile deletes the first record and writes
-// no copy; the second is not in that branch: the reconcile settles it by the record's N. Both
-// sessions' states are planted as the case gives them.
+// nor a tombstone, its tombstone having gone after its keep: its owner ended it after the backup,
+// fan-out deleted the record at its keep and then removed the tombstone at the tombstone keep,
+// shortened. Beside it, restore a record of a session whose copy key holds only pending, a state
+// the case plants. Pass: the reconcile deletes the first record and writes no copy; the second is
+// not in that branch: the reconcile settles it by the record's N.
 func TestMarksVCopy15CR19(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
-	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	opts := r.FanoutOptions("fanout-a")
+	opts.Marks.TombstoneKeep = r.AtScale(t, craTombstoneKeep)
+	f := r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
 	const gone, pending = "ses_cr19_gone", "ses_cr19_pending"
-	goneAt := r.PutMarkRecord(t, gone, craStandingRecord(t, r, 1))
+	r.RegisteredContext(t, gone, 1)
+	r.MarkApplied(t, gone, 1, 1)
 	landed := craStandingRecord(t, r, 1)
 	r.PutMarkRecord(t, pending, landed)
 	writtenBack := native.MarkPending{Owner: landed.Owner, Actor: landed.Actor, BindingGeneration: landed.BindingGeneration, N: landed.N, PublicationID: landed.PublicationID, Lane: landed.Lane, Source: landed.Source, MarkedAt: landed.MarkedAt}
 	r.PutMarkCopy(t, pending, native.MarkCopy{Pending: &writtenBack, Version: landed.Version, Term: craEarlierTerm})
 	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-	r.DeleteMessage(t, "KV_"+native.MarksBucket, goneAt)
+	craOwnerEnded(t, r, gone, native.MarkEndCaseA, 1, 1)
+	craDeleted(t, r, gone)
+	r.AwaitCopy(t, "fan-out to remove "+gone+"'s tombstone at its keep", gone, func(_ native.MarkCopy, ok bool) bool { return !ok })
 
 	craRepairMarks(t, r, f, backup)
 	if rec, _, ok := r.RecordAt(t, gone); ok {
@@ -1349,14 +1365,14 @@ func craAwaitMarkersGone(t *testing.T, r *Rig, sid string) {
 
 // marks-v-copy (15), CR20, an unreadable session key holds only its session: under a new identity
 // of envoy_fanout alone, two sessions' keys are listed but unreadable: session A's markcopy.<sid>,
-// where A's mark ended before envoy_fanout's backup and A's record was deleted after it, so A has
-// no record and its restored copy holds the ended state and no prior; and session B's mark.<sid>,
-// while B's record stands beside its live copy, which holds no prior; then both keys read after the
-// reconcile has ended. A's record is deleted by the operator, standing in for fan-out's delete at
-// its keep. Pass: the reconcile takes no act on A or B until its key reads, records each in
-// markheld.<sid>, still records the gate and writes marks-reconciled; each later read settles its
-// session by its stored change, only envoy_fanout changed, though the identity records then match:
-// A's copy becomes a tombstone and its record does not come back, and B's mark stands.
+// where A's mark ended before envoy_fanout's backup and fan-out deleted A's record at its keep
+// after it, so A has no record and its restored copy holds the ended state and no prior; and
+// session B's mark.<sid>, while B's record stands beside its live copy, which holds no prior; then
+// both keys read after the reconcile has ended. Pass: the reconcile takes no act on A or B until its
+// key reads, records each in markheld.<sid>, still records the gate and writes marks-reconciled;
+// each later read settles its session by its stored change, only envoy_fanout changed, though the
+// identity records then match: A's copy becomes a tombstone and its record does not come back, and
+// B's mark stands.
 func TestMarksVCopy15CR20(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
@@ -1372,8 +1388,7 @@ func TestMarksVCopy15CR20(t *testing.T) {
 	if c, _, _ := r.MarkCopyOf(t, a); c.Record == nil || c.Record.Ended == nil || c.Prior != nil {
 		t.Fatalf("%s's copy in the backup reads %+v, want its ended record with no prior", a, c)
 	}
-	_, aAt, _ := r.RecordAt(t, a)
-	r.DeleteMessage(t, "KV_"+native.MarksBucket, aAt)
+	craDeleted(t, r, a)
 	stood, _, _ := r.RecordAt(t, b)
 
 	f.Stop(t)
@@ -1413,9 +1428,9 @@ func TestMarksVCopy15CR20(t *testing.T) {
 // then it reads. In the same run three sessions are held under a new identity of envoy_fanout alone,
 // their markcopy.<sid> listed but unreadable, and kept unreadable through that repair of
 // envoy_session_marks, from a backup that holds no held.<sid>: U, whose record stands and which the
-// backup lacks; E, whose mark ended and whose record was deleted after envoy_fanout's backup (by the
-// operator, standing in for fan-out's delete at its keep), so its unreadable restored copy is live
-// with no prior and no record, and which the backup lacks; and T, whose unreadable restored copy is
+// backup lacks; E, whose mark ended after envoy_fanout's backup and whose record fan-out then deleted
+// at its keep, so its unreadable restored copy is live with no prior and no record, and which the
+// backup lacks; and T, whose unreadable restored copy is
 // a tombstone above the version of its later standing record, which the backup holds; then the keys
 // read. Pass: held.<sid> is created before the owner records the gate; reconcile-gen reaches ended
 // true, and marks-reconciled is written, while held.<sid> stands; the settle writes the record
@@ -1447,8 +1462,7 @@ func TestMarksVCopy15CR21(t *testing.T) {
 	}
 	fanoutBackup := fanouttest.SnapshotBucket(t, r.Ops, native.FanoutBucket)
 	craOwnerEnded(t, r, e, native.MarkEndCaseA, 1, 1)
-	_, eAt, _ := r.RecordAt(t, e)
-	r.DeleteMessage(t, "KV_"+native.MarksBucket, eAt)
+	craDeleted(t, r, e)
 	records := map[string]native.MarkRecord{}
 	for _, sid := range []string{held, lost, u} {
 		records[sid], _, _ = r.RecordAt(t, sid)
