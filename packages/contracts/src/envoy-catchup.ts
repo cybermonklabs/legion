@@ -83,9 +83,7 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session and
  *   no predecessor copy that the service sent the context and that it has not passed, or whose
  *   `mailbox_stream_id` is an earlier identity of ENVOY_MAILBOXES in the stream's recovery records.
- *   An identity that those records do not hold answers `unavailable`, and so does an inheritable
- *   copy above the recorded sent bound, until the bound is stored or a later read sends the copy
- *   again.
+ *   An identity that those records do not hold answers `unavailable`.
  * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
  *   kind among them, and an inherited read that goes on from a session not in the chain.
  * - `not_native`: Dispatch's removal of a session whose `sid` fails the native session-id rule
