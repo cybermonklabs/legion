@@ -122,12 +122,6 @@ go_test(
 )
 
 # keep
-exports_files(
-    ["testdata/merge-base-grants.json"],
-    visibility = ["//packages/envoy/infra/core:__pkg__"],
-)
-
-# keep
 go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",

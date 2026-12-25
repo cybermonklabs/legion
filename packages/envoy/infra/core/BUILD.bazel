@@ -71,7 +71,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
-        "//packages/envoy/natsgrant:testdata/merge-base-grants.json",  # keep
     ],
     deadline = 60,  # keep
     deps = [
