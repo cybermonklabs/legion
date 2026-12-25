@@ -136,7 +136,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return race.first.client.WriteTakeoverRecord(ctx, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, subject, claim)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -145,9 +145,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				SendDeadline: publishGivesUp,
+				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
-				Write:        func(ctx context.Context) error { return race.second.client.WriteTakeoverRecord(ctx, subject, claim) },
+				Write:        func(ctx context.Context) error { return writeTakeoverClaim(ctx, race.second, subject, claim) },
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
 					return ok && record == claim
@@ -225,7 +225,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				SendDeadline: handoverGivesUp,
+				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context) error {
 					return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
@@ -297,17 +297,17 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return race.first.client.WriteTakeoverRecord(ctx, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, subject, claim)
 					})
 				},
 				Owns: owns,
 			}
 			second := &lastseqfault.Contender{
-				SendDeadline: publishGivesUp,
+				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return race.second.client.WriteTakeoverRecord(ctx, subject, claim)
+						return writeTakeoverClaim(ctx, race.second, subject, claim)
 					}, false)
 				},
 				Owns: owns,
@@ -371,7 +371,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				SendDeadline: handoverGivesUp,
+				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {

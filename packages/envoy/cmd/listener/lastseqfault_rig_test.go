@@ -37,7 +37,7 @@ func provisionLastSeqStream(t *testing.T, rig *lastseqfault.Rig) {
 
 func publishGivesUp(start, _ time.Time) time.Time { return start.Add(bus.PublishBound) }
 
-func handoverGivesUp(start, _ time.Time) time.Time {
+func recordWindowGivesUp(start, _ time.Time) time.Time {
 	return start.Add(sendRequestBound(takeoverRecordWindow))
 }
 
