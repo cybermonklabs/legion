@@ -112,6 +112,30 @@ export const commentEventPayloadFields = {
     })
     .readonly()
     .optional(),
+  /** Carried by `comment.anchor_refreshed` alone: the block id the refresh took off the comment's
+   *  anchor, and absent where it took none. The same event's `anchor.block_id` is then null; this
+   *  names the block the anchor named before it. Every refresh gives an anchor its block by one
+   *  rule, whatever wrote the document. Its candidate is the block of the anchor's mark: the block
+   *  the mark lies in, or, for an open anchor, the block it last lay in where the same write took
+   *  it out; a closed anchor (a resolved comment, an ask no longer open) whose mark the write took
+   *  out has only the id it holds. A block whose id another block before it also holds (a repeat,
+   *  until the settlement repairs it) or that carries no id yet gives none, and a mark across
+   *  top-level blocks gives way to the id the anchor holds. Where an upload writes the mark nowhere
+   *  again, the candidate is the id the anchor holds if the block it names has a stand-in in the
+   *  upload holding that id, and none
+   *  otherwise. Where no write of this refresh held the mark, the candidate is the id the anchor
+   *  holds. The anchor keeps the candidate while a block of the document holds that id, and the
+   *  refresh takes it off otherwise. A block written under the id before the refresh is not told
+   *  from the block that stood there: where a peer's split left the id on both halves and the
+   *  accept of a suggestion then replaced the half holding the mark, the orphan keeps the id beside
+   *  the other half, while an edit, which gives that half an id of its own first, takes it off.
+   *  Absent from a Dispatch older than the field. The same rule gives `ask.anchor_refreshed` its
+   *  `cleared_block_id`. */
+  cleared_block_id: z.string().optional(),
+  /** Carried by `comment.anchor_refreshed` alone: the comment's `anchor.orphaned` as the refresh
+   *  read it, before the write this event records, always given there, true or false. Absent from
+   *  a Dispatch older than the field. */
+  orphaned_before: z.boolean().optional(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   ...carriedBodyFields,

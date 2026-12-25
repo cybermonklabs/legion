@@ -1,12 +1,13 @@
 package pmdoc
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
+	"github.com/google/uuid"
+	"slices"
 	"strings"
 	"sync"
-
-	"github.com/google/uuid"
 )
 
 const BlockIDAttr = "blockId"
@@ -25,8 +26,7 @@ func SetBlockIDGenerator(mint func() string) {
 	}
 	blockIDGenerator.mint = mint
 }
-
-func mintBlockID() string {
+func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
@@ -56,15 +56,12 @@ func (b *blockIDBytes) Read(p []byte) (int, error) {
 	b.unread -= read
 	return read, nil
 }
-
 func newBlockID() string {
 	return uuid.Must(uuid.NewRandomFromReader(&blockIDEntropy)).String()
 }
-
 func EnsureBlockIDs(tree *Node) bool {
 	return EnsureBlockIDsCount(tree) > 0
 }
-
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
@@ -78,7 +75,6 @@ func RepeatedBlockID(live, next, named *Node) error {
 	})
 	return repeated
 }
-
 func blockIDCounts(tree *Node) map[string]int {
 	counts := make(map[string]int)
 	walkBlockIDs(tree, func(id string) bool {
@@ -87,7 +83,6 @@ func blockIDCounts(tree *Node) map[string]int {
 	})
 	return counts
 }
-
 func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {
@@ -99,7 +94,6 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 		return true
 	})
 }
-
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -117,11 +111,9 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 	})
 	return repairs
 }
-
 func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, mintBlockID)
+	return ensureBlockIDs(tree, MintBlockID)
 }
-
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -148,12 +140,10 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	})
 	return stamped
 }
-
 func storedBlockID(node *Node) (string, bool) {
 	id := node.ID()
 	return id, id != "" && strings.IndexByte(id, 0) < 0
 }
-
 func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {
 		return "", ErrTargetNotFound
@@ -169,4 +159,58 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		return true
 	})
 	return blockID, nil
+}
+
+type RangeBlock struct {
+	ID          string
+	FirstHolder bool
+	InsideBlock bool
+}
+
+func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
+	if tree == nil || tree.Type != "doc" {
+		return nil, nil, ErrTargetNotFound
+	}
+	blocks := make([]RangeBlock, len(ranges))
+	ids := make(map[string]struct{})
+	order := rangesByStart(ranges)
+	started := 0
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
+		}
+		id, carried := storedBlockID(node)
+		first := false
+		if carried {
+			if _, held := ids[id]; !held {
+				first = true
+				ids[id] = struct{}{}
+			}
+		}
+		for started < len(order) && ranges[order[started]].From < pos {
+			started++
+		}
+		for _, index := range order[started:] {
+			if ranges[index].From > end {
+				break
+			}
+			if ranges[index].To > end {
+				continue
+			}
+			blocks[index].InsideBlock = true
+			if carried {
+				blocks[index].ID, blocks[index].FirstHolder = id, first
+			}
+		}
+		return true
+	})
+	return blocks, ids, nil
+}
+func rangesByStart(ranges []Range) []int {
+	order := make([]int, len(ranges))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ranges[a].From, ranges[b].From) })
+	return order
 }

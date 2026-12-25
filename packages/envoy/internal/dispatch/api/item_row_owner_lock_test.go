@@ -141,6 +141,12 @@ var itemRowLockTable = []itemRowLockCase{
 		function: "backfillAnchorBlock",
 		ready:    readyAnchorBlockBackfill,
 	},
+	{
+		name:     "the anchor artifact spelling fill",
+		file:     "internal/dispatch/docs/anchor_blocks.go",
+		function: "respellAnchorArtifact",
+		ready:    readyAnchorArtifactSpellingFill,
+	},
 }
 
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites holds the owner lock of the
@@ -706,8 +712,8 @@ func sessionReplyWrite(
 }
 
 const (
-	backfillAnchorQuote = "Target passage"
-	backfillMovedQuote  = "Introduction"
+	backfillAnchorQuote    = "Target passage"
+	backfillOtherMarkQuote = "Introduction"
 )
 
 func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
@@ -721,6 +727,15 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	pinned := fixture.anchorBlockID(t, comment.ID)
 	if pinned == "" {
 		t.Fatal("the anchored comment pinned no block, so the backfill would have nothing to write")
+	}
+	other := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{
+		"body":   "And this passage.",
+		"anchor": map[string]any{"artifact": "spec", "quote": backfillOtherMarkQuote},
+	}, "alice")
+	var otherMarkID string
+	if err := fixture.database.Pool.QueryRow(ctx,
+		`select anchor->>'mark_id' from comments where id = $1`, other.ID).Scan(&otherMarkID); err != nil {
+		t.Fatalf("read the mark id of the comment on the first passage: %v", err)
 	}
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update comments set anchor = anchor - 'block_id' where id = $1`, comment.ID); err != nil {
@@ -741,10 +756,10 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 		},
 		meanwhile: func(t *testing.T, holder pgx.Tx) {
 			if _, err := holder.Exec(ctx, `
-				update comments set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text), true)
+				update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text), true)
 				where id = $1
-			`, comment.ID, backfillMovedQuote); err != nil {
-				t.Fatalf("move the anchor's quote while the backfill waits: %v", err)
+			`, comment.ID, otherMarkID); err != nil {
+				t.Fatalf("switch the anchor to the other live mark while the backfill waits: %v", err)
 			}
 		},
 		wrote: func(t *testing.T) {
@@ -754,22 +769,78 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 			if report.Comments != 1 {
 				t.Fatalf("the backfill pinned %+v, want the one comment this fixture unpinned", report)
 			}
-			moved, err := service.BlockForQuote(ctx, fixture.artifactID, backfillMovedQuote)
-			if err != nil {
-				t.Fatalf("resolve the block of the quote the anchor was moved to: %v", err)
+			switched := fixture.anchorBlockID(t, other.ID)
+			if switched == "" {
+				t.Fatal("the comment on the first passage pinned no block, so the row cannot say which mark the backfill read")
 			}
-			if moved == pinned {
-				t.Fatalf("both quotes of this row's document resolve to block %s, so the row cannot "+
+			if switched == pinned {
+				t.Fatalf("both marks of this row's document lie in block %s, so the row cannot "+
 					"tell the anchor the backfill read under the lock from the one it read before it",
-					moved)
+					switched)
 			}
-			if blockID := fixture.anchorBlockID(t, comment.ID); blockID != moved {
-				t.Fatalf("the comment's block_id = %q, want %q, the block of the quote the anchor held "+
-					"when the backfill was let through: %q is the block of the quote it held before "+
-					"this test's holder moved it, so the backfill read the anchor before it took the "+
-					"row's owner lock and pinned a block for a quote the row no longer carries. Take "+
+			if blockID := fixture.anchorBlockID(t, comment.ID); blockID != switched {
+				t.Fatalf("the comment's block_id = %q, want %q, the block of the mark the anchor named "+
+					"when the backfill was let through: %q is the block of the mark it named before "+
+					"this test's holder switched it, so the backfill read the anchor before it took the "+
+					"row's owner lock and pinned the block of a mark the row no longer names. Take "+
 					"the owner's lock (refs.LockItemOwner) first and re-read the anchor under it "+
-					"(backfillAnchorBlock).", blockID, moved, pinned)
+					"(backfillAnchorBlock).", blockID, switched, pinned)
+			}
+		},
+	}
+}
+
+func readyAnchorArtifactSpellingFill(t *testing.T) lockedItemWrite {
+	t.Helper()
+	ctx := context.Background()
+	fixture := newItemRowFixture(t, testServerOptions{settle: pastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
+	created := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/asks", map[string]any{
+		"question": "Is this passage right?",
+		"anchor":   map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	other := uploadVersionsTo(t, fixture.handler, fixture.issueKey, "other.md", "Another passage.\n")
+	if _, err := fixture.database.Pool.Exec(ctx,
+		`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+		askID, strings.ToUpper(fixture.artifactID)); err != nil {
+		t.Fatalf("store the ask's document in a legacy spelling: %v", err)
+	}
+
+	service, pid := oneConnectionDocs(t, fixture.deps)
+	var rewritten int64
+	var fillErr error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the ask anchor it respells",
+		call: func() string {
+			rewritten, fillErr = service.FillAnchorArtifactSpellings(ctx)
+			return fmt.Sprintf("%d row(s) with error %v", rewritten, fillErr)
+		},
+		meanwhile: func(t *testing.T, holder pgx.Tx) {
+			if _, err := holder.Exec(ctx,
+				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+				askID, strings.ToUpper(other)); err != nil {
+				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
+			}
+		},
+		wrote: func(t *testing.T) {
+			if fillErr != nil {
+				t.Fatalf("run the anchor artifact spelling fill once the lock was released: %v", fillErr)
+			}
+			if rewritten != 1 {
+				t.Fatalf("the fill rewrote %d row(s), want the one ask this fixture spelled in a legacy form", rewritten)
+			}
+			if held := fixture.askAnchorArtifactID(t, askID); held != other {
+				t.Fatalf("the ask's anchor names %q, want %q, the canonical id of the document the "+
+					"holder re-anchored it to: %q is the spec's, the document the anchor named before "+
+					"the holder moved it, so the fill read the anchor before it took the row's owner "+
+					"lock and moved the ask back. Take the owner's lock (refs.LockItemOwner) first and "+
+					"re-read the anchor under it (respellAnchorArtifact).", held, other, fixture.artifactID)
 			}
 		},
 	}
@@ -855,6 +926,16 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 		return ""
 	}
 	return *blockID
+}
+
+func (f itemRowFixture) askAnchorArtifactID(t *testing.T, askID string) string {
+	t.Helper()
+	var artifactID string
+	if err := f.database.Pool.QueryRow(context.Background(),
+		`select anchor->>'artifact_id' from asks where id = $1`, askID).Scan(&artifactID); err != nil {
+		t.Fatalf("read the document the ask's anchor names: %v", err)
+	}
+	return artifactID
 }
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {

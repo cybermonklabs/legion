@@ -10,7 +10,9 @@ import {
   defaultTreeAdapter,
   html as parse5Html,
   parseFragment,
+  serialize,
 } from "parse5";
+import { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
 import type { CellAlignment } from "./table-cell-alignment";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
@@ -40,7 +42,11 @@ const UNREAD_ELEMENTS: ReadonlySet<string> = new Set([
 
 const NAVIGATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(["href", "action", "formaction"]);
 
-const CELL_ALIGNMENT_ATTRIBUTES: ReadonlySet<string> = new Set(["data-proof-text-align", "style"]);
+const CELL_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "data-proof-text-align",
+  "style",
+  BLOCK_ID_DOM_ATTR,
+]);
 
 function childElements(node: HtmlParent): HtmlElement[] {
   return node.childNodes.filter(defaultTreeAdapter.isElementNode);
@@ -48,6 +54,73 @@ function childElements(node: HtmlParent): HtmlElement[] {
 
 function isCell(element: HtmlElement): boolean {
   return CELL_TAGS.has(element.tagName);
+}
+
+export const COPY_TOKEN_ATTR = "data-dispatch-copy";
+
+const SLICE_ATTR = "data-pm-slice";
+
+function elementsUnder(node: HtmlParent, found: HtmlElement[]): HtmlElement[] {
+  for (const child of childElements(node)) {
+    found.push(child);
+    elementsUnder(child, found);
+  }
+  return found;
+}
+
+function contextWithoutIds(value: string): string {
+  const match = /^(\d+ \d+(?: -\d+)?) (.*)$/s.exec(value);
+  if (match === null) return value;
+  let context: unknown;
+  try {
+    context = JSON.parse(match[2]);
+  } catch {
+    return value;
+  }
+  if (!Array.isArray(context)) return value;
+  let changed = false;
+  const next = context.map((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null || !(BLOCK_ID_ATTR in entry)) return entry;
+    changed = true;
+    const { [BLOCK_ID_ATTR]: _, ...attrs } = entry as Record<string, unknown>;
+    return attrs;
+  });
+  return changed ? `${match[1]} ${JSON.stringify(next)}` : value;
+}
+
+export function carriesCopyToken(html: string, token: string): boolean {
+  if (!html.includes(token)) return false;
+  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
+  return elementsUnder(fragment, []).some((element) =>
+    element.attrs.some(({ name, value }) => name === COPY_TOKEN_ATTR && value === token)
+  );
+}
+
+export function decideClipboardBlockIds(
+  html: string,
+  keeps: ((id: string, place: number) => boolean) | null
+): string {
+  if (!html.includes(BLOCK_ID_DOM_ATTR) && !html.includes(SLICE_ATTR)) return html;
+  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
+  const places = new Map<string, number>();
+  let changed = false;
+  for (const element of elementsUnder(fragment, [])) {
+    const slice = element.attrs.find(({ name }) => name === SLICE_ATTR);
+    if (slice !== undefined) {
+      const value = contextWithoutIds(slice.value);
+      changed ||= value !== slice.value;
+      slice.value = value;
+    }
+    const index = element.attrs.findIndex(({ name }) => name === BLOCK_ID_DOM_ATTR);
+    if (index < 0) continue;
+    const id = element.attrs[index].value;
+    const place = places.get(id) ?? 0;
+    places.set(id, place + 1);
+    if (keeps?.(id, place) === true) continue;
+    element.attrs.splice(index, 1);
+    changed = true;
+  }
+  return changed ? serialize(fragment) : html;
 }
 
 function cellRows(node: HtmlParent, rows: HtmlElement[]): HtmlElement[] {
@@ -128,7 +201,7 @@ export function inertCells(html: string): HTMLElement[][] | null {
         const cell = inert.createElement(td.tagName);
         setInertAttributes(
           cell,
-          td.attrs.filter(({ name }) => CELL_ALIGNMENT_ATTRIBUTES.has(name))
+          td.attrs.filter(({ name }) => CELL_ATTRIBUTES.has(name))
         );
         appendInert(cell, td);
         return cell;
@@ -138,6 +211,7 @@ export function inertCells(html: string): HTMLElement[][] | null {
 
 export interface CopiedCell {
   alignment: CellAlignment;
+  blockId: string | null;
   content: Fragment;
 }
 
@@ -146,14 +220,21 @@ function cellParseRules(schema: Schema): readonly TagParseRule[] {
   return [header_cell, cell].flatMap((type) => type.spec.parseDOM ?? []);
 }
 
-function cellAlignment(cell: HTMLElement, rules: readonly TagParseRule[]): CellAlignment {
+function cellAttributes(
+  cell: HTMLElement,
+  rules: readonly TagParseRule[]
+): Pick<CopiedCell, "alignment" | "blockId"> {
   for (const rule of rules) {
     if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
     const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
     if (attrs === false) continue;
-    return attrs?.alignment ?? "none";
+    const blockId = attrs?.[BLOCK_ID_ATTR];
+    return {
+      alignment: attrs?.alignment ?? "none",
+      blockId: typeof blockId === "string" && blockId !== "" ? blockId : null,
+    };
   }
-  return "none";
+  return { alignment: "none", blockId: null };
 }
 
 export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | null {
@@ -163,7 +244,7 @@ export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | n
   const rules = cellParseRules(schema);
   return rows.map((cells) =>
     cells.map((cell) => ({
-      alignment: cellAlignment(cell, rules),
+      ...cellAttributes(cell, rules),
       content: parser.parseSlice(cell).content,
     }))
   );

@@ -84,6 +84,29 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
   });
 });
 
+// Catches: a paste that leaves the items of a pasted ordered list with the bullet marker the parse
+// gives every item, which Milkdown's list-order sync sets right only for a batch of generic
+// transactions, so a transaction of the paste that carries a meta keeps the bullet. The paste is
+// a paste event, so the editor's classification of it runs as it does for a person's paste.
+test("a plain-text paste of an ordered list, task items among them, keeps each item's ordered marker", async () => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
+
+    const items: Array<[unknown, unknown, unknown]> = [];
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "list_item") {
+        items.push([node.attrs.listType, node.attrs.label, node.attrs.checked]);
+      }
+      return true;
+    });
+    expect(items).toEqual([
+      ["ordered", "1.", false],
+      ["ordered", "2.", true],
+      ["ordered", "3.", null],
+    ]);
+  });
+});
+
 test("pasting TSV onto selected table cells writes each cell into the grid", async () => {
   await withMarksEditor(
     "| alpha one | beta two |\n| --- | --- |\n| gamma three | delta four |\n",

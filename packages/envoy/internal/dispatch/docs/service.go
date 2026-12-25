@@ -1726,6 +1726,9 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(storeCtx)
+	if _, _, err := lockArtifactOwner(storeCtx, tx, artifactID); err != nil {
+		return abandon(err)
+	}
 	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
 	}
@@ -1735,10 +1738,18 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
 		return abandon(err)
 	}
+	stamped, err := s.committedTree(storeCtx, tx, artifactID, nil)
+	if err != nil {
+		return abandon(err)
+	}
+	if err := s.refreshAnchors(storeCtx, tx, artifactID, stamped, SettlementActor, ""); err != nil {
+		return abandon(err)
+	}
 	if _, err := s.commitSettlement(storeCtx, tx, ledger, artifactID, authorCapture{}, nil); err != nil {
 		return abandon(fmt.Errorf("commit identity update: %w", err))
 	}
 	s.finishSuppressedPersistence(slot, update)
+	ledger.publishEvents()
 	return report
 }
 

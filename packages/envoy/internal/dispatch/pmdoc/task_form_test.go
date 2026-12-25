@@ -533,7 +533,7 @@ func TestTaskFormReadings(t *testing.T) {
 							}
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
-							doc, readback, err := ParseWritten(spelling.markdown, nil)
+							doc, _, readback, err := ParseWritten(spelling.markdown, nil)
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)
@@ -674,7 +674,7 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 			}{
 				{"Parse", func() (*Node, error) { return Parse(fx.Markdown) }, false},
 				{"ParseWritten", func() (*Node, error) {
-					doc, _, err := ParseWritten(fx.Markdown, nil)
+					doc, _, _, err := ParseWritten(fx.Markdown, nil)
 					return doc, err
 				}, false},
 				{"DisplayLatest", func() (*Node, error) { return ReadForDisplay(fx.Markdown, DisplayLatest), nil }, false},

@@ -184,8 +184,10 @@ var readsWithoutAViewer = map[string]string{
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"RespellCommentAnchor": serverWork + " - the one rewrite of the legacy document spellings in anchors reads, under the " +
+		"comment's owner lock, the row it rewrites and what the anchored_to tuple it restates beside it names",
+	"ScopeSources": serverWork,
+	"SourceText":   serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",

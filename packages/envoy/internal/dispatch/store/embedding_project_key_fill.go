@@ -48,7 +48,7 @@ func (s *Store) EmbeddingProjectKeyFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the embeddings project_key fill is finished: %w",
-			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
+			ProgressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	return done, nil
 }
@@ -59,7 +59,7 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 	if err := s.Pool.QueryRow(ctx, "select kind, id, done from embeddings_project_key_backfill").
 		Scan(&fromKind, &fromID, &done); err != nil {
 		return 0, fmt.Errorf("read the embeddings project_key fill's progress: %w",
-			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
+			ProgressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	if done {
 		slog.Info("dispatch: the embeddings project_key fill has nothing to do: every row stored before this release carries its project")
@@ -100,7 +100,7 @@ func (s *Store) fillEmbeddingProjectKeysBatch(ctx context.Context) (int64, bool,
 	var fromKind, fromID string
 	if err := tx.QueryRow(ctx, fillEmbeddingProjectKeysCursorQuery).Scan(&fromKind, &fromID); err != nil {
 		return 0, false, fmt.Errorf("take the embeddings project_key fill's cursor: %w",
-			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
+			ProgressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	var labelled int64
 	var finished bool

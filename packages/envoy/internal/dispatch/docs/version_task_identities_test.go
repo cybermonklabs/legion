@@ -58,7 +58,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 		artifactID, string(versions.Encode(steady, steady)), sum[:], len(steady)); err != nil {
 		t.Fatalf("store version 20 as a delta of version 21: %v", err)
 	}
-	_, listed, err := VersionBlocks(versions.Stored{Text: steady + "\n" + fresh})
+	_, listed, err := VersionBlocks(artifactID, versions.Stored{Text: steady + "\n" + fresh})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}

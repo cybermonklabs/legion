@@ -336,12 +336,18 @@ func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 	return nil
 }
 
+type AnchorRefresh struct {
+	Anchor         model.Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
 type PendingAnchor struct {
 	ID     string
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -356,6 +362,15 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 		}
 	}
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
+}
+
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
 }
 
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {

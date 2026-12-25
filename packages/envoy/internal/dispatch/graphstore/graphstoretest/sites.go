@@ -233,6 +233,7 @@ var storeWriteCallSites = map[string]string{
 	"refs/comment_nodes.go#Queue":                           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_roles.go#writeRoleBatch":          "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_sessions.go#writeSessionBatch":    "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"refs/comment_anchor_spelling.go#Queue":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The backfill's passes over the project of every node: the nodes of the issues, documents,
 	// asks and messages that their marker does not mark, in one node write (PlanUncaused,
 	// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create

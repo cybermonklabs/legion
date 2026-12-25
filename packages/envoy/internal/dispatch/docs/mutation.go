@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -83,8 +84,9 @@ type liveOperation struct {
 	panicked   bool
 	capRebuild capRebuildKind
 	// kept for one release: decisions-step
-	decisionsStep bool
-	logger        *slog.Logger
+	decisionsStep  bool
+	decidedComment string
+	logger         *slog.Logger
 }
 
 func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
@@ -162,7 +164,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
-	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
+	if err := s.refreshAnchors(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	op.write.anchorsTree = rendered.tree
@@ -181,8 +183,9 @@ type liveWriteOptions struct {
 	rendered   *renderedTree
 	capRebuild capRebuildKind
 	// kept for one release: decisions-step
-	decisionsStep bool
-	refuse        *batchWrite
+	decisionsStep  bool
+	refuse         *batchWrite
+	decidedComment string
 }
 
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
@@ -194,6 +197,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.capRebuild = opts.capRebuild
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
+	op.decidedComment = opts.decidedComment
 	fork, write := op.fork, op.write
 	before, startErr := s.readForkTree(fork)
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
@@ -264,6 +268,13 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	var added map[string]struct{}
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
+	}
+	if was := anchoredMarkSet(before.Node()); len(was) > 0 {
+		removed, err := recordRemovedMarkBlocks(write.removedMarkBlocks, before.Node(), was, anchoredMarkSet(tree.Node()))
+		if err != nil {
+			return err
+		}
+		write.removedMarkBlocks = removed
 	}
 	excused, err := s.refuseWrittenTree(ctx, op.tx, artifactID, growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
@@ -587,7 +598,7 @@ func SeedRendering(markdown string) (string, error) {
 }
 
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, read, err := parseWrittenReplacing(nil, markdown)
+	tree, _, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -669,7 +680,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if !joined {
 		return Stored{}, errUnjoined
 	}
-	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
+	anchors, _, err := s.anchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -680,8 +691,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var written renderedTree
 	var repaired bool
 	var roomRead *pmdoc.Node
+	var orphans int
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
+		orphans = 0
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
@@ -706,7 +719,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 		}
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
+		var aligned *pmdoc.StandIns
+		target, aligned, read, err = parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -739,23 +753,36 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return nil
 		}
 		type reanchor struct {
-			mark   anchoredMark
-			range_ pmdoc.Range
-			attrs  pmdoc.MarkAttrs
+			mark  anchoredMark
+			place pmdoc.Range
+			attrs pmdoc.MarkAttrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
-		if !repairing {
+		var decided map[pmdoc.MarkRef]markRecord
+		if !repairing && len(anchors) > 0 {
 			keys := make([]pmdoc.MarkRef, len(anchors))
-			for index, mark := range anchors {
-				keys[index] = mark.markRef()
+			for index, row := range anchors {
+				keys[index] = row.markRef()
 			}
 			marks := pmdoc.FindMarks(current, keys)
+			stands, err := aligned.In(current, target)
+			if err != nil {
+				return err
+			}
+			upload := uploadAnchors{
+				live: current, target: target, stands: stands, aligned: aligned,
+				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
+			}
+			var places map[pmdoc.MarkRef]pmdoc.Range
+			if places, decided, orphans, err = upload.decide(anchors, marks); err != nil {
+				return err
+			}
 			for index, mark := range anchors {
-				found, ok := marks[keys[index]]
-				if !ok {
+				place, placed := places[keys[index]]
+				if !placed {
 					continue
 				}
-				reanchors = append(reanchors, reanchor{mark: mark, range_: found.Range, attrs: found.Attrs})
+				reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: marks[keys[index]].Attrs})
 			}
 		}
 		write := target
@@ -766,30 +793,14 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				if err := writeJudged(txn, scratchFragment, target); err != nil {
 					return err
 				}
-				finder := pmdoc.NewQuoteFinder(target)
 				writer := pmdoc.NewMarkWriter(scratchFragment)
-			reanchors:
 				for _, reanchor := range reanchors {
-					occurrences, err := finder.NearestFirst(reanchor.mark.anchor.Quote, reanchor.range_.From)
-					if errors.Is(err, pmdoc.ErrTargetNotFound) {
+					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
+					refused := writer.Mark(txn, reanchor.place, mark)
+					if refused == nil || errors.Is(refused, pmdoc.ErrTargetNotFound) {
 						continue
 					}
-					if err != nil {
-						return reanchorError(reanchor.mark, err)
-					}
-					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
-					var notAllowed []error
-					for _, occurrence := range occurrences {
-						refused := writer.Mark(txn, occurrence, mark)
-						if refused == nil || errors.Is(refused, pmdoc.ErrTargetNotFound) {
-							continue reanchors
-						}
-						if !errors.Is(refused, pmdoc.ErrMarkNotAllowed) {
-							return reanchorError(reanchor.mark, refused)
-						}
-						notAllowed = append(notAllowed, refused)
-					}
-					return reanchorError(reanchor.mark, notAllowed...)
+					return reanchorError(reanchor.mark, refused)
 				}
 				var err error
 				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
@@ -797,6 +808,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}); err != nil {
 				return err
 			}
+		}
+		if held := joinedLiveWrite(ctx, artifactID); held != nil {
+			held.recordRemovedMarks(decided)
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
@@ -826,7 +840,211 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger := ledgerFrom(ctx)
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
+	s.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
+		"artifact", artifactID, "orphans", orphans)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
+}
+
+type uploadAnchors struct {
+	live, target         *pmdoc.Node
+	liveQuotes, uploaded *pmdoc.QuoteFinder
+	stands               map[*pmdoc.Node]*pmdoc.Node
+	aligned              *pmdoc.StandIns
+}
+
+func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
+	places map[pmdoc.MarkRef]pmdoc.Range, decided map[pmdoc.MarkRef]markRecord, orphans int, err error,
+) {
+	stands := u.stands
+	ranges, at := markRanges(rows, marks)
+	blocks := pmdoc.TextblocksForRanges(u.live, ranges)
+	wanted := make(map[*pmdoc.Node]struct{}, len(ranges))
+	for _, lies := range blocks {
+		for _, block := range lies {
+			if stand, standing := stands[block.Node]; standing {
+				wanted[stand] = struct{}{}
+			}
+		}
+	}
+	spans := pmdoc.BlockSpansOf(u.target, wanted)
+	order := textblockOrder(u.target, blocks)
+	places = make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
+	for _, row := range rows {
+		ref := row.markRef()
+		found, ok := marks[ref]
+		if !ok {
+			continue
+		}
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found)
+		if err != nil {
+			return nil, nil, 0, reanchorError(row, err)
+		}
+		if placed {
+			places[ref] = place
+		}
+	}
+	decided = make(map[pmdoc.MarkRef]markRecord, len(rows))
+	held := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if _, placed := places[row.markRef()]; placed || row.anchor.BlockID == nil {
+			continue
+		}
+		held[*row.anchor.BlockID] = struct{}{}
+	}
+	holders := blocksHoldingIDs(u.live, held)
+	for _, row := range rows {
+		ref := row.markRef()
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		if index, found := at[ref]; found {
+			if slices.ContainsFunc(blocks[index], func(block pmdoc.BlockSpan) bool { return u.aligned.Unread(block.Node) }) {
+				orphans++
+			}
+		} else if row.anchor.BlockID != nil {
+			if blocks := holders[*row.anchor.BlockID]; len(blocks) == 1 && u.aligned.Unread(blocks[0]) {
+				orphans++
+			}
+		}
+		if _, read := decided[ref]; read {
+			continue
+		}
+		decided[ref] = u.keptBlock(row, at, stands, holders)
+	}
+	return places, decided, orphans, nil
+}
+
+func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
+	spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int, found pmdoc.MarkFound,
+) (pmdoc.Range, bool, error) {
+	if len(lies) == 0 {
+		return pmdoc.Range{}, false, nil
+	}
+	standing := make([]pmdoc.BlockSpan, 0, len(lies))
+	unchanged := true
+	for index, block := range lies {
+		stand, hasStandIn := stands[block.Node]
+		if !hasStandIn {
+			return pmdoc.Range{}, false, nil
+		}
+		span, placed := spans[stand]
+		if !placed {
+			return pmdoc.Range{}, false, nil
+		}
+		if index > 0 && !followsIn(order, standing[index-1].Node, stand) {
+			return pmdoc.Range{}, false, nil
+		}
+		unchanged = unchanged && pmdoc.UnchangedUploadedBlock(stand, block.Node)
+		standing = append(standing, span)
+	}
+	last := len(lies) - 1
+	if unchanged {
+		return pmdoc.Range{
+			From: found.Range.From - lies[0].Content.From + standing[0].Content.From,
+			To:   found.Range.To - lies[last].Content.From + standing[last].Content.From,
+		}, true, nil
+	}
+	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
+	live, err := quoteMatchesIn(u.liveQuotes, found.Quote, lay)
+	if err != nil || len(live) != 1 {
+		return pmdoc.Range{}, false, err
+	}
+	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
+	uploaded, err := quoteMatchesIn(u.uploaded, found.Quote, stand)
+	if err != nil || len(uploaded) != 1 {
+		return pmdoc.Range{}, false, err
+	}
+	if last > 0 && (uploaded[0].From >= standing[0].Content.To || uploaded[0].To <= standing[last].Content.From) {
+		return pmdoc.Range{}, false, nil
+	}
+	return uploaded[0], true, nil
+}
+
+func textblockOrder(tree *pmdoc.Node, blocks [][]pmdoc.BlockSpan) map[*pmdoc.Node]int {
+	if !slices.ContainsFunc(blocks, func(lies []pmdoc.BlockSpan) bool { return len(lies) > 1 }) {
+		return nil
+	}
+	every := pmdoc.TextblocksForRanges(tree, []pmdoc.Range{{From: 0, To: math.MaxInt}})[0]
+	order := make(map[*pmdoc.Node]int, len(every))
+	for index, block := range every {
+		order[block.Node] = index
+	}
+	return order
+}
+
+func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
+	before, textblock := order[previous]
+	at, after := order[next]
+	return textblock && after && at == before+1
+}
+
+func (u uploadAnchors) keptBlock(row anchoredMark, at map[pmdoc.MarkRef]int,
+	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
+) markRecord {
+	kept, lost := markRecord{kind: markKeptByUpload}, markRecord{kind: markLostByUpload}
+	id := ""
+	if row.anchor.BlockID != nil {
+		id = *row.anchor.BlockID
+	}
+	if id == "" {
+		return kept
+	}
+	_, found := at[row.markRef()]
+	var block *pmdoc.Node
+	switch {
+	case found:
+		return lost
+	case len(holders[id]) == 1:
+		block = holders[id][0]
+	default:
+		return lost
+	}
+	stand, standing := stands[block]
+	if !standing {
+		return lost
+	}
+	if stand.ID() != id {
+		return lost
+	}
+	return kept
+}
+
+func quoteMatchesIn(finder *pmdoc.QuoteFinder, quote string, span pmdoc.Range) ([]pmdoc.Range, error) {
+	matches, err := finder.NearestFirst(quote, span.From)
+	if errors.Is(err, pmdoc.ErrTargetNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	inside := make([]pmdoc.Range, 0, len(matches))
+	for _, match := range matches {
+		if span.From <= match.From && match.To <= span.To {
+			inside = append(inside, match)
+		}
+	}
+	return inside, nil
+}
+
+func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*pmdoc.Node {
+	holders := make(map[string][]*pmdoc.Node, len(ids))
+	if len(ids) == 0 {
+		return holders
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		id, carried := node.Attrs.BlockID.Get()
+		if !carried {
+			return true
+		}
+		if _, wanted := ids[id]; wanted {
+			holders[id] = append(holders[id], node)
+		}
+		return true
+	})
+	return holders
 }
 
 var anchorKinds = map[string]string{
@@ -875,7 +1093,7 @@ type refusedPlace struct {
 
 func (p refusedPlace) String() string {
 	count := len(p.at)
-	if count < 2 || p.plural == "" {
+	if count < 2 {
 		return p.singular
 	}
 	if count < len(spelledCounts) {
@@ -1347,8 +1565,15 @@ func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlo
 	return documentBlocks(tree)
 }
 
-func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	markdown, blocks, err := VersionRenderingBlocks(stored)
+func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	if err := stored.Admit(); err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	tree, err := pmdoc.ParseVersionRendering(pmdoc.LineFeeds(stored.Text), artifactID)
+	if err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	markdown, blocks, err := documentBlocks(tree)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1861,6 +2086,9 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
 	next := batch.tree
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.recordRemovedMarks(batch.removedMarks)
+	}
 	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
 		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by, true); err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -2419,9 +2647,6 @@ type renderedTree struct {
 
 func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, actor model.Actor, spec *versionWrite) (versionWriteResult, error) {
 	markdown, tree := rendered.markdown, rendered.tree
-	if spec == nil {
-		return versionWriteResult{}, s.refreshAnchors(ctx, tx, artifactID, tree, actor)
-	}
 
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), pmdoc.DocumentSince(tree))
 	if err != nil {
@@ -2443,7 +2668,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 	}
 	if live := joinedLiveWrite(ctx, artifactID); live == nil || live.anchorsTree != tree {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor); err != nil {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

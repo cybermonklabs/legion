@@ -1,16 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import { NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
+import {
+  prosemirrorToYXmlFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import * as Y from "yjs";
 
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
-import { pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
   type Batch,
   BLOCKS,
@@ -150,6 +154,39 @@ function everyBlock(fragment: Y.XmlFragment): string[] {
     );
 }
 
+interface WrittenNode {
+  attrs?: Record<string, unknown>;
+  content?: WrittenNode[];
+  marks?: { attrs?: Record<string, unknown>; type: string }[];
+  text?: string;
+  type: string;
+}
+
+interface WrittenBlock {
+  readonly blockId: string;
+  readonly marks: string[];
+  readonly text: string;
+}
+
+function writtenBlocks(fragment: Y.XmlFragment): WrittenBlock[] {
+  const read = yXmlFragmentToProsemirrorJSON(fragment) as WrittenNode;
+  const identities = (node: WrittenNode, found: string[]): string[] => {
+    for (const mark of node.marks ?? []) {
+      const identity = `${mark.type}#${String(mark.attrs?.id ?? "")}`;
+      if (!found.includes(identity)) found.push(identity);
+    }
+    for (const child of node.content ?? []) identities(child, found);
+    return found;
+  };
+  const text = (node: WrittenNode): string =>
+    (node.text ?? "") + (node.content ?? []).map(text).join("");
+  return (read.content ?? []).map((block) => ({
+    blockId: typeof block.attrs?.blockId === "string" ? block.attrs.blockId : "",
+    marks: identities(block, []),
+    text: text(block),
+  }));
+}
+
 interface Built {
   readonly batches: Batch[];
   readonly blocks: number;
@@ -174,6 +211,7 @@ interface Hooks {
   readonly afterwards?: (what: MidBuild) => void;
   readonly heldAfterTheFirstBatch?: (what: MidBuild) => void;
   readonly inTheGap?: (what: MidBuild) => void;
+  readonly seed?: (fragment: Y.XmlFragment) => void;
 }
 
 async function build(
@@ -185,6 +223,7 @@ async function build(
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
   prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
+  hooks.seed?.(fragment);
   const documentBefore = everyBlock(fragment);
   return withDomWindow(async (window) => {
     const root = window.document.body.appendChild(
@@ -258,6 +297,91 @@ function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
 
+const UNDRAWN_DOCUMENT_BLOCKS = 12;
+
+const UNDRAWN_PARAGRAPH = 9;
+
+const FIRST_BATCH = 8;
+
+const COMMENT = "comment-1";
+const COMMENT_MARK = `proofComment#${COMMENT}`;
+
+const MARKED_WORDS = "of the ledger";
+
+function markWords(fragment: Y.XmlFragment, index: number, words: string): void {
+  const block = fragment.get(index);
+  if (!(block instanceof Y.XmlElement)) throw new Error(`no paragraph at ${index}`);
+  const text = textAt(block, [0]);
+  const at = paragraph(index).indexOf(words);
+  if (at < 0) throw new Error(`the paragraph ${index} does not hold ${words}`);
+  text.format(at, words.length, { proofComment: { by: "alice", id: COMMENT } });
+}
+
+function commentedTexts(doc: ProseMirrorNode): string[] {
+  const texts: string[] = [];
+  doc.forEach((block) => {
+    let text = "";
+    block.descendants((node) => {
+      if (node.isText && node.marks.some((mark) => mark.attrs.id === COMMENT)) text += node.text;
+      return true;
+    });
+    if (text !== "") texts.push(text);
+  });
+  return texts;
+}
+
+const PASTE_FORMS = ["the clipboard's HTML", "a local insert"] as const;
+
+function idOfBlock(fragment: Y.XmlFragment, index: number): string {
+  const block = fragment.get(index);
+  const id = block instanceof Y.XmlElement ? block.getAttribute("blockId") : undefined;
+  if (typeof id !== "string" || id === "") throw new Error(`the block ${index} carries no id`);
+  return id;
+}
+
+function putTheBlocks(
+  view: EditorView,
+  nodes: readonly ProseMirrorNode[],
+  form: (typeof PASTE_FORMS)[number]
+): void {
+  const { from, to } = view.state.selection;
+  if (form === "a local insert") {
+    const tr = view.state.tr;
+    view.dispatch(
+      from === to
+        ? tr.insert(from, Fragment.from(nodes.slice()))
+        : tr.replaceWith(from, to, Fragment.from(nodes.slice()))
+    );
+    return;
+  }
+  const { dom, text } = view.serializeForClipboard(new Slice(Fragment.from(nodes.slice()), 0, 0));
+  withHTMLElementGlobal(() => pasteHtml(view, dom.innerHTML, text));
+}
+
+function holdersOf(written: readonly WrittenBlock[], id: string): string[] {
+  return written.filter((block) => block.blockId === id).map((block) => block.text);
+}
+
+async function whileTheBuildIsHeld(
+  act: (view: EditorView, undrawn: string) => void,
+  seed?: (fragment: Y.XmlFragment) => void
+): Promise<{ undrawn: string; written: WrittenBlock[] }> {
+  let undrawn = "";
+  let written: WrittenBlock[] = [];
+  await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+    heldAfterTheFirstBatch: ({ fragment, view }) => {
+      if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
+        throw new Error("the build had drawn the whole document when the row acted");
+      }
+      undrawn = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+      act(view, undrawn);
+      written = writtenBlocks(fragment);
+    },
+    seed,
+  });
+  return { undrawn, written };
+}
+
 describe("a document built in batches", () => {
   test("ends with every one of its blocks in the DOM, having held part of it on the way", async () => {
     const built = await build(paragraphs(BLOCKS));
@@ -306,6 +430,172 @@ describe("a document built in batches", () => {
     expect(built.documentAfter).toEqual(built.documentBefore);
     expect(built.blocks).toBe(BLOCKS);
     expect(partway(built).length).toBeGreaterThan(0);
+  });
+
+  test("a block pasted while the build runs takes a fresh id where a block not drawn yet holds its id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+        const { schema } = view.state;
+        caretIn(view, 0, paragraph(0).length);
+        putTheBlocks(
+          view,
+          [
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+            schema.nodes.paragraph.create(null, schema.text("more words")),
+          ],
+          form
+        );
+      });
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      expect(written[1]?.blockId, `${form}: the pasted block holds no id`).not.toBe("");
+      expect(
+        written[1]?.blockId,
+        `${form}: the pasted block holds the undrawn block's id`
+      ).not.toBe(undrawn);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("two copies pasted while the build runs each take a fresh id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+        const { schema } = view.state;
+        caretIn(view, 0, paragraph(0).length);
+        putTheBlocks(
+          view,
+          [
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("more words")),
+          ],
+          form
+        );
+      });
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      const copies = written.slice(1, 3).map((block) => block.blockId);
+      expect(
+        copies.filter((id) => id !== "" && id !== undrawn).length,
+        `${form}: the copies holding a fresh id`
+      ).toBe(2);
+      expect(new Set(copies).size, `${form}: the two copies hold one id`).toBe(2);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("a paste over a block that repeats an undrawn block's id gives the copy a fresh id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld(
+        (view, id) => {
+          const { schema } = view.state;
+          const second = startOf(view.state.doc, 1);
+          view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, second)));
+          putTheBlocks(
+            view,
+            [
+              schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+              schema.nodes.paragraph.create(null, schema.text("more words")),
+            ],
+            form
+          );
+        },
+        (fragment) => {
+          const repeated = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+          (fragment.get(1) as Y.XmlElement).setAttribute("blockId", repeated);
+        }
+      );
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 1);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      expect(written[1]?.blockId, `${form}: the copy holds no id`).not.toBe("");
+      expect(written[1]?.blockId, `${form}: the copy holds the undrawn block's id`).not.toBe(
+        undrawn
+      );
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("an id set on a drawn block that an undrawn block holds is set fresh", async () => {
+    const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+      view.dispatch(view.state.tr.setNodeAttribute(startOf(view.state.doc, 1), "blockId", id));
+    });
+
+    expect(written.length).toBe(UNDRAWN_DOCUMENT_BLOCKS);
+    expect(written[1]?.text).toBe(paragraph(1));
+    expect(written[1]?.blockId, "the block the id was set on holds none").not.toBe("");
+    expect(written[1]?.blockId, "the id was left where it was set").not.toBe(undrawn);
+    expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+  });
+
+  test("a copy pasted while the build runs carries no mark of a comment on a block not drawn yet", async () => {
+    let held: WrittenBlock[] = [];
+    let adopted: WrittenBlock[] = [];
+    let shown: string[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      seed: (fragment) => markWords(fragment, UNDRAWN_PARAGRAPH, MARKED_WORDS),
+      heldAfterTheFirstBatch: ({ fragment, view }) => {
+        const { schema } = view.state;
+        const mark = schema.marks.proofComment.create({ by: "alice", id: COMMENT });
+        const copy = schema.nodes.paragraph.create(null, schema.text(MARKED_WORDS, [mark]));
+        const { dom, text } = view.serializeForClipboard(new Slice(Fragment.from(copy), 1, 1));
+        caretIn(view, 0, paragraph(0).length);
+        pasteHtml(view, dom.innerHTML, text);
+        held = writtenBlocks(fragment);
+      },
+      afterwards: ({ fragment, view }) => {
+        adopted = writtenBlocks(fragment);
+        shown = commentedTexts(view.state.doc);
+      },
+    });
+
+    expect(held[0]?.text).toBe(paragraph(0) + MARKED_WORDS);
+    expect(held[0]?.marks, "the pasted copy in the Yjs document").not.toContain(COMMENT_MARK);
+    expect(held[UNDRAWN_PARAGRAPH]?.marks).toContain(COMMENT_MARK);
+    expect(
+      adopted.filter((block) => block.marks.includes(COMMENT_MARK)).map((block) => block.text)
+    ).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    expect(shown).toEqual([MARKED_WORDS]);
+  });
+
+  test("a cut of a comment's drawn part, pasted while the rest is not drawn, carries no mark", async () => {
+    const last = FIRST_BATCH - 1;
+    const tail = "the ledger.";
+    const head = `Paragraph ${FIRST_BATCH}`;
+    let held: WrittenBlock[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      seed: (fragment) => {
+        markWords(fragment, last, tail);
+        markWords(fragment, FIRST_BATCH, head);
+      },
+      heldAfterTheFirstBatch: ({ fragment, view }) => {
+        const start = startOf(view.state.doc, last) + 1 + paragraph(last).indexOf(tail);
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, start, start + tail.length)
+          )
+        );
+        const { dom, text } = view.serializeForClipboard(view.state.selection.content());
+        view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
+        caretIn(view, 0, paragraph(0).length);
+        pasteHtml(view, dom.innerHTML, text);
+        held = writtenBlocks(fragment);
+      },
+    });
+
+    expect(held[0]?.text).toBe(paragraph(0) + tail);
+    expect(held[0]?.marks, "the pasted part in the Yjs document").not.toContain(COMMENT_MARK);
+    expect(held[FIRST_BATCH]?.marks).toContain(COMMENT_MARK);
   });
 });
 

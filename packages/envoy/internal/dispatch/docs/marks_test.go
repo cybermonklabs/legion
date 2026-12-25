@@ -1035,28 +1035,75 @@ func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	commentID := insertAnchoredComment(t, service, artifactID, "fox")
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
+	held := markedBlockID(t, service, artifactID, string(MarkAsk), askID)
+	cleared := []struct{ markType, table, id, quote string }{
+		{string(MarkAsk), "asks", askID, "brown"},
+		{string(MarkComment), "comments", commentID, "fox"},
+		{string(MarkComment), "comments", innerID, "brown"},
+	}
+	for _, row := range append([]struct{ markType, table, id, quote string }{
+		{string(MarkComment), "comments", outerID, "quick brown"},
+	}, cleared...) {
+		pinAnchorBlock(t, service, row.table, row.id, held)
+		if block, _ := anchorBlockAndClear(t, service, row.table, row.id); block != held {
+			t.Fatalf("the %s row %s names the block %q before the upload, want %q", row.table, row.id, block, held)
+		}
+	}
 
 	if _, err := joinedReplaceText(service, artifactID, "A quick brown dog and a slow brown cat", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	testwait.Until(t, "the replacement to orphan the deleted quote's comment", func() (string, bool) {
+	testwait.Until(t, "the replacement to orphan the row whose quote it deleted", func() (string, bool) {
 		anchor := loadCommentAnchor(t, service, commentID)
 		return fmt.Sprintf("%#v", anchor), anchor.Orphaned
 	})
-	if anchor := loadAskAnchor(t, service, askID); anchor.Orphaned || anchor.Quote != "brown" {
-		t.Fatalf("ask anchor after replace = %#v, want first brown mark", anchor)
-	}
+
 	tree := liveTree(t, service, artifactID)
-	if _, quote, found := pmdoc.FindMark(tree, "dispatchAsk", askID); !found || quote != "brown" {
-		t.Fatalf("ask mark after replace = %q found=%t, want brown", quote, found)
+	if _, quote, found := pmdoc.FindMark(tree, string(MarkComment), outerID); !found || quote != "quick brown" {
+		t.Fatalf("the comment on \"quick brown\" after the replace = %q found=%t, want it marked again on \"quick brown\"", quote, found)
 	}
-	for id, want := range map[string]string{outerID: "quick brown", innerID: "brown"} {
-		if _, quote, found := pmdoc.FindMark(tree, "proofComment", id); !found || quote != want {
-			t.Fatalf("comment %s after replace = %q found=%t, want %q", id, quote, found, want)
+	if anchor := loadCommentAnchor(t, service, outerID); anchor.Orphaned || anchor.Quote != "quick brown" {
+		t.Fatalf("the anchor of the comment on \"quick brown\" after the replace = %#v", anchor)
+	}
+	stands := markedBlockID(t, service, artifactID, string(MarkComment), outerID)
+	if block, record := anchorBlockAndClear(t, service, "comments", outerID); block != stands || record != "" {
+		t.Errorf("the row marked again names the block %q and records the clear %q, want %q and no clear", block, record, stands)
+	}
+	for _, row := range cleared {
+		if _, quote, found := pmdoc.FindMark(tree, row.markType, row.id); found {
+			t.Errorf("the %s row %s on %q is marked again over %q, want no mark: no occurrence stands for the marked one",
+				row.table, row.id, row.quote, quote)
 		}
-		if anchor := loadCommentAnchor(t, service, id); anchor.Orphaned || anchor.Quote != want {
-			t.Fatalf("comment %s anchor after replace = %#v, want %q", id, anchor, want)
+		if anchor := loadAnchor(t, service, row.table, row.id); !anchor.Orphaned || anchor.Quote != row.quote {
+			t.Errorf("the anchor of the %s row %s after the replace = %#v, want it orphaned on %q", row.table, row.id, anchor, row.quote)
 		}
+		if block, record := anchorBlockAndClear(t, service, row.table, row.id); block != "" || record != held {
+			t.Errorf("the %s row %s names the block %q and records the clear %q, want none and %q",
+				row.table, row.id, block, record, held)
+		}
+	}
+}
+
+func markedBlockID(t *testing.T, service *Service, artifactID, markType, id string) string {
+	t.Helper()
+	tree := liveTree(t, service, artifactID)
+	range_, _, found := pmdoc.FindMark(tree, markType, id)
+	if !found {
+		t.Fatalf("the document holds no %s mark %s", markType, id)
+	}
+	block, err := pmdoc.BlockIDForRange(tree, range_)
+	if err != nil {
+		t.Fatalf("read the block of the %s mark %s: %v", markType, id, err)
+	}
+	return block
+}
+
+func pinAnchorBlock(t *testing.T, service *Service, table, id, block string) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(),
+		"update "+table+" set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1",
+		id, block); err != nil {
+		t.Fatalf("write the block %q into the %s row %s: %v", block, table, id, err)
 	}
 }
 
@@ -1692,11 +1739,11 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	rows, err := service.openAnchoredMarks(joined, tx, artifactID)
+	rows, _, err := service.anchoredMarks(joined, tx, artifactID)
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
@@ -1782,8 +1829,8 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 		t.Errorf("the refreshed row stores quote %q (orphaned %t), want %q", anchor.Quote, anchor.Orphaned, quoted)
 	}
 
-	if blockID, err := service.BlockForQuote(context.Background(), artifactID, quoted); err != nil || blockID != anchored.BlockID {
-		t.Errorf("BlockForQuote(%q) = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
+	if blockID, err := quoteBlock(context.Background(), service, artifactID, quoted); err != nil || blockID != anchored.BlockID {
+		t.Errorf("the block of %q = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
 	}
 	if _, err := joinedReplaceText(service, artifactID, "Intro.\n\nOne&#13;two.\n\nAfter.\n", alice); err != nil {
 		t.Fatalf("upload the document again: %v", err)
@@ -1796,7 +1843,84 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	}
 }
 
-func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
+func TestASuggestionWriteSkipsItsCommentsRowAndRefreshesEveryOtherRowOnItsMark(t *testing.T) {
+	t.Parallel()
+	const (
+		suggestionID = "00000000-0000-4000-8000-0000000000b1"
+		askID        = "00000000-0000-4000-8000-0000000000b2"
+		controlID    = "00000000-0000-4000-8000-0000000000b3"
+	)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, write := range []struct {
+		name  string
+		write func(ctx context.Context, service *Service, artifactID string) error
+	}{
+		{name: "an accept", write: func(ctx context.Context, service *Service, artifactID string) error {
+			return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1", "red", alice)
+		}},
+		{name: "a reject", write: func(ctx context.Context, service *Service, artifactID string) error {
+			return service.RejectSuggestion(ctx, artifactID, suggestionID, "s1", alice)
+		}},
+		{name: "the reject of a deleted comment's suggestion", write: func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.RejectDeletedCommentSuggestion(WithCommentMarks(ctx), artifactID, suggestionID, "s1", alice)
+			return err
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox jumps")
+			by := model.Actor{Kind: "session", ID: "s1"}
+			blocks := map[string]string{}
+			for _, mark := range []struct {
+				spec  MarkSpec
+				quote string
+			}{
+				{MarkSpec{Kind: MarkSuggestion, ID: "s1", By: by}, "brown"},
+				{MarkSpec{Kind: MarkAsk, ID: "s1", By: by}, "quick"},
+				{MarkSpec{Kind: MarkComment, ID: "control", By: by}, "fox"},
+			} {
+				anchored, err := joinedMarkQuote(service, artifactID, mark.spec, mark.quote, nil)
+				if err != nil {
+					t.Fatalf("mark %s %s: %v", mark.spec.Kind, mark.spec.ID, err)
+				}
+				blocks[mark.quote] = anchored.BlockID
+			}
+			insertAnchorRow(t, service, artifactID, "suggestion", suggestionID, "s1", "stale suggestion")
+			insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "stale ask")
+			insertAnchorRow(t, service, artifactID, "comment", controlID, "control", "stale control")
+
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				return write.write(ctx, service, artifactID)
+			}); err != nil {
+				t.Fatalf("%s: %v", write.name, err)
+			}
+			for _, row := range []struct {
+				name  string
+				table string
+				id    string
+				quote string
+				block string
+			}{
+				{name: "the suggestion row its caller decides", table: "comments", id: suggestionID, quote: "stale suggestion"},
+				{name: "the ask row on the suggestion's mark id", table: "asks", id: askID, quote: "quick", block: blocks["quick"]},
+				{name: "the control comment on another mark", table: "comments", id: controlID, quote: "fox", block: blocks["fox"]},
+			} {
+				stored := loadAnchor(t, service, row.table, row.id)
+				if stored.Quote != row.quote || stored.Orphaned {
+					t.Errorf("%s after %s = quote %q orphaned %t, want quote %q not orphaned",
+						row.name, write.name, stored.Quote, stored.Orphaned, row.quote)
+				}
+				if block, cleared := anchorBlockAndClear(t, service, row.table, row.id); block != row.block || cleared != "" {
+					t.Errorf("%s after %s names the block %q and records the clear %q, want %q and none",
+						row.name, write.name, block, cleared, row.block)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAcceptRefreshesAnotherAnchorOnItsMarkID(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -1806,38 +1930,38 @@ func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 		spec  MarkSpec
 		quote string
 	}{
-		{MarkSpec{Kind: MarkSuggestion, ID: "s1", By: by}, "brown"},
-		{MarkSpec{Kind: MarkAsk, ID: "s1", By: by}, "quick"},
-		{MarkSpec{Kind: MarkComment, ID: "control", By: by}, "fox"},
+		{MarkSpec{Kind: MarkSuggestion, ID: "s1", By: by}, "quick"},
+		{MarkSpec{Kind: MarkAsk, ID: "s1", By: by}, "fox"},
 	} {
 		if _, err := joinedMarkQuote(service, artifactID, mark.spec, mark.quote, nil); err != nil {
 			t.Fatalf("mark %s %s: %v", mark.spec.Kind, mark.spec.ID, err)
 		}
 	}
 	const (
-		suggestionID = "00000000-0000-4000-8000-0000000000b1"
-		askID        = "00000000-0000-4000-8000-0000000000b2"
-		controlID    = "00000000-0000-4000-8000-0000000000b3"
+		suggestionID = "00000000-0000-4000-8000-0000000000d1"
+		askID        = "00000000-0000-4000-8000-0000000000d2"
 	)
-	insertAnchorRow(t, service, artifactID, "suggestion", suggestionID, "s1", "stale suggestion")
-	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "stale ask")
-	insertAnchorRow(t, service, artifactID, "comment", controlID, "control", "stale control")
+	insertAnchorRow(t, service, artifactID, "suggestion", suggestionID, "s1", "quick")
+	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "fox")
 
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "red", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("accept the suggestion: %v", err)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1",
+			"slow\n\nA second paragraph of", model.Actor{Kind: "user", ID: "alice"})
+	}); err != nil {
+		t.Fatalf("accept the splitting suggestion: %v", err)
 	}
-	for _, row := range []struct {
-		name   string
-		stored storedAnchor
-		want   string
-	}{
-		{"suggestion row on the accepted mark id", loadCommentAnchor(t, service, suggestionID), "stale suggestion"},
-		{"ask row on the accepted mark id", loadAskAnchor(t, service, askID), "stale ask"},
-		{"control comment on another mark", loadCommentAnchor(t, service, controlID), "fox"},
-	} {
-		if row.stored.Quote != row.want || row.stored.Orphaned {
-			t.Errorf("%s after the accept = quote %q orphaned %t, want quote %q not orphaned", row.name, row.stored.Quote, row.stored.Orphaned, row.want)
-		}
+
+	tree := liveTree(t, service, artifactID)
+	marked, _, found := pmdoc.FindMark(tree, string(MarkAsk), "s1")
+	if !found {
+		t.Fatal("the ask's mark is not in the document after the accept")
+	}
+	later, err := pmdoc.BlockIDForRange(tree, marked)
+	if err != nil {
+		t.Fatalf("read the block of the ask's mark: %v", err)
+	}
+	if block, _ := anchorBlockAndClear(t, service, "asks", askID); block != later {
+		t.Errorf("the ask names the block %q after the accept, want %q, the half its mark lies in", block, later)
 	}
 }
 

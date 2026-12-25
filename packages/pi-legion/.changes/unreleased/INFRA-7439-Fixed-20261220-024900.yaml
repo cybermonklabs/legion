@@ -1,0 +1,5 @@
+kind: Fixed
+body: The skill-scenario rig builds Dispatch's parser against a checkout whose version route reads a version's blocks of its artifact, and against one whose upload parse also answers the blocks standing in for the live ones; it answers a run-written version's `?blocks=true` with the ids that artifact derives, and checkouts that read a version's blocks of the text alone, or read none, take their own forms as before.
+time: 2026-12-20T02:49:00Z
+custom:
+    Issue: INFRA-7439

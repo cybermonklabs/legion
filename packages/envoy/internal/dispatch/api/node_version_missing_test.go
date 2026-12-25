@@ -126,7 +126,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 		answered := decodeBody[artifactVersionText](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
-			rendered, _, err := docs.VersionBlocks(versions.Stored{Text: markdown})
+			rendered, _, err := docs.VersionBlocks(artifactID, versions.Stored{Text: markdown})
 			if err != nil {
 				t.Fatalf("render the expected version blocks: %v", err)
 			}

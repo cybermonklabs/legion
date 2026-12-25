@@ -204,20 +204,30 @@ func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Commen
 	if comment.Anchor == nil {
 		return
 	}
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	kind := docs.MarkComment
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
 	}
 	row := docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved}
 	if row.Open {
-		row.Event = func(ctx context.Context, tx pgx.Tx) (func(model.Anchor) (model.Event, error), error) {
+		row.Event = func(ctx context.Context, tx pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
 			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
 		}
 	}
 	ledger.RegisterPendingAnchor(row)
 }
 
-func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(model.Anchor) (model.Event, error), error) {
+func anchorAsTheWriteLeftIt(ledger *docs.Ledger, comment *model.Comment) {
+	if comment.Anchor == nil {
+		return
+	}
+	if refreshed, moved := ledger.RefreshedAnchor(comment.Anchor.ArtifactID, comment.ID); moved {
+		comment.Anchor = &refreshed
+	}
+}
+
+func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(docs.AnchorRefresh) (model.Event, error), error) {
 	row := comment
 	row.Mentions, row.Deliveries = []model.Mention{}, []model.CommentDelivery{}
 	if stored {
@@ -235,13 +245,15 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 	`, anchor.ArtifactID).Scan(&payload.ArtifactName, &payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return nil, fmt.Errorf("load refreshed comment %q artifact: %w", comment.ID, err)
 	}
-	return func(refreshed model.Anchor) (model.Event, error) {
-		moved := anchor
-		moved.Quote, moved.Orphaned = refreshed.Quote, refreshed.Orphaned
+	return func(refreshed docs.AnchorRefresh) (model.Event, error) {
+		moved := refreshed.Anchor
 		payload := payload
 		payload.Comment = row
 		payload.Comment.Anchor = &moved
 		payload.Body, payload.BodyTruncated = model.EventBody(row.Body)
+		payload.ClearedBlockID = refreshed.ClearedBlockID
+		orphanedBefore := refreshed.OrphanedBefore
+		payload.OrphanedBefore = &orphanedBefore
 		return model.Event{
 			IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
 			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,

@@ -374,14 +374,62 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	settled, err := s.committedTree(ctx, tx, room, st.queuedUpdates(st.stamp))
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
+	if err := s.refreshAnchors(ctx, tx, room, settled, SettlementActor, ""); err != nil {
+		return settleDone, st.abandon(err)
+	}
 	if err := st.ledger.runQueue(ctx, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	st.published = st.ledger.events
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
 	}
 	st.finishSlots()
+	for _, event := range st.published {
+		s.events.Publish(event)
+	}
 	return settleDone, settleOutcome{}
+}
+
+func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID string, queued [][]byte) (*pmdoc.Node, error) {
+	head, err := s.persistence.pgVersioned().head(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	cuts, err := readGuardedCuts(ctx, tx, artifactID, int64(head))
+	if err != nil {
+		return nil, err
+	}
+	doc, err := documentThrough(s.log(), artifactID, head, storedUpdates(ctx, tx, artifactID, head, cuts), s.maxPendingItems)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored document of %s: %w", artifactID, err)
+	}
+	if doc == nil {
+		doc = newDocumentCopy()
+	}
+	for _, update := range queued {
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			return nil, fmt.Errorf("apply the queued updates of %s to its stored document: %w", artifactID, err)
+		}
+	}
+	return treeOf(doc)
+}
+
+func (st *settlement) queuedUpdates(repair []byte) [][]byte {
+	var queued [][]byte
+	if flush := st.ledger.flushFor(st.room); flush != nil {
+		for _, class := range flush.classes {
+			queued = append(queued, class.update)
+		}
+	}
+	if repair == nil {
+		return queued
+	}
+	return append(queued, repair)
 }
 
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -153,15 +154,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			},
 		},
 		{
-			name:   "a quote that moved",
-			seed:   "The quick brown fox\n\nA slow brown cat\n",
-			upload: "A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
-			anchors: []uploadAnchor{
-				{kind: MarkComment, quote: "brown fox"},
-				{kind: MarkAsk, quote: "slow brown"},
-			},
-		},
-		{
 			name:   "a quote the upload deletes",
 			seed:   "The quick brown fox jumps\n",
 			upload: "The quick brown cat jumps\n",
@@ -237,6 +229,40 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a quote that moved", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "The quick brown fox\n\nA slow brown cat\n")
+		placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{
+			{kind: MarkComment, quote: "brown fox"},
+			{kind: MarkAsk, quote: "slow brown"},
+		})
+		moved, kept := placed[0], placed[1]
+
+		if _, err := joinedReplaceText(service, artifactID,
+			"A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
+			model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		after := liveTree(t, service, artifactID)
+		if _, quote, found := pmdoc.FindMark(after, string(moved.kind), moved.id); found {
+			t.Errorf("the comment on %q is marked again over %q, want no mark: no uploaded block stands for the paragraph it stood in",
+				moved.quote, quote)
+		}
+		if _, quote, found := pmdoc.FindMark(after, string(kept.kind), kept.id); !found || quote != kept.quote {
+			t.Errorf("the ask on %q after the upload covers %q found=%t, want the paragraph the upload left alone",
+				kept.quote, quote, found)
+		}
+		settleCurrentGeneration(t, service, artifactID)
+		if stored := loadAnchor(t, service, moved.table, moved.id); !stored.Orphaned {
+			t.Errorf("the comment on %q after settlement is not orphaned, want it orphaned", moved.quote)
+		}
+		if stored := loadAnchor(t, service, kept.table, kept.id); stored.Orphaned {
+			t.Errorf("the ask on %q after settlement is orphaned, want it on the text the upload kept", kept.quote)
+		}
+	})
 }
 
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
@@ -251,36 +277,17 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
-			name: "a comment into the front matter", kind: MarkComment, quote: "Hello world",
-			seed: "Hello world\n\nIntro.\n", upload: "---\ntitle: Hello world\n---\n\nIntro.\n",
-			want: `the open comment anchored on "Hello world" would land in the front matter`,
-		},
-		{
 			name: "an ask into the front matter and a code block", kind: MarkAsk, quote: "run the tests",
 			seed:   "Intro.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nIntro.\n\n```\nrun the tests\n```\n",
-			want:   `the open ask anchored on "run the tests" would land in the front matter and a code block`,
+			want:   `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
 			name: "an ask into a code block where it stood and the front matter far above", kind: MarkAsk, quote: "run the tests",
 			seed: "Filler one opens the document and says nothing of the tests.\n\nFiller two says as little, at as much length.\n\nFiller three carries on in the same vein.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nFiller one opens the document and says nothing of the tests.\n\n" +
 				"Filler two says as little, at as much length.\n\nFiller three carries on in the same vein.\n\n```\nrun the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in a code block and the front matter`,
-		},
-		{
-			name: "an ask into two code blocks", kind: MarkAsk, quote: "run the tests",
-			seed:   "Intro.\n\nrun the tests\n",
-			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in two code blocks, where its mark is not allowed, ` +
-				`and the upload leaves its quote nowhere it may stand; move that text out of them, or resolve the ask first`,
-		},
-		{
-			name: "an ask into one code block twice", kind: MarkAsk, quote: "run the tests",
-			seed:   "Intro.\n\nrun the tests\n",
-			upload: "Intro.\n\n```\nrun the tests\nand run the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in a code block, where its mark is not allowed, ` +
-				`and the upload leaves its quote nowhere it may stand; move that text out of it, or resolve the ask first`,
+			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -297,6 +304,61 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			}
 			if got := liveTree(t, service, artifactID); !got.EqualWithBlockIDs(before) {
 				t.Fatalf("the room after the refused upload =\n%s\nwant the tree it held\n%s", treeMarkdown(got), treeMarkdown(before))
+			}
+		})
+	}
+}
+
+func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, seed, upload, quote string
+		kind                      MarkKind
+	}{
+		{
+			name:   "an ask into two code blocks",
+			seed:   "Intro.\n\nrun the tests\n",
+			quote:  "run the tests",
+			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
+			kind:   MarkAsk,
+		},
+		{
+			name:   "an ask into one code block twice",
+			seed:   "Intro.\n\nrun the tests\n",
+			quote:  "run the tests",
+			upload: "Intro.\n\n```\nrun the tests\nand run the tests\n```\n",
+			kind:   MarkAsk,
+		},
+		{
+			name:   "a comment's paragraph rewritten as front matter",
+			seed:   "Hello world\n\nIntro.\n",
+			quote:  "Hello world",
+			upload: "---\ntitle: Hello world\n---\n\nIntro.\n",
+			kind:   MarkComment,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: test.kind, quote: test.quote}})
+			settleCurrentGeneration(t, service, artifactID)
+			held, _ := anchorBlockAndClear(t, service, placed[0].table, placed[0].id)
+
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+
+			if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(test.kind), placed[0].id); found {
+				t.Errorf("the %s on %q is marked again over %q after the upload, want no mark", test.kind, test.quote, quote)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := loadAnchor(t, service, placed[0].table, placed[0].id); !stored.Orphaned {
+				t.Errorf("the %s on %q after settlement is not orphaned, want it orphaned", test.kind, test.quote)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, placed[0].table, placed[0].id); block != "" || held == "" || cleared != held {
+				t.Errorf("the %s on %q names the block %q and records cleared_block_id %q after settlement, want none and the clear of %q",
+					test.kind, test.quote, block, cleared, held)
 			}
 		})
 	}
@@ -454,4 +516,490 @@ func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T)
 			t.Errorf("comment %s after the uploads = %+v %q found=%t, want %+v %q", anchor.id, got, quote, found, anchor.range_, anchor.quote)
 		}
 	}
+}
+
+type uploadOccurrence struct {
+	id, quote, held string
+}
+
+func newUploadOccurrenceService(t *testing.T, seed string) (*Service, string) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, seed)
+	return service, artifactID
+}
+
+func markOccurrence(t *testing.T, service *Service, artifactID, id, quote string, occurrence *int) uploadOccurrence {
+	t.Helper()
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: MarkComment, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
+	}, quote, occurrence)
+	if err != nil {
+		t.Fatalf("mark %q with the comment %s: %v", quote, id, err)
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"artifact_id": artifactID, "mark_id": id, "version": 1,
+		"quote": quote, "orphaned": false, "block_id": anchored.BlockID,
+	})
+	if err != nil {
+		t.Fatalf("encode the anchor of the comment %s: %v", id, err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+	`, id, encoded); err != nil {
+		t.Fatalf("insert the comment %s: %v", id, err)
+	}
+	return uploadOccurrence{id: id, quote: quote, held: anchored.BlockID}
+}
+
+func uploadOver(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("the upload = %v, want it taken", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+}
+
+func markPlace(t *testing.T, tree *pmdoc.Node, placed uploadOccurrence) (string, string, bool) {
+	t.Helper()
+	range_, _, found := pmdoc.FindMark(tree, string(MarkComment), placed.id)
+	if !found {
+		return "", "", false
+	}
+	at, ok := pmdoc.ContainingTextblock(tree, range_.From)
+	if !ok || at.Node == nil {
+		t.Fatalf("the mark of the comment %s lies in no textblock of\n%s", placed.id, treeMarkdown(tree))
+	}
+	block, err := pmdoc.BlockIDForRange(tree, range_)
+	if err != nil {
+		t.Fatalf("the block of the comment %s's mark: %v", placed.id, err)
+	}
+	return blockTextOf(at.Node), block, true
+}
+
+func blockTextOf(block *pmdoc.Node) string {
+	var text strings.Builder
+	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+		if node.Type == "text" {
+			text.WriteString(node.Text)
+		}
+		return true
+	})
+	return text.String()
+}
+
+func requireMarkedIn(t *testing.T, service *Service, artifactID string, placed uploadOccurrence, when, where string) {
+	t.Helper()
+	tree := liveTree(t, service, artifactID)
+	text, block, found := markPlace(t, tree, placed)
+	if !found || text != where {
+		t.Errorf("%s: the comment %s on %q is marked in %q (found=%t), want it on the %q of %q",
+			when, placed.id, placed.quote, text, found, placed.quote, where)
+		return
+	}
+	if named := anchorBlockID(t, service, "comments", placed.id); named != block {
+		t.Errorf("%s: the comment %s's row names the block %q, want %q, the block its mark lies in",
+			when, placed.id, named, block)
+	}
+}
+
+func requireMarkedAcrossBlocks(t *testing.T, service *Service, artifactID string, placed uploadOccurrence) {
+	t.Helper()
+	_, block, found := markPlace(t, liveTree(t, service, artifactID), placed)
+	if !found || block != "" {
+		t.Errorf("the comment %s on %q is marked (found=%t) in the one block %q, want its mark across the top-level blocks",
+			placed.id, placed.quote, found, block)
+	}
+	if named := anchorBlockID(t, service, "comments", placed.id); named != placed.held {
+		t.Errorf("the comment %s's row names the block %q after the upload, want the %q it held", placed.id, named, placed.held)
+	}
+	requireClearRecorded(t, service, placed, nil)
+}
+
+func requireClearedByTheUpload(t *testing.T, service *Service, artifactID string, placed uploadOccurrence) {
+	t.Helper()
+	if text, _, found := markPlace(t, liveTree(t, service, artifactID), placed); found {
+		t.Errorf("the comment %s on %q is marked again in %q after the upload, want no mark", placed.id, placed.quote, text)
+	}
+	if stored := loadAnchor(t, service, "comments", placed.id); !stored.Orphaned {
+		t.Errorf("the comment %s's row after the upload is not orphaned, want it orphaned", placed.id)
+	}
+	if block := anchorBlockID(t, service, "comments", placed.id); block != "" {
+		t.Errorf("the comment %s's row names the block %q after the upload, want none", placed.id, block)
+	}
+	var cleared []string
+	if placed.held != "" {
+		cleared = []string{placed.held}
+	}
+	requireClearRecorded(t, service, placed, cleared)
+}
+
+func requireClearRecorded(t *testing.T, service *Service, placed uploadOccurrence, want []string) {
+	t.Helper()
+	onTheRow := ""
+	if len(want) > 0 {
+		onTheRow = want[len(want)-1]
+	}
+	var recorded string
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select coalesce(anchor->>'cleared_block_id', '') from comments where id = $1`, placed.id).Scan(&recorded); err != nil {
+		t.Fatalf("read the cleared block id of the comment %s: %v", placed.id, err)
+	}
+	if recorded != onTheRow {
+		t.Errorf("the comment %s's row records cleared_block_id %q, want %q", placed.id, recorded, onTheRow)
+	}
+	rows, err := service.store.Pool.Query(context.Background(), `
+		select payload->>'cleared_block_id' from events
+		where payload->>'id' = $1 and payload ? 'cleared_block_id' order by id
+	`, placed.id)
+	if err != nil {
+		t.Fatalf("read the clear events of the comment %s: %v", placed.id, err)
+	}
+	defer rows.Close()
+	var carried []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			t.Fatalf("scan a clear event of the comment %s: %v", placed.id, err)
+		}
+		carried = append(carried, value)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the clear events of the comment %s: %v", placed.id, err)
+	}
+	if !slices.Equal(carried, want) {
+		t.Errorf("the comment %s's events carry the cleared block ids %v, want %v", placed.id, carried, want)
+	}
+}
+
+func calloutHoldingText(id, text string) string {
+	named := "kind=\"note\" title=\"\""
+	if id != "" {
+		named = "#" + id + " " + named
+	}
+	return ":::callout{" + named + "}\n" + text + "\n:::\n"
+}
+
+func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Q then Q uploaded as Q", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, "Q\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("a callout under the paragraph's id holding one Q", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, calloutHoldingText(placed.held, "Q"))
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("Q then Q uploaded changed", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, "Q then Q!\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("two links swapped", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "[red Q](/red); [blue Q](/blue)\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, "[blue Q](/blue); [red Q](/red)\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("Q uploaded as Q Q", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
+		uploadOver(t, service, artifactID, "Q Q\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("a mark across top-level blocks, both kept", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "A\n\nB\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "A B", nil)
+		if placed.held != "" {
+			t.Fatalf("the mark across the top-level blocks pinned the block %q, want none", placed.held)
+		}
+		uploadOver(t, service, artifactID, "A\n\nB\n")
+		requireMarkedAcrossBlocks(t, service, artifactID, placed)
+	})
+
+	t.Run("a mark across top-level blocks, the second deleted", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "A\n\nB\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "A B", nil)
+		uploadOver(t, service, artifactID, "A\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("red Q deleted, blue Q changed and a paragraph added", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "red Q\n\nblue Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, "blue Q!\n\nUnrelated.\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("two items swapped and edited", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "- TBD\n\n  see alpha\n- TBD\n\n  see beta\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "see", new(0))
+		uploadOver(t, service, artifactID, "- TBD\n\n  see beta!\n- TBD\n\n  see alpha!\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("two paragraphs holding one block id", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "red Q\n\nblue Q\n")
+		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
+			return tree
+		})
+		red := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		blue := markOccurrence(t, service, artifactID, uploadCommentID(1), "Q", new(1))
+		before := liveTree(t, service, artifactID)
+		for _, placed := range []struct {
+			comment uploadOccurrence
+			where   string
+		}{{red, "red Q"}, {blue, "blue Q"}} {
+			if text, _, found := markPlace(t, before, placed.comment); !found || text != placed.where {
+				t.Fatalf("before the upload the comment %s is marked in %q (found=%t), want %q",
+					placed.comment.id, text, found, placed.where)
+			}
+		}
+
+		uploadOver(t, service, artifactID, "red Q\n\nblue Q\n\nDelta.\n")
+
+		requireMarkedIn(t, service, artifactID, red, "after the upload", "red Q")
+		requireMarkedIn(t, service, artifactID, blue, "after the upload", "blue Q")
+	})
+
+	t.Run("a new callout in the marked paragraphs' place", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t,
+			"::::callout{#k kind=\"note\" title=\"\"}\nAlpha X\n\nY omega\n::::\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "X Y", nil)
+		if placed.held != "k" {
+			t.Fatalf("the mark across the callout's paragraphs pinned the block %q, want the callout k", placed.held)
+		}
+		uploadOver(t, service, artifactID,
+			"::::callout{#k kind=\"note\" title=\"\"}\n"+calloutHoldingText("new", "X Y")+"::::\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("an uploaded callout that writes the repeated id", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, repeatedCalloutSeed)
+		repeatTheCalloutID(t, service, artifactID)
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
+		uploadOver(t, service, artifactID, calloutHoldingText("k", "A")+"\n"+calloutHoldingText("k", "Q"))
+		requireMarkedIn(t, service, artifactID, placed, "after the upload", "Q")
+	})
+
+	t.Run("an uploaded callout that names no id", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, repeatedCalloutSeed)
+		repeatTheCalloutID(t, service, artifactID)
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
+		uploadOver(t, service, artifactID,
+			calloutHoldingText("k", "A")+"\n"+calloutHoldingText("", "Q!")+"\n"+calloutHoldingText("k", "B"))
+		requireMarkedIn(t, service, artifactID, placed, "after the upload", "Q!")
+	})
+
+	t.Run("two uploaded callouts that write the repeated id", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, calloutHoldingText("k", "Q"))
+		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+			nested, err := pmdoc.Parse("- Item.\n\n" + calloutHoldingText("nested", "Inside."))
+			if err != nil {
+				t.Fatalf("parse the list and the nested callout: %v", err)
+			}
+			list, callout := nested.Children[0], nested.Children[1]
+			callout.SetID("k")
+			item := list.Children[0]
+			item.Children = append(item.Children, callout)
+			tree.Children = append(tree.Children, list)
+			return tree
+		})
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
+		uploadOver(t, service, artifactID, calloutHoldingText("k", "Q!")+"\n"+calloutHoldingText("k", "Q!"))
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+}
+
+var repeatedCalloutSeed = calloutHoldingText("k", "A") + "\n" +
+	calloutHoldingText("old", "Q") + "\n" + calloutHoldingText("second", "B")
+
+func repeatTheCalloutID(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[len(tree.Children)-1].SetID("k")
+		return tree
+	})
+}
+
+func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, closed := range []struct {
+		name, table, insert string
+		kind                MarkKind
+	}{
+		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
+		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
+	} {
+		for _, mark := range []struct {
+			name   string
+			marked bool
+		}{
+			{name: "its mark already gone", marked: false},
+			{name: "its mark removed by the upload", marked: true},
+		} {
+			t.Run(closed.name+", "+mark.name, func(t *testing.T) {
+				t.Parallel()
+				service, artifactID, first := newTwoEqualParagraphsService(t)
+				const id = "00000000-0000-4000-8000-0000000000d1"
+				if mark.marked {
+					markFirstSame(t, service, artifactID, closed.kind, id, first)
+				}
+				insertUploadRow(t, service, closed.table, closed.insert, id, map[string]any{
+					"artifact_id": artifactID, "mark_id": id, "version": 1,
+					"quote": "Same.", "orphaned": !mark.marked, "block_id": first,
+				})
+
+				uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
+
+				after := requireUploadedSameHolds(t, service, artifactID, first)
+				if _, _, found := pmdoc.FindMark(after, string(closed.kind), id); found {
+					t.Errorf("the upload wrote the mark of %s again, want no mark", closed.name)
+				}
+				if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != first || cleared != "" {
+					t.Errorf("%s names the block %q and records cleared_block_id %q after the upload, want %q, which the uploaded Same. holds, and no clear",
+						closed.name, block, cleared, first)
+				}
+			})
+		}
+	}
+}
+
+func TestAClosedRowOnAnOpenRowsMarkKeepsItsBlockIDWhereTheUploadClearsTheOpenRows(t *testing.T) {
+	t.Parallel()
+	const (
+		markID   = "m1"
+		openID   = "00000000-0000-4000-8000-0000000000e1"
+		closedID = "00000000-0000-4000-8000-0000000000e2"
+	)
+	for _, open := range []struct {
+		name, table, insert string
+		kind                MarkKind
+	}{
+		{name: "an open comment", table: "comments", kind: MarkComment, insert: openCommentInsert},
+		{name: "an open ask", table: "asks", kind: MarkAsk, insert: openAskInsert},
+	} {
+		t.Run(open.name+" and a resolved comment on its mark", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, first := newTwoEqualParagraphsService(t)
+			markFirstSame(t, service, artifactID, open.kind, markID, first)
+			anchor := map[string]any{
+				"artifact_id": artifactID, "mark_id": markID, "version": 1,
+				"quote": "Same.", "orphaned": false, "block_id": first,
+			}
+			insertUploadRow(t, service, open.table, open.insert, openID, anchor)
+			insertUploadRow(t, service, "comments", resolvedCommentInsert, closedID, anchor)
+
+			uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
+
+			requireUploadedSameHolds(t, service, artifactID, first)
+			if stored := loadAnchor(t, service, open.table, openID); !stored.Orphaned {
+				t.Errorf("%s is not orphaned after the upload left its mark no place, want it orphaned", open.name)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, open.table, openID); block != "" || cleared != first {
+				t.Errorf("%s names the block %q and records cleared_block_id %q after the upload, want none and the clear of %q",
+					open.name, block, cleared, first)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, "comments", closedID); block != first || cleared != "" {
+				t.Errorf("the resolved comment names the block %q and records cleared_block_id %q after the upload, want %q, which the uploaded Same. holds, and no clear",
+					block, cleared, first)
+			}
+		})
+	}
+}
+
+const (
+	openCommentInsert = `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open comment', $2)
+	`
+	resolvedCommentInsert = `
+		insert into comments (id, issue_key, author, body, anchor, resolved, resolved_by, resolved_at)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Resolved comment', $2, true,
+			'{"kind":"user","id":"alice"}', now())
+	`
+	openAskInsert = `
+		insert into asks (id, issue_key, author, question, anchor, state)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open ask', $2, 'open')
+	`
+	answeredAskInsert = `
+		insert into asks (id, issue_key, author, question, anchor, state, answer)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered', '{"text":"Yes."}')
+	`
+)
+
+func newTwoEqualParagraphsService(t *testing.T) (*Service, string, string) {
+	t.Helper()
+	service, artifactID := newUploadOccurrenceService(t, "Same.\n\nSame.\n")
+	live := liveTree(t, service, artifactID)
+	first, second := live.Children[0].ID(), live.Children[1].ID()
+	if first == "" || first == second {
+		t.Fatalf("the two paragraphs hold the ids %q and %q, want an id of each one's own", first, second)
+	}
+	return service, artifactID, first
+}
+
+func markFirstSame(t *testing.T, service *Service, artifactID string, kind MarkKind, id, first string) {
+	t.Helper()
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: kind, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
+	}, "Same.", new(0))
+	if err != nil {
+		t.Fatalf("mark the first Same. with the %s mark %s: %v", kind, id, err)
+	}
+	if anchored.BlockID != first {
+		t.Fatalf("the %s mark %s lies in the block %q, want the first Same.'s %q", kind, id, anchored.BlockID, first)
+	}
+}
+
+func insertUploadRow(t *testing.T, service *Service, table, insert, id string, anchor map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(anchor)
+	if err != nil {
+		t.Fatalf("encode the anchor of the %s row %s: %v", table, id, err)
+	}
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the insert of the %s row %s: %v", table, id, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, insert, id, encoded); err != nil {
+		t.Fatalf("insert the %s row %s: %v", table, id, err)
+	}
+	if table == "asks" {
+		if _, err := service.events.Append(ctx, tx, model.Event{
+			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+		}); err != nil {
+			t.Fatalf("append the event that opened the ask %s: %v", id, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the %s row %s: %v", table, id, err)
+	}
+}
+
+func requireUploadedSameHolds(t *testing.T, service *Service, artifactID, first string) *pmdoc.Node {
+	t.Helper()
+	after := liveTree(t, service, artifactID)
+	if len(after.Children) != 2 || after.Children[0].ID() != first {
+		t.Fatalf("the upload left\n%s\nunder the ids %v, want the uploaded Same. first, holding the first live Same.'s id %q",
+			treeMarkdown(after), blockIDsOfTree(after), first)
+	}
+	return after
 }

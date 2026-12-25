@@ -4,6 +4,7 @@ go_library(
     name = "crafted",
     srcs = [
         "crafted.go",
+        "fnv.go",
         "spec.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",

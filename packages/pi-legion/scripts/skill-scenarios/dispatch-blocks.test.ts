@@ -128,6 +128,9 @@ test(
   }, PARSER_BUILD)
 );
 
+const ARTIFACT_VERSION_BLOCKS_DECLARED =
+  "func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error)";
+
 function fakeBuild(builds: string[], commit: string) {
   return (binary: string) => {
     builds.push(binary);
@@ -321,7 +324,7 @@ test("the upload-precondition glue's selected forms build, and the declaring for
 });
 
 function versionBlocksProbeModule(
-  declares: "markdown" | "stored" | false,
+  declares: "markdown" | "stored" | "artifact" | "none",
   form?: VersionBlocksGlue
 ): string {
   const module = fresh();
@@ -357,10 +360,17 @@ function versionBlocksProbeModule(
       '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
       "}",
     ],
+    artifact: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + artifactID + " " + stored.Text, []model.ArtifactBlock{{ID: artifactID}}, nil',
+      "}",
+    ],
   };
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares ? ["", ...bodies[declares]] : []),
+    ...(declares === "none" ? [] : ["", ...bodies[declares]]),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -372,7 +382,7 @@ function versionBlocksProbeModule(
     `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
-    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
+    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("artifact-1", "stored")',
     "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
     "}",
   ]);
@@ -380,26 +390,37 @@ function versionBlocksProbeModule(
 }
 
 test("the version-blocks glue's selected forms build, and the declaring forms require VersionBlocks as they call it", () => {
+  const withArtifact = runProbe(versionBlocksProbeModule("artifact"));
+  expect(withArtifact.exitCode, withArtifact.stderr).toBe(0);
+  expect(JSON.parse(withArtifact.stdout)).toEqual([
+    "rendered artifact-1 stored",
+    [{ id: "artifact-1" }],
+    true,
+    null,
+  ]);
   for (const declares of ["markdown", "stored"] as const) {
     const called = runProbe(versionBlocksProbeModule(declares));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)[2]).toBe(true);
-    expect(JSON.parse(called.stdout)[0]).toBe("rendered stored");
+    expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
   }
 
-  const none = runProbe(versionBlocksProbeModule(false));
+  const none = runProbe(versionBlocksProbeModule("none"));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const { declared, stored } = VERSION_BLOCKS_GLUE.forms;
-  for (const form of [declared.source, stored.source]) {
-    const mismatched = runProbe(versionBlocksProbeModule(false, form));
+  const { declared, stored, artifact } = VERSION_BLOCKS_GLUE.forms;
+  for (const form of [declared.source, stored.source, artifact.source]) {
+    const mismatched = runProbe(versionBlocksProbeModule("none", form));
     expect(mismatched.exitCode).not.toBe(0);
     expect(mismatched.stderr).toContain("undefined: VersionBlocks");
   }
   const crossed = runProbe(versionBlocksProbeModule("markdown", stored.source));
   expect(crossed.exitCode).not.toBe(0);
   expect(crossed.stderr).toContain("cannot use versions.Stored");
+
+  const storedAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
+  expect(storedAlone.exitCode).not.toBe(0);
+  expect(storedAlone.stderr).toContain("too many arguments in call to VersionBlocks");
 });
 
 const STUB_PACKAGES = {

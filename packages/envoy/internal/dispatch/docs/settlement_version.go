@@ -122,6 +122,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(err)
 		}
 	}
+	if !versioning {
+		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor(), ""); err != nil {
+			return settleDone, st.abandon(err)
+		}
+	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return settleDone, st.abandon(err)
 	}

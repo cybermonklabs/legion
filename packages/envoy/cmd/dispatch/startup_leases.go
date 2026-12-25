@@ -55,6 +55,7 @@ func (startup *startupState) reserveLeases() {
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	leases.searchItemsFill = reserve("search items fill")
+	leases.anchorSpellingFill = reserve("anchor artifact spelling fill")
 	leases.textTreeFill = reserve("text tree fill")
 	leases.checkStates = reserve("check states")
 	leases.bootRepairs = reserve("boot repairs")

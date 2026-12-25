@@ -158,6 +158,7 @@ type startupLeases struct {
 	embeddingProjectKeyFill duty.Leases
 	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
+	anchorSpellingFill      duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
 	bootRepairs             duty.Leases

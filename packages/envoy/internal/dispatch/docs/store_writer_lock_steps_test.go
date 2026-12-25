@@ -28,7 +28,7 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
-	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
+	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents(), rig.anchorSpelling()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
@@ -109,6 +109,7 @@ const (
 	docsCursorStatement          = "insert into block_index_event_cursors (build_commit,"
 	docsMarkingStatement         = "with held as ( select b.artifact_id from document_block_versions b"
 	docsCommentRowStatement      = "update comments c set node_kind"
+	docsCommentAnchorStatement   = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
 )
 
 func (r *docsWriterRig) tick() docsWriter {
@@ -367,6 +368,61 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 				},
 			}
 		},
+	}
+}
+
+func (r *docsWriterRig) anchorSpelling() docsWriter {
+	return docsWriter{
+		name: "respellAnchorArtifact",
+		steps: []docsStep{
+			r.ownerStep(),
+			{
+				name: "the tuple append", order: docsTupleStep,
+				hold: holdDocsTableWrites("graph_tuples"), at: docsPlainTupleStatement,
+				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
+			},
+			{
+				name: "the comment's row", order: docsProjectionStep,
+				hold: holdDocsTableWrites("comments"), at: docsCommentAnchorStatement,
+				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, ctx context.Context) docsRun {
+			r.seedLegacySpelledComment(t, ctx)
+			return docsRun{
+				document: r.versioned,
+				write: func() error {
+					rewritten, err := r.service.FillAnchorArtifactSpellings(ctx)
+					if err != nil {
+						return err
+					}
+					if rewritten != 1 {
+						return fmt.Errorf("the rewrite wrote %d row(s), want the one this run seeded", rewritten)
+					}
+					return nil
+				},
+			}
+		},
+	}
+}
+
+func (r *docsWriterRig) seedLegacySpelledComment(t *testing.T, ctx context.Context) {
+	t.Helper()
+	anchor := fmt.Sprintf(`{"artifact_id":%q,"mark_id":%q,"version":1,"quote":"The first paragraph."}`,
+		strings.ToUpper(r.versioned), r.fresh("lock-steps-spelling"))
+	var comment string
+	if err := r.database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, anchor)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'A comment spelled as an older release spelled one', $1::jsonb)
+		returning id::text
+	`, anchor).Scan(&comment); err != nil {
+		t.Fatalf("seed the comment spelled in a legacy form: %v", err)
+	}
+	giveTheCommentItsNode(t, r.database, comment, graphstore.NoEvent)
+	if _, err := r.database.Pool.Exec(ctx, `
+		update anchor_artifact_spelling_fill set done = false, comments = 0, asks = 0, started_at = null
+	`); err != nil {
+		t.Fatalf("put the rewrite's record back to not done: %v", err)
 	}
 }
 

@@ -65,13 +65,13 @@ const (
 func anchorReads() []anchorRead {
 	return []anchorRead{
 		{
-			name:    "openAnchoredMarks asks",
+			name:    "anchoredMarks open asks",
 			query:   openAnchoredMarksQuery(asksAnchorTarget),
 			oracle:  mainOpenAnchoredAsksQuery,
 			ordered: true,
 		},
 		{
-			name:    "openAnchoredMarks comments",
+			name:    "anchoredMarks open comments",
 			query:   openAnchoredMarksQuery(commentsAnchorTarget),
 			oracle:  mainOpenAnchoredCommentsQuery,
 			ordered: true,

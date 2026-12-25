@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,15 +26,16 @@ import (
 func init() { graphcensus.ImportedDrives = importedDrives }
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
-// docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
+// docs, asks and refs, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
 // spec, an upload and an edit of a document, a comment on the issue and one anchored to the
-// document mentioning a session whose send is held, that send's settle, a reply to a mention whose
-// send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
-// spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
+// document mentioning a session whose send is held, that send's settle, the anchor artifact
+// spelling fill rewriting that comment's document id spelled in a legacy form, a reply to a
+// mention whose send was refused, a targeted message's delivery, an ask a session opens, a follow
+// of it, the spec's approval request renewed on a retry and handed back, a settlement opening an
+// ask a session wrote as a block, and the tick indexing a version a build without the block index
 // wrote. The comment path's drives name the sites the path runs in turn (comment): the path
 // itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
 // event (queueCommentCreated), and who wrote it.
@@ -146,6 +148,26 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
 		},
 		Counts: sessionNodeCounted,
+	}, {
+		Name: "refs/comment_anchor_spelling.go#Queue", Database: r.database,
+		Sites: []string{"refs/comment_anchor_spelling.go#Queue"},
+		Ready: func(t *testing.T) {
+			if _, err := r.database.Pool.Exec(ctx, `
+				update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1
+			`, r.mentioned, strings.ToUpper(r.notes)); err != nil {
+				t.Fatalf("spell the anchored comment's document as a release before migration 0148 did: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			rewritten, err := r.documents.FillAnchorArtifactSpellings(ctx)
+			if err != nil {
+				t.Fatalf("run the anchor artifact spelling fill: %v", err)
+			}
+			if rewritten != 1 {
+				t.Fatalf("the fill rewrote %d row(s), want the one comment this drive spelled in a legacy form", rewritten)
+			}
+		},
+		Counts: map[graphcensus.StoredKind][]string{},
 	}, {
 		// The reply answers an attempt the listener refused, which the answer flips to sent: a
 		// delivery its session is owed a node for, and the one write that states it delivered.

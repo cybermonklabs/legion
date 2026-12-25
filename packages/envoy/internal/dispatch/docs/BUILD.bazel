@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags corpus
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -210,17 +212,22 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
+# keep
+_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
+
 go_test(
     name = "docs_test",
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
+        "accept_block_ids_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
+        "anchor_spelling_fill_test.go",
         "answer_parties_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",
@@ -261,6 +268,7 @@ go_test(
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
+        "block_id_corpus_test.go",
         "block_index_backlog_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
@@ -491,6 +499,7 @@ go_test(
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
+        "settlement_stages_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
         "settlement_tree_read_test.go",
@@ -540,7 +549,11 @@ go_test(
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
         "upload_anchors_test.go",
+        "upload_block_ids_test.go",
         "upload_container_id_test.go",
+        "upload_corpus_base_test.go",
+        "upload_corpus_test.go",
+        "upload_orphans_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
@@ -555,12 +568,13 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _ANCHOR_REFRESH_COST),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # edits_test.go's R19 rows read these two made-up documents.
@@ -726,6 +740,21 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_anchor_refresh_cost_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ANCHOR_REFRESH_COST),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

@@ -351,10 +351,10 @@ var (
 	// target type and permitted types. POST /edits instead answers [InvalidOp] on attributes
 	// for that pointer. A browser edit is not refused for a pointer.
 	//
-	// An upload is refused when it leaves an open anchor's quote only where its mark cannot
-	// go: an ask in a code block, or an open ask, comment or suggestion in the front matter.
-	// The message names the anchor, quote and place: move the text or resolve the anchor.
-	// A copy in such a place beside the original is accepted and the anchor stays on the
+	// An upload is refused when the block that stands for an open anchor's own is one where
+	// its mark cannot go: an ask in a code block, or an open ask, comment or suggestion in the
+	// front matter. The message names the anchor, quote and place: move the text or resolve the
+	// anchor. A copy in such a place beside the original is accepted and the anchor stays on the
 	// original.
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)

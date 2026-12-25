@@ -115,6 +115,7 @@ var IndexPasses = map[string]string{
 	"graphcensus/backfill_blocks.go#writeBlockBatch":           "each pre-store document_blocks row's own content and the document it is in",
 	"graphcensus/backfill_block_refs.go#writeBlockRefBatch":    "each pre-store block_refs row's own content",
 	"refs/comment_nodes.go#Queue":                              "each comments row whose node the write states, read from the row's own content, and the event that stored it",
+	"refs/comment_anchor_spelling.go#Queue":                    "the comments row's own anchor, author and time, the address of the document its anchor names, and the event that stored the comment",
 	"graphcensus/backfill_roles.go#writeRoleBatch":             "the roles a row addresses now or an event ever addressed (addressedRoles)",
 	"graphcensus/backfill_sessions.go#writeSessionBatch":       "the sessions a row names now or an ask.follower_added event ever named (recordedSessions)",
 	"graphcensus/projects_backfill.go#writeObjectBatch":        "the issue, document, ask and message rows their marker does not mark",

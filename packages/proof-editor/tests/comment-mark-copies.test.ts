@@ -1,0 +1,687 @@
+// The browser editor keeps a comment's, a suggestion's or an ask's mark on the text that held it:
+// where text arrives from the clipboard or a drop, the editor removes such a mark from the
+// arriving text while the mark's id still covers other text, and keeps it where the arriving text
+// is the mark's own text put back - a cut's paste, a drag that moves, a paste over the original,
+// an undo. One row per event, each in the real editor, reading where the mark stands.
+import { describe, expect, test } from "bun:test";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { moveTableColumn, moveTableRow } from "@milkdown/kit/prose/tables";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
+import * as Y from "yjs";
+import { retypeMark } from "../src/record-mark-retype";
+import { serverBlockSchema } from "./block-schema-fixture";
+import { markedText } from "./mark-text";
+import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
+import {
+  type Clipboard,
+  cellHolding,
+  cellPositions,
+  cutSelection,
+  drag,
+  endOfText,
+  pasteClipboard,
+  pasteEvent,
+  pasteHtml,
+  placeCaret,
+  pointerBelow,
+  replayDrag,
+  selectCells,
+  serializedSelection,
+  withHTMLElementGlobal,
+} from "./paste";
+
+const BY = "alice";
+const DOCUMENT = "Alpha beta gamma.\n\nOther text.\n";
+/** `beta gamma` in `Alpha beta gamma.`: the paragraph opens at 0 and its text at 1. */
+const BETA_GAMMA = { from: 7, to: 17 };
+const TABLE = "| Left | Right words |\n| --- | --- |\n| a | b |\n";
+const ASK = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
+
+function withEditor(
+  markdown: string,
+  run: (editor: MarksEditor) => void | Promise<void>,
+  blockSchema = false
+) {
+  return withMarksEditor(markdown, run, blockSchema ? { blockSchema: serverBlockSchema } : {});
+}
+
+/** The runs of text `id`'s mark covers, each as its text, adjacent text nodes joined. */
+function spansOf(doc: ProseMirrorNode, id: string): string[] {
+  const spans: { to: number; text: string }[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.marks.some((mark) => mark.attrs.id === id)) return true;
+    const last = spans[spans.length - 1];
+    if (last !== undefined && last.to === pos) {
+      last.text += node.text ?? "";
+      last.to = pos + node.nodeSize;
+    } else {
+      spans.push({ to: pos + node.nodeSize, text: node.text ?? "" });
+    }
+    return true;
+  });
+  return spans.map((span) => span.text);
+}
+
+/** The text `id`'s mark covers inside the top-level block whose text is `text`. */
+function markedIn(doc: ProseMirrorNode, text: string, id: string): string {
+  let found = "";
+  doc.forEach((block) => {
+    if (block.textContent === text) found += markedText(block, id);
+  });
+  return found;
+}
+
+function select(view: EditorView, from: number, to: number): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+}
+
+/** Selects the text `text` inside the one text node that holds it. */
+function selectText(view: EditorView, text: string, within?: string): void {
+  let found: number | undefined;
+  view.state.doc.descendants((node, pos) => {
+    if (found !== undefined || !node.isText) return found === undefined;
+    const at = (node.text ?? "").indexOf(text);
+    if (at >= 0 && (within === undefined || node.text === within)) found = pos + at;
+    return false;
+  });
+  if (found === undefined) throw new Error(`no text node holds ${JSON.stringify(text)}`);
+  select(view, found, found + text.length);
+}
+
+function copy(view: EditorView): Required<Clipboard> {
+  return serializedSelection(view);
+}
+
+function selectBlockAt(view: EditorView, pos: number): void {
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
+}
+
+/** Where a drop lands at the end of the top-level block whose text is `text`: the editor's drop
+ *  indicator puts a drop at the block edge nearest the pointer (`replayDrag`). */
+function afterBlock(view: EditorView, text: string): { after: number } {
+  let after = -1;
+  view.state.doc.forEach((block, pos) => {
+    if (block.textContent === text) after = pos;
+  });
+  if (after < 0) throw new Error(`no top-level block reads ${JSON.stringify(text)}`);
+  return { after };
+}
+
+/** A comment on `range` of the document, as the selection bar writes one. */
+function commentOn(view: EditorView, range: { from: number; to: number }): string {
+  const quote = view.state.doc.textBetween(range.from, range.to);
+  return comment(view, quote, BY, "", range).id as string;
+}
+
+/** A peer's update applied to the editor's `ydoc`. */
+function peerUpdate(ydoc: Y.Doc, change: (fragment: Y.XmlFragment) => void): void {
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+  change(peer.getXmlFragment("prosemirror"));
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
+}
+
+function childElement(parent: Y.XmlFragment | Y.XmlElement, index: number): Y.XmlElement {
+  const child = parent.get(index);
+  if (!(child instanceof Y.XmlElement)) throw new Error(`child ${index} is not an element`);
+  return child;
+}
+
+/** Each kind of record mark a row reads, written over `range` as the selection bar writes it. */
+const KINDS = {
+  comment: (view: EditorView, range: { from: number; to: number }) => commentOn(view, range),
+  suggestion: (view: EditorView, range: { from: number; to: number }) => {
+    const quote = view.state.doc.textBetween(range.from, range.to);
+    const mark = suggestReplace(view, quote, BY, "", range);
+    if (mark === null) throw new Error("the suggestion was not written");
+    return mark.id as string;
+  },
+  ask: (view: EditorView, range: { from: number; to: number }) => {
+    const retyped = retypeMark(view, commentOn(view, range), "ask", BY);
+    if ("refused" in retyped) throw new Error(`the ask retype was refused: ${retyped.refused}`);
+    return retyped.markId;
+  },
+} as const;
+
+describe("a copy of marked words", () => {
+  test("copy: the pasted words carry no mark of the comment", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      placeCaret(view, endOfText(view.state.doc, "Other text."));
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.child(1).textContent).toBe("Other text.beta gamma");
+      expect(markedIn(view.state.doc, "Other text.beta gamma", id)).toBe("");
+      expect(markedIn(view.state.doc, "Alpha beta gamma.", id)).toBe("beta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  for (const kind of ["suggestion", "ask"] as const) {
+    test(`copy of ${kind === "ask" ? "an ask" : "a suggestion"}: the pasted words carry no mark of it`, async () => {
+      await withEditor(DOCUMENT, ({ view }) => {
+        const id = KINDS[kind](view, BETA_GAMMA);
+        select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+        const copied = copy(view);
+        placeCaret(view, endOfText(view.state.doc, "Other text."));
+        pasteHtml(view, copied.html, copied.text);
+
+        expect(view.state.doc.child(1).textContent).toBe("Other text.beta gamma");
+        expect(markedIn(view.state.doc, "Other text.beta gamma", id)).toBe("");
+        expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+      });
+    });
+  }
+
+  test("drag of a copy: the inserted words carry no mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      replayDrag(view, false, () => afterBlock(view, "Other text."));
+
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("copy into the next paragraph's start: the pasted words carry no mark of the comment", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, { from: 7, to: 18 });
+      select(view, 12, 18);
+      const copied = copy(view);
+      placeCaret(view, 20);
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.child(1).textContent).toBe("gamma.Other text.");
+      expect(markedIn(view.state.doc, "gamma.Other text.", id)).toBe("");
+      expect(markedIn(view.state.doc, "Alpha beta gamma.", id)).toBe("beta gamma.");
+    });
+  });
+
+  test("paste beside the marked words, then the original deleted: no text holds the mark", async () => {
+    await withEditor(DOCUMENT, ({ view, press }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, 12, 17);
+      const copied = copy(view);
+      placeCaret(view, 17);
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.firstChild?.textContent).toBe("Alpha beta gammagamma.");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      press("Backspace");
+      expect(view.state.doc.firstChild?.textContent).toBe("Alpha gamma.");
+      expect(markedText(view.state.doc, id)).toBe("");
+    });
+  });
+
+  test("a paste over words that share a first letter: no character of the pasted word carries the mark", async () => {
+    await withEditor("A red rose.\n", ({ view }) => {
+      const id = commentOn(view, { from: 3, to: 11 });
+      select(view, 7, 11);
+      const copied = copy(view);
+      select(view, 3, 6);
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.firstChild?.textContent).toBe("A rose rose.");
+      expect(markedText(view.state.doc, id)).toBe(" rose");
+      expect(spansOf(view.state.doc, id)).toEqual([" rose"]);
+    });
+  });
+
+  test("a saved copy pasted after its original is deleted: the pasted words carry no mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      selectBlockAt(view, 0);
+      view.dispatch(view.state.tr.deleteSelection());
+      placeCaret(view, endOfText(view.state.doc, "Other text."));
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.firstChild?.textContent).toBe("Other text.beta gamma");
+      expect(markedText(view.state.doc, id)).toBe("");
+    });
+  });
+
+  test("a drag of a copy into an ask holding two option lists: the dropped words carry no mark", async () => {
+    await withEditor(
+      ASK,
+      ({ view, ydoc }) => {
+        peerUpdate(ydoc, (fragment) => {
+          const ask = childElement(fragment, 1);
+          ask.insert(ask.length, [childElement(ask, 1).clone()]);
+        });
+        const id = commentOn(view, { from: 1, to: 6 });
+        select(view, 1, 6);
+        // The drop indicator puts the words at the edge after the ask, the pointer there too.
+        replayDrag(view, false, () => ({ after: view.state.doc.child(0).nodeSize }));
+
+        expect(view.state.doc.lastChild?.textContent).toBe("Intro");
+        expect(markedText(view.state.doc.lastChild ?? view.state.doc, id)).toBe("");
+        expect(markedText(view.state.doc.child(0), id)).toBe("Intro");
+        expect(spansOf(view.state.doc, id)).toEqual(["Intro"]);
+      },
+      true
+    );
+  });
+
+  test("undo of a copy: the paste goes whole, in one history event", async () => {
+    await withEditor(DOCUMENT, ({ view, depths, press }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      placeCaret(view, endOfText(view.state.doc, "Other text."));
+      pasteHtml(view, copied.html, copied.text);
+      const afterPaste = depths().history;
+      press("Mod-z");
+
+      expect(view.state.doc.child(1).textContent).toBe("Other text.");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+      expect(depths().history).toBe(afterPaste - 1);
+    });
+  });
+
+  test("a peer's copy: the editor leaves both spans", async () => {
+    await withEditor(DOCUMENT, ({ view, ydoc }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      peerUpdate(ydoc, (fragment) => {
+        const source = childElement(fragment, 0).get(0);
+        const target = childElement(fragment, 1).get(0);
+        if (!(source instanceof Y.XmlText) || !(target instanceof Y.XmlText)) {
+          throw new Error("the paragraphs hold no text");
+        }
+        const marked = (source.toDelta() as { insert: string; attributes?: object }[]).find(
+          (run) => run.insert === "beta gamma"
+        );
+        target.insert(target.length, "beta gamma", marked?.attributes as Record<string, unknown>);
+      });
+
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma", "beta gamma"]);
+    });
+  });
+});
+
+describe("marked words put back", () => {
+  test("cut and paste: the pasted words carry the mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const cut = cutSelection(view);
+      placeCaret(view, endOfText(view.state.doc, "Other text."));
+      pasteEvent(view, cut);
+
+      expect(view.state.doc.child(1).textContent).toBe("Other text.beta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("drop of a cut: the dropped words carry the mark, and a later paste of them none", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const cut = cutSelection(view);
+      const dataTransfer = new window.DataTransfer();
+      dataTransfer.setData("text/html", cut.html);
+      dataTransfer.setData("text/plain", cut.text);
+      const { clientY } = pointerBelow(view, afterBlock(view, "Other text.").after);
+      drag(
+        view,
+        "drop",
+        dataTransfer,
+        { inside: -1, pos: endOfText(view.state.doc, "Other text.") },
+        clientY
+      );
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("beta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+
+      placeCaret(view, view.state.doc.content.size - 1);
+      pasteEvent(view, cut);
+      expect(view.state.doc.child(2).textContent).toBe("beta gammabeta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("drag that moves: the moved words carry the mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      replayDrag(view, true, () => afterBlock(view, "Other text."));
+
+      expect(view.state.doc.child(0).textContent).toBe("Alpha .");
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("beta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("drag that moves part: the moved part carries no mark, and the rest keeps it", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, 12, 17);
+      replayDrag(view, true, () => afterBlock(view, "Other text."));
+
+      expect(view.state.doc.child(2).textContent).toBe("gamma");
+      expect(markedIn(view.state.doc, "gamma", id)).toBe("");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta "]);
+    });
+  });
+
+  test("paste over the original: the pasted words carry the mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      pasteHtml(view, copied.html, copied.text);
+
+      expect(view.state.doc.firstChild?.textContent).toBe("Alpha beta gamma.");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("cut and paste across paragraphs: both pasted parts carry the mark", async () => {
+    const first = "The quick brown fox jumps over the lazy dog.";
+    const second = "The vet looks at the lazy dog again.";
+    await withEditor(`${first}\n\n${second}\n\nOther text.\n`, ({ view }) => {
+      const range = {
+        from: 1 + first.indexOf("lazy dog."),
+        to: first.length + 3 + "The vet looks".length,
+      };
+      const id = commentOn(view, range);
+      expect(markedText(view.state.doc, id)).toBe("lazy dog.The vet looks");
+      select(view, range.from, range.to);
+      const cut = cutSelection(view);
+      placeCaret(view, endOfText(view.state.doc, "Other text."));
+      pasteEvent(view, cut);
+
+      expect(markedText(view.state.doc, id)).toBe("lazy dog.The vet looks");
+      expect(spansOf(view.state.doc, id)).toEqual(["lazy dog.", "The vet looks"]);
+    });
+  });
+
+  test("undo of a whole delete: the mark stands on its words again", async () => {
+    await withEditor(DOCUMENT, ({ view, press }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      selectBlockAt(view, 0);
+      press("Backspace");
+      expect(markedText(view.state.doc, id)).toBe("");
+      press("Mod-z");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("undo of a part: the mark stands on its words, one span", async () => {
+    await withEditor(DOCUMENT, ({ view, press }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, 9, 14);
+      press("Backspace");
+      expect(markedText(view.state.doc, id)).toBe("bemma");
+      press("Mod-z");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("undo of a delete inside a cross-paragraph mark: the mark stands on every part again", async () => {
+    await withEditor("Alpha beta gamma.\n\nOther text.\n\nLast words.\n", ({ view, press }) => {
+      const id = commentOn(view, { from: 12, to: 37 });
+      expect(markedText(view.state.doc, id)).toBe("gamma.Other text.Last");
+      selectText(view, "Other text.");
+      press("Backspace");
+      press("Mod-z");
+      expect(markedText(view.state.doc, id)).toBe("gamma.Other text.Last");
+    });
+  });
+
+  test("typing inside: the typed letter takes the mark, one span", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      placeCaret(view, 10);
+      typeText(view, "x");
+      expect(spansOf(view.state.doc, id)).toEqual(["betxa gamma"]);
+    });
+  });
+});
+
+describe("a paste of the editor's plain text", () => {
+  for (const kind of ["comment", "suggestion", "ask"] as const) {
+    const span = {
+      ask: 'data-dispatch="ask"',
+      comment: 'data-proof="comment"',
+      suggestion: 'data-proof="suggestion"',
+    }[kind];
+    test(`a plain-text paste of the editor's copy of ${kind === "comment" ? "commented" : kind === "ask" ? "asked" : "suggested"} text brings back no mark`, async () => {
+      await withEditor(DOCUMENT, ({ view }) => {
+        const id = KINDS[kind](view, BETA_GAMMA);
+        select(view, BETA_GAMMA.from, endOfText(view.state.doc, "Other text.") - " text.".length);
+        const { text } = copy(view);
+        expect(text).toContain("beta gamma");
+        expect(text).not.toContain(span);
+        selectBlockAt(view, 0);
+        view.dispatch(view.state.tr.deleteSelection());
+        expect(markedText(view.state.doc, id)).toBe("");
+        placeCaret(view, endOfText(view.state.doc, "Other text."));
+        pasteClipboard(view, { text });
+
+        expect(view.state.doc.textContent).toContain("beta gamma");
+        expect(markedText(view.state.doc, id)).toBe("");
+      });
+    });
+  }
+
+  test("a plain-text paste that writes a mark: the written mark stands", async () => {
+    await withEditor(
+      "",
+      ({ view }) => {
+        pasteClipboard(view, {
+          text: ':::ask{#a1}\n<span data-dispatch="ask" data-id="x">\n\nQ?\n\n</span>\n:::\n',
+        });
+        expect(markedText(view.state.doc, "x")).toBe("Q?");
+      },
+      true
+    );
+  });
+});
+
+describe("a paste over table cells", () => {
+  test("a paste over two table cells, the comment on the right: the right cell keeps the mark", async () => {
+    await withEditor(TABLE, ({ view, press }) => {
+      const right = endOfText(view.state.doc, "Right words");
+      const id = commentOn(view, { from: right - 11, to: right });
+      select(view, right - 11, right);
+      const copied = copy(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("Right wordsRight words");
+      expect(header ? markedText(header.child(0), id) : "").toBe("");
+      expect(header ? markedText(header.child(1), id) : "").toBe("Right words");
+
+      const after = cellPositions(view)[1];
+      select(view, after.pos + 2, after.pos + 2 + "Right words".length);
+      press("Backspace");
+      expect(markedText(view.state.doc, id)).toBe("");
+    });
+  });
+
+  test("a paste over two table cells, the comment on the left: the left cell keeps the mark", async () => {
+    await withEditor("| Left words | Right |\n| --- | --- |\n| a | b |\n", ({ view, press }) => {
+      const left = endOfText(view.state.doc, "Left words");
+      const id = commentOn(view, { from: left - 10, to: left });
+      select(view, left - 10, left);
+      const copied = copy(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("Left wordsLeft words");
+      expect(header ? markedText(header.child(0), id) : "").toBe("Left words");
+      expect(header ? markedText(header.child(1), id) : "").toBe("");
+
+      const before = cellPositions(view)[0];
+      select(view, before.pos + 2, before.pos + 2 + "Left words".length);
+      press("Backspace");
+      expect(markedText(view.state.doc, id)).toBe("");
+    });
+  });
+
+  test("a paste over two table cells, the comment running on past them: the first cell carries no mark", async () => {
+    await withEditor("| Left | Q | Tail |\n| --- | --- | --- |\n| a | b | c |\n", ({ view }) => {
+      const q = endOfText(view.state.doc, "Q");
+      const id = commentOn(view, { from: q - 1, to: endOfText(view.state.doc, "Tail") });
+      expect(markedText(view.state.doc, id)).toBe("QTail");
+      select(view, q - 1, q);
+      const copied = copy(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("QQTail");
+      expect(header ? markedText(header.child(0), id) : "").toBe("");
+      expect(header ? markedText(header.child(1), id) : "").toBe("Q");
+      expect(header ? markedText(header.child(2), id) : "").toBe("Tail");
+    });
+  });
+
+  test("a copied grid pasted back at a caret: the cells that held the mark keep it", async () => {
+    await withEditor("| Left | Q | Tail |\n| --- | --- | --- |\n| a | b | c |\n", ({ view }) => {
+      const q = endOfText(view.state.doc, "Q");
+      const id = commentOn(view, { from: q - 1, to: endOfText(view.state.doc, "Tail") });
+      const { doc } = view.state;
+      selectCells(view, cellHolding(doc, "Left"), cellHolding(doc, "Q"));
+      const copied = copy(view);
+      placeCaret(view, endOfText(view.state.doc, "Left"));
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("LeftQTail");
+      expect(header ? markedText(header.child(0), id) : "").toBe("");
+      expect(header ? markedText(header.child(1), id) : "").toBe("Q");
+      expect(header ? markedText(header.child(2), id) : "").toBe("Tail");
+    });
+  });
+
+  test("a cut of two cells under one mark, then a paste over two table cells: both cells carry the mark", async () => {
+    await withEditor("| Q | Q |\n| --- | --- |\n| a | b |\n", ({ view }) => {
+      const cells = cellPositions(view);
+      const id = commentOn(view, { from: cells[0].pos + 2, to: cells[1].pos + 3 });
+      expect(markedText(view.state.doc, id)).toBe("QQ");
+      selectCells(view, cells[0].pos, cells[1].pos);
+      const cut = cutSelection(view);
+      const emptied = cellPositions(view);
+      selectCells(view, emptied[0].pos, emptied[1].pos);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("QQ");
+      expect(header ? markedText(header.child(0), id) : "").toBe("Q");
+      expect(header ? markedText(header.child(1), id) : "").toBe("Q");
+    });
+  });
+
+  test("a saved copy pasted over two table cells: neither cell carries the mark", async () => {
+    await withEditor(TABLE, ({ view, press }) => {
+      const right = endOfText(view.state.doc, "Right words");
+      const id = commentOn(view, { from: right - 11, to: right });
+      select(view, right - 11, right);
+      const copied = copy(view);
+      press("Backspace");
+      expect(markedText(view.state.doc, id)).toBe("");
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("Right wordsRight words");
+      expect(markedText(view.state.doc, id)).toBe("");
+    });
+  });
+
+  test("a cut, then a paste over two table cells: the first repetition carries the mark", async () => {
+    await withEditor(TABLE, ({ view }) => {
+      const right = endOfText(view.state.doc, "Right words");
+      const id = commentOn(view, { from: right - 11, to: right });
+      select(view, right - 11, right);
+      const cut = cutSelection(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      const header = view.state.doc.firstChild?.firstChild;
+      expect(header?.textContent).toBe("Right wordsRight words");
+      expect(header ? markedText(header.child(0), id) : "").toBe("Right words");
+      expect(header ? markedText(header.child(1), id) : "").toBe("");
+    });
+  });
+
+  test("a drop from outside the editor while two table cells are selected: the dropped words carry no mark", async () => {
+    await withEditor(`${DOCUMENT}\n${TABLE}`, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      const dataTransfer = new window.DataTransfer();
+      dataTransfer.setData("text/html", copied.html);
+      dataTransfer.setData("text/plain", copied.text);
+      expect(view.dragging).toBeNull();
+      const { clientY } = pointerBelow(view, afterBlock(view, "Other text.").after);
+      drag(
+        view,
+        "drop",
+        dataTransfer,
+        { inside: -1, pos: endOfText(view.state.doc, "Other text.") },
+        clientY
+      );
+
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("a move of table columns under a comment that runs out of the table: the mark stays", async () => {
+    await withEditor("| A | B | Q |\n| --- | --- | --- |\n| a | b | Tail |\n", ({ view }) => {
+      const q = endOfText(view.state.doc, "Q");
+      const id = commentOn(view, { from: q - 1, to: endOfText(view.state.doc, "Tail") });
+      const before = spansOf(view.state.doc, id);
+      expect(before.join("")).toContain("Q");
+      expect(before.join("")).toContain("Tail");
+      moveTableColumn({ from: 0, to: 1, pos: endOfText(view.state.doc, "A") })(
+        view.state,
+        view.dispatch
+      );
+
+      expect(view.state.doc.firstChild?.firstChild?.textContent).toBe("BAQ");
+      const after = spansOf(view.state.doc, id).join("");
+      expect(after).toContain("Q");
+      expect(after).toContain("Tail");
+    });
+  });
+
+  test("a move of table rows under a comment that runs out of the table: the mark stays", async () => {
+    await withEditor("| Head words |\n| --- |\n| one |\n| two |\n\nAfter.\n", ({ view }) => {
+      const head = endOfText(view.state.doc, "Head words");
+      const id = commentOn(view, { from: head - 10, to: endOfText(view.state.doc, "After.") });
+      moveTableRow({ from: 1, to: 2, pos: endOfText(view.state.doc, "one") })(
+        view.state,
+        view.dispatch
+      );
+
+      expect(view.state.doc.firstChild?.textContent).toBe("Head wordstwoone");
+      const marked = markedText(view.state.doc, id);
+      expect(marked.startsWith("Head words")).toBe(true);
+      expect(marked.endsWith("After.")).toBe(true);
+    });
+  });
+});

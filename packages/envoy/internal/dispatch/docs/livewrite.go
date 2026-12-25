@@ -37,6 +37,7 @@ type liveWrite struct {
 	forkMarkdown       *string
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
+	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -71,6 +72,20 @@ type publishedRendering struct {
 	forkReadMark
 	rendered   *layoutRendering
 	forkVector crdt.StateVector
+}
+
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
+	if len(removed) == 0 {
+		return
+	}
+	if w.removedMarkBlocks == nil {
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]markRecord, len(removed))
+	}
+	for ref, record := range removed {
+		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
+			w.removedMarkBlocks[ref] = record
+		}
+	}
 }
 
 func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {

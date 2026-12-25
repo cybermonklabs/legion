@@ -3,6 +3,10 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags capped20000
+# gazelle:build_tags corpus
+# gazelle:build_tags drawn40
+
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
@@ -41,6 +45,7 @@ COUNTED = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "alignment.go",
         "attribute_json.go",
         "attrs.go",
         "authored.go",
@@ -51,12 +56,14 @@ go_library(
         "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",
+        "carry_fallback.go",
         "code_text.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
         "display.go",
         "display_body.go",
+        "display_decode.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
@@ -100,6 +107,14 @@ go_library(
         "read.go",
         "readback.go",
         "readback_stored.go",
+        "reading_caps.go",
+        "reading_chain.go",
+        "reading_cut.go",
+        "reading_links.go",
+        "reading_moves.go",
+        "reading_parts.go",
+        "reading_sorted.go",
+        "readings.go",
         "references.go",
         "refusals.go",
         "removal.go",
@@ -126,6 +141,7 @@ go_library(
         "token.go",
         "update.go",
         "valid_document.go",
+        "version_block_ids.go",
         "version_source.go",
         "walk.go",
         "whole_addresses.go",
@@ -146,6 +162,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_yuin_goldmark//:goldmark",
         "@com_github_yuin_goldmark//ast",
         "@com_github_yuin_goldmark//extension",
@@ -162,6 +179,18 @@ go_test(
     name = "pmdoc_test",
     size = "medium",  # keep
     srcs = [
+        "alignment_capped20000_test.go",
+        "alignment_corpus_test.go",
+        "alignment_cost_test.go",
+        "alignment_drawn40_test.go",
+        "alignment_fallback_oracle_test.go",
+        "alignment_generated_test.go",
+        "alignment_id_contract_test.go",
+        "alignment_oracle_bounds_test.go",
+        "alignment_oracle_test.go",
+        "alignment_reference_test.go",
+        "alignment_rows_test.go",
+        "alignment_sources_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
@@ -172,6 +201,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "carry_fallback_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
@@ -189,6 +219,7 @@ go_test(
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
+        "display_decode_test.go",
         "display_encode_test.go",
         "display_json_test.go",
         "display_test.go",
@@ -259,6 +290,9 @@ go_test(
         "read_test.go",
         "read_unshared_test.go",
         "readback_test.go",
+        "reading_chain_test.go",
+        "reading_id_choice_test.go",
+        "reading_preset_test.go",
         "reanchor_test.go",
         "refusals_test.go",
         "render_blocks_test.go",
@@ -297,6 +331,7 @@ go_test(
         "valid_methods_bench_test.go",
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
+        "version_block_ids_test.go",
         "version_source_test.go",
         "waiting_openers_test.go",
         "waiting_type_choices_test.go",
@@ -498,6 +533,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
     ],
     visibility = [
@@ -540,13 +576,15 @@ filegroup(
 # tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
 # directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
 # table for tests/paragraph-line-verdicts.test.ts, the span escape table for
-# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts, and
-# the engine answers, whose named-markdown rows carry Go's writing of each autolink row to
+# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts,
+# the shared block-id corpus for tests/block-id-corpus.test.ts, and the engine answers, whose
+# named-markdown rows carry Go's writing of each autolink row to
 # src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/block-id-corpus.json",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",

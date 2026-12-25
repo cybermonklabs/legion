@@ -5945,14 +5945,26 @@ func joinedProjectMark(service *Service, artifactID, markID string, record MarkR
 
 func joinedAcceptSuggestion(service *Service, artifactID, id, replaceWith string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(ctx, artifactID, id, replaceWith, actor)
+		return service.AcceptSuggestion(ctx, artifactID, "", id, replaceWith, actor)
 	})
 }
 
 func joinedRejectSuggestion(service *Service, artifactID, id string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.RejectSuggestion(ctx, artifactID, id, actor)
+		return service.RejectSuggestion(ctx, artifactID, "", id, actor)
 	})
+}
+
+func quoteBlock(ctx context.Context, service *Service, artifactID, quote string) (string, error) {
+	tree, err := service.docTree(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	return pmdoc.BlockIDForRange(tree, r)
 }
 
 func namedVersion(t *testing.T, service *Service, artifactID, summary string, actor model.Actor) (VersionResult, error) {
@@ -6569,4 +6581,48 @@ func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) 
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
+}
+
+func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	held := anchorCommentOn(t, service, artifactID, "beta")
+
+	editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+	awaitDurableRoomUpdates(t, service, artifactID)
+
+	var both sync.WaitGroup
+	both.Add(2)
+	var backfillErr error
+	go func() {
+		defer both.Done()
+		_, backfillErr = service.BackfillBlockIDs(context.Background())
+	}()
+	go func() {
+		defer both.Done()
+		settleNow(service, artifactID)
+	}()
+	both.Wait()
+	if backfillErr != nil {
+		t.Fatalf("run the block id backfill beside the settlement: %v", backfillErr)
+	}
+	requireNoSuppressedSlots(t, service, artifactID, "after the backfill and the settlement both finished")
+
+	repaired := persistedProofTree(t, service.store, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(repaired); repairs != 0 {
+		t.Fatalf("the stored document still holds %d repeated block ids", repairs)
+	}
+	if len(repaired.Children) != 3 {
+		t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(repaired.Children))
+	}
+	later := repaired.Children[1].ID()
+	if later == "" || later == held {
+		t.Fatalf("the repair left the marked half holding %q, want an id of its own", later)
+	}
+	if block, _ := anchorBlockAndClear(t, service, "comments", anchoredStageComment); block != later {
+		t.Errorf("after the backfill and the settlement the comment names the block %q, want %q, the half its mark lies in", block, later)
+	}
 }

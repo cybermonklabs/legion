@@ -152,6 +152,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -324,7 +325,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
@@ -445,7 +446,7 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	if err != nil {
 		return nil, err
 	}
-	event, err := build(*comment.Anchor)
+	event, err := build(docs.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: false})
 	if err != nil {
 		return nil, err
 	}
@@ -566,22 +567,22 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		if comment.Anchor != nil {
 			var markErr error
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
 					s.writeHandlerError(w, r, markErr)
 					return
 				}
-				changed := !comment.Anchor.Orphaned
+				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
 				var orphaned *model.Event
-				if changed {
+				if !orphanedBefore {
 					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
 						s.writeHandlerError(w, r, err)
 						return
@@ -673,6 +674,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

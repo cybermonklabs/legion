@@ -227,7 +227,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   const version = `/api/v1/artifacts/${plan.id}/versions/1`;
   const plain = served(writes, version);
   const stored = z.object({ markdown: z.string() }).parse(plain.body).markdown;
-  const program = writes.memory.parser().versionBlocks(stored);
+  const program = writes.memory.parser().versionBlocks(plan.id, stored);
   if (program === undefined || isRefusal(program))
     throw new Error("the tests' parser lists no blocks of the plan's version");
   const later = await uploaded(writes, "# Plan\n\nNo tasks now.\n");

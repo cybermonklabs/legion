@@ -805,6 +805,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		events = append(events, snapshotEvent)
 	}
 	if reopenedRoot != nil {
+		anchorAsTheWriteLeftIt(ledger, reopenedRoot)
 		payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
 			s.writeHandlerError(w, r, err)

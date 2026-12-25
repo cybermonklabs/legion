@@ -1490,11 +1490,11 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 		return map[string]func() (*Node, error){
 			"a write into no document": func() (*Node, error) { return ParseForWrite(task(sized(written)), nil) },
 			"the whole document over one whose task holds no size": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), unsized)
+				tree, _, _, err := ParseWritten(task(sized(written)), unsized)
 				return tree, err
 			},
 			"the whole document over one whose task holds 45": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), held45)
+				tree, _, _, err := ParseWritten(task(sized(written)), held45)
 				return tree, err
 			},
 			"a fragment put into a document whose task holds 45": func() (*Node, error) {
@@ -1664,7 +1664,7 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 		edited, err := SetBlockAttributes(live, "task", map[string]any{"skills": []string{"testing-tasks"}})
 		holds("an edit of the skills", edited, err)
 		for _, spelling := range []string{count, count + "m"} {
-			written, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
+			written, _, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
 			holds("a write of the whole document giving it size="+spelling, written, err)
 			if err == nil && !strings.Contains(read.Markdown, "{#task"+storedForm+"}") {
 				t.Errorf("the write giving size=%s stores %q, want the size written back as%s", spelling, read.Markdown, storedForm)

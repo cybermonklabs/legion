@@ -90,7 +90,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 }
 
 func ParseRendering(markdown string) (*Node, error) {
-	return parseRenderingWithBlockIDs(markdown, mintBlockID)
+	return parseRenderingWithBlockIDs(markdown, MintBlockID)
 }
 
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -99,6 +99,17 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+}
+
+func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
+	doc, err := parseUnstamped(markdown, readBackBudget())
+	if err != nil {
+		return nil, err
+	}
+	if err := StampVersionBlockIDs(artifactID, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
@@ -142,7 +153,7 @@ func RenderingOutline(markdown string) (Outline, error) {
 }
 
 func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
+	return parseStampedAt(markdown, fromStart, leading, budget, MintBlockID)
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
@@ -155,16 +166,20 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 }
 
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
+	doc, _, _, err := ParseWritten(markdown, live)
 	return doc, err
 }
 
-func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, stands, err := parseForWrite(markdown, live, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	doc, read, err := withWrittenReadBack(doc)
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	return doc, stands, read, nil
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -185,42 +200,48 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 }
 
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	return doc, err
 }
 
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	return doc, err
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	return doc, err
 }
 
-func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
+func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, *StandIns, error) {
 	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
 }
 
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, *StandIns, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writtenContentError(doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	refuse := refuseUncreatable
 	if live != held {
 		refuse = refuseUncreatableFragment
 	}
 	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	carryBlockIDs(doc, live)
+	stands, err := carryBlockIDs(doc, live, writtenBlockIDs(doc))
+	if err != nil {
+		return nil, nil, err
+	}
 	EnsureBlockIDs(doc)
-	return doc, nil
+	return doc, stands, nil
 }
 
 func LineFeeds(text string) string {
@@ -731,7 +752,7 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}

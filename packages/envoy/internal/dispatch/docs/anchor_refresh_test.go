@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -47,6 +49,7 @@ const anchorRefreshMarks = 20
 
 type anchoredRow struct {
 	id, quote string
+	block     string
 	ask       bool
 }
 
@@ -85,14 +88,16 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 		fmt.Fprintf(&text, "Paragraph %s here.\n\n", rows[index].quote)
 	}
 	seedServiceText(t, service, artifactID, text.String())
-	for _, row := range rows {
+	for index, row := range rows {
 		kind := MarkComment
 		if row.ask {
 			kind = MarkAsk
 		}
-		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
+		anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil)
+		if err != nil {
 			t.Fatalf("mark %q: %v", row.quote, err)
 		}
+		rows[index].block = anchored.BlockID
 	}
 
 	tx, err := traced.Pool.Begin(ctx)
@@ -101,7 +106,9 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	}
 	defer tx.Rollback(ctx)
 	for index, row := range rows {
-		stored := model.Anchor{ArtifactID: artifactID, MarkID: row.id, Version: 1, Quote: row.quote}
+		stored := model.Anchor{
+			ArtifactID: artifactID, MarkID: row.id, Version: 1, Quote: row.quote, BlockID: &rows[index].block,
+		}
 		if index < changed {
 			stored.Quote = "stale " + row.quote
 		}
@@ -237,5 +244,289 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 	if all > two {
 		t.Errorf("a version with %d changed anchors made %d round trips holding its owner's row lock, against %d with two changed anchors: want no more",
 			anchorRefreshMarks, all, two)
+	}
+}
+
+func anchorBlockAndClear(t *testing.T, service *Service, table, id string) (string, string) {
+	t.Helper()
+	var block, cleared string
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(anchor->>'block_id', ''), coalesce(anchor->>'cleared_block_id', '')
+		from `+table+` where id = $1
+	`, id).Scan(&block, &cleared); err != nil {
+		t.Fatalf("read the block of the %s row %s: %v", table, id, err)
+	}
+	return block, cleared
+}
+
+func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+	const commentID = "00000000-0000-4000-8000-0000000000c1"
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, "beta", nil)
+	if err != nil {
+		t.Fatalf("mark the comment's quote: %v", err)
+	}
+	held := anchored.BlockID
+	if held == "" {
+		t.Fatal("the mark's create recorded no block id")
+	}
+	anchor, err := json.Marshal(model.Anchor{
+		ArtifactID: artifactID, MarkID: commentID, Version: 1, Quote: "beta", BlockID: &held,
+	})
+	if err != nil {
+		t.Fatalf("encode the comment's anchor: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+	`, commentID, anchor); err != nil {
+		t.Fatalf("insert the anchored comment: %v", err)
+	}
+
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+		Op: "delete", Block: held,
+	}}, alice, nil); err != nil {
+		t.Fatalf("delete the anchored block: %v", err)
+	}
+	if row := loadCommentAnchor(t, service, commentID); !row.Orphaned {
+		t.Errorf("the comment reads orphaned %t after its block was deleted, want true", row.Orphaned)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != "":
+		t.Errorf("the cleared row names the block %q, want none", block)
+	case cleared != held:
+		t.Errorf("the cleared row records cleared_block_id %q, want %q, the block it named", cleared, held)
+	}
+
+	restored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, "Outro.", nil)
+	if err != nil {
+		t.Fatalf("restore the comment's mark: %v", err)
+	}
+	if restored.BlockID == "" || restored.BlockID == held {
+		t.Fatalf("the restored mark lies in the block %q, want a block of its own", restored.BlockID)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != restored.BlockID:
+		t.Errorf("the restored row names the block %q, want %q, the block its mark lies in", block, restored.BlockID)
+	case cleared != held:
+		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
+	}
+
+	report, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("run the anchor block backfill: %v", err)
+	}
+	if report.Comments != 0 {
+		t.Errorf("the backfill pinned %d comments, want none: the row holds a block of its own", report.Comments)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != restored.BlockID:
+		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
+	case cleared != held:
+		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
+	}
+}
+
+func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
+	t.Parallel()
+	ref := pmdoc.MarkRef{Type: string(MarkComment), ID: "c1"}
+	run := func(text string, marked bool) *pmdoc.Node {
+		node := &pmdoc.Node{Type: "text", Text: text}
+		if marked {
+			node.Marks = []pmdoc.Mark{{Type: ref.Type, Attrs: testRecordMarkAttrs(ref.ID, "user:alice")}}
+		}
+		return node
+	}
+	paragraph := func(id string, runs ...*pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: runs}
+	}
+	doc := func(blocks ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "doc", Children: blocks} }
+	inside := func(marked bool) *pmdoc.Node {
+		return doc(paragraph("b", run("Alpha ", false), run("beta.", marked)), paragraph("c", run("Gamma.", false)))
+	}
+	across := func(marked bool) *pmdoc.Node {
+		return doc(paragraph("b", run("Alpha ", false), run("beta", marked)), paragraph("c", run("gamma", marked), run(" delta.", false)))
+	}
+	for _, row := range []struct {
+		name          string
+		before, after func(marked bool) *pmdoc.Node
+		want          string
+	}{
+		{name: "the mark inside its block, the block standing", before: inside, want: "b",
+			after: func(bool) *pmdoc.Node {
+				return doc(paragraph("b", run("Alpha", false)), paragraph("c", run("Gamma.", false)))
+			}},
+		{name: "the mark inside its block, the block gone", before: inside, want: "",
+			after: func(bool) *pmdoc.Node { return doc(paragraph("c", run("Gamma.", false))) }},
+		{name: "the mark across its block and the next, the block standing", before: across, want: "b",
+			after: func(bool) *pmdoc.Node {
+				return doc(paragraph("b", run("Alpha", false)), paragraph("c", run("delta.", false)))
+			}},
+		{name: "the mark across its block and the next, the block gone", before: across, want: "",
+			after: func(bool) *pmdoc.Node { return doc(paragraph("c", run("delta.", false))) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held := "b"
+			after := row.after(false)
+			_, ids, err := pmdoc.BlockIDsForRanges(after, nil)
+			if err != nil {
+				t.Fatalf("read the block ids the write left: %v", err)
+			}
+
+			before := row.before(true)
+			removed, err := recordRemovedMarkBlocks(nil, before, anchoredMarkSet(before), anchoredMarkSet(after))
+			if err != nil {
+				t.Fatalf("record the marks the write removed: %v", err)
+			}
+			if removed[ref].kind != markRemoved {
+				t.Fatalf("the write recorded %+v of the mark it took out, want its removal", removed[ref])
+			}
+
+			live := row.before(false)
+			stands := make(map[*pmdoc.Node]*pmdoc.Node)
+			for _, block := range live.Children {
+				for _, kept := range after.Children {
+					if kept.ID() == block.ID() {
+						stands[block] = kept
+					}
+				}
+			}
+			orphan := anchoredMark{id: "00000000-0000-4000-8000-0000000000a1", markType: ref.Type,
+				anchor: model.Anchor{MarkID: ref.ID, BlockID: &held, Orphaned: true}}
+			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, map[pmdoc.MarkRef]int{}, stands,
+				blocksHoldingIDs(live, map[string]struct{}{held: {}}))
+
+			for _, path := range []struct {
+				name   string
+				record markRecord
+			}{
+				{name: "a server write that took the mark out", record: removed[ref]},
+				{name: "a peer's update at its settlement", record: markRecord{}},
+				{name: "an upload over the orphan", record: uploaded},
+			} {
+				for _, closed := range []bool{false, true} {
+					got := ""
+					if block := anchorBlockAfter(path.record, closed, &held, ids); block != nil {
+						got = *block
+					}
+					if got != row.want {
+						t.Errorf("%s gives the anchor the block %q (closed %t), want %q", path.name, got, closed, row.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+const (
+	writeCostParagraphs = 6000
+	writeCostComments   = writeCostParagraphs / 2
+	writeCostSamples    = 3
+)
+
+//nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
+func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
+	if raceEnabled {
+		t.Skip("a timing row runs in the plain build alone")
+	}
+	ctx := context.Background()
+	service, plain := newTestService(t)
+	service.settle = time.Hour
+	anchored := createDocument(t, service.store, "# First")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+
+	var text strings.Builder
+	for index := range writeCostParagraphs - 1 {
+		fmt.Fprintf(&text, "Paragraph %d of the document.\n\n", index)
+	}
+	text.WriteString("Last words 0.\n")
+	for _, document := range []string{plain, anchored} {
+		seedServiceText(t, service, document, text.String())
+	}
+
+	ids := make([]string, 0, writeCostComments)
+	anchors := make([]string, 0, writeCostComments)
+	editLiveTree(t, service, anchored, func(tree *pmdoc.Node) *pmdoc.Node {
+		if len(tree.Children) != writeCostParagraphs {
+			t.Fatalf("the seeded document holds %d top-level blocks, want its %d paragraphs", len(tree.Children), writeCostParagraphs)
+		}
+		for index := 0; index < writeCostParagraphs-1; index += 2 {
+			paragraph := tree.Children[index]
+			run := paragraph.Children[0]
+			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+			run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(id, "user:alice")}}
+			block := paragraph.ID()
+			if block == "" {
+				t.Fatalf("the seeded paragraph %q carries no block id", run.Text)
+			}
+			anchor, err := json.Marshal(model.Anchor{ArtifactID: anchored, MarkID: id, Version: 1, Quote: run.Text, BlockID: &block})
+			if err != nil {
+				t.Fatalf("encode the anchor of %q: %v", run.Text, err)
+			}
+			ids = append(ids, id)
+			anchors = append(anchors, string(anchor))
+		}
+		return tree
+	})
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, anchor)
+		select seeded.id, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', seeded.anchor::jsonb
+		from unnest($1::uuid[], $2::text[]) as seeded(id, anchor)
+	`, ids, anchors); err != nil {
+		t.Fatalf("insert the anchored comments: %v", err)
+	}
+	for _, document := range []string{plain, anchored} {
+		waitForLandedAppends(t, service, document)
+		service.settleRoom(document, 0)
+	}
+	placed := func() int {
+		t.Helper()
+		var count int
+		if err := service.store.Pool.QueryRow(ctx, `
+			select count(*) from comments
+			where anchor->>'artifact_id' = $1 and not coalesce((anchor->>'orphaned')::boolean, false)
+				and nullif(anchor->>'block_id', '') is not null
+		`, anchored).Scan(&count); err != nil {
+			t.Fatalf("count the placed comments: %v", err)
+		}
+		return count
+	}
+	if count := placed(); count != writeCostComments {
+		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, writeCostComments)
+	}
+
+	write := func(document string, round int) time.Duration {
+		t.Helper()
+		start := time.Now()
+		if _, err := joinedApplyOps(service, document, []model.EditOp{{
+			Op: "replace", Find: fmt.Sprintf("Last words %d.", round), With: fmt.Sprintf("Last words %d.", round+1),
+		}}, alice, nil); err != nil {
+			t.Fatalf("change the last paragraph of %s in round %d: %v", document, round, err)
+		}
+		return time.Since(start)
+	}
+	var plainTook, anchoredTook time.Duration
+	for sample := range writeCostSamples {
+		atPlain, atAnchored := write(plain, sample), write(anchored, sample)
+		if sample == 0 || atPlain < plainTook {
+			plainTook = atPlain
+		}
+		if sample == 0 || atAnchored < anchoredTook {
+			anchoredTook = atAnchored
+		}
+	}
+	t.Logf("a write changing one paragraph of %d: %v beside no anchored comment, %v beside %d",
+		writeCostParagraphs, plainTook, anchoredTook, writeCostComments)
+	if anchoredTook > 2*plainTook {
+		t.Errorf("the write beside %d anchored comments took %v, more than twice the %v of the same write beside none",
+			writeCostComments, anchoredTook, plainTook)
+	}
+	if count := placed(); count != writeCostComments {
+		t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, writeCostComments)
 	}
 }

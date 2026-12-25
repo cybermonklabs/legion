@@ -325,6 +325,9 @@
       "markdown_tree": {
         "content": [
           {
+            "attrs": {
+              "blockId": "<id 4>"
+            },
             "content": [
               {
                 "text": "Stored formats",
@@ -334,6 +337,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 5>"
+            },
             "content": [
               {
                 "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
@@ -344,6 +350,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 6>",
               "level": 2
             },
             "content": [
@@ -355,6 +362,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 7>"
+            },
             "content": [
               {
                 "text": "A paragraph with ",
@@ -439,6 +449,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 8>",
               "level": 2
             },
             "content": [
@@ -450,13 +461,20 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 9>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 10>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 11>"
+                    },
                     "content": [
                       {
                         "text": "The first item",
@@ -470,10 +488,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 12>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 13>"
+                    },
                     "content": [
                       {
                         "text": "The second item",
@@ -483,13 +505,20 @@
                     "type": "paragraph"
                   },
                   {
+                    "attrs": {
+                      "blockId": "<id 14>"
+                    },
                     "content": [
                       {
                         "attrs": {
+                          "blockId": "<id 15>",
                           "spread": false
                         },
                         "content": [
                           {
+                            "attrs": {
+                              "blockId": "<id 16>"
+                            },
                             "content": [
                               {
                                 "text": "A nested item",
@@ -511,13 +540,20 @@
             "type": "bullet_list"
           },
           {
+            "attrs": {
+              "blockId": "<id 17>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 18>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 19>"
+                    },
                     "content": [
                       {
                         "text": "The first step",
@@ -531,10 +567,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 20>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 21>"
+                    },
                     "content": [
                       {
                         "text": "The second step",
@@ -551,6 +591,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 22>",
               "level": 2
             },
             "content": [
@@ -562,15 +603,25 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 23>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 24>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 25>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 26>"
+                        },
                         "content": [
                           {
                             "text": "Element",
@@ -584,10 +635,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 27>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 28>"
+                        },
                         "content": [
                           {
                             "text": "Kind",
@@ -603,13 +658,20 @@
                 "type": "table_header_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 29>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 30>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 31>"
+                        },
                         "content": [
                           {
                             "text": "heading",
@@ -623,10 +685,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 32>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 33>"
+                        },
                         "content": [
                           {
                             "text": "block",
@@ -642,13 +708,20 @@
                 "type": "table_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 34>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 35>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 36>"
+                        },
                         "content": [
                           {
                             "text": "emphasis",
@@ -662,10 +735,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 37>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 38>"
+                        },
                         "content": [
                           {
                             "text": "mark",
@@ -685,6 +762,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 39>",
               "level": 2
             },
             "content": [
@@ -697,6 +775,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 40>",
               "language": "go"
             },
             "content": [
@@ -709,6 +788,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 41>",
               "level": 2
             },
             "content": [
@@ -720,8 +800,14 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 42>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 43>"
+                },
                 "content": [
                   {
                     "text": "A quoted line of synthetic text.",
@@ -734,6 +820,9 @@
             "type": "blockquote"
           },
           {
+            "attrs": {
+              "blockId": "<id 44>"
+            },
             "content": [
               {
                 "text": "Every typed block",
@@ -750,6 +839,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 45>"
+                },
                 "content": [
                   {
                     "text": "The callout block says one thing.",
@@ -770,6 +862,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 46>"
+                },
                 "content": [
                   {
                     "text": "The ask block says one thing.",
@@ -779,13 +874,20 @@
                 "type": "paragraph"
               },
               {
+                "attrs": {
+                  "blockId": "<id 47>"
+                },
                 "content": [
                   {
                     "attrs": {
+                      "blockId": "<id 48>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 49>"
+                        },
                         "content": [
                           {
                             "text": "First: The first choice.",
@@ -799,10 +901,14 @@
                   },
                   {
                     "attrs": {
+                      "blockId": "<id 50>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 51>"
+                        },
                         "content": [
                           {
                             "text": "Second: The second choice.",
@@ -826,6 +932,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 52>"
+                },
                 "content": [
                   {
                     "text": "The requirement block says one thing.",
@@ -843,6 +952,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 53>"
+                },
                 "content": [
                   {
                     "text": "The plan_task block says one thing.",
@@ -861,6 +973,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 54>"
+                },
                 "content": [
                   {
                     "text": "The check block says one thing.",
@@ -1098,6 +1213,9 @@
       "markdown_tree": {
         "content": [
           {
+            "attrs": {
+              "blockId": "<id 4>"
+            },
             "content": [
               {
                 "text": "Stored formats",
@@ -1107,6 +1225,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 5>"
+            },
             "content": [
               {
                 "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
@@ -1117,6 +1238,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 6>",
               "level": 2
             },
             "content": [
@@ -1128,6 +1250,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 7>"
+            },
             "content": [
               {
                 "text": "A paragraph with ",
@@ -1212,6 +1337,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 8>",
               "level": 2
             },
             "content": [
@@ -1223,13 +1349,20 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 9>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 10>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 11>"
+                    },
                     "content": [
                       {
                         "text": "The first item",
@@ -1243,10 +1376,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 12>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 13>"
+                    },
                     "content": [
                       {
                         "text": "The second item",
@@ -1256,13 +1393,20 @@
                     "type": "paragraph"
                   },
                   {
+                    "attrs": {
+                      "blockId": "<id 14>"
+                    },
                     "content": [
                       {
                         "attrs": {
+                          "blockId": "<id 15>",
                           "spread": false
                         },
                         "content": [
                           {
+                            "attrs": {
+                              "blockId": "<id 16>"
+                            },
                             "content": [
                               {
                                 "text": "A nested item",
@@ -1284,13 +1428,20 @@
             "type": "bullet_list"
           },
           {
+            "attrs": {
+              "blockId": "<id 17>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 18>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 19>"
+                    },
                     "content": [
                       {
                         "text": "The first step",
@@ -1304,10 +1455,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 20>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 21>"
+                    },
                     "content": [
                       {
                         "text": "The second step",
@@ -1324,6 +1479,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 22>",
               "level": 2
             },
             "content": [
@@ -1335,15 +1491,25 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 23>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 24>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 25>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 26>"
+                        },
                         "content": [
                           {
                             "text": "Element",
@@ -1357,10 +1523,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 27>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 28>"
+                        },
                         "content": [
                           {
                             "text": "Kind",
@@ -1376,13 +1546,20 @@
                 "type": "table_header_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 29>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 30>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 31>"
+                        },
                         "content": [
                           {
                             "text": "heading",
@@ -1396,10 +1573,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 32>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 33>"
+                        },
                         "content": [
                           {
                             "text": "block",
@@ -1415,13 +1596,20 @@
                 "type": "table_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 34>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 35>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 36>"
+                        },
                         "content": [
                           {
                             "text": "emphasis",
@@ -1435,10 +1623,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 37>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 38>"
+                        },
                         "content": [
                           {
                             "text": "mark",
@@ -1458,6 +1650,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 39>",
               "level": 2
             },
             "content": [
@@ -1470,6 +1663,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 40>",
               "language": "go"
             },
             "content": [
@@ -1482,6 +1676,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 41>",
               "level": 2
             },
             "content": [
@@ -1493,8 +1688,14 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 42>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 43>"
+                },
                 "content": [
                   {
                     "text": "A quoted line of synthetic text.",
@@ -1507,6 +1708,9 @@
             "type": "blockquote"
           },
           {
+            "attrs": {
+              "blockId": "<id 44>"
+            },
             "content": [
               {
                 "text": "Every typed block",
@@ -1523,6 +1727,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 45>"
+                },
                 "content": [
                   {
                     "text": "The callout block says one thing.",
@@ -1543,6 +1750,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 46>"
+                },
                 "content": [
                   {
                     "text": "The ask block says one thing.",
@@ -1552,13 +1762,20 @@
                 "type": "paragraph"
               },
               {
+                "attrs": {
+                  "blockId": "<id 47>"
+                },
                 "content": [
                   {
                     "attrs": {
+                      "blockId": "<id 48>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 49>"
+                        },
                         "content": [
                           {
                             "text": "First: The first choice.",
@@ -1572,10 +1789,14 @@
                   },
                   {
                     "attrs": {
+                      "blockId": "<id 50>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 51>"
+                        },
                         "content": [
                           {
                             "text": "Second: The second choice.",
@@ -1599,6 +1820,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 52>"
+                },
                 "content": [
                   {
                     "text": "The requirement block says one thing.",
@@ -1616,6 +1840,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 53>"
+                },
                 "content": [
                   {
                     "text": "The plan_task block says one thing.",
@@ -1634,6 +1861,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 54>"
+                },
                 "content": [
                   {
                     "text": "The check block says one thing.",
@@ -1646,6 +1876,9 @@
             "type": "check"
           },
           {
+            "attrs": {
+              "blockId": "<id 55>"
+            },
             "content": [
               {
                 "text": "The replacement adds this paragraph.",
@@ -1880,6 +2113,9 @@
       "markdown_tree": {
         "content": [
           {
+            "attrs": {
+              "blockId": "<id 4>"
+            },
             "content": [
               {
                 "text": "Stored formats",
@@ -1889,6 +2125,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 5>"
+            },
             "content": [
               {
                 "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
@@ -1899,6 +2138,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 6>",
               "level": 2
             },
             "content": [
@@ -1910,6 +2150,9 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 7>"
+            },
             "content": [
               {
                 "text": "A paragraph with ",
@@ -1994,6 +2237,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 8>",
               "level": 2
             },
             "content": [
@@ -2005,13 +2249,20 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 9>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 10>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 11>"
+                    },
                     "content": [
                       {
                         "text": "The first item",
@@ -2025,10 +2276,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 12>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 13>"
+                    },
                     "content": [
                       {
                         "text": "The second item",
@@ -2038,13 +2293,20 @@
                     "type": "paragraph"
                   },
                   {
+                    "attrs": {
+                      "blockId": "<id 14>"
+                    },
                     "content": [
                       {
                         "attrs": {
+                          "blockId": "<id 15>",
                           "spread": false
                         },
                         "content": [
                           {
+                            "attrs": {
+                              "blockId": "<id 16>"
+                            },
                             "content": [
                               {
                                 "text": "A nested item",
@@ -2066,13 +2328,20 @@
             "type": "bullet_list"
           },
           {
+            "attrs": {
+              "blockId": "<id 17>"
+            },
             "content": [
               {
                 "attrs": {
+                  "blockId": "<id 18>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 19>"
+                    },
                     "content": [
                       {
                         "text": "The first step",
@@ -2086,10 +2355,14 @@
               },
               {
                 "attrs": {
+                  "blockId": "<id 20>",
                   "spread": false
                 },
                 "content": [
                   {
+                    "attrs": {
+                      "blockId": "<id 21>"
+                    },
                     "content": [
                       {
                         "text": "The second step",
@@ -2106,6 +2379,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 22>",
               "level": 2
             },
             "content": [
@@ -2117,15 +2391,25 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 23>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 24>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 25>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 26>"
+                        },
                         "content": [
                           {
                             "text": "Element",
@@ -2139,10 +2423,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 27>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 28>"
+                        },
                         "content": [
                           {
                             "text": "Kind",
@@ -2158,13 +2446,20 @@
                 "type": "table_header_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 29>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 30>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 31>"
+                        },
                         "content": [
                           {
                             "text": "heading",
@@ -2178,10 +2473,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 32>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 33>"
+                        },
                         "content": [
                           {
                             "text": "block",
@@ -2197,13 +2496,20 @@
                 "type": "table_row"
               },
               {
+                "attrs": {
+                  "blockId": "<id 34>"
+                },
                 "content": [
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 35>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 36>"
+                        },
                         "content": [
                           {
                             "text": "emphasis",
@@ -2217,10 +2523,14 @@
                   },
                   {
                     "attrs": {
-                      "alignment": null
+                      "alignment": null,
+                      "blockId": "<id 37>"
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 38>"
+                        },
                         "content": [
                           {
                             "text": "mark",
@@ -2240,6 +2550,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 39>",
               "level": 2
             },
             "content": [
@@ -2252,6 +2563,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 40>",
               "language": "go"
             },
             "content": [
@@ -2264,6 +2576,7 @@
           },
           {
             "attrs": {
+              "blockId": "<id 41>",
               "level": 2
             },
             "content": [
@@ -2275,8 +2588,14 @@
             "type": "heading"
           },
           {
+            "attrs": {
+              "blockId": "<id 42>"
+            },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 43>"
+                },
                 "content": [
                   {
                     "text": "A quoted line of synthetic text.",
@@ -2289,6 +2608,9 @@
             "type": "blockquote"
           },
           {
+            "attrs": {
+              "blockId": "<id 44>"
+            },
             "content": [
               {
                 "text": "Every typed block",
@@ -2305,6 +2627,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 45>"
+                },
                 "content": [
                   {
                     "text": "The callout block says one thing.",
@@ -2325,6 +2650,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 46>"
+                },
                 "content": [
                   {
                     "text": "The ask block says one thing.",
@@ -2334,13 +2662,20 @@
                 "type": "paragraph"
               },
               {
+                "attrs": {
+                  "blockId": "<id 47>"
+                },
                 "content": [
                   {
                     "attrs": {
+                      "blockId": "<id 48>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 49>"
+                        },
                         "content": [
                           {
                             "text": "First: The first choice.",
@@ -2354,10 +2689,14 @@
                   },
                   {
                     "attrs": {
+                      "blockId": "<id 50>",
                       "spread": false
                     },
                     "content": [
                       {
+                        "attrs": {
+                          "blockId": "<id 51>"
+                        },
                         "content": [
                           {
                             "text": "Second: The second choice.",
@@ -2381,6 +2720,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 52>"
+                },
                 "content": [
                   {
                     "text": "The requirement block says one thing.",
@@ -2398,6 +2740,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 53>"
+                },
                 "content": [
                   {
                     "text": "The plan_task block says one thing.",
@@ -2416,6 +2761,9 @@
             },
             "content": [
               {
+                "attrs": {
+                  "blockId": "<id 54>"
+                },
                 "content": [
                   {
                     "text": "The check block says one thing.",
@@ -2428,6 +2776,9 @@
             "type": "check"
           },
           {
+            "attrs": {
+              "blockId": "<id 55>"
+            },
             "content": [
               {
                 "text": "The replacement adds this paragraph.",
@@ -2644,7 +2995,7 @@
           "kind": "person",
           "multiple": false,
           "node": {
-            "id": "<id 4>",
+            "id": "<id 56>",
             "kind": "ask"
           },
           "options": [
@@ -2659,7 +3010,7 @@
           ],
           "question": "The ask block says one thing.",
           "readings": [],
-          "ref": "dispatch://FMT-1/ask/<id 4>",
+          "ref": "dispatch://FMT-1/ask/<id 56>",
           "replaced": false,
           "resolution": null,
           "selected": null,

@@ -1,0 +1,53 @@
+kind: Fixed
+body: |-
+  A Dispatch block keeps its id through the edits that leave it, and an anchored comment stays
+  on its own text or becomes an orphan. A whole-document upload reads the two texts' best
+  readings: the matchings of live blocks to uploaded blocks that keep the most blocks unchanged,
+  then move the fewest blocks, then keep the most edited in place. A leaf edit that costs a move
+  is read as a delete and an add. Where strict computation completes, each block's id follows one
+  strict best reading, chosen by the most carries, then adjacent pairs, then the least uploaded
+  partners in live document order.
+  It passes only to equal whole content, or to an untyped container of equal type and own
+  attributes. A whole content unique in both trees keeps its id at every budget, even when it
+  holds values that Markdown cannot write. A changed leaf or a block whose own attributes
+  changed takes a fresh id. One work budget covers an upload. A part that passes its share keeps
+  its unique ids, then carries repeated ids by the original common ends and the containers kept
+  by type at those ends, recursively, without carrying any id twice. Then it carries ids by the
+  common ends of each run between two unique blocks that keep their order with no other unique
+  block between them, and moves a repeated leaf's id onto its block in such a run wherever that
+  keeps one more id of its content. Reservations prevent
+  conflicting assignments without changing that traversal. An unfinished free-order search
+  preserves completed strict ids. Unfinished strict or free-order searches withhold the stand-ins
+  they judge, and each upload logs how many open anchors end
+  orphaned on those blocks. An unchanged block unique by written content still keeps its comment
+  place. Accepting a suggestion that splits a paragraph leaves the paragraph's id on one half,
+  as a `replace` does. Each block of a
+  past version that the version routes serve carries an id derived from the artifact and the
+  block's content, the same at every read, and an id the writer wrote is kept. Every write,
+  whether a server's, a peer's settled update or an upload, gives an anchor its block by one rule:
+  the block that holds its mark, or, for an open anchor, that last held it where the same write
+  took the mark out, where that block is the first to hold its id; else the id the anchor holds,
+  which is all a resolved comment or an ask no longer open has once its mark is gone. The anchor
+  keeps that id while a block of the document holds it and loses it otherwise, which its row and its
+  `comment.anchor_refreshed` or `ask.anchor_refreshed` event record (`cleared_block_id`, beside
+  `orphaned_before`); a block written under the id before the refresh is not told from the block
+  that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
+  that block stands, and a comment made beside a peer's repeated id names no block until the
+  settlement repairs it. An upload marks an anchor again only in the block that stands for its
+  own, judged by the content Markdown can write. An unchanged block needs agreement from every
+  strict and loose best reading. A changed block needs agreement from every strict and edited
+  best reading, membership in every longest in-order run with no edit pinned, and no loose best
+  reading that keeps its live block unchanged elsewhere. Containers follow the same rule.
+  The anchor's quote must also have an identifiable occurrence inside its stand-in. No comment
+  moves to other text; ambiguous blocks and unfinished comparisons can leave comments orphaned.
+  An upload that rewrites a commented paragraph as
+  front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
+  differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
+  a row only to the block that holds its own mark. A background pass under the lease
+  `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
+  form into its canonical spelling, so a serving process opens one more connection: 139.
+  CI intake tests wait for the gap-recording watch to finish before checking its metrics and
+  logs, so a committed row cannot be mistaken for completed publication.
+time: 2026-12-18T18:37:40Z
+custom:
+    Issue: INFRA-7439

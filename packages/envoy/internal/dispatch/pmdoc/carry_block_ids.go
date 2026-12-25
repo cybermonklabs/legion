@@ -1,87 +1,167 @@
 package pmdoc
 
-import "slices"
+import (
+	"errors"
+	"fmt"
+	"strconv"
+)
 
-func carryBlockIDs(next, live *Node) {
+type StandIns struct {
+	live, parsed *Node
+	blocks       map[*Node]*Node
+	unread       map[*Node]bool
+}
+
+func (s *StandIns) Unread(block *Node) bool {
+	return s != nil && s.unread[block]
+}
+
+func (s *StandIns) In(live, tree *Node) (map[*Node]*Node, error) {
+	if s == nil {
+		if live != nil {
+			return nil, errors.New("pmdoc: the upload's parse aligned no live document, so it has no stand-ins for one")
+		}
+		return nil, nil
+	}
+	if live != s.live {
+		return nil, errors.New("pmdoc: the stand-ins are read over a live document other than the one the upload's parse aligned")
+	}
+	placed, err := twinBlocks(s.parsed, tree)
+	if err != nil {
+		return nil, fmt.Errorf("pmdoc: the uploaded tree does not hold the parse's blocks where the parse put them: %w", err)
+	}
+	stands := make(map[*Node]*Node, len(s.blocks))
+	for held, stand := range s.blocks {
+		stands[held] = placed[stand]
+	}
+	return stands, nil
+}
+
+func twinBlocks(from, to *Node) (map[*Node]*Node, error) {
+	twins := map[*Node]*Node{}
+	var pair func(from, to *Node, path string) error
+	pair = func(from, to *Node, path string) error {
+		fromKids, toKids := blockChildren(from), blockChildren(to)
+		if len(fromKids) != len(toKids) {
+			return fmt.Errorf("the block at %q holds %d blocks, its twin %d", path, len(fromKids), len(toKids))
+		}
+		for index, kid := range fromKids {
+			at := blockPathKey(path, index)
+			if kid.Type != toKids[index].Type {
+				return fmt.Errorf("the block at %q is a %s, its twin a %s", at, kid.Type, toKids[index].Type)
+			}
+			twins[kid] = toKids[index]
+			if err := pair(kid, toKids[index], at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return twins, pair(from, to, "")
+}
+
+func carryBlockIDs(next, live *Node, written map[string]string) (*StandIns, error) {
+	return carryBlockIDsWithin(next, live, written, alignBudget)
+}
+
+func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int) (*StandIns, error) {
 	if next == nil || live == nil {
-		return
+		return nil, nil
 	}
-	carrier := blockIDCarrier{named: blockIDCounts(next)}
-	carrier.carryChildren(next.Children, StripAnchorMarks(live).Children)
-}
-
-type blockIDCarrier struct {
-	named map[string]int
-}
-
-func (c blockIDCarrier) carryChildren(next, live []*Node) {
-	nextChildren := appendPNodeContent(nil, next)
-	liveChildren := appendPNodeContent(nil, live)
-	left, right := unchangedEnds(nextChildren, liveChildren)
-	for index := range left {
-		c.carryUnchangedChild(nextChildren[index], liveChildren[index])
+	compared := StripAnchorMarks(live)
+	held, err := twinBlocks(compared, live)
+	if err != nil {
+		return nil, fmt.Errorf("pmdoc: the live document without its anchor marks holds other blocks: %w", err)
 	}
-	for index := 1; index <= right; index++ {
-		c.carryUnchangedChild(nextChildren[len(nextChildren)-index], liveChildren[len(liveChildren)-index])
-	}
-
-	leftAt, rightAt := -1, -1
-	var leftFactor, rightFactor int
-	for len(liveChildren)-left-right > 0 && len(nextChildren)-left-right > 0 {
-		leftLive, leftNext := liveChildren[left], nextChildren[left]
-		rightLive, rightNext := liveChildren[len(liveChildren)-right-1], nextChildren[len(nextChildren)-right-1]
-		if leftLive.isText() && leftNext.isText() {
-			left++
+	named := blockIDCounts(next)
+	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}}
+	alignment := alignUpload(compared, next, written, budget)
+	for block, pair := range alignment.pairs {
+		if pair.standsIn {
+			stands.blocks[held[block]] = pair.next
+		}
+		if pair.carry == nil {
 			continue
 		}
-
-		leftMatches := !leftLive.isText() && sameChildKind(leftNext, leftLive)
-		rightMatches := !rightLive.isText() && sameChildKind(rightNext, rightLive)
-		if leftMatches && rightMatches {
-			if leftAt != left {
-				leftFactor, leftAt = childEqualityFactor(leftNext.element, leftLive.element), left
-			}
-			if rightAt != right {
-				rightFactor, rightAt = childEqualityFactor(rightNext.element, rightLive.element), right
-			}
-			if leftFactor < rightFactor {
-				leftMatches = false
-			} else {
-				rightMatches = false
-			}
-		}
-
-		switch {
-		case leftMatches:
-			c.carryKept(leftNext.element, leftLive.element)
-			left++
-		case rightMatches:
-			c.carryKept(rightNext.element, rightLive.element)
-			right++
-		default:
-			run := 1
-			for left+run < len(liveChildren)-right && left+run < len(nextChildren)-right && !sameChildKind(nextChildren[left+run], liveChildren[left+run]) {
-				run++
-			}
-			left += run
-		}
+		carryID(pair.carry, block, named)
 	}
+	for block := range alignment.unread {
+		stands.unread[held[block]] = true
+	}
+	return stands, nil
 }
 
-func (c blockIDCarrier) carryKept(next, live *Node) {
-	if unchangedNode(next, live) {
-		c.carryUnchanged(next, live)
+func carryID(next, live *Node, named map[string]int) {
+	if _, has := storedBlockID(next); has {
 		return
 	}
-	if IsTypedBlock(next.Type) {
-		nextID, named := storedBlockID(next)
-		if liveID, _ := storedBlockID(live); !named || nextID != liveID {
-			return
-		}
-	} else if isUntypedContainer(next.Type) {
-		c.carryID(next, live)
+	id, storable := storedBlockID(live)
+	if !storable || named[id] > 0 {
+		return
 	}
-	c.carryChildren(next.Children, live.Children)
+	next.Attrs = next.Attrs.withID(id)
+}
+
+func UnchangedUploadedBlock(next, live *Node) bool {
+	return equalNodeMarks(next, StripAnchorMarks(live), unchangedWrittenAttrs, sameWrittenMark)
+}
+
+func unchangedWrittenAttrs(n, o *Node) bool {
+	nAttrs, oAttrs := n.Attrs, o.Attrs
+	nAttrs.carried, oAttrs.carried = nil, nil
+	return unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs})
+}
+
+func sameWrittenMark(a, b Mark) bool {
+	return a.Type == b.Type && markAttrsEqual(MarkAttrs{Core: a.Attrs.Core}, MarkAttrs{Core: b.Attrs.Core})
+}
+
+func blockChildren(node *Node) []*Node {
+	if node == nil {
+		return nil
+	}
+	count := 0
+	for _, child := range node.Children {
+		if child != nil && !isInlineNodeType(child.Type) {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	blocks := make([]*Node, 0, count)
+	for _, child := range node.Children {
+		if child != nil && !isInlineNodeType(child.Type) {
+			blocks = append(blocks, child)
+		}
+	}
+	return blocks
+}
+
+func blockPathKey(parent string, index int) string {
+	if parent == "" {
+		return strconv.Itoa(index)
+	}
+	return parent + "/" + strconv.Itoa(index)
+}
+
+func writtenBlockIDs(doc *Node) map[string]string {
+	var written map[string]string
+	var read func(node *Node, path string)
+	read = func(node *Node, path string) {
+		for index, child := range blockChildren(node) {
+			key := blockPathKey(path, index)
+			if id, carried := storedBlockID(child); carried {
+				if written == nil {
+					written = map[string]string{}
+				}
+				written[key] = id
+			}
+			read(child, key)
+		}
+	}
+	read(doc, "")
+	return written
 }
 
 func isUntypedContainer(nodeType string) bool {
@@ -93,77 +173,17 @@ func isUntypedContainer(nodeType string) bool {
 	return false
 }
 
-func (c blockIDCarrier) carryUnchangedChild(next, live normalizedChild) {
-	if !next.isText() {
-		c.carryUnchanged(next.element, live.element)
-	}
-}
-
-func (c blockIDCarrier) carryUnchanged(next, live *Node) {
-	if next.Type == "text" {
-		return
-	}
-	c.carryID(next, live)
-	for index, child := range next.Children {
-		c.carryUnchanged(child, live.Children[index])
-	}
-}
-
-func (c blockIDCarrier) carryID(next, live *Node) {
-	if next.Type == "doc" || isInlineNodeType(next.Type) {
-		return
-	}
-	if _, has := storedBlockID(next); has {
-		return
-	}
-	id, storable := storedBlockID(live)
-	if !storable || c.named[id] > 0 {
-		return
-	}
-	next.Attrs = next.Attrs.withID(id)
-}
-
-func childEqualityFactor(next, live *Node) int {
-	left, right := unchangedEnds(appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children))
-	return left + right
-}
-
-func unchangedEnds(next, live []normalizedChild) (left, right int) {
-	limit := min(len(live), len(next))
-	for left < limit && unchangedChild(next[left], live[left]) {
-		left++
-	}
-	for left+right < limit && unchangedChild(next[len(next)-right-1], live[len(live)-right-1]) {
-		right++
-	}
-	return left, right
-}
-
-func sameChildKind(next, live normalizedChild) bool {
-	if next.isText() || live.isText() {
-		return next.isText() && live.isText()
-	}
-	return next.element.Type == live.element.Type
-}
-
-func unchangedChild(next, live normalizedChild) bool {
-	if next.isText() != live.isText() {
-		return false
-	}
-	if !next.isText() {
-		return unchangedNode(next.element, live.element)
-	}
-	return slices.EqualFunc(next.text, live.text, unchangedNode)
-}
-
-func unchangedNode(next, live *Node) bool {
-	return equalNode(next, live, unchangedAttrs)
-}
-
-func unchangedAttrs(next, live *Node) bool {
+func unchangedContentAttrs(next, live *Node) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, true)
+}
+
+func sameContainerAttrs(next, live *Node) bool {
+	n, l := &Node{Type: next.Type, Attrs: next.Attrs}, &Node{Type: live.Type, Attrs: live.Attrs}
+	setListSpread(n, Attr[bool]{})
+	setListSpread(l, Attr[bool]{})
+	return unchangedContentAttrs(n, l)
 }

@@ -59,17 +59,30 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-type anchorQueryCounter struct{ count atomic.Int64 }
+type anchorQueryCounter struct{ open, closed atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
-	if strings.Contains(sql, "anchor->>'artifact_id' = $1") {
-		c.count.Add(1)
+	if !strings.Contains(sql, "anchor->>'artifact_id' = $1") {
+		return
+	}
+	switch {
+	case strings.Contains(sql, openAnchorsMarker):
+		c.open.Add(1)
+	case strings.Contains(sql, closedAnchorsMarker):
+		c.closed.Add(1)
 	}
 }
 
 func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.counts(data.SQL)
 	return ctx
+}
+
+func (c *anchorQueryCounter) reads() (int64, int64) { return c.open.Load(), c.closed.Load() }
+
+func (c *anchorQueryCounter) reset() {
+	c.open.Store(0)
+	c.closed.Store(0)
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -113,13 +126,14 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkAsk, ID: askID, By: alice,
-	}, quote, nil); err != nil {
+	}, quote, nil)
+	if err != nil {
 		t.Fatalf("mark the ask's quote: %v", err)
 	}
 	anchor, err := json.Marshal(model.Anchor{
-		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote,
+		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote, BlockID: &anchored.BlockID,
 	})
 	if err != nil {
 		t.Fatalf("encode ask anchor: %v", err)
@@ -149,7 +163,10 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 	}
 }
 
-const anchorRefreshPasses = 2
+const (
+	openAnchorReadsPerRefresh   = 2
+	closedAnchorReadsPerRefresh = 2
+)
 
 func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	t.Parallel()
@@ -169,7 +186,7 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "BEFORE",
 	}}, alice, nil); err != nil {
@@ -178,8 +195,9 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: one refresh pass per edit", passes, anchorRefreshPasses)
+	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
+		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: one refresh pass per edit",
+			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
@@ -258,12 +276,13 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
 	browserReplaceText(t, service, artifactID, "the quote is gone", alice)
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: a named version refreshes anchors", passes, anchorRefreshPasses)
+	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
+		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: a named version refreshes anchors",
+			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 
 	var encoded []byte
