@@ -100,7 +100,7 @@ func newHeldWorld(t *testing.T, lifetime time.Duration, binary string, extra []s
 	var listed atomic.Pointer[string]
 	listener := httptest.NewServer(heldListener(&listed))
 	t.Cleanup(listener.Close)
-	r := newDispatchBrokerRigFrom(t, lifetime, binary, append([]string{"ENVOY_URL=" + listener.URL}, extra...))
+	r := newDispatchBrokerRigWith(t, lifetime, binary, append([]string{"ENVOY_URL=" + listener.URL}, extra...), (*dispatchBrokerRig).setUp)
 	w := &heldWorld{t: t, r: r, legion: buildProofLegion(t, r.root, t.TempDir()), role: r.registeredRole("bridge")}
 	listed.Store(&w.role.session)
 	w.pane = r.file("pane-dispatch-token", r.dispatch.token)

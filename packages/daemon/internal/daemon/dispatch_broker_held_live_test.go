@@ -69,7 +69,7 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	var listed atomic.Pointer[string]
 	listener := httptest.NewServer(heldListener(&listed))
 	t.Cleanup(listener.Close)
-	r := newDispatchBrokerRigWith(t, 15*time.Minute, []string{"ENVOY_URL=" + listener.URL})
+	r := newDispatchBrokerRigWith(t, 15*time.Minute, "", []string{"ENVOY_URL=" + listener.URL}, (*dispatchBrokerRig).setUp)
 	ctx := t.Context()
 	legion := buildProofLegion(t, r.root, t.TempDir())
 	role := r.registeredRole("bridge")
