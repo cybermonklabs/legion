@@ -29,6 +29,8 @@ The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the d
 The helper reads both listener URLs from the server's structured ports file.
 That Job sets `LEGION_TEST_NATS_IMAGE_HELPER` to `natsimage` relative to `RUNFILES_DIR`.
 
+The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from its digest-pinned hub image. It runs that executable on loopback without Docker and still checks that the released server admits the capped credential and keeps the connection open.
+
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.
 
