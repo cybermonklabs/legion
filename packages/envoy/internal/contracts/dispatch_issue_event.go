@@ -30,7 +30,7 @@ func isDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
-// DispatchWorkflowActorScoped reports whether a visible workflow event can name a foreign team.
+// DispatchWorkflowActorScoped reports whether a public workflow event can name a foreign team.
 func DispatchWorkflowActorScoped(kind string) bool {
 	switch kind {
 	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "plan.recorded":
@@ -39,6 +39,33 @@ func DispatchWorkflowActorScoped(kind string) bool {
 		return false
 	}
 }
+
+// DispatchWorkflowActor holds the fields that can identify the project executing a task.
+type DispatchWorkflowActor struct {
+	Kind, ID, Project, ActingSession string
+}
+
+// HiddenFrom reports whether the actor names a foreign project outside the recipient's scope.
+func (actor DispatchWorkflowActor) HiddenFrom(source string, sees func(string) bool) bool {
+	if actor.Kind != "session" {
+		return false
+	}
+	hidden := func(project string) bool {
+		return project != "" && project != source && !sees(project)
+	}
+	if hidden(actor.Project) {
+		return true
+	}
+	for _, session := range []string{actor.ID, actor.ActingSession} {
+		if project, daemon := strings.CutPrefix(session, "legion-daemon:"); daemon && hidden(project) {
+			return true
+		}
+	}
+	return false
+}
+
+// DispatchHiddenWorkflowActorID is the system actor shown where an event's actual actor is private.
+const DispatchHiddenWorkflowActorID = "dispatch"
 
 // DispatchEventProjection identifies an event that needs actor or payload projection.
 type DispatchEventProjection string

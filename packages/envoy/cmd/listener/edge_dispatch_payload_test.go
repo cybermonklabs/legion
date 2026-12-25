@@ -413,3 +413,63 @@ func jsonKeysOf(of reflect.Type) []string {
 	}
 	return keys
 }
+
+func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
+	t.Parallel()
+	const foreignSession = "legion-daemon:PRIV"
+	subject := contracts.LegacyAgentSubject(payloadSession)
+	for _, kind := range []string{"workflow.task.changed", "plan.recorded"} {
+		t.Run(kind, func(t *testing.T) {
+			event := issueEvent("PUB", kind, map[string]string{"issue": "PUB-1", "work": "completed"})
+			event.Actor = model.Actor{Kind: "session", ID: foreignSession, Proven: true}
+			var original contracts.Envelope
+			if err := json.Unmarshal(routed(t, event, subject, ""), &original); err != nil {
+				t.Fatal(err)
+			}
+			original.SourceSession = foreignSession
+			data := []byte(payloadJSON(t, original))
+			for _, reader := range []struct {
+				name     string
+				projects []string
+				approved bool
+			}{{"source reader", []string{"PUB"}, false}, {"taking team reader", []string{"PUB", "PRIV"}, true}} {
+				t.Run(reader.name, func(t *testing.T) {
+					verdict := edgeFrameVerdict(nil, payloadSession, reader.projects, subject, data)
+					if verdict.action != framePass {
+						t.Fatalf("public workflow event was withheld: %+v", verdict)
+					}
+					delivered := data
+					if verdict.projected != nil {
+						delivered = *verdict.projected
+					}
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(delivered, &envelope); err != nil {
+						t.Fatal(err)
+					}
+					var read struct {
+						Actor   model.Actor       `json:"actor"`
+						Payload map[string]string `json:"payload"`
+					}
+					if err := json.Unmarshal([]byte(envelope.Payload), &read); err != nil {
+						t.Fatal(err)
+					}
+					if read.Payload["issue"] != "PUB-1" || read.Payload["work"] != "completed" {
+						t.Errorf("public result changed: %v", read.Payload)
+					}
+					if reader.approved {
+						if read.Actor.ID != foreignSession || envelope.SourceSession != foreignSession {
+							t.Errorf("authorized actor or source session missing: %+v / %q", read.Actor, envelope.SourceSession)
+						}
+					} else {
+						if read.Actor.Kind != "system" || read.Actor.ID == foreignSession {
+							t.Errorf("public reader saw the nested private actor: %+v", read.Actor)
+						}
+						if envelope.SourceSession != "" {
+							t.Errorf("public reader saw private source_session %q", envelope.SourceSession)
+						}
+					}
+				})
+			}
+		})
+	}
+}

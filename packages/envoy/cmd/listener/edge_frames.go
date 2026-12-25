@@ -250,26 +250,33 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if frame.event == nil {
 		return framePasses()
 	}
-	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
-	if !projection.NeedsPayload() {
+	kind := jsonText(frame.event["type"])
+	projection := contracts.ProjectableDispatchEvent(kind)
+	actorHidden, err := frame.hideActor(kind, sees)
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if !actorHidden && !projection.NeedsPayload() {
 		return framePasses()
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
-	if payload == nil {
-		return framePasses()
-	}
 	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	if projected == nil {
+	if projection.NeedsPayload() && payload != nil {
+		projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+		if err != nil {
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+		if projected != nil {
+			frame.event["payload"] = projected
+		} else if !actorHidden {
+			return framePasses()
+		}
+	} else if !actorHidden {
 		return framePasses()
 	}
-	frame.event["payload"] = projected
 	event, err := json.Marshal(frame.event)
 	if err == nil && frame.delivery != nil {
 		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
@@ -285,6 +292,9 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
+	if actorHidden {
+		delete(envelope, "source_session")
+	}
 	if body := payload["body"]; !bytes.Equal(body, originalBody) {
 		owner := jsonText(frame.event["issue_key"])
 		if slug := jsonText(payload["artifact_slug"]); slug != "" {
@@ -299,6 +309,29 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	}
 	raw := json.RawMessage(encoded)
 	return frameVerdict{action: framePass, projected: &raw}
+}
+
+func (frame dispatchProjectableFrame) hideActor(kind string, sees func(string) bool) (bool, error) {
+	if !contracts.DispatchWorkflowActorScoped(kind) {
+		return false, nil
+	}
+	fields, err := exactJSONObject(frame.event["actor"])
+	if err != nil {
+		return false, err
+	}
+	act, err := exactJSONObject(fields["act"])
+	if err != nil {
+		return false, err
+	}
+	actor := contracts.DispatchWorkflowActor{
+		Kind: jsonText(fields["kind"]), ID: jsonText(fields["id"]),
+		Project: jsonText(fields["project"]), ActingSession: jsonText(act["session"]),
+	}
+	if !actor.HiddenFrom(jsonText(frame.event["project"]), sees) {
+		return false, nil
+	}
+	frame.event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
+	return true, nil
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
