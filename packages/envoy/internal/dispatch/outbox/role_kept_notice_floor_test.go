@@ -1,0 +1,153 @@
+package outbox
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+// storedRead is a stored-message request of the notification stream as the server received it:
+// the sequence it starts at and the subject it filters by, if any.
+type storedRead struct {
+	Seq  uint64 `json:"seq"`
+	Next string `json:"next_by_subj"`
+}
+
+// storedReadTap holds every stored-message request of the notification stream the test's server
+// routed, read on a subscription of the stream's request subject beside the server's own.
+type storedReadTap struct {
+	conn  *natsgo.Conn
+	reads chan *natsgo.Msg
+}
+
+func tapStoredReads(t *testing.T, conn *natsgo.Conn) *storedReadTap {
+	t.Helper()
+	tap := &storedReadTap{conn: conn, reads: make(chan *natsgo.Msg, 4096)}
+	subscription, err := conn.ChanSubscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, tap.reads)
+	if err != nil {
+		t.Fatalf("subscribe to the stream's stored-message requests: %v", err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the subscription to the stream's stored-message requests: %v", err)
+	}
+	return tap
+}
+
+// next is every read by subject filter the server routed since the last call: the flush's round
+// trip comes back after every request routed before it.
+func (tap *storedReadTap) next(t *testing.T, filter string) []storedRead {
+	t.Helper()
+	if err := tap.conn.Flush(); err != nil {
+		t.Fatalf("flush the tap of the stored-message requests: %v", err)
+	}
+	var reads []storedRead
+	for {
+		select {
+		case msg := <-tap.reads:
+			var read storedRead
+			if err := json.Unmarshal(msg.Data, &read); err != nil {
+				t.Fatalf("decode the stored-message request %q: %v", msg.Data, err)
+			}
+			if read.Next == filter {
+				reads = append(reads, read)
+			}
+		default:
+			return reads
+		}
+	}
+}
+
+func storeOn(t *testing.T, rig *roleRig, subject, body string) uint64 {
+	t.Helper()
+	ack, err := rig.client.JS().Publish(subject, []byte(body))
+	if err != nil {
+		t.Fatalf("store %q on %s: %v", body, subject, err)
+	}
+	return ack.Sequence
+}
+
+// TestTheNoticeReadsStartAtTheReadFloorAndTellTheHoldersWhatTheyPassed plants a reader's cursor,
+// then stores a notice of a role past it, and two seconds later the stream's newest message, and
+// runs the expiry pass with a read floor one second back from that message. The notice lies below
+// the floor: the server must receive no read of the reader's subjects from below the floor, and
+// one read from the floor itself (with no read at all the check is UNKNOWN); the pass must count
+// the stretch it passed unread under its reader, and tell the role's live holder that Dispatch did
+// not read those notices. The control is a second role whose only notice lies below the cursor:
+// its live holder must be told nothing. Each row is one of the outbox's two readers.
+func TestTheNoticeReadsStartAtTheReadFloorAndTellTheHoldersWhatTheyPassed(t *testing.T) {
+	for _, row := range []struct {
+		reader, cursor, line string
+		subject              func(role string) string
+	}{
+		{reader: "expiry", cursor: "outbox_kept_expiry_cursor", line: "Dispatch did not read Envoy's expiry notices", subject: bus.KeptExpiredSubject},
+		{reader: "given_up", cursor: "outbox_kept_given_up_cursor", line: "Dispatch did not read Envoy's given-up notices", subject: bus.KeptGivenUpSubject},
+	} {
+		t.Run(row.reader, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			const role, holder, quiet, quietHolder = "floor-passed", "ses_floor_passed", "floor-quiet", "ses_floor_quiet"
+			filter := row.subject(">")
+			rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+			rig.claim(t, quiet, quietHolder, session.SessionEntry{SelfSubscribed: true})
+			storeOn(t, rig, row.subject(quiet), "a notice below the reader's cursor")
+			cursor := storeOn(t, rig, givenUpFiller, "{}")
+			streamID, err := rig.client.StreamID(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's identity: %v", err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf(`insert into %s (id, sequence, stream_id) values (true, $1, $2)`, row.cursor),
+				int64(cursor), streamID); err != nil {
+				t.Fatalf("plant the %s reader's cursor at %d: %v", row.reader, cursor, err)
+			}
+			below := storeOn(t, rig, row.subject(role), "a notice below the read floor")
+			time.Sleep(2 * time.Second)
+			above := storeOn(t, rig, givenUpFiller, "{}")
+			const floorAge, floorBytes = time.Second, uint64(1) << 40
+			floor, _, found, err := rig.client.ReadFloor(ctx, floorAge, floorBytes)
+			if err != nil || !found || floor <= below || floor > above {
+				t.Fatalf("setup: the read floor is %d (found %v, %v), want past the notice at %d and at or below the message at %d", floor, found, err, below, above)
+			}
+
+			deps := rig.withIssueMessages(t, rig.deps())
+			registry := metrics.New()
+			deps.KeptNoticesUnread = registry.NewCounter("envoy_dispatch_outbox_kept_notices_unread_total", "Stretches a read of the listeners' notices passed unread")
+			deps.keptFloorAge, deps.keptFloorBytes = floorAge, floorBytes
+			tap := tapStoredReads(t, rig.conn)
+			holding(t, deps).passKeptExpiries(ctx, unfenced{})
+
+			reads := tap.next(t, filter)
+			t.Logf("the server got these reads of %s: %+v (cursor %d, notice %d, floor %d)", filter, reads, cursor, below, floor)
+			if len(reads) == 0 {
+				t.Fatalf("UNKNOWN: the server got no read of %s, so whether one started below the floor %d is not known", filter, floor)
+			}
+			if early := slices.IndexFunc(reads, func(read storedRead) bool { return read.Seq < floor }); early >= 0 {
+				t.Fatalf("the server got a read of %s from %d, below the read floor %d", filter, reads[early].Seq, floor)
+			}
+			if !slices.ContainsFunc(reads, func(read storedRead) bool { return read.Seq == floor }) {
+				t.Fatalf("the server got no read of %s from the read floor %d, want the read past the stretch to start there", filter, floor)
+			}
+			if body := failureReasons(t, registry); !strings.Contains(body, fmt.Sprintf(`envoy_dispatch_outbox_kept_notices_unread_total{reader=%q} 1`, row.reader)) {
+				t.Fatalf("/metrics body = %q, want one stretch counted unread by the %s reader", body, row.reader)
+			}
+			told := directSystemMessages(t, rig.database, "session:"+holder)
+			if len(told) != 1 || !strings.Contains(told[0].body, row.line) {
+				t.Fatalf("role %s's holder got %+v, want one message that says %q", role, told, row.line)
+			}
+			t.Logf("the message to role %s's holder:\n%s", role, told[0].body)
+			if quietTold := directSystemMessages(t, rig.database, "session:"+quietHolder); len(quietTold) != 0 {
+				t.Fatalf("role %s's holder got %+v, want nothing: its one notice lies below the cursor", quiet, quietTold)
+			}
+		})
+	}
+}

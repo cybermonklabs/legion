@@ -146,6 +146,10 @@ type Deps struct {
 	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	// KeptNoticesUnread counts the stretches of the stream a read of the listeners' notices passed
+	// unread because they lie below the read floor, by reader (expiry, given_up)
+	// (keptNoticeReader.passUnread). cmd/dispatch registers it on the process's metrics registry.
+	KeptNoticesUnread *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -183,6 +187,11 @@ type Deps struct {
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
 	clock func() time.Time
+	// keptFloorAge and keptFloorBytes are the read floor's bounds (bus.Client.ReadFloor) for the
+	// reads of the listeners' notices; 0 is bus.KeptReadFloorAge and bus.KeptReadFloorBytes, as
+	// cmd/dispatch leaves them. A test sets a floor it can pass in seconds.
+	keptFloorAge   time.Duration
+	keptFloorBytes uint64
 	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
 	// the publisher hold found the hold this process's (inHolderTransaction), before the
 	// transaction writes anything. A test takes the hold over there, so the transaction's final

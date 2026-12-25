@@ -151,6 +151,7 @@ go_test(
         "role_forward_late_test.go",
         "role_given_up_notes_test.go",
         "role_keep_test.go",
+        "role_kept_notice_floor_test.go",
         "role_test.go",
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
