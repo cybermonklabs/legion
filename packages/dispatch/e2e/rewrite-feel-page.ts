@@ -16,6 +16,7 @@ export interface FeelLog {
   readonly marks: readonly Json[];
   readonly paints: readonly Json[];
   readonly controls: readonly Json[];
+  readonly layouts: readonly Json[];
 }
 
 export interface FeelRecorder {
@@ -90,7 +91,9 @@ export function recordFeel(): void {
     const editor = element.closest(".ProseMirror");
     if (
       editor !== null &&
-      element.closest("[data-dispatch-ask-header], [data-dispatch-ask-footer]") === null
+      element.closest(
+        "[data-dispatch-ask-header], [data-dispatch-ask-footer], [data-dispatch-ask-question]"
+      ) === null
     ) {
       return;
     }
@@ -225,23 +228,28 @@ export function recordFeel(): void {
     document.querySelector(`[data-proof-block-type="ask"] ${selector}`) ??
     document.querySelector(selector);
 
+  // A decision block draws a draft, and the original that `w` shows, in its question slot just
+  // above the block's own text, which it then hides; elsewhere the card draws them in its question.
   const parts = (card: Element) => {
     const frame = card.closest('[data-proof-block-type="ask"]');
     const question = card.querySelector("[data-ask-question]");
+    const slot =
+      frame?.querySelector(":scope > [data-dispatch-ask-question] [data-ask-question]") ?? null;
     const doc = frame?.querySelector("[data-proof-block-content]") ?? null;
-    return { doc, frame, question };
+    return { doc, frame, question, slot };
   };
 
   new MutationObserver((records) => {
     if (cardSelector === null) return;
     const card = mainCard(cardSelector);
     if (card === null) return;
-    const { doc, frame, question } = parts(card);
+    const { doc, frame, question, slot } = parts(card);
     const region = frame ?? card;
+    const asked = (node: Node) => question?.contains(node) || slot?.contains(node);
     for (const record of records) {
       if (record.type !== "childList" || !region.contains(record.target)) continue;
       counts.card += 1;
-      if (question?.contains(record.target)) {
+      if (asked(record.target)) {
         counts.question += 1;
         counts.questionAdded += record.addedNodes.length;
         counts.questionRemoved += record.removedNodes.length;
@@ -249,11 +257,7 @@ export function recordFeel(): void {
       if (doc?.contains(record.target)) counts.doc += 1;
       for (const added of record.addedNodes) {
         if (!(added instanceof Element)) continue;
-        const where = question?.contains(added)
-          ? "question"
-          : doc?.contains(added)
-            ? "doc"
-            : "card";
+        const where = asked(added) ? "question" : doc?.contains(added) ? "doc" : "card";
         tag(added, where);
         for (const inner of added.querySelectorAll("*")) tag(inner, where);
       }
@@ -273,6 +277,13 @@ export function recordFeel(): void {
     return scroller;
   };
 
+  const markdownOf = (element: Element) => ({
+    fallback: element.querySelector("[data-markdown-fallback]") !== null,
+    pending: element.querySelector("[data-markdown-pending]") !== null,
+    source:
+      element.querySelector("[data-markdown-source]")?.getAttribute("data-markdown-source") ?? null,
+  });
+
   const measured = (element: Element) => {
     const rect = element.getBoundingClientRect();
     const text = (element as HTMLElement).innerText;
@@ -280,8 +291,10 @@ export function recordFeel(): void {
   };
 
   const readCard = (card: Element): Json => {
-    const { doc, frame, question } = parts(card);
-    const shown = question ?? doc;
+    const { doc, frame, question, slot } = parts(card);
+    const hidden = frame?.hasAttribute("data-ask-original") ?? false;
+    const visible = hidden ? (slot !== null ? "slot" : "card") : doc !== null ? "doc" : "card";
+    const shown = visible === "slot" ? slot : visible === "doc" ? doc : question;
     const options =
       [...card.querySelectorAll("fieldset")].find(
         (set) => set.querySelector("[data-ask-option]") !== null
@@ -313,18 +326,14 @@ export function recordFeel(): void {
       options: options === null ? null : measured(options),
       original: frame === null ? null : frame.hasAttribute("data-ask-original"),
       question:
-        question === null
+        question === null ? null : { ...measured(question), markdown: markdownOf(question) },
+      slot:
+        slot === null
           ? null
           : {
-              ...measured(question),
-              markdown: {
-                fallback: question.querySelector("[data-markdown-fallback]") !== null,
-                pending: question.querySelector("[data-markdown-pending]") !== null,
-                source:
-                  question
-                    .querySelector("[data-markdown-source]")
-                    ?.getAttribute("data-markdown-source") ?? null,
-              },
+              ...measured(slot),
+              markdown: markdownOf(slot),
+              shown: (slot as HTMLElement).checkVisibility(),
             },
       scrollTop: own === null ? null : round(own.scrollTop),
       scrollY: round(scrollY),
@@ -344,12 +353,52 @@ export function recordFeel(): void {
             },
       top: round(box.top),
       unfurls: { count: unfurls.length, texts: unfurls.map((unfurl) => unfurl.innerText) },
+      visible,
     };
   };
 
+  // At a frame where the question moves between its places, the height of each block of each
+  // place shows which block the two draw differently.
+  const blocksOf = (root: Element | null | undefined) =>
+    root == null
+      ? null
+      : [...root.children].map((child) => {
+          const style = getComputedStyle(child);
+          const rect = child.getBoundingClientRect();
+          return {
+            h: round(rect.height),
+            mb: style.marginBottom,
+            mt: style.marginTop,
+            tag: child.tagName.toLowerCase(),
+            text: (child.textContent ?? "").slice(0, 32),
+            top: round(rect.top),
+          };
+        });
+  const layouts: Json[] = [];
+  let lastPlaces: Json | null = null;
+  let lastVisible: unknown;
+
   const tick = (now: number) => {
     const card = cardSelector === null ? null : mainCard(cardSelector);
-    const values = card === null ? { card: null } : readCard(card);
+    const values: Json = card === null ? { card: null } : readCard(card);
+    if (card !== null) {
+      const { doc, question, slot } = parts(card);
+      const places = {
+        doc: blocksOf(doc),
+        draft: blocksOf((slot ?? question)?.querySelector(".dispatch-markdown")),
+      };
+      if (lastVisible !== undefined && values.visible !== lastVisible) {
+        layouts.push({
+          at: places,
+          before: lastPlaces,
+          from: lastVisible,
+          t: now,
+          to: values.visible,
+        });
+      }
+      lastVisible = values.visible;
+      lastPlaces = places;
+    }
     const signature = JSON.stringify(values);
     const mutated = counts.card + counts.question + counts.doc > 0;
     if (signature !== last || mutated) {
@@ -393,6 +442,7 @@ export function recordFeel(): void {
       controls,
       flash,
       frames,
+      layouts,
       loafs,
       longFrames,
       marks: performance.getEntriesByType("mark").map((mark) => ({
