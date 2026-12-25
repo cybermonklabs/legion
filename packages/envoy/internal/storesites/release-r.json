@@ -5713,6 +5713,30 @@
       ]
     },
     {
+      "package": "github.com/sjawhar/envoy/internal/roles",
+      "function": "(*Buckets).WatchControllerClaims",
+      "call": "(*github.com/sjawhar/envoy/internal/roles.Buckets).bucket",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "start",
+          "probe": {
+            "absent": "the watch ends: a controller's claim wakes no waiting event, and each event's own retry still sends it",
+            "refused": "the watch ends as it does where the store is absent",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
       "package": "github.com/sjawhar/envoy/internal/session",
       "function": "(*SessionRegistry).applyMaxAge",
       "call": "github.com/sjawhar/envoy/internal/bus.SetKeyValueMaxAge",

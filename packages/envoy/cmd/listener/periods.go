@@ -69,6 +69,7 @@ type listenerPeriods struct {
 	sessionConsumerSweep    time.Duration
 	keptRoleSweep           time.Duration
 	interestMarkers         time.Duration
+	interestRowRecheck      time.Duration
 	edgeRepositories        time.Duration
 	listenerReady           time.Duration
 	presence                time.Duration
@@ -105,6 +106,7 @@ func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPe
 		sessionConsumerSweep:    capped(set.sessionConsumerSweep),
 		keptRoleSweep:           capped(roleWakeInterval),
 		interestMarkers:         capped(interestMarkerInterval),
+		interestRowRecheck:      capped(interestRowRecheckInterval),
 		edgeRepositories:        capped(edgeRepositoryRefresh),
 		listenerReady:           capped(listenerReadyInterval),
 		presence:                capped(listenerPresenceInterval),
