@@ -504,12 +504,17 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
+	mark := time.Now()
+	step := func(name string) { t.Logf("TIMING %s %v", name, time.Since(mark).Round(time.Millisecond)); mark = time.Now() }
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	step("synthesize")
 	corpus.copyEvents(t, database)
+	step("copyEvents")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	step("derive")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -517,7 +522,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	step("drop indexes")
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	step("load windows")
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -529,8 +536,13 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	step("ties")
 	fillTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	step("fill text versions")
+	for _, s := range asOfSyntheticFinish(t, database, "128MB", 0) {
+		t.Logf("TIMING index %s", s)
+	}
+	step("finish indexes")
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
@@ -545,6 +557,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
+	step("autovacuum off")
+	defer func() { step("vacuum analyze") }()
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
