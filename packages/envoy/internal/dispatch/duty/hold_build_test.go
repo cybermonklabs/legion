@@ -8,24 +8,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const earlierBuildTakeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
-	values ($1, $2, $3, now() + make_interval(secs => $4), $6)
-	on conflict (name) do update
-		set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
-		where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
-			and (not $5::boolean or duty_holds.token = excluded.token)`
-
 func takeAndLapseAsAnEarlierBuild(t *testing.T, database *store.Store) {
 	t.Helper()
-	tag, err := database.Pool.Exec(t.Context(), earlierBuildTakeHold, holdName, uuid.New(), "", 0.0, false, uuid.New())
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("take the hold with an earlier build's statement: %d rows, error %v", tag.RowsAffected(), err)
-	}
+	dutytest.TakeHoldAsAnEarlierBuild(t, database.Pool, holdName, uuid.New(), 0)
 }
 
 func holdNamesBuild(t *testing.T, database *store.Store) bool {
