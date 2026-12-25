@@ -45,6 +45,8 @@ go_library(
         "connection_probe.go",
         "consumer_hold.go",
         "consumer_naming.go",
+        "control_create.go",
+        "control_create_storeaudit.go",
         "delivery.go",
         "delivery_identity.go",
         "delivery_outcomes.go",
