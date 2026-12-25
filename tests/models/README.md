@@ -436,6 +436,11 @@ The [lean-fixture](../../tools/models/leanfixture/lean/) model shows the shape.
 - `lean_model_tests` also writes `<name>_faults.json`: the model, the legs it makes a test for, and the fault names of its Lean and its Go fault targets, each kind on its own. `//tests/models:formal_models_validate` names each such file in `MODELS_BAZEL_FAULTS`, and `validate` then refuses a model whose legs or whose faults of either kind are not exactly the manifest's, two lists of one model, and a Lean model whose `ci` depth divides into legs and that no list names.
 - A `controls` entry of `lean_model_tests` runs a leg with the verdict of a `lake_fault_control` added, a fault the build does not catch, and passes only when the leg fails and names the fault: `//tools/models/leanfixture:formal_model_lean_fixture_proofs_uncaught_control`.
 
+Choosing the legs: a planted Go fault runs its leg's own test again, so a leg that carries faults pays its baseline once for each fault, and keeping another test beside it multiplies the wrong thing.
+Give each leg that carries Go faults a leg of its own, and divide the legs that carry none by the kind of evidence they give, which costs only the runner's start.
+The Lean build and its axioms are one leg, which the manifest requires, and the Lean faults cost that leg nothing at test time: it reads their verdicts, which the build graph made.
+`classify-fold` is the worked example: `compare` carries five Go faults and `readme` one, so each stands alone, while `proofs`, `seeds` and `link` are split by what they show.
+
 The CI fuzz row runs the declared test binary with `-test.fuzz`, which Bazel builds without coverage instrumentation, so its fuzzing is a blind random search and the row's bounds say `uninstrumented`.
 The `deep` run, outside Bazel, builds with `go test -fuzz` and keeps instrumented fuzzing.
 The axioms script runs under the host's `bash`, the registered shell toolchain's, whose bytes are not an action input: the repository pins no shell.
