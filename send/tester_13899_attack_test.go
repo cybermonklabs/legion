@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -25,6 +26,24 @@ type testerDeregKV struct {
 	mu           sync.Mutex
 	afterRead    func()
 	beforeUpdate []func()
+	staleKey     string
+	stale        natsgo.KeyValueEntry
+	staleOnce    bool
+}
+
+// staleFor answers the stored older entry for a direct get of key once armed, as a replica one
+// write behind the leader can.
+func (k *testerDeregKV) staleFor(key string) natsgo.KeyValueEntry {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.stale != nil && key == k.staleKey {
+		stale := k.stale
+		if k.staleOnce {
+			k.stale = nil
+		}
+		return stale
+	}
+	return nil
 }
 
 func (k *testerDeregKV) takeRead() func() {
@@ -47,6 +66,9 @@ func (k *testerDeregKV) takeUpdate() func() {
 }
 
 func (k *testerDeregKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if stale := k.staleFor(key); stale != nil {
+		return stale, nil
+	}
 	entry, err := k.KeyValue.Get(key)
 	if f := k.takeRead(); f != nil {
 		f()
@@ -334,4 +356,209 @@ func TestTesterAttack13899ATopicSubscribedBeforeACompareAndSwapIsRemoved(t *test
 			assertRoleHolder(t, rig.reg, testerDeregRole, wantHolder)
 		})
 	}
+}
+
+// The kept-lane deregistration's undecodable rows (#13899 at 64c3e1af, the reviewer's (2) and (3)).
+// Rows: after the deregistration's first read, a manifest that names no layout is stored and this
+// listener's watcher applies it (the copy evicts the row), the apply of the next write is held,
+// another writer stores [lane, Y], and direct gets keep answering the damaged manifest (a replica one
+// write behind): Y must be removed; control: direct gets answer current. A value this build cannot
+// decode stored after the first read and left at the leader: with a kept lane it is left as it is;
+// with no kept lane (the deregistration states the claim's current epoch) the row is deleted.
+func TestTesterAttack13899AnUndecodableRowSeenFirstFromTheCopy(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_undecodable"
+		between = "ses_tester_dereg_undecodable_between"
+		topicY  = "notifications.team.tester-dereg-undecodable-y"
+		garbage = "not a json interest record"
+	)
+	lane := contracts.RoleTopicPrefix + testerDeregRole
+	for _, tc := range []struct {
+		name             string
+		manifest, stale  bool
+		garbage, current bool
+	}{
+		{name: "damaged_manifest_evicted_direct_get_one_write_behind", manifest: true, stale: true},
+		{name: "control_damaged_manifest_evicted_direct_get_current", manifest: true},
+		{name: "undecodable_at_the_leader_with_a_kept_lane", garbage: true},
+		{name: "undecodable_at_the_leader_with_no_kept_lane", garbage: true, current: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testerDeregSetup(t, holder, between)
+			testwait.Eventually(t, "the copy to hold the lane", func() bool { return slices.Contains(rig.cachedTopics(holder), lane) })
+			before, err := rig.kv.KeyValue.Get(holder)
+			if err != nil {
+				t.Fatalf("setup: read %s's row: %v", holder, err)
+			}
+			authority := rig.authority()
+			if tc.current {
+				authority = RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{testerDeregRole: storedRoleClaim(t, rig.reg, testerDeregRole).HolderEpoch()}}
+			}
+			var damaged natsgo.KeyValueEntry
+			rig.kv.mu.Lock()
+			rig.kv.afterRead = func() {
+				value := []byte(garbage)
+				if tc.manifest {
+					value = append([]byte(`{"chunked":null,`), before.Value()[1:]...)
+				}
+				if _, err := rig.kv.KeyValue.Put(holder, value); err != nil {
+					t.Errorf("store the undecodable value under %s: %v", holder, err)
+					return
+				}
+				testwait.Eventually(t, "the copy to evict the row", func() bool {
+					rig.reg.mu.RLock()
+					defer rig.reg.mu.RUnlock()
+					_, ok := rig.reg.cache.Get(holder)
+					return !ok
+				})
+				if !tc.manifest {
+					return
+				}
+				damaged, _ = rig.kv.KeyValue.Get(holder)
+				apply := rig.held.holdApply(t, holder)
+				t.Cleanup(apply.open)
+				var row map[string]any
+				if err := json.Unmarshal(before.Value(), &row); err != nil {
+					t.Errorf("decode %s's row: %v", holder, err)
+					return
+				}
+				topics, _ := row["topics"].([]any)
+				row["topics"] = append(topics, topicY)
+				value, err := json.Marshal(row)
+				if err == nil {
+					_, err = rig.kv.KeyValue.Put(holder, value)
+				}
+				if err != nil {
+					t.Errorf("store %s's row with %s: %v", holder, topicY, err)
+				}
+				if tc.stale {
+					rig.kv.mu.Lock()
+					rig.kv.staleKey, rig.kv.stale = holder, damaged
+					rig.kv.mu.Unlock()
+				}
+			}
+			rig.kv.mu.Unlock()
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, authority, nil)
+			rig.kv.mu.Lock()
+			rig.kv.stale = nil
+			rig.kv.mu.Unlock()
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			if rig.kv.takeRead() != nil {
+				t.Fatalf("setup: the deregistration made no bucket read")
+			}
+			stored, getErr := rig.kv.KeyValue.Get(holder)
+			var value string
+			if getErr == nil {
+				value = string(stored.Value())
+			}
+			t.Logf("OBSERVE %s: superseded %v; the bucket answers %q (%v)", tc.name, removal.Superseded, value, getErr)
+			switch {
+			case tc.manifest:
+				if after := rig.leaderTopics(t, holder); !slices.Equal(after, []string{lane}) {
+					t.Errorf("after the deregistration the leader's row holds %v; want only the kept lane %s", after, lane)
+				}
+			case tc.current:
+				if len(removal.Superseded) != 0 {
+					t.Fatalf("setup: the deregistration answered superseded %v, want none", removal.Superseded)
+				}
+				if !errors.Is(getErr, natsgo.ErrKeyNotFound) {
+					t.Errorf("with no kept lane the undecodable row reads %q (%v); want it deleted", value, getErr)
+				}
+			default:
+				if getErr != nil || value != garbage {
+					t.Errorf("with a kept lane the undecodable row reads %q (%v); want it left as it was", value, getErr)
+				}
+			}
+		})
+	}
+}
+
+// The reviewer's two-role order (#13899 at 64c3e1af): the session holds roles A and B, each at an
+// epoch newer than the one its deregistration states; the deregistration's first direct get is one
+// write behind and holds only A's lane and an ordinary topic, and this listener's role watcher has not
+// applied B's claims, so the release weighs only A; the leader's row holds both lanes. B's claim
+// still stands, so B's lane must stay. Control: the first read current and the role watcher current,
+// so both lanes are seen and both weighed.
+func TestTesterAttack13899AFirstReadOneWriteBehindKeepsALaneItDidNotSee(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_two_roles"
+		between = "ses_tester_dereg_two_roles_between"
+		roleB   = "legion-reviewer"
+		topicX  = "notifications.team.tester-dereg-two-roles-x"
+	)
+	laneA, laneB := contracts.RoleTopicPrefix+testerDeregRole, contracts.RoleTopicPrefix+roleB
+	for _, behind := range []bool{true, false} {
+		name := "first_read_one_write_behind_and_b_unapplied"
+		if !behind {
+			name = "control_first_read_and_role_view_current"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testerDeregSetup(t, holder, between, topicX)
+			testwait.Eventually(t, "the copy to hold lane A", func() bool { return slices.Contains(rig.cachedTopics(holder), laneA) })
+			beforeB, err := rig.kv.KeyValue.Get(holder)
+			if err != nil {
+				t.Fatalf("setup: read %s's row: %v", holder, err)
+			}
+			if behind {
+				gate := make(chan struct{})
+				var once sync.Once
+				open := func() { once.Do(func() { close(gate) }) }
+				t.Cleanup(open)
+				rig.reg.roleWatcher.Stop()
+				rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), gatedRoleClaims{r: rig.reg, hold: func(key string) {
+					if key == roleB {
+						<-gate
+					}
+				}})
+				rig.reg.roleWatcher.Start()
+				waitFor(t, func() bool { return servableView(rig.reg) })
+			}
+			claimRoleAs(t, rig.other, holder, "example-host", roleB, roleClaimInstance)
+			lostB := storedRoleClaim(t, rig.other, roleB)
+			passHolderEpoch(t, rig.other, roleB)
+			claimRoleAs(t, rig.other, between, "example-host", roleB, roleClaimSecondInstance)
+			passHolderEpoch(t, rig.other, roleB)
+			claimRoleAs(t, rig.other, holder, "example-host", roleB, roleClaimInstance)
+			testwait.Eventually(t, "this listener's copy to hold both lanes", func() bool {
+				topics := rig.cachedTopics(holder)
+				return slices.Contains(topics, laneA) && slices.Contains(topics, laneB)
+			})
+			if behind {
+				rig.kv.mu.Lock()
+				rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, beforeB, true
+				rig.kv.mu.Unlock()
+			}
+			authority := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{testerDeregRole: rig.lost.HolderEpoch(), roleB: lostB.HolderEpoch()}}
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, authority, nil)
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			after := rig.leaderTopics(t, holder)
+			t.Logf("OBSERVE %s: the first read held %v; superseded %v; the leader's row holds %v", name, testerRowOf(t, beforeB), removal.Superseded, after)
+			if !slices.Contains(after, laneB) {
+				t.Errorf("after the deregistration the leader's row holds %v; want %s, whose claim by %s stands", after, laneB, holder)
+			}
+			if slices.Contains(after, topicX) {
+				t.Errorf("after the deregistration the leader's row holds %v; want no %s", after, topicX)
+			}
+			assertRoleHolder(t, rig.other, roleB, holder)
+		})
+	}
+}
+
+func testerRowOf(t *testing.T, entry natsgo.KeyValueEntry) []string {
+	t.Helper()
+	var row struct {
+		Topics []string `json:"topics"`
+	}
+	if err := json.Unmarshal(entry.Value(), &row); err != nil {
+		t.Fatalf("decode a row: %v", err)
+	}
+	return row.Topics
 }
