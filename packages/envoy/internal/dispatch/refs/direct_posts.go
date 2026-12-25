@@ -56,11 +56,10 @@ func directPostSightCredential(who model.Actor) ([]byte, error) {
 // directPostSight is main's sight rule of the comments row alias names where it is a direct post,
 // a comment of no issue and no document, as the sight gate holds its read by id: access.PartyClause
 // over the parties its root row gives (access.DirectPostPartiesSQL), for the viewer the SQL
-// expression viewer reads, the one the credential bound at credential resolves to. A comment of an
-// issue or a document passes it, its project's rule being the reads' own, and so does every comment
-// for a null credential (directPostSightCredential).
-func directPostSight(alias, credential, viewer string) string {
-	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null or ` + credential + `::jsonb is null
+// expression viewer reads. A comment of an issue or a document passes it, its project's rule being
+// the reads' own.
+func directPostSight(alias, viewer string) string {
+	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null
 		or ` + access.PartyClause(access.DirectPostPartiesSQL(alias+`.id`), viewer) + `)`
 }
 

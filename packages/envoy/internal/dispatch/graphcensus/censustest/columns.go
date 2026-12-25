@@ -11,6 +11,7 @@ var ProjectedColumns = map[string]map[string]string{
 		"artifact_id":       "the comment's owned_by tuple",
 		"issue_key":         "the comment's tuples, as the event that is their cause",
 		"direct_session_id": "the comment's node, as one of its parties",
+		"moved":             "the comment's node, as the one the comment pass owes a row that names none",
 	},
 	"document_blocks": {
 		"node_kind":       "the row's node",

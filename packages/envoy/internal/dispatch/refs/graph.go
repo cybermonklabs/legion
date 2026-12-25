@@ -1721,9 +1721,17 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	if err != nil {
 		return err
 	}
+	arguments := []any{ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx)}
+	// Resolving the credential's viewer reads every project, and a read with no credential holds
+	// no post to the sight rule, so its statement carries neither.
+	sightViewer, sight := "", ""
+	if credential != nil {
+		sightViewer = `with direct_post_sight as materialized (select ` + access.ResolveArgumentSQL("$6") + ` as viewer)`
+		sight = ` and ` + directPostSight("c", "(select viewer from direct_post_sight)")
+		arguments = append(arguments, credential)
+	}
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
-	rows, err := q.Query(ctx, `
-		with direct_post_sight as materialized (select `+access.ResolveArgumentSQL("$6")+` as viewer)
+	rows, err := q.Query(ctx, sightViewer+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
@@ -1736,9 +1744,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+`
-		  and `+directPostSight("c", "$6", "(select viewer from direct_post_sight)")+` and `+directPostParty("c", "$3", "$4", "$5"),
-		ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx), credential)
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+sight+`
+		  and `+directPostParty("c", "$3", "$4", "$5"),
+		arguments...)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
