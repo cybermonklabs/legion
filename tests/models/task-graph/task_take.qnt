@@ -7,7 +7,8 @@
 /// by task, attempt and launch number. A report names its attempt and launch; only the newest
 /// launch of the current attempt counts. One task X, its input W, two daemons D1 and D2 (one team
 /// each), and two checks
-/// of X's work: K1 (independent of X's authors) and K2 (not). README.md names each rule, fault and
+/// of X's work: K1 (independent of X's authors) and K2 (not). Rule 13 (brief version 27): the
+/// confirmation also checks that X is still ready (CONFREADY). README.md names each rule, fault and
 /// property.
 module task_take {
   const RULES: Set[str]
@@ -84,6 +85,7 @@ module task_take {
     tokens: Set[Conf],             // confirmed launches not yet made; a paused launch keeps its token
     rid: str -> int,               // rule 8: the request id of the daemon's last take, saved first, or -1
     ridRev: str -> int,            // the revision that take named, saved with the request id
+    startRev: str -> int,          // CONFREADY: the readiness revision the recorded start rests on, saved with it
     nextRid: int,
     launched: str -> bool,         // the daemon launched its current launch number
     stopping: str -> bool,         // the team is stopped
@@ -101,6 +103,7 @@ module task_take {
     // ghosts
     grant: int,                    // grants made so far; the current grant's number
     badGrant: bool,                // Dispatch granted a take of X while X was not in the plan or not ready
+    badConfirm: bool,              // Dispatch confirmed a launch of X while X was not in the plan or not ready
     oldChanged: bool,              // a report of an earlier grant changed Dispatch's result
     oldLaunch: bool,               // a report of an older launch of the current attempt changed the result
     badCheckStart: bool,           // a check outside the waiting set started on an attempt with an accepted failure
@@ -126,11 +129,12 @@ module task_take {
     pLookA: -1, kClosed: Set(), kLooked: Set(), held: Set(), kTok: Set(), dkClosed: Set(), dkLooked: Set(), nextGen: 0,
     up: DAEMONS.mapBy(d => true), view: DAEMONS.mapBy(d => NO_VIEW), pending: DAEMONS.mapBy(d => false),
     record: DAEMONS.mapBy(d => -1), lnum: DAEMONS.mapBy(d => 0), tokens: Set(),
-    rid: DAEMONS.mapBy(d => -1), ridRev: DAEMONS.mapBy(d => 0), nextRid: 0, launched: DAEMONS.mapBy(d => false),
+    rid: DAEMONS.mapBy(d => -1), ridRev: DAEMONS.mapBy(d => 0), startRev: DAEMONS.mapBy(d => 0), nextRid: 0,
+    launched: DAEMONS.mapBy(d => false),
     stopping: DAEMONS.mapBy(d => false), closeSent: DAEMONS.mapBy(d => false), closeAcked: DAEMONS.mapBy(d => false),
     relA: DAEMONS.mapBy(d => -1), lookA: DAEMONS.mapBy(d => -1),
     inflight: Set(), live: Set(), yes: Set(), no: Set(), working: Set(), nextId: 0,
-    grant: 0, badGrant: false, oldChanged: false, oldLaunch: false, badCheckStart: false, badMerge: false,
+    grant: 0, badGrant: false, badConfirm: false, oldChanged: false, oldLaunch: false, badCheckStart: false, badMerge: false,
     named: Set(), deliveredN: Map(), nextF: 0, reopens: 0, faults: 0,
   }
 
@@ -319,17 +323,23 @@ module task_take {
     else if (mv.kind == "deliverReport") st.dup and st.reports.exists(r => r.d == d)
     else if (mv.kind == "receive") st.up.get(d) and firstAns(st, d) != Set()
     // R-idem: the daemon acts on Dispatch's record of who holds X, not on the answer it got.
+    // CONFREADY: the daemon's core starts X only if the snapshot it adopts shows X in the plan and
+    // ready (rule 7); the start rests on that snapshot's readiness revision.
     else if (mv.kind == "adopt")
       on("R-idem") and st.up.get(d) and st.dup and st.holder == d and not(st.done) and
-      st.record.get(d) != st.attempt and not(st.stopping.get(d)) and agentsOf(st, d) == Set()
+      st.record.get(d) != st.attempt and not(st.stopping.get(d)) and agentsOf(st, d) == Set() and
+      (not(on("CONFREADY")) or (st.inPlan and st.ready))
     // CONFIRM: just before the launch Dispatch confirms that the team still has this attempt; it
     // records the launch number as the attempt's newest. If Dispatch cannot answer, nothing launches.
     // Rule 8: Dispatch answers no about a closed attempt.
+    // CONFREADY (rule 13): the confirmation names the readiness revision the start rests on, and
+    // Dispatch refuses it if X's revision moved since that snapshot: the old start is refused.
     else if (mv.kind == "confirm")
       on("CONFIRM") and st.up.get(d) and st.dup and not(st.launched.get(d)) and
       not(st.tokens.exists(c => c.d == d and c.a == st.record.get(d))) and
       not(st.done) and not(st.stopping.get(d)) and st.holder == d and st.record.get(d) == st.attempt and
-      st.lnum.get(d) >= newest(st, st.attempt) and not(answersNo(st, st.attempt))
+      st.lnum.get(d) >= newest(st, st.attempt) and not(answersNo(st, st.attempt)) and
+      (not(on("CONFREADY")) or st.startRev.get(d) == st.rev)
     else if (mv.kind == "launch") mayLaunch(st, d)
     else if (mv.kind == "start") st.inflight.exists(x => x.d == d)
     // An agent reports only on work it did.
@@ -488,15 +498,18 @@ module task_take {
       val an = one(firstAns(st, d), NO_ANS)
       val st1 = { ...st, answers: st.answers.exclude(Set(an)), pending: st.pending.set(d, false) }
       if (not(an.granted)) { ...st1, view: st1.view.set(d, NO_VIEW), rid: st1.rid.set(d, -1) }
-      // The start is recorded before the launch.
-      else { ...st1, record: st1.record.set(d, an.a), lnum: st1.lnum.set(d, 0), launched: st1.launched.set(d, false) }
+      // The start is recorded before the launch, with the readiness revision its take named.
+      else { ...st1, record: st1.record.set(d, an.a), lnum: st1.lnum.set(d, 0), launched: st1.launched.set(d, false),
+             startRev: st1.startRev.set(d, st1.ridRev.get(d)) }
     }
     else if (mv.kind == "adopt")
-      { ...st, record: st.record.set(d, st.attempt), lnum: st.lnum.set(d, newest(st, st.attempt)), launched: st.launched.set(d, false) }
+      { ...st, record: st.record.set(d, st.attempt), lnum: st.lnum.set(d, newest(st, st.attempt)), launched: st.launched.set(d, false),
+        startRev: st.startRev.set(d, st.rev) }
     else if (mv.kind == "confirm")
       // The confirmation names the launch number; Dispatch stores it as the attempt's newest.
       { ...st, newestOf: st.newestOf.put(st.attempt, st.lnum.get(d)),
-        tokens: st.tokens.union(Set({ d: d, a: st.attempt, ln: st.lnum.get(d) })) }
+        tokens: st.tokens.union(Set({ d: d, a: st.attempt, ln: st.lnum.get(d) })),
+        badConfirm: st.badConfirm or not(st.inPlan and st.ready) }
     else if (mv.kind == "launch" or mv.kind == "launchStale") {
       if (on("CONFIRM") and tokensOf(st, d) != Set()) {
         val c = pickToken(tokensOf(st, d), mv.kind == "launch")
@@ -635,9 +648,11 @@ module task_take {
   pure val FINISH_STEPS = 30
 
   /// X is done, open, or held by a team with a live agent (also while X is closed: that agent ends
-  /// on its own, and then the look and the open can follow).
+  /// on its own, and then the look and the open can follow). Or X is out of the plan or not ready:
+  /// then no agent is owed until X is ready again, which the model leaves out (CONFREADY refuses
+  /// the start that rested on the old snapshot).
   pure def settled(st: State): bool =
-    st.done or st.holder == NOBODY or st.live.exists(x => x.d == st.holder)
+    st.done or st.holder == NOBODY or st.live.exists(x => x.d == st.holder) or not(st.inPlan and st.ready)
 
   /// In the fault-free run, a check is taken only to replace a released check of the waiting set.
   def nextNoFault(st: State): State =
@@ -804,7 +819,7 @@ module task_take {
   val p1a = s.live.forall(x => s.live.forall(y => x.a == y.a implies x == y))
   /// P2: from this state, the fixed fault-free schedule MOVE_LIST (Dispatch up, crashed daemons
   /// restarting when RESTART is on, a person's releases when PERSON is on) reaches X
-  /// done, X open, or X held by a team with a live agent within 30 steps.
+  /// done, X open, X held by a team with a live agent, or X out of the plan or not ready, within 30 steps.
   val p2 = finishes(s)
   /// P3: a report of an earlier grant changes nothing in Dispatch's result.
   val p3 = not(s.oldChanged)
@@ -828,6 +843,8 @@ module task_take {
     val n = if (s.deliveredN.keys().contains(f)) s.deliveredN.get(f) else 0
     n <= 1 and (s.held.contains(f) or n == 1)
   })
+  /// P11 (rule 13): Dispatch never confirms a launch of X while X is out of the plan or not ready.
+  val p11 = not(s.badConfirm)
   /// Witnesses.
   val liveWitness = s.live == Set()
   val mergeWitness = not(s.merged)
