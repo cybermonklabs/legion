@@ -7,10 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-// The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries over hand-made
-// entries and reads, one case for each of its counting and window rules. Each case's controls run a
-// copy of the file with one rule taken out or changed, and each copy must answer other than the case
-// wants. The files are split between five tests so that each Bazel part of them stays short.
+// The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries but
+// native_day_flags.sql, which reads no entries and which the TestTheFanOutNumbers tests run, over
+// hand-made entries and reads, one case for each of its counting and window rules. Each case's
+// controls run a copy of the file with one rule taken out or changed, and each copy must answer
+// other than the case wants. The files are split between five tests so that each Bazel part of
+// them stays short.
 func TestTheQueryFilesOfDelivery(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"stored_messages.sql", storedMessagesCases},
@@ -142,6 +144,7 @@ func recipientsCases() []queryCase {
 				listenerA.expired(6, "10:12:00", "session-b", 3),
 			), []linequery.StoredMessage{issue10}),
 			want: []string{
+				histogramRow("issue", 1, 1),
 				recipientsRow("issue", "durable", 1, 1),
 				recipientsRow("issue", "role", 1, 1),
 				recipientsRow("issue", "session", 1, 1),
@@ -161,7 +164,7 @@ func recipientsCases() []queryCase {
 				dispatchA.durableAck(2, "10:10:06", "dispatch-ci-receipts", 10, "issue", "ack"),
 				dispatchA.durableAck(3, "10:10:07", "dispatch-ci-notifications", 10, "issue", "ack"),
 			), []linequery.StoredMessage{issue10}),
-			want: []string{recipientsRow("issue", "durable", 1, 1)},
+			want: []string{histogramRow("issue", 0, 1), recipientsRow("issue", "durable", 1, 1)},
 			controls: []control{
 				{"count the lines of every CI lane", []edit{{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"}}},
 			},
@@ -182,6 +185,7 @@ func recipientsCases() []queryCase {
 				consumer("10:10:30", "s-session-e", 0, []string{"notifications.agent.session-e", "notifications.agent.*.session-e"}, nil),
 			),
 			want: []string{
+				histogramRow("issue", 3, 1),
 				recipientsRow("issue", "durable", 1, 2),
 				recipientsRow("issue", "session", 1, 3),
 			},
@@ -203,7 +207,7 @@ func recipientsCases() []queryCase {
 				}(),
 				consumer("10:09:30", "s-session-f", 0, []string{"notifications.issue.>"}, nil),
 			),
-			want: []string{recipientsRow("issue", "session", 1, 1)},
+			want: []string{histogramRow("issue", 1, 1), recipientsRow("issue", "session", 1, 1)},
 			controls: []control{
 				{"count a consumer made after the message", []edit{{"AND c.created <= s.time", ""}}},
 				{"match each message against every read", []edit{{"ON date_trunc('minute', c.read_time) = date_trunc('minute', s.time) AND", "ON"}}},
@@ -224,6 +228,7 @@ func recipientsCases() []queryCase {
 				consumer("10:40:30", "clickhouse-notifications", 30, nil, nil),
 			),
 			want: []string{
+				histogramRow("issue", 0, 2),
 				leftOutRow("keep-to-max-age-g3", "retention_durable", 2),
 				leftOutRow("ossv-find-builder", "never_delivered", 2),
 				recipientsRow("issue", "durable", 2, 2),
@@ -241,7 +246,7 @@ func recipientsCases() []queryCase {
 				listenerA.delivery(3, "10:30:03", 12, "issue", "session", "session-a", "done"),
 				listenerA.delivery(4, "10:30:04", 12, "issue", "session", "session-b", "received"),
 			), []linequery.StoredMessage{stored(12, "10:30:00", "notifications.issue.p.9", "issue", 100)}),
-			want: []string{recipientsRow("issue", "session", 1, 2)},
+			want: []string{histogramRow("issue", 2, 1), recipientsRow("issue", "session", 1, 2)},
 			controls: []control{{"leave the sender's own consumer out", []edit{{
 				"GROUP BY s.family, r.recipient_kind, fm.messages",
 				"WHERE r.recipient <> 'session-a'\nGROUP BY s.family, r.recipient_kind, fm.messages",
@@ -262,6 +267,7 @@ func recipientsCases() []queryCase {
 				consumer("10:41:30", "s-session-w", 0, []string{"notifications.agent.>"}, nil),
 			),
 			want: []string{
+				histogramRow("agent", 1, 2),
 				leftOutRow("s-session-h", "role_holder", 2),
 				recipientsRow("agent", "role", 2, 2),
 				recipientsRow("agent", "session", 2, 2),
@@ -281,13 +287,13 @@ func recipientsCases() []queryCase {
 				stored(30, "09:59:30", "notifications.issue.p.1", "issue", 100),
 				stored(31, "10:59:50", "notifications.issue.p.2", "issue", 100),
 			}),
-			want:     []string{recipientsRow("issue", "session", 1, 1)},
+			want:     []string{histogramRow("issue", 1, 1), recipientsRow("issue", "session", 1, 1)},
 			controls: []control{storedWindow, linesInWindow},
 		},
 		rare(with(window(
 			dispatchA.durableAck(1, "10:50:01", "delivery-events", 40, "issue", "ack"),
 		), []linequery.StoredMessage{stored(40, "10:50:00", "notifications.issue.p.4", "issue", 100)}),
-			recipientsRow("issue", "durable", 1, 1)),
+			histogramRow("issue", 0, 1), recipientsRow("issue", "durable", 1, 1)),
 	}
 }
 
@@ -315,22 +321,22 @@ func fanoutBytesCases() []queryCase {
 				`{"family":"issue","messages":2,"data_bytes":150,"session_recipients":3,"bytes_times_recipients":250}`,
 			},
 			controls: []control{
-				{"count a durable among the session recipients", []edit{{"WHERE recipient_kind IN ('session', 'role')", "WHERE true"}}},
+				{"count a durable among the session recipients", []edit{{"WHERE recipient_kind = 'session'", "WHERE true"}}},
 				topLevel,
 			},
 		},
 		{
-			name: "a forward to a role counts once, as one session recipient of the forward's bytes",
+			name: "a role recipient belongs to role copies, not session copies",
 			in: with(window(
 				listenerA.delivery(1, "10:40:01", 20, "agent", "role", "reviewer", "received"),
 			), []linequery.StoredMessage{stored(20, "10:40:00", "notifications.agent.session-h", "agent", 40)},
 				consumer("10:40:30", "s-session-h", 0,
 					[]string{"notifications.issue.p.>", "notifications.agent.session-h", "notifications.agent.*.session-h"}, nil),
 			),
-			want: []string{`{"family":"agent","messages":1,"data_bytes":40,"session_recipients":1,"bytes_times_recipients":40}`},
+			want: []string{`{"family":"agent","messages":1,"data_bytes":40,"session_recipients":0,"bytes_times_recipients":0}`},
 			controls: []control{
 				holderAdded,
-				{"count a role recipient as no session recipient", []edit{{"WHERE recipient_kind IN ('session', 'role')", "WHERE recipient_kind = 'session'"}}},
+				{"count a role recipient as a session recipient", []edit{{"WHERE recipient_kind = 'session'", "WHERE recipient_kind IN ('session', 'role')"}}},
 			},
 		},
 		{
@@ -923,42 +929,31 @@ func jetstreamAPIErrorsCases() []queryCase {
 
 func absentPopulationCases() []queryCase {
 	l := listenerA
+	in := func(entries ...linequery.Entry) linequery.Input {
+		return linequery.Input{WindowStart: at("10:00:00"), WindowEnd: at("10:02:00"), Entries: entries}
+	}
 	return []queryCase{
 		{
-			name: "each session that registered in the window, with its accepted registrations and the first and last of them",
-			in: window(
-				l.registration(1, "10:01:00", 200, "session-a", 1, false),
-				l.registration(2, "10:20:00", 200, "session-a", 1, false),
-				l.registration(3, "10:30:00", 200, "session-b", 1, false),
-				l.registration(4, "10:40:00", 403, "session-c", 1, false),
+			name: "only accepted registrations make a session seen",
+			in: in(
+				l.registration(1, "09:50:00", 200, "session-a", 1, false),
+				l.registration(2, "09:51:00", 200, "session-a", 1, false),
+				l.registration(3, "09:52:00", 200, "session-b", 1, false),
+				l.registration(4, "09:53:00", 403, "session-c", 1, false),
 			),
-			want: []string{
-				`{"session_id":"session-a","registrations":2,"first_registered":"2026-12-01 10:01:00+00","last_registered":"2026-12-01 10:20:00+00"}`,
-				`{"session_id":"session-b","registrations":1,"first_registered":"2026-12-01 10:30:00+00","last_registered":"2026-12-01 10:30:00+00"}`,
-			},
+			want:     absentRows(at("10:00:00"), absentRun{2, 2}),
 			controls: []control{refusedCounted, topLevel},
 		},
 		{
-			name: "a record the copy holds twice counts once, by its lifetime id and record sequence number",
-			in:   window(l.registration(1, "10:01:00", 200, "session-a", 1, false), l.registration(1, "10:01:00", 200, "session-a", 1, false)),
-			want: []string{
-				`{"session_id":"session-a","registrations":1,"first_registered":"2026-12-01 10:01:00+00","last_registered":"2026-12-01 10:01:00+00"}`,
-			},
-			controls: []control{noRecordDedupe()},
-		},
-		{
-			name: "a registration counts in the window that holds its record's own timestamp",
-			in: window(
-				l.registration(1, "09:59:59", 200, "session-a", 1, false),
-				received(l.registration(2, "10:30:00", 200, "session-a", 1, false), "11:00:05"),
-				l.registration(3, "11:00:00", 200, "session-a", 1, false),
+			name: "presence uses the record's own timestamp and excludes future registrations",
+			in: in(
+				received(l.registration(1, "09:55:00", 200, "session-a", 1, false), "11:00:05"),
+				l.registration(2, "10:02:00", 200, "session-b", 1, false),
 			),
-			want: []string{
-				`{"session_id":"session-a","registrations":1,"first_registered":"2026-12-01 10:30:00+00","last_registered":"2026-12-01 10:30:00+00"}`,
-			},
-			controls: []control{written, receiveTime},
+			want:     absentRows(at("10:00:00"), absentRun{1, 0}, absentRun{1, 1}),
+			controls: []control{receiveTime},
 		},
-		rare(window(l.registration(1, "10:30:00", 200, "session-a", 1, false)),
-			`{"session_id":"session-a","registrations":1,"first_registered":"2026-12-01 10:30:00+00","last_registered":"2026-12-01 10:30:00+00"}`),
+		rare(in(l.registration(1, "09:50:00", 200, "session-a", 1, false)),
+			absentRows(at("10:00:00"), absentRun{2, 1})...),
 	}
 }

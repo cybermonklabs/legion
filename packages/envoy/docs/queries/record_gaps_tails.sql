@@ -27,6 +27,9 @@
 -- earlier time: a gap spans its neighbours' times from the earlier to the later. Each span holds
 -- both its ends and is named where it shares an instant with the window, so a gap whose neighbours
 -- were written at one time inside it is named at that time.
+-- absent_population.sql holds a copy of this reading, from 72 hours before the window to its end,
+-- for the spans where the registry read stands in for the records, so a change to this reading is
+-- made there too.
 
 SET TimeZone = 'UTC';
 

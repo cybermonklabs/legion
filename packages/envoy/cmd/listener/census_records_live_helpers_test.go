@@ -577,6 +577,11 @@ type causedRegistration struct {
 	empty   bool
 }
 
+func isAcceptedRecord(keys map[string]any) bool {
+	return keys["msg"] == censusRecordMessage && keys["kind"] == censusRecordRegistration &&
+		keys["committed"] == true && keys["status"] == float64(http.StatusOK)
+}
+
 func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistration) {
 	t.Helper()
 	if in.WindowEnd.Sub(in.WindowStart) > recordsCopyWindow {
@@ -584,8 +589,7 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 	}
 	twice := slices.IndexFunc(in.Entries, func(e linequery.Entry) bool {
 		var keys map[string]any
-		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage || keys["kind"] != censusRecordRegistration ||
-			keys["committed"] != true || keys["status"] != float64(http.StatusOK) {
+		if json.Unmarshal([]byte(e.Line), &keys) != nil || !isAcceptedRecord(keys) {
 			return false
 		}
 		at := recordTime(t, keys, "time")
@@ -652,20 +656,107 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 		t.Errorf("empty_instance.sql answers %v, want %v", got, empty)
 	}
 
-	population := linequery.Run(t, "absent_population.sql", in)
-	if len(population) != len(names) {
-		t.Errorf("absent_population.sql answers %v, want one row for each of the sessions %v", population, names)
-		return
+	requireAbsentPopulation(t, in)
+}
+
+func requireAbsentPopulation(t *testing.T, in linequery.Input) {
+	t.Helper()
+	type socket struct {
+		session, lifetime, pair string
+		opened                  time.Time
 	}
-	for i, row := range population {
-		var got struct {
-			Session       string `json:"session_id"`
-			Registrations int    `json:"registrations"`
+	registered := map[string][]time.Time{}
+	firstSeen := map[string]time.Time{}
+	var sockets []socket
+	closed := map[string]time.Time{}
+	runsUntil := map[string]time.Time{}
+	for _, e := range in.Entries {
+		var keys map[string]any
+		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage {
+			continue
 		}
-		if err := json.Unmarshal([]byte(row), &got); err != nil || got.Session != names[i] || got.Registrations != len(sessions[names[i]]) {
-			t.Errorf("absent_population.sql's row %d is %s, want session %s with %d registrations", i+1, row, names[i], len(sessions[names[i]]))
+		at := recordTime(t, keys, "time").Truncate(time.Microsecond)
+		lifetime, session := fmt.Sprint(keys["lifetime_id"]), fmt.Sprint(keys["session_id"])
+		pair := fmt.Sprintf("%s/%v", lifetime, keys["pairing"])
+		if at.After(runsUntil[lifetime]) {
+			runsUntil[lifetime] = at
+		}
+		seen := true
+		switch kind := keys["kind"]; {
+		case isAcceptedRecord(keys):
+			registered[session] = append(registered[session], at)
+		case kind == censusRecordSocketOpened:
+			sockets = append(sockets, socket{session, lifetime, pair, at})
+		case kind == censusRecordSocketClosed:
+			if c, ok := closed[pair]; !ok || at.Before(c) {
+				closed[pair] = at
+			}
+		default:
+			seen = false
+		}
+		if first, ok := firstSeen[session]; seen && (!ok || at.Before(first)) {
+			firstSeen[session] = at
 		}
 	}
+	socketOpen := func(session string, minute time.Time) bool {
+		return slices.ContainsFunc(sockets, func(s socket) bool {
+			c, ok := closed[s.pair]
+			return s.session == session && !s.opened.After(minute) && (!ok || c.After(minute)) && !runsUntil[s.lifetime].Before(minute)
+		})
+	}
+	latestRegistration := func(session string, minute time.Time) time.Time {
+		var latest time.Time
+		for _, at := range registered[session] {
+			if !at.After(minute) && at.After(latest) {
+				latest = at
+			}
+		}
+		return latest
+	}
+
+	start, end := in.WindowStart.Truncate(time.Microsecond), in.WindowEnd.Truncate(time.Microsecond)
+	var minutes []time.Time
+	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
+		minutes = append(minutes, minute)
+	}
+	for _, minute := range minutes {
+		for _, session := range slices.Sorted(maps.Keys(registered)) {
+			if latest := latestRegistration(session, minute); !latest.IsZero() {
+				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
+			}
+		}
+	}
+	var want []string
+	socketsAlone := false
+	for _, minute := range minutes {
+		absent := 0
+		for session, first := range firstSeen {
+			if first.After(minute) {
+				continue
+			}
+			switch latest := latestRegistration(session, minute); {
+			case !latest.IsZero() && !latest.Before(minute.Add(-contracts.SessionLiveWindow)):
+				socketsAlone = socketsAlone || !socketOpen(session, minute)
+			case !socketOpen(session, minute):
+				absent++
+			}
+		}
+		want = append(want, fmt.Sprintf(`{"minute":%q,"absent":%d}`, duckMinute(minute), absent))
+	}
+	if got := linequery.Run(t, "absent_population.sql", in); !slices.Equal(got, want) {
+		t.Errorf("absent_population.sql answers %v, want %v", got, want)
+	}
+	if socketsAlone {
+		t.Run("control: take presence from relay sockets alone", func(t *testing.T) {
+			if slices.Equal(controlCopy(t, "absent_population.sql", in, [2]string{"WHERE written_at <= minute", "WHERE false AND written_at <= minute"}), want) {
+				t.Fatal("the copy of absent_population.sql that takes presence from relay sockets alone answers the minutes too, so the run does not show registrations make sessions present")
+			}
+		})
+	}
+}
+
+func duckMinute(minute time.Time) string {
+	return minute.UTC().Format("2006-01-02 15:04:05.999999") + "+00"
 }
 
 func controlCopy(t *testing.T, name string, in linequery.Input, edits ...[2]string) []string {

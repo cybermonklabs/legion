@@ -123,6 +123,22 @@ func recordGapRow(l lifetime, first, last int, from, to string) string {
 		l.replica, l.id, first, last, day, from, day, to)
 }
 
+var (
+	tailAtStop      = control{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}}
+	tailAtWindowEnd = control{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}
+	tailAtEveryStop = control{"start a tail at every stopping record",
+		[]edit{{"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "false"}}}
+	noTailAtFailedShutdown = control{"start no tail at a stopping record whose Shutdown failed", []edit{{
+		"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "(NOT serves_relay_sockets OR relay_sockets_open = 0)",
+	}}}
+	neighboursInRecordOrder = control{"take the neighbours' times in record order", []edit{
+		{"least(written_at, next_written_at) AS span_start", "written_at AS span_start"},
+		{"greatest(written_at, next_written_at) AS span_end", "next_written_at AS span_end"},
+	}}
+	gapOfOneLost        = control{"take no gap where a single record was lost", []edit{{"WHERE next_seq > record_seq + 1", "WHERE next_seq > record_seq + 2"}}}
+	gapAtEveryNeighbour = control{"take a gap between every two kept neighbours", []edit{{"WHERE next_seq > record_seq + 1", "WHERE next_seq > record_seq"}}}
+)
+
 func recordGapsTailsCases() []queryCase {
 	listener := func(replica, id, start string) lifetime {
 		return lifetime{"listener", replica, strings.Repeat(id, 16), at(start)}
@@ -173,6 +189,8 @@ func recordGapsTailsCases() []queryCase {
 				{"start each unproven span at the window's start alone", []edit{{"greatest(window_start, lifetime_start)", "window_start"}}},
 				{"take a lifetime's first kept record in the window as its start", []edit{{"greatest(window_start, lifetime_start)", "first_kept_at"}}},
 				topLevel,
+				gapOfOneLost,
+				gapAtEveryNeighbour,
 			},
 		},
 		{
@@ -198,13 +216,7 @@ func recordGapsTailsCases() []queryCase {
 				spanRow("unproven_tail", l6, "10:40:00", "10:41:00"),
 				spanRow("unproven_tail", l7, "10:45:00", "10:45:20"),
 			},
-			controls: []control{
-				{"start a tail at every stopping record", []edit{{"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "false"}}},
-				{"start no tail at a stopping record whose Shutdown failed", []edit{{
-					"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "(NOT serves_relay_sockets OR relay_sockets_open = 0)",
-				}}},
-				{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}},
-			},
+			controls: []control{tailAtEveryStop, noTailAtFailedShutdown, tailAtStop},
 		},
 		{
 			name: "a lifetime with no kept stopping record is unproven from its last kept record to the start of its replica's next lifetime, or the window's end",
@@ -215,7 +227,7 @@ func recordGapsTailsCases() []queryCase {
 				l10next.record(2, "11:01:00", "process"),
 			),
 			want:     []string{spanRow("unproven_tail", l10, "10:00:30", "10:20:00")},
-			controls: []control{{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}},
+			controls: []control{tailAtWindowEnd},
 		},
 		{
 			name: "a gap whose later kept neighbour carries the earlier time, as a record numbered after another can be written before it, spans the two times in order",
@@ -225,11 +237,8 @@ func recordGapsTailsCases() []queryCase {
 				l12.record(7, "10:20:04", "process"),
 				l12.record(8, "11:01:00", "process"),
 			),
-			want: []string{recordGapRow(l12, 6, 6, "10:20:04", "10:20:05")},
-			controls: []control{{"take the neighbours' times in record order", []edit{
-				{"least(written_at, next_written_at) AS span_start", "written_at AS span_start"},
-				{"greatest(written_at, next_written_at) AS span_end", "next_written_at AS span_end"},
-			}}},
+			want:     []string{recordGapRow(l12, 6, 6, "10:20:04", "10:20:05")},
+			controls: []control{neighboursInRecordOrder},
 		},
 		{
 			name: "a gap whose kept neighbours carry one time is named at that time where it lies in the window, the window's start included and its end not",

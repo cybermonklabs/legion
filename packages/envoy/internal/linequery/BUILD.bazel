@@ -2,8 +2,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 _QUERY_FILE_PARTS = {
+    "linequery_fanout_absent_population_test": ["TestTheFanOutNumbersOfAbsentPopulation"],
+    "linequery_fanout_histogram_and_notices_test": ["TestTheFanOutNumbersOfHistogramAndNotices"],
     "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
+    "linequery_native_day_answer_classes_test": ["TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses"],
+    "linequery_native_day_candidate_days_test": ["TestTheFanOutNumbersOfNativeDaySevenCandidateDays"],
+    "linequery_native_day_live_paired_stores_test": ["TestTheFanOutNumbersOfNativeDayLivePairedStores"],
+    "linequery_native_day_live_reads_test": ["TestTheFanOutNumbersOfNativeDayLiveAccountReads"],
+    "linequery_native_day_terminal_and_gaps_test": ["TestTheFanOutNumbersOfNativeDayTerminalAndGapRules"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
     "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
 }
@@ -25,6 +32,11 @@ go_test(
     name = "linequery_test",
     size = "small",
     srcs = [
+        "fanout_absent_test.go",
+        "fanout_native_live_test.go",
+        "fanout_native_test.go",
+        "fanout_native_timing_test.go",
+        "fanout_recipients_test.go",
         "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
@@ -37,7 +49,12 @@ go_test(
         "//bazel/tools:duckdb",  # keep
     ],
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
-    deps = [":linequery"],
+    deps = [
+        ":linequery",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 # keep
