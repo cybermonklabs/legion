@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,7 +14,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
@@ -54,8 +52,8 @@ type ghHelpEntry struct {
 
 var ghPrintingVariables = map[string]bool{"CLICOLOR": true, "CLICOLOR_FORCE": true, "NO_COLOR": true, "TERM": true, "COLORTERM": true}
 
-func newGhHelpKeep(ctx context.Context, gh, roleState string, env map[string]string, helpEnv []string) *ghHelpKeep {
-	keep := &ghHelpKeep{fresh: func(path []string) (string, error) { return ghroute.ReadHelp(ctx, gh, helpEnv, path) }, uid: os.Getuid()}
+func newGhHelpKeep(fresh func(path []string) (string, error), gh, roleState string, env map[string]string, helpEnv []string) *ghHelpKeep {
+	keep := &ghHelpKeep{fresh: fresh, uid: os.Getuid()}
 	state, config := xdgstate.StateHome(func(name string) string { return env[name] }), env["GH_CONFIG_DIR"]
 	if base := leakguard.WritableRoleState(roleState); base != "" {
 		state = base

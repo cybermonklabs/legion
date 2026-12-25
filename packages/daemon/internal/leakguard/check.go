@@ -132,42 +132,58 @@ func (r sharedRun) remove() {
 	}
 }
 
+func (g *Guard) Verify(what string) error {
+	_, _, err := g.verifiedCheck(what)
+	return err
+}
+
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
+	check, held, err := g.verifiedCheck(what)
+	switch {
+	case err != nil:
+		return sharedRun{}, err
+	case held == nil:
+		return sharedRun{path: check}, nil
+	}
+	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
+	if err != nil {
+		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
+			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, value(g.base(), CheckerVar), err)}
+	}
+	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
+}
+
+func (g *Guard) verifiedCheck(what string) (string, *heldCheck, error) {
 	base := g.base()
 	checker := value(base, CheckerVar)
 	check, err := g.Resolve()
 	if err != nil {
 		if NoneNamed(err) && checker == "" {
-			return sharedRun{}, nil
+			return "", nil, nil
 		}
-		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
+		return "", nil, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
 	}
 	if checker == "" {
-		return sharedRun{path: check}, nil
+		return check, nil, nil
 	}
 	held, err := readHeldCheck(check, value(base, TagVariable))
 	switch {
 	case err != nil:
-		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+		return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the manifest of the check at %s could not be read: %w", CheckerVar, checker, shownText(check), err)}
 	case !strings.EqualFold(held.digest, checker):
-		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+		return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the check at %s has the manifest digest %s", CheckerVar, checker, shownText(check), held.digest)}
 	}
 	if bytecode := value(base, BytecodeCheckerVar); bytecode != "" {
 		pair, err := readHeldBytecode(held.dir, bytecode, held.files[checkProgram])
 		if err != nil {
-			return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+			return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 				Err: fmt.Errorf("%s=%s, and the bytecode pair of the check at %s could not be verified: %w", BytecodeCheckerVar, shownText(bytecode), shownText(check), err)}
 		}
 		held.bytecode = pair
 	}
-	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
-	if err != nil {
-		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
-			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, checker, err)}
-	}
-	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
+	return check, &held, nil
 }
 
 const PrivateCopyBase = "/var/run/legion/private"

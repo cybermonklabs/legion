@@ -115,10 +115,13 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		arg := argv[i]
 		switch {
 		case len(walk.path) == 0 && arg == "help":
-			if err := ghHelpTarget(argv[i+1:], help); err != nil {
+			path, err := ghHelpTarget(argv[i+1:], help)
+			if err != nil {
 				return Target{}, err
 			}
-			return printsOnly(nil), nil
+			target := printsOnly(nil)
+			target.RewrittenArgs = append(slices.Clone(path), "--help")
+			return target, nil
 		case arg == "-R" || arg == "--repo":
 			if i+1 == len(argv) {
 				return Target{}, cannotPlace("-R/--repo", "has no value", false)
@@ -527,6 +530,8 @@ func ReentryRefusal(real string) error {
 
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
+	"alias import":   ghAliasSet,
+	"alias set":      ghAliasSet,
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
 	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
 	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",
@@ -535,6 +540,8 @@ var refusedCommands = map[string]string{
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
+
+const ghAliasSet = "sets a gh alias, and `legion gh` runs none and refuses a gh directory that sets one; run the gh command the alias would stand for"
 
 func refusedCommand(path []string) error {
 	for n := len(path); n > 0; n-- {
