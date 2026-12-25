@@ -890,6 +890,7 @@ jobs:
     env:
       OCI_ARCHIVE: loadtest
       OCI_ARTIFACT: loadtest-oci
+      LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
     steps:
       - *image_checkout
       - *image_buildx
@@ -902,8 +903,12 @@ jobs:
           target: loadtest
           platforms: linux/${{ matrix.arch }}
           provenance: false
+          load: true
+          tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      - name: Check the loadtest image at runtime
+        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
       - *upload_archive
       - *image_credential_tripwire
 
