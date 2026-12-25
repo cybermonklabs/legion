@@ -3,18 +3,30 @@ package admit
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 	t.Helper()
+	pool := migratedPool(t)
 	admission := New(record.NewStore(), nil, 1, testProject, nil)
 	admission.holdDeferred(map[string]intake.DispatchIssue{
 		"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5},
 		"LEGION-2": {Key: "LEGION-2", Status: "todo", Seq: 5},
 	}, 10)
-	releasing := admission.releasable(intake.DispatchConsumerPosition{AckFloorStream: 10})
+	position := givenUpSnapshotPosition(t, pool, admission)
+	var releasing map[string]heldSummary
+	inTx(t, pool, func(tx pgx.Tx) {
+		var replay []intake.DispatchIssue
+		var err error
+		releasing, replay, err = admission.prepareHoldRelease(t.Context(), tx, position)
+		if err != nil || len(replay) != 2 {
+			t.Fatalf("confirmed release will apply %d snapshots, error %v, want both", len(replay), err)
+		}
+	})
 	if len(releasing) != 2 {
 		t.Fatalf("the release at the target takes %d holds, want both", len(releasing))
 	}

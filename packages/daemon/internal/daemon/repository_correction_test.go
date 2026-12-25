@@ -118,6 +118,8 @@ func (r *correctionRig) listingAt(seq int64, status, resolved string) {
 	reconcileAdmission(r.t, r.pool, r.admission, []dispatch.IssueSummary{
 		{Key: correctionKey, Title: "root", Status: status, Rank: "A", HandedOver: true, LastSeq: seq, ResolvedRepo: resolved},
 	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	w := &workflowRuntime{pool: r.pool, admission: r.admission, handlers: []intake.Handler{r.engine, r.admission}}
+	applyGivenUpBootSnapshots(r.t, w, map[string]int64{correctionKey: seq})
 }
 
 func (r *correctionRig) follow(seq int64, resolved string) {

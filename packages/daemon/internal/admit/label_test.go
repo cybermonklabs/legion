@@ -291,6 +291,7 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 			t.Fatalf("Reconcile: %v", err)
 		}
 		drainRank(t, pool, admission)
+		applyProvedBootListing(t, pool, admission)
 	}
 
 	boot()

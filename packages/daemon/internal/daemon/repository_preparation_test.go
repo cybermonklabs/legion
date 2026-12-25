@@ -615,6 +615,9 @@ func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecove
 	if reads := installs.atBoot.Load(); reads != 0 {
 		t.Fatalf("the boot's listing made %d installation reads, want none: it runs inside the boot's bounded reconcile", reads)
 	}
+	waitUntilBootRepositoryReady(t, w, strangerRepo)
+	assertUnprovedBootRepositoryHold(t, w, handed)
+	applyGivenUpBootSnapshots(t, w, map[string]int64{handed: 1})
 	testwait.Eventually(t, handed+" admitted on "+strangerNamed+" by the recovery after the boot", func() bool {
 		got := recordedIssue(t, w, handed)
 		return got != nil && got.Repo == strangerNamed

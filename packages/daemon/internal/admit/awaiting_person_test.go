@@ -298,7 +298,8 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 		t.Fatalf("phase = %s, want the held root left where it stands", got)
 	}
 
-	position := intake.DispatchConsumerPosition{AckFloorStream: 100, Idle: true}
+	position := givenUpSnapshotPosition(t, pool, admission)
+	position.Idle = true
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-1", position, admission); err != nil {
 		t.Fatalf("apply the consumer position: %v", err)
 	}
