@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// acceptedSuggestionTree computes the replacement shared by Accept and the plan preview.
-// An empty id previews a quote that has not been marked yet.
 func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
 	tree := valid.Node()
 	budget := pmdoc.NewWriteBudget()
@@ -30,8 +28,6 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
 		return nil, err
 	}
-	// Inline replacements stay within the original spans and anchors, except
-	// the accepted suggestion's own mark and any replaced whole autolink.
 	inline := code || isInlineDocument(replacement)
 	if inline {
 		anchors, spans := pmdoc.MarksCovering(tree, match)

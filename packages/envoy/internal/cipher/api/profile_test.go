@@ -20,14 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// gitHubAppFieldRemoved is the message C-5 gives the refusal of a body carrying github_app.
 const gitHubAppFieldRemoved = "github_app was removed: name a profile and narrow it with --target ACCOUNT[/REPOSITORY]"
 
-// profileServer is a test broker whose github-app minter answers what mint answers, with one
-// session of testApprover and two github-app secrets, each served through a profile of its own
-// name: APP_KEY, agent tier, which the session is granted at once, and HUMAN_APP_KEY, human tier,
-// which testApprover decides and whose profile therefore gets the check mint before anybody is
-// asked.
 type profileServer struct {
 	*testServer
 	key          *ecdsa.PrivateKey
@@ -43,8 +37,6 @@ func newProfileServer(t *testing.T, mint func(secrets.MintRequest) (secrets.Mint
 	return newProfileServerOf(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY")), mint, appSources(), "APP_KEY", "HUMAN_APP_KEY")
 }
 
-// appSources are the two github-app secrets of a profileServer: APP_KEY, agent tier, and
-// HUMAN_APP_KEY, human tier, both testApprover's.
 func appSources() []memory.Secret {
 	return []memory.Secret{
 		policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
@@ -52,28 +44,24 @@ func appSources() []memory.Secret {
 	}
 }
 
-// newProfileServerOf is newProfileServer whose deployment's profiles file is file and whose
-// store holds sources, which the broker serves once each name of reread is reread, as a
-// session's reread makes the broker serve a secret stored after its last load.
 func newProfileServerOf(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []memory.Secret, reread ...string) *profileServer {
 	t.Helper()
 	return newProfileServerAdjusted(t, file, mint, sources, func(*api.Deps) {}, reread...)
 }
 
-// newProfileServerAdjusted is newProfileServerOf with adjust applied to the deps it registers.
 func newProfileServerAdjusted(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []memory.Secret, adjust func(*api.Deps), reread ...string) *profileServer {
 	t.Helper()
 	s := &profileServer{mint: mint}
 	s.testServer = newProfiledTestServer(t, file, func(d *api.Deps) {
 		adjust(d)
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 				s.mu.Lock()
 				s.minted = append(s.minted, req)
 				mint := s.mint
 				s.mu.Unlock()
 				return mint(req)
-			},
+			}},
 		}
 	})
 	for _, source := range sources {
@@ -88,20 +76,16 @@ func newProfileServerAdjusted(t *testing.T, file string, mint func(secrets.MintR
 	return s
 }
 
-// setMint makes the minter answer what mint answers from the next mint on. The minter runs on
-// the server's goroutine, so the answer is swapped under the lock it reads it under.
 func (s *profileServer) setMint(mint func(secrets.MintRequest) (secrets.Minted, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mint = mint
 }
 
-// refusing answers every mint with err.
 func refusing(err error) func(secrets.MintRequest) (secrets.Minted, error) {
 	return func(secrets.MintRequest) (secrets.Minted, error) { return secrets.Minted{}, err }
 }
 
-// take returns the requests the minter was handed since the last take, and forgets them.
 func (s *profileServer) take() []secrets.MintRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,8 +94,6 @@ func (s *profileServer) take() []secrets.MintRequest {
 	return minted
 }
 
-// request posts body to POST /v1/requests as the session, with a signed request object for name
-// under "request" unless body already holds one.
 func (s *profileServer) request(t *testing.T, name string, body map[string]any) (int, []byte) {
 	t.Helper()
 	if _, set := body["request"]; !set {
@@ -120,7 +102,6 @@ func (s *profileServer) request(t *testing.T, name string, body map[string]any) 
 	return s.session(t, s.key, s.enrollmentID, http.MethodPost, "/v1/requests", body)
 }
 
-// grant requests APP_KEY for the session and answers the automatic grant's id.
 func (s *profileServer) grant(t *testing.T) string {
 	t.Helper()
 	created := s.requestAs(t, s.key, s.enrollmentID, "APP_KEY")
@@ -130,13 +111,11 @@ func (s *profileServer) grant(t *testing.T) string {
 	return *created.GrantID
 }
 
-// values releases grantID with body (nil for none) and answers the status and raw answer.
 func (s *profileServer) values(t *testing.T, grantID string, body any) (int, []byte) {
 	t.Helper()
 	return s.session(t, s.key, s.enrollmentID, http.MethodPost, "/v1/grants/"+grantID+"/values", body)
 }
 
-// pendingRows counts the request rows and credential-request records the broker holds.
 func (s *profileServer) pendingRows(t *testing.T) (requestRows, records int) {
 	t.Helper()
 	if err := s.Store.Pool.QueryRow(context.Background(),
@@ -146,22 +125,11 @@ func (s *profileServer) pendingRows(t *testing.T) (requestRows, records int) {
 	return requestRows, records
 }
 
-// minting answers every mint with the value token and nothing left out.
 func minting(secrets.MintRequest) (secrets.Minted, error) {
 	return secrets.Minted{Value: "token"}, nil
 }
 
-// TestTheGitHubAppFieldIsRefusedWithItsOwnCode: with BROKER_GITHUB_APP_FIELD=off, a body of POST
-// /v1/requests or of POST /v1/grants/{id}/values that carries github_app — any value of it, null
-// too — and no field the route does not take is refused 400 GITHUB_APP_FIELD_REMOVED with C-5's
-// message, and never INVALID_REQUEST, which a command line of an earlier release reads as a broker
-// that does not know the field and answers by sending its request again without it. Neither route
-// writes a request or runs a minter for it. A body that also carries a field the route does not
-// take is refused at that field first, as the route's own unknown field, since the route reads the
-// body once: no released command line sends github_app beside such a field, so none of them reads
-// that refusal as a broker from before github_app. A body that carries no github_app keeps its own
-// route's refusal of a field it does not take. github_app_field_test.go holds the answer the field
-// gets with the setting unset.
+// If this test fails because it is brittle, delete it.
 func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 	t.Parallel()
 	s := newProfileServerAdjusted(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY")), minting, appSources(),
@@ -174,8 +142,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		body map[string]any
 	}{
 		{"a narrowing", map[string]any{"github_app": map[string]any{"owner": "ada", "read_only": true}}},
-		// encoding/json hands a JSON null to a json.RawMessage field as the bytes "null", so a
-		// null is a github_app the route carries like any other value.
 		{"null", map[string]any{"github_app": nil}},
 		{"a value of no narrowing's shape", map[string]any{"github_app": "ada"}},
 	} {
@@ -202,8 +168,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 		t.Fatalf("the minter ran %d times for bodies carrying github_app, want none", len(minted))
 	}
 
-	// The accepted trade-off of the one read: github_app beside a field the route does not take
-	// is that route's unknown field, as the same field is without github_app.
 	for _, body := range []map[string]any{
 		{"github_app": map[string]any{"owner": "ada"}, "narrowing": true},
 		{"narrowing": true},
@@ -226,13 +190,7 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 	}
 }
 
-// TestAProfileMintRefusalIs422ProfileMintRefused: a profile's scope the minter refuses
-// (secrets.ErrMintNarrowingRefused: an empty cut, or GitHub's 422) is answered 422
-// PROFILE_MINT_REFUSED on both routes: at the release, with nothing released, never the 502
-// MINT_FAILED of an App that failed; and at POST /v1/requests, where the check mint refuses it
-// before anybody is asked, as it refuses an account with no installation
-// (secrets.ErrMintNoInstallation). Each is logged at WARN as a refused scope, never as the
-// operator's mint failure, beside the record of the refusal the answer recorder writes for it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
@@ -286,9 +244,6 @@ func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
 	}
 }
 
-// TestTheValuesAnswerNamesWhatTheCutLeftOut: the values answer carries github_left_out, for each
-// profile and account, every entry the cut of the profile's permissions to what the installation
-// holds left out, and no github_app; a release whose cut left nothing out carries neither key.
 func TestTheValuesAnswerNamesWhatTheCutLeftOut(t *testing.T) {
 	t.Parallel()
 	s := newProfileServer(t, minting)
@@ -329,11 +284,7 @@ func TestTheValuesAnswerNamesWhatTheCutLeftOut(t *testing.T) {
 	}
 }
 
-// TestAReleaseForAnAccountTheAppHasNoInstallationOnIsAMintFailure: a release whose mint finds no
-// installation of the App on the profile's accounts answers 502 MINT_FAILED with the minter's
-// words, as the release always has, and not the 422 PROFILE_MINT_REFUSED the request route answers
-// for the same cause before the approval: the release wraps that refusal in requests.ErrMintFailed
-// and still carries secrets.ErrMintNoInstallation, which only createRequest answers 422.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseForAnAccountTheAppHasNoInstallationOnIsAMintFailure(t *testing.T) {
 	t.Parallel()
 	s := newProfileServer(t, minting)

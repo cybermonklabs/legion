@@ -6,7 +6,7 @@ body: |-
   in the quality report.
   `cmd/code-rules` runs every analyzer of `lint.Analyzers`; the Bazel test
   `//packages/envoy:code_rules_vet` runs it as `go vet -vettool` over the module for linux, once for
-  each build tag set that `.github/scripts/go_build_tags.py` prints, and fails on a finding, which
+  each build tag set that `bazel/go/go_build_tags.py` prints, and fails on a finding, which
   names the file, the line and the analyzer. It starts from an empty Go build cache, since a vet
   result's cache key holds only the files the build compiles and some analyzers also read the files
   it leaves out. The analyzers' own tests are the `go_test` targets of `internal/lint`.

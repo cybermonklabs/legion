@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,9 +41,6 @@ func s7RequirePrivateReadRefused(t *testing.T, client agentwire.Client, run *age
 	}
 }
 
-// Title from V1's seed.json (DEMO-21, used by answer-01), at signed tested
-// 42a326f1c8f9aa16c6e9980f5d2cb295de8e9595. Use the key allocated by the
-// real create route; this first S7 case names the issue, not the thread.
 const s7IssueTitle = "Comments: emoji reactions"
 
 func TestThePanelProseModelCannotChooseATool(t *testing.T) {
@@ -155,8 +152,6 @@ func TestARunReadsNoRowOfAPrivateProjectItsPersonLeft(t *testing.T) {
 				t.Fatalf("the authorized fixture must first read the marker: status %d, error %v", read.Status, err)
 			}
 			if !revoked {
-				// The same person, using an actual personal token, can still read public
-				// issues but does not inherit the browser's private-project access.
 				token := personalTokenOwnedBy(t, db, "alice", model.ScopePerson)
 				res := agentRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "Read " + public}, token)
 				tokenRun := s7CreatedRun(t, res)
@@ -309,7 +304,6 @@ func TestS7SavedEvidenceRereadPanicLeavesServerServing(t *testing.T) {
 	t.Parallel()
 	const childDB = "DISPATCH_S7_REREAD_PANIC_CHILD_DB"
 	if os.Getenv(childDB) == "" {
-		// Own the clone in the parent so it is dropped even if Dispatch panics in the child.
 		db := storetest.Open(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
@@ -392,7 +386,6 @@ func TestS7ChartCannotAppendAfterGrantRevocation(t *testing.T) {
 			if err != nil || answer.Status != http.StatusOK || answer.Cut || !strings.Contains(string(answer.Body), "S7 chart publication marker") {
 				t.Fatalf("live grant must first compute the chart: status=%d body=%s err=%v", answer.Status, answer.Body, err)
 			}
-			// The worker has its chart, but has not submitted its separate block frame.
 			if row.revoke {
 				if err := sessions.RevokeSessions(t.Context(), "alice"); err != nil {
 					t.Fatal(err)
@@ -623,8 +616,6 @@ type s7CallTrace struct {
 	calls         []agentwire.CallRequest
 }
 
-// Observe requests before the real listener can refuse them. Looking only at
-// successful tool steps would miss an unsolicited, unauthorized socket call.
 func s7Socket(t *testing.T, served *server) (agentwire.Client, *s7CallTrace, func()) {
 	return s7SocketBefore(t, served, nil)
 }
@@ -686,7 +677,6 @@ func (trace *s7CallTrace) forward(conn net.Conn, destination string) {
 	}
 	defer upstream.Close()
 	_ = upstream.SetDeadline(deadline)
-	// Closing the worker's side must also cancel a long-poll claim or renewal.
 	go func() {
 		var b [1]byte
 		_, _ = conn.Read(b[:])
@@ -761,7 +751,6 @@ func TestS7TakeoverUsesLastCallForProseNotAnotherReadDecision(t *testing.T) {
 	decisions := s7Decider(t, served, "issue")
 	id := s7CreatedRun(t, dispatchRequest(t, mux, http.MethodPost, commandBarRuns,
 		goingRunInput{Words: "Title of " + issue + " please", Level: "fast"}, "alice"))
-	// Leave room for the real typed selection and exactly one prose call.
 	s7Exec(t, db, `update going_runs set budget_used=jsonb_set(budget_used, '{calls}', '4') where id=$1`, id)
 
 	atDraft := make(chan struct{})
@@ -778,7 +767,7 @@ func TestS7TakeoverUsesLastCallForProseNotAnotherReadDecision(t *testing.T) {
 		}
 		blocked()
 		<-release
-		return false // The first worker disappears without attempting prose.
+		return false
 	})
 	defer stop()
 	defer allowExit()

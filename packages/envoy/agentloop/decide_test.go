@@ -12,12 +12,8 @@ import (
 	"testing"
 )
 
-// systemOnePrice is what the fixture's decision model charges, in USD per million tokens.
 var systemOnePrice = Price{Input: 3, Output: 15}
 
-// newDecideFixture is a decision put to s, with the one System One model, a token read from a
-// file on every attempt, as the run fixture's endpoint reads one, and the run fixture's time bound
-// (runnerTime) and base transport (fixtureBase).
 func newDecideFixture(t *testing.T, s *standIn) DecideRequest {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -34,7 +30,6 @@ func newDecideFixture(t *testing.T, s *standIn) DecideRequest {
 	}
 }
 
-// decideQuestions are one question of each shape the API answers.
 func decideQuestions() map[string]Question {
 	return map[string]Question{
 		"answered":  {Type: "noul", Instructions: "The note answers the question."},
@@ -44,7 +39,6 @@ func decideQuestions() map[string]Question {
 	}
 }
 
-// decideAnswer is the body the API sends for the four questions, one answer of each shape.
 const decideAnswer = `{
   "model": "systemone-standin",
   "answers": {
@@ -56,9 +50,6 @@ const decideAnswer = `{
   "usage": {"input_tokens": 400, "output_tokens": 60}
 }`
 
-// A decision posts the model, the state and the questions as the caller wrote them to the
-// System One path, authorized with the endpoint's token as a bearer token, and reads every shape
-// of answer back with its own fields, priced at the model's prices.
 func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, reply{body: []byte(decideAnswer)})
@@ -126,15 +117,12 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 		}
 	}
 
-	// The response's own token counts, at $3 and $15 per million tokens.
 	wantCost := (400*systemOnePrice.Input + 60*systemOnePrice.Output) / 1e6
 	if u := result.Usage; u.Input != 400 || u.Output != 60 || !u.Metered || math.Abs(u.CostUSD-wantCost) > 1e-12 {
 		t.Errorf("usage %+v, want the response's counts priced at $%.10f", u, wantCost)
 	}
 }
 
-// asJSON reads v back through JSON, so a test compares what the wire would carry rather than the
-// Go value.
 func asJSON(t *testing.T, v any, into any) {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -146,8 +134,6 @@ func asJSON(t *testing.T, v any, into any) {
 	}
 }
 
-// A decision retries a server error once: a second failure is a provider error after two
-// requests, and an answer to the retry is the decision's answer, also after two requests.
 func TestDecideReportsAProviderErrorAfterOneRetry(t *testing.T) {
 	t.Parallel()
 	failed := reply{
@@ -180,8 +166,6 @@ func TestDecideReportsAProviderErrorAfterOneRetry(t *testing.T) {
 	}
 }
 
-// A request a decision cannot be made from at all is an error rather than a fault: nothing comes
-// back in the result and nothing reaches the wire.
 func TestDecideRefusesARequestItCannotRun(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t)
@@ -213,8 +197,6 @@ func TestDecideRefusesARequestItCannotRun(t *testing.T) {
 	}
 }
 
-// An answer that is not the shape the API answers in is malformed, whether it is no JSON at all
-// or a body that holds no answers and no usage.
 func TestDecideReportsAMalformedBody(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -284,16 +266,8 @@ func TestDecideNoulProbability(t *testing.T) {
 		})
 	}
 }
-
-// A decision reads a bounded answer: an endpoint that answers with more than the cap is
-// malformed, the detail names the cap, and the caller is not made to hold the body. The same
-// answer within the cap is read as the answer it is, so it is the length and nothing else that
-// the fault reports. An oversized body that came with a failing status is that status, since
-// what the caller must be told of an error page is the error.
 func TestDecideRefusesAnAnswerPastTheCap(t *testing.T) {
 	t.Parallel()
-	// A whole, valid answer with a padding field, so a body that is refused is refused for
-	// its length rather than for its shape.
 	padded := func(padding int) []byte {
 		answer := map[string]any{
 			"model":   "systemone-standin",
@@ -329,9 +303,6 @@ func TestDecideRefusesAnAnswerPastTheCap(t *testing.T) {
 		t.Errorf("the answer within the cap: %+v, want the one answer it holds: %s", result, result.Detail)
 	}
 
-	// The status is read before the length, so an error page past the cap is the
-	// provider's error rather than a malformed answer. A 5xx is retried once, which
-	// Retry-After keeps to no wait, so the stand-in answers twice.
 	page := []byte("<html><body>" + strings.Repeat("a", answerLimit) + "</body></html>")
 	failing := make([]reply, 2)
 	for i := range failing {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch Plan tab loads the names of its links in batches instead of reading a reference graph for each link.
+time: 2026-12-23T20:48:28Z
+custom:
+  Issue: INFRA-5939

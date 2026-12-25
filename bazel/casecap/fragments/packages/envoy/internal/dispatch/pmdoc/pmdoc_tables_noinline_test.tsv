@@ -1,0 +1,13 @@
+["TestReadForDisplayMatchesItsFixtures"]	300
+["TestTableCodePipesFindsEverySpanInDocumentOrder"]	300
+["TestTableCodePipesNamesTheCellAndWhatToWriteInstead"]	300
+["TestTableDescendantIDsListsEachTablesBlockIDsOnce"]	300
+["TestTableRowFragmentRefusalNamesTheCallersLine"]	300
+["TestTableRowInsertAfterCellAnchorExtendsContainingTable"]	300
+["TestTableRowInsertAnswersAsTheDocumentWrite"]	300
+["TestTableRowInsertBeforeCellAnchorExtendsContainingTable"]	300
+["TestTableRowInsertPadsRowsToContainingTableWidth"]	300
+["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300
+["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300
+["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300
+["TestTablesShareOneSpanBudgetInDocumentOrder"]	300

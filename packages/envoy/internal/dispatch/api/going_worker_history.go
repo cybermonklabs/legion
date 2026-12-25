@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// priorWorkerTurns projects earlier turns of the same owner and conversation.
-// A saved answer inherits the authorization of its evidence, not the model's text.
-// This slice can prove that inheritance for single-issue turns only. The worker
-// reuses these notes only for a new answer about that same issue.
 func (a *AgentListener) priorWorkerTurns(ctx context.Context, run *goingrun.Claimed, caller resolvedCaller) ([]agentwire.Turn, *agentwire.Error) {
 	rows, err := a.s.deps.Store.Pool.Query(ctx, `
 		select e.id::text, left(e.words, 4000),
@@ -70,8 +66,6 @@ func (a *AgentListener) priorWorkerTurns(ctx context.Context, run *goingrun.Clai
 	return turns, nil
 }
 
-// verifyWorkerEvidence rechecks the current lease, grant and saved sources
-// before a prose attempt or publication of a sourced reply or block.
 func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token string) *agentwire.Error {
 	request := agentwire.CallRequest{Run: run, LeaseToken: token}
 	caller, refusal := a.authorizeCall(ctx, request)
@@ -107,8 +101,6 @@ func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token str
 			return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
 		}
 		if goingWriteTool(tool) {
-			// An approved write is evidence only where the server recorded
-			// its outcome for this run and step. Never replay it as a read.
 			saved, err := a.savedGoingWrite(ctx, run, source.step)
 			if err != nil {
 				return goingAgentFailed(agentwire.CallFrames, err)
