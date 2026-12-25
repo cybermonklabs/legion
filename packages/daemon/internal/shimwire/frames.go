@@ -828,7 +828,13 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
+// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
+// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
+// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
+// merged head as malformed; the read again then fails and the first read's work stands, as when the
+// daemon refused to send it.
+var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
