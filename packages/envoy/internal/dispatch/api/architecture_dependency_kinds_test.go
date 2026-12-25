@@ -365,20 +365,23 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 		}
 	}
 	for _, read := range referencesReads {
-		for _, row := range []struct{ query, names string }{
-			{"dependency_kind=compile", `"compile"`},
-			{"dependency_kind=Build", `"Build"`},
-			{"dependency_kind=+runtime+", `" runtime "`},
-			{"dependency_kind=", `""`},
-			{"dependency_kind=build&dependency_kind=runtime", "is given 2 times; it takes one value"},
-			{"dependency_kind=build;runtime", ""},
-			{"dependency_kind=%zz", ""},
-			{"dependency%5Fkind=build;runtime", ""},
-			{"dependency_kind=build&other=a;b", ""},
-			{"other=a;dependency_kind=build", ""},
+		for _, row := range []struct {
+			query, names string
+			undecodable  bool
+		}{
+			{"dependency_kind=compile", `"compile"`, false},
+			{"dependency_kind=Build", `"Build"`, false},
+			{"dependency_kind=+runtime+", `" runtime "`, false},
+			{"dependency_kind=", `""`, false},
+			{"dependency_kind=build&dependency_kind=runtime", "is given 2 times; it takes one value", false},
+			{"dependency_kind=build;runtime", "", true},
+			{"dependency_kind=%zz", "", true},
+			{"dependency%5Fkind=build;runtime", "", true},
+			{"dependency_kind=build&other=a;b", "", true},
+			{"other=a;dependency_kind=build", "", true},
 		} {
 			target := referencesTarget(read.path, "from", "api", nil) + "&" + row.query
-			namesKey := row.names != "" || read.list == "edges"
+			namesKey := !row.undecodable || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 				refusal := decodeBody[errorBody](t, response)

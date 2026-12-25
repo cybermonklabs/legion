@@ -6,8 +6,11 @@ body: |-
   filtered nothing. A query that names no dependency_kind is read as before. The architecture
   notes' parser (`notes.Parse`, which `architecture-check` and Dispatch's importer call) reads a note
   whose front matter is one flow mapping over several lines and whose depends_on mapping opens and
-  closes on the line of its key; before, it refused that note as one whose depends_on spreads over
-  more than one line.
+  closes on the line of its key; before, it refused such a note, as one whose depends_on spreads
+  over more than one line, when the outer mapping was still open at the end of the depends_on line.
+  A note refused for a depends_on that spreads over more than one line now also names each bad edge
+  of it, and a depends_on with several keys or entries that are lists gets the form problem once,
+  not once for each.
 time: 2026-12-24T10:14:05.447560159Z
 custom:
     Issue: pr13362

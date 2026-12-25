@@ -67,21 +67,21 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:
 		for _, entry := range node.Content {
 			if entry.Kind != yaml.ScalarNode {
-				d.problems = append(d.problems, dependsOnForm)
+				d.formProblem()
 				continue
 			}
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
 		}
 		return nil
 	case node.Kind != yaml.MappingNode || node.Style&yaml.FlowStyle == 0:
-		d.problems = append(d.problems, dependsOnForm)
+		d.formProblem()
 		return nil
 	}
 	written := map[string]int{}
 	for pair := 0; pair+1 < len(node.Content); pair += 2 {
 		key, value := node.Content[pair], node.Content[pair+1]
 		if key.Kind != yaml.ScalarNode {
-			d.problems = append(d.problems, dependsOnForm)
+			d.formProblem()
 			continue
 		}
 		target := key.Value
@@ -295,12 +295,15 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
 	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
-		matter.DependsOn.edges = nil
-		if !slices.Contains(matter.DependsOn.problems, dependsOnForm) {
-			matter.DependsOn.problems = append(matter.DependsOn.problems, dependsOnForm)
-		}
+		matter.DependsOn.formProblem()
 	}
 	return matter, body, nil
+}
+
+func (d *dependsOn) formProblem() {
+	if !slices.Contains(d.problems, dependsOnForm) {
+		d.problems = append(d.problems, dependsOnForm)
+	}
 }
 
 func flowDependsOn(block string) (*yaml.Node, *yaml.Node) {

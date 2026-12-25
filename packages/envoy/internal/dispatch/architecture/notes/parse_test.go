@@ -281,8 +281,8 @@ func TestParseDependsOnKinds(t *testing.T) {
 			name:  "an empty list and one id are no mapping, and name the form",
 			files: map[string][]byte{"x.md": note("depends_on: []"), "y.md": note("depends_on: a"), "a.md": note("title: A")},
 			problems: []string{
-				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
-				"y.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"x.md: " + formProblem,
+				"y.md: " + formProblem,
 			},
 		},
 		{
@@ -293,7 +293,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"x.md: " + formProblem,
 			},
 		},
 		{
@@ -303,7 +303,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"a.md": note("title: A"),
 			},
 			problems: []string{
-				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"x.md: " + formProblem,
 			},
 		},
 		{
@@ -315,7 +315,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"y.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"y.md: " + formProblem,
 			},
 		},
 		{
@@ -337,7 +337,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"x.md: " + formProblem,
 			},
 		},
 		{
@@ -373,6 +373,31 @@ func TestParseDependsOnKinds(t *testing.T) {
 			name:     "a quoted kind holding a comment mark and a closer keeps the problem that names its edge",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: '#}'}"), "a.md": note("title: A")},
 			problems: []string{`x.md: depends_on edge "a" has the unknown kind "#}" (write build or runtime)`, "x.md: " + formProblem},
+		},
+		{
+			name:     "a target id holding a comment mark keeps the problem that names it",
+			files:    map[string][]byte{"x.md": note("depends_on: {'nobody#': build}"), "a.md": note("title: A")},
+			problems: []string{`x.md: unknown depends_on "nobody#"`, "x.md: " + formProblem},
+		},
+		{
+			name:  "a kind holding a comment mark keeps the problems of the other edges",
+			files: map[string][]byte{"x.md": note("depends_on: {nobody: build, x: runtime, a: 'build#'}"), "a.md": note("title: A")},
+			problems: []string{
+				`x.md: depends_on edge "a" has the unknown kind "build#" (write build or runtime)`,
+				`x.md: unknown depends_on "nobody"`,
+				"x.md: component depends on itself",
+				"x.md: " + formProblem,
+			},
+		},
+		{
+			name:     "a mapping that breaks keeps the problem of an edge to no note",
+			files:    map[string][]byte{"x.md": note("depends_on: {nobody: build,\n  g: runtime}"), "a.md": note("title: A"), "g.md": note("title: G")},
+			problems: []string{`x.md: unknown depends_on "nobody"`, "x.md: " + formProblem},
+		},
+		{
+			name:     "keys and entries that are lists name the form once",
+			files:    map[string][]byte{"x.md": note("depends_on: {[a]: build, [g]: runtime}"), "y.md": note("depends_on: [[a], [g]]"), "a.md": note("title: A"), "g.md": note("title: G")},
+			problems: []string{"x.md: " + formProblem, "y.md: " + formProblem},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -411,8 +436,7 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, matter string }{
 		{"the mapping breaks after an edge", "depends_on: {a: build,\n  g: runtime}"},
-		{"a key that is a list, in a mapping that breaks", "depends_on: {[a]: build,\n  g: runtime}"},
-		{"an edge to no note, in a mapping that breaks", "depends_on: {nobody: build,\n  g: runtime}"},
+		{"keys that are lists, in a mapping that breaks", "depends_on: {[a]: build,\n  [g]: runtime}"},
 		{"the mapping starts on the next line", "depends_on:\n  {a: build, g: runtime}"},
 		{"each edge on a line of its own", "depends_on: {\n  a: build,\n  g: runtime\n}"},
 		{"the mapping closes on the next line", "depends_on: {a: build, g: runtime\n  }"},
