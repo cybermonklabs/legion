@@ -53,8 +53,7 @@ type legacyCIRun struct {
 
 func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) []legacyCIHead {
 	reads := make([]legacyCIHead, len(heads))
-	if gate != nil {
-		snapshot := mergebot.LegacySnapshotChecks(ctx)
+	if snapshot := mergebot.LegacySnapshotChecks(ctx); gate != nil && !snapshot.ReadLive {
 		for i, head := range heads {
 			if gate.skips(gate.at, head) {
 				reads[i].skipped = true
@@ -97,6 +96,10 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 	group, readCtx := errgroup.WithContext(ctx)
 	group.SetLimit(ciHeadReadConcurrency)
 	for i, head := range heads {
+		if gate != nil && gate.skips(gate.at, head) {
+			reads[i].skipped = true
+			continue
+		}
 		group.Go(func() error {
 			reads[i].runs, reads[i].err = s.readLegacyCIRuns(readCtx, head, names)
 			return nil

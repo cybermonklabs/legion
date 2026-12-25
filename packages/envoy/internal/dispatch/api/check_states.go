@@ -905,6 +905,7 @@ type publishedCheckState struct {
 	state    string
 	reason   string
 	roles    []string
+	results  []string
 	ciCase   string
 	eventSeq int64
 }
@@ -1003,7 +1004,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				deferredBacklog = deferredBacklog || held && row.eventSeq == 0
 				continue
 			}
-			if held && row.eventSeq != 0 && row.sameState(state) {
+			if held && row.eventSeq != 0 && row.sameState(state) && sameStringSet(row.results, state.results) {
 				continue
 			}
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
@@ -1130,8 +1131,10 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
-		from check_states where issue_key = $1`, issue)
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq, e.payload->'results'
+		from check_states s
+		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
+		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
@@ -1139,7 +1142,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq, &row.results); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
