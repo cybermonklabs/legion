@@ -115,10 +115,12 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 
 // A task identity of a document whose block index holds every version reads the index and no
 // stored version's text: the index records a block at each version that changed its text, and
-// records it with no text at the version that dropped it, so the identity of a task held since the
-// first version costs the same read as one written yesterday. The identities are the ones the walk
-// over the stored versions answers: the control takes one version out of the index, which sends
-// the same read back to that walk, and the identities do not move.
+// records it with no text at the version that dropped it, so one statement over a task's own rows
+// answers a run that began at the first version. An id the renderer writes as a quoted attribute
+// rather than a shortcut reads back the same way. The identities are the ones the walk over the
+// stored versions answers: one control takes a version out of the index and another takes a task's
+// rows out of it, each of which sends the same read back to that walk, and the identities do not
+// move.
 func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -126,9 +128,10 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 	const versionCount = 40
 	const steady = ":::plan_task{#steady steps=\"tester\"}\nKeep testing.\n:::\n"
 	const dropped = ":::plan_task{#dropped steps=\"tester\"}\nTest the part that comes and goes.\n:::\n"
+	const quoted = ":::plan_task{id=\"step.one\" steps=\"tester\"}\nTest the part whose id takes a quoted attribute.\n:::\n"
 	held := func(number int) bool { return number <= 4 || number >= 8 }
 	markdownOf := func(number int) string {
-		markdown := "# Plan\n\nVersion " + strconv.Itoa(number) + ".\n\n" + steady
+		markdown := "# Plan\n\nVersion " + strconv.Itoa(number) + ".\n\n" + steady + "\n" + quoted
 		if held(number) {
 			markdown += "\n" + dropped
 		}
@@ -168,8 +171,9 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 		return identities
 	}
 	want := map[string]string{
-		"steady":  refs.BlockAddress(refKey, "steady") + "@1",
-		"dropped": refs.BlockAddress(refKey, "dropped") + "@8",
+		"steady":   refs.BlockAddress(refKey, "steady") + "@1",
+		"step.one": refs.BlockAddress(refKey, "step.one") + "@1",
+		"dropped":  refs.BlockAddress(refKey, "dropped") + "@8",
 	}
 	before := returned.rows.Load()
 	if identities := identify(t, "from the whole index"); !maps.Equal(identities, want) {
@@ -188,6 +192,21 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 	}
 	if rows := returned.rows.Load() - before; rows == 0 {
 		t.Error("the read of a document the index misses a version of returned no stored version, so it did not walk them")
+	}
+	if _, err := database.Pool.Exec(ctx,
+		`insert into document_indexed_versions (artifact_id, version) values ($1, $2)`, artifactID, 20); err != nil {
+		t.Fatalf("put version 20 back in the index: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx,
+		`delete from document_block_texts where artifact_id = $1 and block_id = $2`, artifactID, "dropped"); err != nil {
+		t.Fatalf("take the rows of dropped out of the index: %v", err)
+	}
+	before = returned.rows.Load()
+	if identities := identify(t, "with the rows of dropped out of the index"); !maps.Equal(identities, want) {
+		t.Errorf("the walk answers %v, want %v: a read that gives up leaves every run for the walk", identities, want)
+	}
+	if rows := returned.rows.Load() - before; rows == 0 {
+		t.Error("the read of a document whose index holds no row of a task returned no stored version, so it did not walk them")
 	}
 }
 
