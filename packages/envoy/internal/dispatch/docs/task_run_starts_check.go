@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,12 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func VerifyTaskRunStartsSample(ctx context.Context, pool *store.Pool) error {
+func VerifyTaskRunStarts(ctx context.Context, pool *store.Pool) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin task run start comparison: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+
+	plans, err := planTaskHistories(ctx, tx)
+	if err != nil {
+		return err
+	}
+	slog.Info("dispatch: found plan task histories", "documents", len(plans))
 	rows, err := tx.Query(ctx, `
 		with histories as (
 			select v.artifact_id, count(*) as versions
@@ -41,9 +46,22 @@ func VerifyTaskRunStartsSample(ctx context.Context, pool *store.Pool) error {
 	if err != nil {
 		return fmt.Errorf("read sampled document IDs: %w", err)
 	}
+	for _, id := range plans {
+		if slices.Contains(ids, id) {
+			continue
+		}
+		err := readTaskRunCheckVersions(ctx, tx, id, func(version taskRunStoredVersion) error {
+			_, err := readTaskRunBlocks(id, version)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
 	var total taskRunComparison
 	for _, id := range ids {
-		compared, err := compareDocumentTaskRunStarts(ctx, tx, id)
+		_, plan := slices.BinarySearch(plans, id)
+		compared, err := compareDocumentTaskRunStarts(ctx, tx, id, plan)
 		if err != nil {
 			return err
 		}
@@ -60,6 +78,66 @@ func VerifyTaskRunStartsSample(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
+func planTaskHistories(ctx context.Context, q store.Queryer) ([]string, error) {
+	var plans []string
+	artifactID, number := "00000000-0000-0000-0000-000000000000", 0
+	const batchSize = 512
+	for {
+		rows, err := q.Query(ctx, `
+			with page as materialized (
+				select id, artifact_id, number, markdown from artifact_versions
+				where (artifact_id, number) > ($1::uuid, $2)
+				order by artifact_id, number limit $3
+			)
+			select v.artifact_id::text, v.number,
+			       case when a.kind is distinct from 'doc' then false
+			            when v.markdown is null and not exists (
+			                select 1 from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null
+			            ) then false
+			            else coalesce(strpos(`+versions.TextOf("v")+`, $4) > 0, false) end
+			from page v left join artifacts a on a.id = v.artifact_id
+			order by v.artifact_id, v.number`, artifactID, number, batchSize, ":::"+planTaskBlockType)
+		if err != nil {
+			return nil, fmt.Errorf("find plan task histories: %w", err)
+		}
+		var plan bool
+		tag, err := pgx.ForEachRow(rows, []any{&artifactID, &number, &plan}, func() error {
+			if plan && (len(plans) == 0 || plans[len(plans)-1] != artifactID) {
+				plans = append(plans, artifactID)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("find plan task histories: %w", err)
+		}
+		if tag.RowsAffected() < batchSize {
+			return plans, nil
+		}
+	}
+}
+
+type taskRunStoredVersion struct {
+	number, schemaVersion int
+	markdown              *string
+	stored                map[string]int
+}
+
+func readTaskRunBlocks(artifactID string, version taskRunStoredVersion) ([]pmdoc.SourceBlock, error) {
+	if version.markdown == nil {
+		return nil, nil
+	}
+	source := versions.Stored{Number: version.number, Text: *version.markdown, SchemaVersion: version.schemaVersion}
+	if err := source.Admit(); err != nil {
+		return nil, fmt.Errorf("cannot admit document %s version %d at schema version %d: %w",
+			artifactID, version.number, version.schemaVersion, err)
+	}
+	blocks, err := pmdoc.VersionSource(source.Text)
+	if err != nil {
+		return nil, fmt.Errorf("cannot parse stored blocks for document %s version %d: %w", artifactID, version.number, err)
+	}
+	return blocks, nil
+}
+
 type taskRunComparison struct{ versions, tasks, mismatches int }
 
 type taskRunCheckVersion struct {
@@ -68,9 +146,7 @@ type taskRunCheckVersion struct {
 	stored map[string]int
 }
 
-func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifactID string) (taskRunComparison, error) {
-	var history []taskRunCheckVersion
-	memberships := make(map[string][]int)
+func readTaskRunCheckVersions(ctx context.Context, q store.Queryer, artifactID string, visit func(taskRunStoredVersion) error) error {
 	for after := 0; ; {
 		const batchSize = 128
 		rows, err := q.Query(ctx, `
@@ -78,45 +154,53 @@ func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifact
 			from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
 			where v.artifact_id = $1 and v.number > $2 order by v.number limit $3`, artifactID, after, batchSize)
 		if err != nil {
-			return taskRunComparison{}, fmt.Errorf("read document %s after version %d: %w", artifactID, after, err)
+			return fmt.Errorf("read document %s after version %d: %w", artifactID, after, err)
 		}
-		var number, schemaVersion int
-		var markdown *string
-		var stored map[string]int
-		tag, err := pgx.ForEachRow(rows, []any{&number, &markdown, &schemaVersion, &stored}, func() error {
-			version := taskRunCheckVersion{number: number, stored: stored}
-			stored = nil
-			if markdown != nil && strings.Contains(*markdown, planTaskBlockType) {
-				source := versions.Stored{Number: number, Text: *markdown, SchemaVersion: schemaVersion}
-				if err := source.Admit(); err != nil {
-					return fmt.Errorf("cannot admit document %s version %d at schema version %d", artifactID, number, schemaVersion)
-				}
-				blocks, err := pmdoc.VersionSource(*markdown)
-				if err != nil {
-					return fmt.Errorf("cannot parse stored blocks for document %s version %d", artifactID, number)
-				}
-				for _, block := range blocks {
-					if block.Type != planTaskBlockType || block.SavedID == "" {
-						continue
-					}
-					held := memberships[block.SavedID]
-					if len(held) != 0 && held[len(held)-1] == number {
-						continue
-					}
-					memberships[block.SavedID] = append(held, number)
-					version.tasks = append(version.tasks, block.SavedID)
-				}
+		var version taskRunStoredVersion
+		tag, err := pgx.ForEachRow(rows, []any{&version.number, &version.markdown, &version.schemaVersion, &version.stored}, func() error {
+			if err := visit(version); err != nil {
+				return err
 			}
-			history = append(history, version)
-			after = number
+			after = version.number
+			version.stored = nil
 			return nil
 		})
 		if err != nil {
-			return taskRunComparison{}, fmt.Errorf("compare document %s after version %d: %w", artifactID, after, err)
+			return fmt.Errorf("check document %s after version %d: %w", artifactID, after, err)
 		}
 		if tag.RowsAffected() < batchSize {
-			break
+			return nil
 		}
+	}
+}
+
+func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifactID string, plan bool) (taskRunComparison, error) {
+	var history []taskRunCheckVersion
+	memberships := make(map[string][]int)
+	err := readTaskRunCheckVersions(ctx, q, artifactID, func(row taskRunStoredVersion) error {
+		version := taskRunCheckVersion{number: row.number, stored: row.stored}
+		if plan {
+			blocks, err := readTaskRunBlocks(artifactID, row)
+			if err != nil {
+				return err
+			}
+			for _, block := range blocks {
+				if block.Type != planTaskBlockType || block.SavedID == "" {
+					continue
+				}
+				held := memberships[block.SavedID]
+				if len(held) != 0 && held[len(held)-1] == row.number {
+					continue
+				}
+				memberships[block.SavedID] = append(held, row.number)
+				version.tasks = append(version.tasks, block.SavedID)
+			}
+		}
+		history = append(history, version)
+		return nil
+	})
+	if err != nil {
+		return taskRunComparison{}, err
 	}
 	result := taskRunComparison{versions: len(history)}
 	for _, version := range history {
