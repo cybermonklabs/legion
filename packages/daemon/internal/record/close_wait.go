@@ -365,13 +365,20 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 	if !known || merge.Repo == "" || merge.Base == "" || merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
+	var fallback dispatch.CheckBasis
 	for _, basis := range check.ComparedWith {
-		if basis.Kind != dispatch.CheckBasisBranch || !f.Renames.Same(f.basisRepository(basis), merge.Repo) || onBase && basis.Branch != merge.Base {
+		if basis.Kind != dispatch.CheckBasisBranch || basis.Branch == "" ||
+			!f.Renames.Same(f.basisRepository(basis), merge.Repo) {
 			continue
 		}
-		return basis, true
+		if !onBase || basis.Branch == merge.Base {
+			return basis, true
+		}
+		if fallback.Branch == "" {
+			fallback = basis
+		}
 	}
-	return dispatch.CheckBasis{}, false
+	return fallback, fallback.Branch != ""
 }
 
 func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeAncestry) (dispatch.CheckBasis, bool) {
@@ -383,7 +390,7 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 		return basis, false
 	}
 	merge, _ := f.CheckMerge(check)
-	if sameCommit(basis.MergeCommit, merge.SHA) {
+	if basis.Branch == merge.Base && sameCommit(basis.MergeCommit, merge.SHA) {
 		return basis, true
 	}
 	for _, proof := range ancestry {

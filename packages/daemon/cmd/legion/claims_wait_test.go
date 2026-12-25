@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,8 +80,8 @@ func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
 	t.Parallel()
 	port, lists := heldSuspendDaemon(t, heldWorking)
 	var out, errb bytes.Buffer
-	var suspend action
-	cmd := claimsCommand("suspend", "", func(c *claimsCall) action {
+	var suspend clicmd.Action
+	cmd := claimsCommand("suspend", "", func(c *claimsCall) clicmd.Action {
 		c.clock = &steppedClock{now: time.Now()}
 		suspend = claimsSuspend(c)
 		return suspend

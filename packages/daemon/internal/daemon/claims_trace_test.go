@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -36,25 +37,47 @@ type tracedStatement struct {
 func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pid := conn.PgConn().PID()
-	if c.begun == nil {
-		c.begun = map[uint32]string{}
-	}
-	if conn.PgConn().TxStatus() == 'I' {
-		delete(c.begun, pid)
-	}
-	if data.SQL == "begin" || strings.HasPrefix(data.SQL, "begin ") {
-		c.begun[pid] = data.SQL
-	}
 	var callers []string
 	if claimsRelation.MatchString(data.SQL) {
 		callers = claimsCallers()
 	}
-	c.sent = append(c.sent, tracedStatement{SQL: data.SQL, Args: slices.Clone(data.Args), PID: pid, Begin: c.begun[pid], Callers: callers})
+	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', callers)
 	return ctx
 }
 
 func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idle := conn.PgConn().TxStatus() == 'I'
+	for i, query := range data.Batch.QueuedQueries {
+		var callers []string
+		if claimsRelation.MatchString(query.SQL) {
+			callers = claimsCallers()
+		}
+		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
+	}
+	return ctx
+}
+
+func (*claimsTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*claimsTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (c *claimsTrace) record(conn *pgx.Conn, sql string, args []any, idle bool, callers []string) {
+	pid := conn.PgConn().PID()
+	if c.begun == nil {
+		c.begun = map[uint32]string{}
+	}
+	if idle {
+		delete(c.begun, pid)
+	}
+	if sql == "begin" || strings.HasPrefix(sql, "begin ") {
+		c.begun[pid] = sql
+	}
+	c.sent = append(c.sent, tracedStatement{SQL: sql, Args: slices.Clone(args), PID: pid, Begin: c.begun[pid], Callers: callers})
+}
 
 func (c *claimsTrace) mark() int {
 	c.mu.Lock()
@@ -70,7 +93,7 @@ func (c *claimsTrace) since(mark int) []tracedStatement {
 
 func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), dsn, trace)
+	st, err := store.OpenGated(context.Background(), dsn, pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}

@@ -3,7 +3,6 @@ package blockers
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -70,16 +69,10 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			reads.MergeReads[key] = slices.Compact(dependents)
 		}
 	}
-	var parents []string
-	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
+	parents := record.StartedParents(issues, facts.Owed)
 	for _, parent := range parents {
 		for _, child := range facts.StartedParentWaits[parent].Open {
 			add(child.Key)
-		}
-		for _, child := range facts.RetroHolds[parent].Open {
-			add(child)
 		}
 	}
 	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)

@@ -62,16 +62,45 @@ test("a file upload carries the token as the form's precondition field", async (
   expect((body as FormData).get("precondition")).toBe(JSON.stringify({ document: TOKEN }));
 });
 
-test("an upload that names no token sends no precondition, in either shape", async () => {
+test("a text upload carries the count of deletes its base was read at in its JSON body", async () => {
+  const { api, sent } = recordingClient();
+  await api.uploadArtifact(
+    { issue: "CORE-1" },
+    {
+      content: "# Notes\n\nSecond version.\n",
+      delete_count: 3,
+      name: "notes.md",
+      precondition: { document: TOKEN },
+    },
+    bounds
+  );
+  expect(JSON.parse(sent().body as string).delete_count).toBe(3);
+});
+
+test("a file upload carries the count as the form's delete_count field, the number's text", async () => {
+  const { api, sent } = recordingClient();
+  await api.uploadArtifact(
+    { project: "CORE" },
+    { delete_count: 3, file: markdown(), name: "notes.md", precondition: { document: TOKEN } },
+    bounds
+  );
+  expect((sent().body as FormData).get("delete_count")).toBe("3");
+});
+
+test("an upload that names no token and no count sends neither, in either shape", async () => {
   const text = recordingClient();
   await text.api.uploadArtifact(
     { issue: "CORE-1" },
     { content: "# New\n", name: "new.md" },
     bounds
   );
-  expect(Object.keys(JSON.parse(text.sent().body as string))).not.toContain("precondition");
+  const json = Object.keys(JSON.parse(text.sent().body as string));
+  expect(json).not.toContain("precondition");
+  expect(json).not.toContain("delete_count");
 
   const file = recordingClient();
   await file.api.uploadArtifact({ issue: "CORE-1" }, { file: markdown(), name: "new.md" }, bounds);
-  expect((file.sent().body as FormData).has("precondition")).toBe(false);
+  const form = file.sent().body as FormData;
+  expect(form.has("precondition")).toBe(false);
+  expect(form.has("delete_count")).toBe(false);
 });

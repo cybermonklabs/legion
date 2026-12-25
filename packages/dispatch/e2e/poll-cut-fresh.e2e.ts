@@ -2,7 +2,7 @@
  *  broker's pending one, each changed while the issue page is open, and the ask a session writes
  *  reaches the page as the live socket's event */
 import { agentIn, messageTurn, writer } from "./agent-name";
-import { type FakeSession, setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
+import { type FakeSession, setLiveSessions, setSessionState } from "./agents";
 import {
   claimIssue,
   createAsk,
@@ -59,7 +59,9 @@ async function seedClaimed(sessionId: string, title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh states" });
   await patchIssue(issue.key, { status: "todo" });
-  await setLiveSessions([{ capabilities: ["aside", "btw"], session_id: sessionId, title }]);
+  await setLiveSessions([
+    { capabilities: ["aside", "btw"], session_id: sessionId, title, last_seen: Date.now() },
+  ]);
   const token = await mintAgentToken("poll-cut-fresh", "alice");
   await claimIssue(issue.key, { ...writer(sessionId, title), token });
   const message = await createMessage(
@@ -135,7 +137,6 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
     await reads.settle([STATES]);
 
     const change = reads.mark();
-    await setSessionLastSeen(worker, Date.now() - 6 * 60_000);
     await setSessionState(worker, "unresponsive");
     const took = await moveClockUntil(
       page,

@@ -34,18 +34,18 @@ body: |-
   A claim that still serves an earlier run is a live claim kept across a new generation of its
   issue whose first task of the new run is not yet delivered. Admission's owed-entry repair passes
   over such a claim, and nothing else brings its pod back. The daemon sends a resume task with no
-  entry to a ready worker that holds its issue's phase with no work pending, to a silent phase
-  worker and to a suspended owner that the boot resumes, each only when its claim is level with
-  its phase entry. A claim behind its entry gets that entry's task instead. A task of news alone is
+  entry to a ready worker that holds its issue's phase with no work pending and to a suspended
+  owner that the boot resumes, each only when its claim is level with its phase entry. A claim
+  behind its entry gets that entry's task instead. A task of news alone is
   also a task of the issue's run and phase with no entry, but no task of the phase, so the first
   kind does not count it; the second kind does. The second kind is a claim that holds a task of
   news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever
   entry it serves, such as a reviewer whose approval stands while GitHub holds the merge. A
   confirmed news task, or one of another run or another phase, gets none. While the daemon records
-  that a started issue gave its admission slot back to wait on another issue, the silence sweep
-  writes no start row for its phase workers, tells the architect of a quiet worker once after 24
-  hours, and the idle backstop wakes its released pod no earlier than 24 hours after the release;
-  the normal bounds apply again once the issue holds a slot. A migration adds
+  that a started issue gave its admission slot back to wait on another issue, the controller's tick
+  lists a quiet worker of it only after 24 hours, and the idle backstop wakes its released pod no
+  earlier than 24 hours after the release; the normal bounds apply again once the issue holds a
+  slot. A migration adds
   `pod_wake_backstops.armed_at`.
   The role prompt says when a reminder comes and what to do when a completion is refused.
   The `RETURN_REFUSED` messages say the refused call moved nothing, where they said nothing was

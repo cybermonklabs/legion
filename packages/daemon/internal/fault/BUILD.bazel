@@ -41,6 +41,7 @@ go_test(
         "proc_test.go",
         "provider_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fault/fault_test.tsv",
     data = glob(["testdata/**"]),
     services = ["postgres"],
     deps = [
