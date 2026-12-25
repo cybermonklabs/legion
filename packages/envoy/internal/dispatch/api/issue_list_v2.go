@@ -861,7 +861,8 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + issueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + strings.Replace(refs.IssuePriorityTermsOn(chain), "where c.priority_open",
+		"where c.priority_open and (c.depth = 0 or not exists (select 1 from "+chain+" x where x.start = c.start and not x.seen_open))", 1) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
