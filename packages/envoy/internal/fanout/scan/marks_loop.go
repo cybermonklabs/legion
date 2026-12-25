@@ -316,6 +316,8 @@ type marksLoop struct {
 	frontier frontierState
 	// standing is the standing marks of views, published at each change of one (marks_stats.go).
 	standing atomic.Pointer[[]StandingMark]
+	// heldWakes are the mark wakes held while wake-key does not read (marks_wakes.go).
+	heldWakes heldWakes
 }
 
 // newMarksLoop is p's marks loop of cfg, nil for a partition with no marks configuration, which

@@ -96,12 +96,40 @@ func TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost(t *testing.T
 	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end before marks-reconciled against a record the repair lost", lost: true})
 }
 
-// gateRow is an end put while a repair's gate is shut; lost takes the backup before the mark, so
-// the repair loses its record.
-type gateRow struct {
-	name string
-	lost bool
+// An end, and a mark, sent right after the repair, before the reconcile's next read of the
+// identities has shut the gate: the record read answers from the repaired bucket, so neither may act
+// on it; each waits for the gate, and decides once the reconcile has written the record forward.
+func TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLostEndRightAfter(t *testing.T) {
+	t.Parallel()
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end right after the repair, before the gate has read it", lost: true, after: actEnd})
 }
+
+func TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLostMarkRightAfter(t *testing.T) {
+	t.Parallel()
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "a mark right after the repair, before the gate has read it", lost: true, after: actMark})
+}
+
+// gateRow is an end put while a repair's gate is shut; lost takes the backup before the mark, so
+// the repair loses its record; after, where set, is the act sent right after the repair in place of
+// the end put once the gate holds.
+type gateRow struct {
+	name  string
+	lost  bool
+	after rightAfter
+}
+
+// rightAfter is an act sent right after a repair.
+type rightAfter int
+
+const (
+	actNone rightAfter = iota
+	actEnd
+	actMark
+)
+
+// beforeTheGateReads spans the reconcile's next read of the stores' identities, each five seconds,
+// which shuts the gate after a repair.
+const beforeTheGateReads = 7 * time.Second
 
 func gateOpeningReadsTheEndsAgain(t *testing.T, row gateRow) {
 	t.Run(row.name, func(t *testing.T) {
@@ -132,17 +160,36 @@ func gateOpeningReadsTheEndsAgain(t *testing.T, row gateRow) {
 		armed.Store(true)
 		fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{a.proxy}, MarksAlone: true}).Lift()
 		marks := w.streamIdentity(t, "KV_"+native.MarksBucket)
+		switch row.after {
+		case actEnd:
+			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+			w.requireNoEndAnswer(t, "right after the repair, before the gate has read it", sid, ownerEndKey(t, sid), beforeTheGateReads)
+		case actMark:
+			id, _ := w.mark(t, sid, 1, 2)
+			w.requireNoAnswer(t, "right after the repair, before the gate has read it", sid, id, beforeTheGateReads)
+			if rec, _, ok := w.record(t, sid); ok {
+				t.Fatalf("right after the repair a record of %s stands in the repaired bucket: %+v", sid, rec)
+			}
+		}
 		hold.await(t, "the reconcile under the new identity to reach the session")
 		awaitGateHeld(t, a.Partition, func() {})
-		endsStepSeesTheGate()
-		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-		w.requireNoEndAnswer(t, "while the gate is shut", sid, ownerEndKey(t, sid), 1500*time.Millisecond)
+		if row.after == actNone {
+			endsStepSeesTheGate()
+			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+			w.requireNoEndAnswer(t, "while the gate is shut", sid, ownerEndKey(t, sid), 1500*time.Millisecond)
+		}
 		if m, ok := w.reconciled(t); ok && m.MarksStreamID == marks {
 			t.Fatalf("marks-reconciled names the new identity before the reconcile settled the session: %+v", m)
 		}
 
 		hold.Release()
 		w.awaitReconciled(t, a.Partition, marks)
+		if row.after == actMark {
+			if answer := w.markAnswered(t, sid, 1, 2); answer.Applied == nil {
+				t.Fatalf("once the gate opened the owner's retry of N 2 is answered %+v, want applied", answer)
+			}
+			return
+		}
 		answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 15*time.Second)
 		if !endedBy(answer, native.MarkEndCaseA, 1) {
 			t.Errorf("once the gate opened the end is answered %+v, want ended (a) at N 1", answer)

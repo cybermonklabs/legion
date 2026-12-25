@@ -1,0 +1,28 @@
+Control mm-vcopy-cr52-delete-by-last-walk of marks-v-copy (15), CR52, its third run: an answered key's
+scheduled delete acts on the last walk's read alone, with no fresh read of the answer tuple or of
+envoy_session_ends' identity, so where envoy_session_ends was recovered after that walk and an
+unanswered put of the same end key landed at the old end_seq, it deletes that put at the old key's
+keep, before its own keep has passed.
+It must fail TestAnEndsOnlyNewIdentityGatesNothing, its third-run row, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAnEndsOnlyNewIdentityGatesNothing$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -266,14 +266,9 @@ func (l *marksLoop) scheduledDelete(ctx context.Context, s MarkStore, akey strin
+ 	if err != nil || !read.Found {
+ 		return
+ 	}
+-	now, err := native.DecodeEndAnswered(read.Value)
+-	if err != nil || !now.AnsweredAt.Equal(a.AnsweredAt) || now.EndSeq != a.EndSeq || now.EndsStreamID != a.EndsStreamID {
+-		return
+-	}
+-	if s.Identity().Ends != a.EndsStreamID || !l.endsIdentityNamed(ctx, s) {
+-		return
+-	}
+-	at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
++	current := s.Identity().Ends
++	at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, current)
++	a.EndsStreamID = current
+ 	switch {
+ 	case err != nil:
+ 		return
