@@ -2691,7 +2691,7 @@ func relayNakDelayFor(first, ceiling time.Duration, delivered uint64) time.Durat
 }
 
 func (m *sessionRelays) nakDelayFor(delivered uint64) time.Duration {
-	return relayNakDelayFor(m.nakDelay, relayNakDelayMax, delivered)
+	return m.copyNakDelayFor(delivered)
 }
 
 func (m *sessionRelays) copyNakDelayFor(delivered uint64) time.Duration {
