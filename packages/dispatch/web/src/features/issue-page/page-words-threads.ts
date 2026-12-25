@@ -9,6 +9,12 @@ export const THREADS_WORDS = freeze({
     waiting: "Waiting on me",
   },
   new_thread: "New thread",
+  handoffs: "Handoffs",
+  handoffs_loading: "Loading handoffs…",
+  handoffs_empty: "No handoffs.",
+  handoffs_retry: "Retry loading handoffs",
+  handoff_version: "handoff, version",
+  handoff_missing: "This issue holds no handoff at this address.",
   back_to_list: "Back to the list",
   close_record: "Close the thread and return to the list",
   kinds: {
