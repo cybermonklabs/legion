@@ -505,27 +505,28 @@ func TestAForwardReadRoundTripsWithoutReadingOrWritingTheLegacyAsk(t *testing.T)
 func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	st := migratedStore(t)
 	records := NewStore()
 	applied := ReviewOrder{ID: 300, SubmittedAt: time.Date(2026, 12, 7, 1, 8, 17, 0, time.UTC)}
 	for _, tc := range []struct {
-		name  string
-		clear func(pgx.Tx, Issue) error
+		name   string
+		key    string
+		number int
+		clear  func(pgx.Tx, Issue) error
 	}{
-		{name: "ClearGeneration", clear: func(tx pgx.Tx, issue Issue) error {
+		{name: "ClearGeneration", key: "LEGION-208", number: 42, clear: func(tx pgx.Tx, issue Issue) error {
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			return err
 		}},
-		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx, issue Issue) error {
+		{name: "ClearTreeGeneration", key: "LEGION-209", number: 43, clear: func(tx pgx.Tx, issue Issue) error {
 			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := migratedStore(t)
-			issue := issueFixture("LEGION-208")
+			issue := issueFixture(tc.key)
 			decision := &ReviewDecision{State: "approved", Head: "two", Person: true, ReviewID: 200}
-			pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
+			pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: tc.number, Branch: claim.IssueBranch(issue.Key),
 				Base: "main", HeadSHA: "one", State: PullRequestOpen, Failing: []string{}, ReviewDecision: decision,
 				ReviewApplied: applied, ReviewAppliedHead: "one",
 				DirectReview: &DirectReview{Order: ReviewOrder{ID: 200, SubmittedAt: applied.SubmittedAt.Add(-time.Minute)}, Head: "two", Decision: decision}}
