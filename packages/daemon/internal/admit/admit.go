@@ -1156,7 +1156,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
 			if stored.Behind(summary.Seq) {
-				o.Status = stored.Status
 				return a.recordObservation(ctx, tx, *stored, o)
 			}
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {

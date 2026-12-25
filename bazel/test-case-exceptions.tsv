@@ -3550,7 +3550,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMergeEventIsRecordedFromTheNextRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_5","go",["TestALostMergeEventIsRecordedFromTheNextRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMessageReplyPostsOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestALostMessageReplyPostsOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMarkWrittenMidTurnEndsNoTurn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestAMarkWrittenMidTurnEndsNoTurn"]]

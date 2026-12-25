@@ -366,7 +366,6 @@
 ["TestALostMergeEventIsRecordedFromTheNextRead"]	120
 ["TestALostMessageReplyPostsOnce"]	120
 ["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120
-["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
 ["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]	120
 ["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
 ["TestAMarkWrittenMidTurnEndsNoTurn"]	120

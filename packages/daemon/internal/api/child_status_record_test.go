@@ -128,12 +128,24 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 	return rows
 }
 
+func requireChildCloseAdvice(t *testing.T, text string) {
+	t.Helper()
+	const advice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch."
+	if !strings.Contains(text, advice) {
+		t.Errorf("the response does not tell the child's architect to stop its tasks and ask a person to close it: %q", text)
+	}
+	for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status"} {
+		if strings.Contains(text, retired) {
+			t.Errorf("the response names the retired route or operation %q: %s", retired, text)
+		}
+	}
+}
+
 func TestTheRemovedChildRouteExplainsHowTheChildCloses(t *testing.T) {
 	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -153,7 +165,11 @@ func TestTheRemovedChildRouteExplainsHowTheChildCloses(t *testing.T) {
 		{name: "a body that does not decode", body: `{"grantId":`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/children/park", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
+			text := refused(t, h.request(http.MethodPost, "/legion/v1/children/park", tc.body, nil), http.StatusGone, "ROUTE_REMOVED")
+			if want := "This route is removed. " + record.EndChildRule; text != want {
+				t.Errorf("the response = %q, want the removal notice and the end-child instructions", text)
+			}
+			requireChildCloseAdvice(t, text)
 		})
 	}
 	if len(statuses.writes) != 0 {
@@ -262,13 +278,9 @@ func TestTheRootRequiredRefusalExplainsHowTheChildCloses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
 			if !strings.Contains(text, record.EndChildRule) {
-				t.Errorf("ROOT_REQUIRED from %s says %q, want the child architect's stop and the person's Dispatch close", tc.name, text)
+				t.Errorf("ROOT_REQUIRED from %s omits the end-child instructions: %q", tc.name, text)
 			}
-			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status"} {
-				if strings.Contains(text, retired) {
-					t.Errorf("ROOT_REQUIRED from %s names the retired route or operation %q: %s", tc.name, retired, text)
-				}
-			}
+			requireChildCloseAdvice(t, text)
 		})
 	}
 }

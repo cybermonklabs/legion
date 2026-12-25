@@ -484,13 +484,13 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	}
 }
 
-func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
+func TestALostTodoOnARunningRootIsRecordedOnceWithItsPhaseKept(t *testing.T) {
 	t.Parallel()
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
 	kept := func(t *testing.T, got reconcileView) {
 		t.Helper()
-		if got.Phase != phase.Implementing || got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 || !got.Slot {
-			t.Fatalf("%s after the listing = %+v, want it at work in implementing with its in_progress and its slot kept, Dispatch's todo recorded at 2", reconcileRunning, got)
+		if got.Phase != phase.Implementing || got.Status != "todo" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 || !got.Slot {
+			t.Fatalf("%s after the listing = %+v, want it at work in implementing with its slot kept and Dispatch's todo recorded at 2", reconcileRunning, got)
 		}
 	}
 	t.Run("the reconcile", func(t *testing.T) {

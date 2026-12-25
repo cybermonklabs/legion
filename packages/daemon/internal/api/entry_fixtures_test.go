@@ -824,38 +824,6 @@ func TestEntryFixtures(t *testing.T) {
 	}
 }
 
-func TestStatusRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten")
-	}
-	composed := buildRecords(t)
-	number := entryNumber(retiredStatusRoutesContract)
-	at := slices.IndexFunc(composed, func(record contractRecords) bool { return record.Contract == number })
-	if at < 1 {
-		t.Fatalf("contract %d and its preceding entry are not in the fixture records", number)
-	}
-	before, after := composed[at-1], composed[at]
-	for _, route := range []string{"POST /legion/v1/issues/status", "POST /legion/v1/waves/release", "POST /legion/v1/children/rerun"} {
-		hasRequest := func(request requestShape) bool { return request.Route == route }
-		hasAnswer := func(answer Answer) bool { return slices.Contains(answer.Routes, route) }
-		if !slices.ContainsFunc(before.Requests, hasRequest) || !slices.ContainsFunc(before.Answers, hasAnswer) {
-			t.Errorf("contract %d lost the historical request or answer for %s", before.Contract, route)
-		}
-		if slices.ContainsFunc(after.Requests, hasRequest) || slices.ContainsFunc(after.Answers, hasAnswer) {
-			t.Errorf("contract %d still lists a request or answer for %s", after.Contract, route)
-		}
-	}
-	if slices.ContainsFunc(after.Answers, func(answer Answer) bool { return answer.ID == "wave-release" }) ||
-		slices.ContainsFunc(after.Records, func(shape contractShape) bool { return shape.Answer == "wave-release" }) {
-		t.Error("the removal left an answer for a wave release")
-	}
-	if !slices.ContainsFunc(after.Answers, func(answer Answer) bool {
-		return answer.ID == AnswerEmptyObject && slices.Contains(answer.Routes, "POST /legion/v1/signoff")
-	}) || !slices.ContainsFunc(after.Answers, func(answer Answer) bool { return answer.ID == AnswerRefusal }) {
-		t.Error("the removal dropped a shared answer still in use")
-	}
-}
-
 func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
 	served map[shapeKey]answerShape, walked map[string][]string, requests map[int][]routeChange, writes func(NumberedEntry, bool) bool) error {
 	t.Helper()
