@@ -328,10 +328,24 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterO
 func holdCutScenario(t *testing.T, crossing bool, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
+		scenario := cutScenarioFilled(t, crossing)
+		if every != 0 {
+			before := scenario
+			scenario = storetest.Filled{
+				Key:  fmt.Sprintf("%s, changed 1 in %d before either reader", before.Key, every),
+				From: &before,
+				Fill: func(_ context.Context, database *store.Store) error {
+					started := time.Now()
+					cutReadsCaseChanges(t, database, cutReadsCase{every: every})
+					t.Logf("CUT_REPLAY all before both clones: %s", time.Since(started))
+					return nil
+				},
+			}
+		}
 		rawByProject := make(map[string]map[string]map[string]int, 2)
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, rawByProject)
+				holdCutCase(t, scenario, crossing, c, rawByProject)
 			})
 		}
 	})
@@ -344,8 +358,8 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+func holdCutCase(t *testing.T, scenario storetest.Filled, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	database := storetest.OpenFilled(t, scenario)
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -401,7 +415,9 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
-	cutReadsCaseChanges(t, database, c)
+	if c.few {
+		cutReadsFewItems(t, database, true)
+	}
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
