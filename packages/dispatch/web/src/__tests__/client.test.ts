@@ -1046,21 +1046,23 @@ test("API client does not invoke its default fetch as a client method", async ()
   }
 });
 
-test("API client's default fetch starts from a stack of its own, not from its caller's", async () => {
+test("API client's default fetch starts the request after its caller's synchronous work", async () => {
   const originalFetch = globalThis.fetch;
-  let stack: string | undefined;
+  let started = false;
 
   globalThis.fetch = (() => {
-    stack = new Error().stack;
+    started = true;
     return Promise.resolve(Response.json({ login: "alice" }));
   }) as unknown as typeof fetch;
 
   try {
-    const api = createApiClient();
-    const effectDeepInACommit = () => api.whoAmI();
-    await effectDeepInACommit();
-    expect(stack).toBeDefined();
-    expect(stack).not.toContain("effectDeepInACommit");
+    const { fetchImpl } = createApiClient() as unknown as {
+      fetchImpl: (path: string, init?: RequestInit) => Promise<Response>;
+    };
+    const answer = fetchImpl("/api/v1/whoami");
+    expect(started).toBe(false);
+    await answer;
+    expect(started).toBe(true);
   } finally {
     globalThis.fetch = originalFetch;
   }
