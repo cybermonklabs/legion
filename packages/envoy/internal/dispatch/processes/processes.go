@@ -57,6 +57,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const defaultHeartbeatInterval = 5 * time.Second
+
+// LiveWindowForHeartbeat allows two missed beats before a process stops counting as live.
+func LiveWindowForHeartbeat(interval time.Duration) time.Duration { return 3 * interval }
+
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
 // and cmd/dispatch's boot under DISPATCH_TEST_PROCESS_HEARTBEAT before anything reads them, can
 // shorten them; nothing else sets them. A test of another package runs beside tests that read
@@ -64,11 +69,11 @@ import (
 // server's CI reconcile passes routes do (api's recentCIPasses and ciPassesWithin).
 var (
 	// HeartbeatInterval is how often a registered process stamps its row's heartbeat_at.
-	HeartbeatInterval = 5 * time.Second
+	HeartbeatInterval = defaultHeartbeatInterval
 	// LiveWindow is how recent a heartbeat must be, by the database's now(), for its process to
 	// count as live: three heartbeats, so one slow or lost update does not drop a process that
 	// still serves.
-	LiveWindow = 15 * time.Second
+	LiveWindow = LiveWindowForHeartbeat(defaultHeartbeatInterval)
 	// PruneAge is how old a heartbeat must be before the prune loop deletes its row: a process
 	// that died without deregistering (killed, out of memory, its node lost) leaves its row
 	// behind until the next prune.

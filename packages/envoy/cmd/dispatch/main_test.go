@@ -2794,7 +2794,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	})
 	process.waitForLog(t, 30*time.Second, registryRefusalLine)
 	observed := time.Now()
-	liveWindow := 3 * quickProcessHeartbeat
+	liveWindow := processes.LiveWindowForHeartbeat(quickProcessHeartbeat)
 	wait := liveWindow + quickProcessHeartbeat
 	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
 		since := time.Since(observed)
