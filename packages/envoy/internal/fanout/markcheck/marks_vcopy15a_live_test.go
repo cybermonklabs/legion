@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // craEarlierTerm is the term of an earlier owner of a partition, under an envoy_fanout identity no
@@ -2216,7 +2217,10 @@ func TestMarksVCopy15CR31(t *testing.T) {
 		g := o.Gate
 		return o, g != nil && g.MarksStreamID == marks && g.FanoutStreamID == fanout && g.ReconcileGen == open.Generation && g.Term == o.Term
 	}
-	r.TakeOver(t, a, b, 1)
+	// The reconcile stays under way, so the new owner's gate stays shut: a wait for b to run
+	// partition 1 replaces TakeOver's wait for an open gate.
+	a.Proxy.Withhold("$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(1), "")
+	ownedBy(b, 1)
 	craAwaitMarkersGone(t, r, held)
 	testwait.Until(t, "partition 1's new owner to record the gate again under its term", func() (listenerwire.FanoutOwner, bool) {
 		o, ok := gateOf(1)
