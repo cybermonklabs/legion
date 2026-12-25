@@ -13,20 +13,29 @@ function words(text: string): Set<string> {
   return new Set(plain.match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 }
 
-/** The height text would take at width, drawn where it stands: a decision block's own text that
- *  the card hides while it draws another wording (`data-ask-original`) is laid out out of flow
- *  and unseen for the one read, so nothing else on the page moves. */
+/** The height text takes at width as the page lays it out in flow: from its top to the bottom of
+ *  its last drawn child, since that child's bottom margin falls outside the text in flow. A
+ *  decision block's own text that the card hides while it draws another wording
+ *  (`data-ask-original`) is laid out out of flow and unseen for the one read, so nothing else on
+ *  the page moves. */
 export function drawnHeight(text: Element, width: number): number {
   const frame = text.parentElement;
-  if (frame === null || !frame.hasAttribute("data-ask-original")) {
-    return text.getBoundingClientRect().height;
+  const hidden = frame?.hasAttribute("data-ask-original") === true;
+  if (hidden) {
+    frame?.style.setProperty("--ask-measure-width", `${width}px`);
+    frame?.setAttribute("data-ask-measure", "");
   }
-  frame.style.setProperty("--ask-measure-width", `${width}px`);
-  frame.setAttribute("data-ask-measure", "");
-  const height = text.getBoundingClientRect().height;
-  frame.removeAttribute("data-ask-measure");
-  frame.style.removeProperty("--ask-measure-width");
-  return height;
+  const top = text.getBoundingClientRect().top;
+  let bottom = top;
+  for (const child of text.children) {
+    const box = child.getBoundingClientRect();
+    if (box.height > 0) bottom = Math.max(bottom, box.bottom);
+  }
+  if (hidden) {
+    frame?.removeAttribute("data-ask-measure");
+    frame?.style.removeProperty("--ask-measure-width");
+  }
+  return bottom - top;
 }
 
 /** Whether a decision block's document text already draws wording, rather than replaced: true

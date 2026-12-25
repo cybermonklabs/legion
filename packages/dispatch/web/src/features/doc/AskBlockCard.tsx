@@ -65,12 +65,14 @@ export const AskBlockCard = memo(function AskBlockCard({
     slot.setAttribute("data-dispatch-ask-question", "");
     slot.className = text.className;
     const paragraph = getComputedStyle(text.querySelector(":scope > p") ?? text);
+    const later = text.querySelector(":scope > p + p");
     for (const [name, value] of [
       ["--block-text-size", paragraph.fontSize],
       ["--block-text-leading", paragraph.lineHeight],
       ["--block-text-weight", paragraph.fontWeight],
       ["--block-text-tracking", paragraph.letterSpacing],
       ["--block-text-gap", paragraph.marginBottom],
+      ["--block-text-gap-before", later === null ? "0px" : getComputedStyle(later).marginTop],
     ] as const) {
       slot.style.setProperty(name, value);
     }

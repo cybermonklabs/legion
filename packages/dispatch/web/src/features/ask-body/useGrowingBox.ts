@@ -10,8 +10,9 @@ const EASE_MS = 160;
  *  replace a longer text do not pull what is below up. The least height holds while the box draws
  *  something (filled); it is set in the same commit that fills the box, before the page lays the
  *  box out at its first word's height, which would clamp a scrolled pane's place. When growing
- *  ends, the box eases to the height floorSource now takes, else its element's own, and then lets
- *  layout size it again, so floorSource can take its place with nothing below moving. */
+ *  ends, the box eases to its element's own height and then lets layout size it again; with a
+ *  floorSource it eases to the height floorSource takes in flow and holds it until the box draws
+ *  nothing, the commit in which floorSource takes its place, so nothing below moves. */
 export function useGrowingBox(
   growing: boolean,
   floorSource: Element | null,
@@ -24,22 +25,22 @@ export function useGrowingBox(
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
     const inner = box.firstElementChild;
     const innerHeight = (): number => inner?.getBoundingClientRect().height ?? 0;
+    const free = (): void => {
+      box.style.removeProperty("height");
+      box.style.removeProperty("overflow");
+      box.style.removeProperty("transition");
+    };
     if (!growing) {
       if (box.style.height === "") return undefined;
-      const free = (): void => {
-        box.style.removeProperty("height");
-        box.style.removeProperty("overflow");
-        box.style.removeProperty("transition");
-      };
       if (reduced || innerHeight() === 0) {
         free();
         return undefined;
       }
-      const end =
-        floorSource === null
-          ? innerHeight()
-          : drawnHeight(floorSource, box.getBoundingClientRect().width);
-      box.style.height = `${end}px`;
+      if (floorSource !== null) {
+        box.style.height = `${drawnHeight(floorSource, box.getBoundingClientRect().width)}px`;
+        return undefined;
+      }
+      box.style.height = `${innerHeight()}px`;
       const freed = window.setTimeout(free, EASE_MS + 40);
       return () => window.clearTimeout(freed);
     }
@@ -63,7 +64,12 @@ export function useGrowingBox(
     return () => watch.disconnect();
   }, [box, growing, floorSource]);
   useLayoutEffect(() => {
-    if (box !== null && growing && filled && box.style.height === "") {
+    if (box === null) return;
+    if (!filled) {
+      box.style.removeProperty("height");
+      box.style.removeProperty("overflow");
+      box.style.removeProperty("transition");
+    } else if (growing && box.style.height === "") {
       box.style.height = `${floor.current}px`;
     }
   }, [box, growing, filled]);
