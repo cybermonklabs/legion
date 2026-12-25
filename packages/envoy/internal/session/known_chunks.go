@@ -37,6 +37,7 @@ type knownRowExtra struct {
 	layout        kvchunk.Layout
 	keyThumbprint string
 	proofHash     string
+	pendingMove   *pendingRegistrationMove
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -48,8 +49,8 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
-		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "" || record.PendingMove != nil:
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash, pendingMove: record.PendingMove}
 		if record.Scope != nil {
 			extra.scope = sharedScopeExtra(record.Scope).scope
 		}
@@ -72,6 +73,7 @@ func (r knownRow) session() KnownSession {
 	if r.extra != nil {
 		record.Scope = r.extra.scope
 		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
+		record.PendingMove = r.extra.pendingMove
 	}
 	return record
 }
