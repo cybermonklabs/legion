@@ -28,20 +28,26 @@ const dispatchBlockLimit = 32000
 // the message names the notice's length where it is cut. A short notice is posted whole.
 func TestANoticeWrittenOnItsIssueStaysUnderDispatchsBlockLimit(t *testing.T) {
 	t.Parallel()
-	long := record.Notice{Kind: "held", Role: claim.RolePlanner, Reason: "the plan needs a person's decision",
-		Escalation: strings.Repeat("a decision 𝄞 the planner cannot make alone. ", 1_200)}
-	body := noticeOnIssueText("LEGION-208", notice.ControllerTarget, long)
-	for i, block := range strings.Split(body, "\n\n") {
-		lines := strings.Split(block, "\n")
-		if strings.HasPrefix(lines[0], "```") && lines[len(lines)-1] == lines[0] {
-			block = strings.Join(lines[1:len(lines)-1], "\n")
-		}
-		if runes, units := len([]rune(block)), len(utf16.Encode([]rune(block))); runes > dispatchBlockLimit || units > dispatchBlockLimit {
-			t.Fatalf("block %d of the issue message holds %d code points and %d UTF-16 units, want each at most %d", i+1, runes, units, dispatchBlockLimit)
-		}
-	}
-	if whole := len(utf16.Encode([]rune(alertText(long)))); !strings.Contains(body, "cut: the notice is "+strconv.Itoa(whole)+" UTF-16 units") {
-		t.Fatalf("the cut message does not state the notice's full length of %d UTF-16 units:\n%.300s", whole, body)
+	for _, tc := range []struct {
+		name   string
+		notice record.Notice
+	}{
+		{"UTF-16 text", record.Notice{Kind: "held", Role: claim.RolePlanner, Reason: "the plan needs a person's decision",
+			Escalation: strings.Repeat("a decision 𝄞 the planner cannot make alone. ", 1_200)}},
+		{"long run of backticks", record.Notice{Kind: "held", Reason: "an opening reason " +
+			strings.Repeat("`", 20_000) + strings.Repeat("𝄞", 20_000)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := noticeOnIssueText("LEGION-208", notice.ControllerTarget, tc.notice)
+			for i, block := range strings.Split(body, "\n\n") {
+				if units := len(utf16.Encode([]rune(block))); units > dispatchBlockLimit {
+					t.Fatalf("block %d of the issue comment holds %d UTF-16 units including fences, want at most %d", i+1, units, dispatchBlockLimit)
+				}
+			}
+			if whole := len(utf16.Encode([]rune(alertText(tc.notice)))); !strings.Contains(body, "cut: the notice is "+strconv.Itoa(whole)+" UTF-16 units") {
+				t.Fatalf("the cut comment does not state the notice's full length of %d UTF-16 units:\n%.300s", whole, body)
+			}
+		})
 	}
 	short := record.Notice{Kind: "held", Role: claim.RolePlanner, Reason: "the plan needs a person's decision"}
 	if got := noticeOnIssueText("LEGION-208", notice.ControllerTarget, short); !strings.Contains(got, alertText(short)+"\n") || strings.Contains(got, "cut") {

@@ -433,8 +433,37 @@ func TestAFallbackNoticeCopiesALiveControllerLinkWithoutAMentionIntent(t *testin
 	if got := intents(threads[0].ID); got != 0 || len(stored.Comment.Mentions) != 0 {
 		t.Fatalf("the copied notice made %d delivery intents and mentions %s, want neither", got, stored.Comment.Mentions)
 	}
-	if !strings.Contains(stored.Comment.Body, copied) || !strings.HasSuffix(stored.Comment.Body, record.MessageMarker(rowID)) {
-		t.Fatalf("the fallback didn't store the copied notice literally under row %d's marker: %q", rowID, stored.Comment.Body)
+	const marker = "<!-- legion-outbox:42 -->"
+	beforeMarker, hasMarker := strings.CutSuffix(stored.Comment.Body, "\n\n"+marker)
+	closingLine := strings.LastIndexByte(beforeMarker, '\n')
+	if !hasMarker || closingLine < 0 {
+		t.Fatalf("the fallback did not end with row 42's marker on its own: %q", stored.Comment.Body)
+	}
+	fence := beforeMarker[closingLine+1:]
+	if len(fence) < 3 || strings.Trim(fence, "`") != "" {
+		t.Fatalf("the fallback has no closing fence before row 42's marker: %q", stored.Comment.Body)
+	}
+	_, quote, hasOpeningLine := strings.Cut(beforeMarker, "\n"+fence+"\n")
+	quote, hasClosingFence := strings.CutSuffix(quote, "\n"+fence)
+	if !hasOpeningLine || !hasClosingFence || !strings.Contains(quote, copied) {
+		t.Fatalf("the fallback did not store the copied notice inside matching fences before row 42's marker: %q", stored.Comment.Body)
+	}
+
+	var longIssue struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "A long fallback notice"}, &longIssue)
+	long := link + "\n" + strings.Repeat("`", 20_000) + "\n" + strings.Repeat("𝄞", 20_000)
+	if err := runner.noticeOnIssue(ctx, record.OutboxRow{ID: 43, Issue: longIssue.Key, CreatedAt: time.Now().UTC()}, noticeJob{
+		target:     notice.ControllerTarget,
+		escalation: record.Notice{Kind: record.TriageNotice, Reason: long},
+	}); err != nil {
+		t.Fatalf("real Dispatch refused the long quoted fallback: %v", err)
+	}
+	threads = nil
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+longIssue.Key+"/comments", nil, &threads)
+	if len(threads) != 1 || intents(threads[0].ID) != 0 {
+		t.Fatalf("the long fallback holds %d comments, want one with no mention intent", len(threads))
 	}
 }
 

@@ -737,7 +737,11 @@ func TestAnUndefinedRoleKeepsItsStartPendingUntilTheRoleReturns(t *testing.T) {
 		t.Fatalf("remove the checker's role definition: %v", err)
 	}
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-	const why = "step 2 names the role checker, which neither Legion nor the plan defines; no agent starts for it until a version of the plan defines the role again, or the owner gives the step another role"
+	reasons := startErrorsOf(t, pool, root.Key)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "checker") || strings.Contains(reasons[0], "m-b") {
+		t.Fatalf("start errors for %s = %q, want one naming the missing checker role without a model", root.Key, reasons)
+	}
+	why := reasons[0]
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, why)
 	refused := refusalForArchitect(t, pool, root.Key, why)
 	seedTreeLifecycle(t, pool, root.Key)

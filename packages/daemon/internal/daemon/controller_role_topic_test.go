@@ -255,12 +255,13 @@ func TestAControllerNoticeWaitsForTheControllerToRegister(t *testing.T) {
 }
 
 type controllerRoleListener struct {
-	mu        sync.Mutex
-	holder    string
-	state     string
-	lapse     string
-	attempted []string
-	published []controllerRolePublish
+	mu                    sync.Mutex
+	holder                string
+	state                 string
+	lapse                 string
+	holderReadUnavailable bool
+	attempted             []string
+	published             []controllerRolePublish
 }
 
 type controllerRolePublish struct {
@@ -277,6 +278,12 @@ func (l *controllerRoleListener) answer(holder, state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holder, l.state = holder, state
+}
+
+func (l *controllerRoleListener) setHolderReadUnavailable(unavailable bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.holderReadUnavailable = unavailable
 }
 
 func (l *controllerRoleListener) lapseAtPublish(state string) {
@@ -310,6 +317,11 @@ func (l *controllerRoleListener) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	defer l.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		if l.holderReadUnavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"holder lookup is unavailable"}`)
+			return
+		}
 		l.writeHolder(w, role)
 		return
 	}
