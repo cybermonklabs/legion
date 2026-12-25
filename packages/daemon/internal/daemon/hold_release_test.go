@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1677,15 +1678,21 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 	const project = "CAPTURE"
 	const root, next, child, parent = "CAPTURE-1", "CAPTURE-2", "CAPTURE-3", "CAPTURE-4"
 	for _, tc := range []struct {
-		name          string
-		pendingUpdate bool
-		heldParent    bool
-		wantHeld      []string
-		wantSlots     []string
+		name              string
+		pendingUpdate     bool
+		heldParent        bool
+		liveParent        bool
+		withoutReceipt    bool
+		wantChildRecorded bool
+		wantHeld          []string
+		wantSlots         []string
 	}{
 		{name: "unheld_parent", wantSlots: []string{next}},
 		{name: "pending_relationship_update", pendingUpdate: true, wantHeld: []string{root, child}},
 		{name: "held_parent", heldParent: true, wantHeld: []string{root, child, parent}},
+		{name: "live_parent", liveParent: true, wantChildRecorded: true, wantSlots: []string{next, parent}},
+		{name: "live_parent_without_receipt", liveParent: true, withoutReceipt: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
+		{name: "live_parent_pending_relationship", liveParent: true, pendingUpdate: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -1702,12 +1709,22 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 			feed.board.sequence(child, "C", 2)
 			feed.board.place(parent, "backlog", "", false)
 			feed.board.sequence(parent, "D", 1)
+			cap := 1
+			var initialSlots, childBlockers []string
+			if tc.liveParent {
+				feed.board.show(parent, "in_progress")
+				feed.board.sequence(parent, "A", 1)
+				childBlockers = []string{parent}
+				feed.board.block(child, childBlockers)
+				cap++
+				initialSlots = []string{parent}
+			}
 
 			creation, creationID := feed.board.storeNext(map[string]any{
 				"issue_key": child, "project": project, "seq": 1, "type": "issue.created", "notify": true,
 				"actor": map[string]string{"kind": "user", "id": "operator"},
-				"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child,
-					"parent": parent, "labels": []string{}, "last_seq": 1, "resolved_repo": liveRepo},
+				"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child, "parent": parent,
+					"labels": []string{}, "last_seq": 1, "resolved_repo": liveRepo, "blocked_by": childBlockers},
 			})
 			feed.board.logEvents(child, creation)
 			for _, key := range []string{root, child} {
@@ -1724,18 +1741,39 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 
 			records := record.NewStore()
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: steps}, log, workflowtest.Core)
-			admission := admit.New(records, engine, 1, project, log)
+			repo := ghrepo.MustParse(liveRepo)
+			repositories := newRepositories(project, ghrepo.Renames{})
+			repositories.fill(repo)
+			branches := newDefaultBranches(roleTokens{}, repositories, "", defaultBranchTTL, time.Now)
+			branches.read[liveRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: repo, DefaultBranch: "main"}, at: time.Now()}
 			w := &workflowRuntime{
-				pool: pool, admission: admission, handlers: []intake.Handler{blockers.NewMirror(records, project), engine, admission},
+				pool: pool, records: records, repositories: repositories, defaultBranches: branches,
 				dispatchProject: project, bootID: "unrecorded-child", log: log, consumers: feed.consumers, dispatch: feed.client,
 			}
-			fact, unread, err := intake.DecodeDispatchEvent(project, child, creation)
-			if err != nil || fact == nil || len(unread) != 0 {
-				t.Fatalf("decode the child's stored creation: fact=%+v unread=%v error=%v", fact, unread, err)
-			}
-			if _, err := intake.ApplyFact(ctx, pool, "dispatch", creationID, fact, w.handlers...); err != nil {
-				t.Fatalf("apply the child's stored creation: %v", err)
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: w, Steps: steps}, log, workflowtest.Core)
+			admission := admit.New(records, engine, cap, project, log)
+			w.engine, w.admission = engine, admission
+			w.handlers = []intake.Handler{blockers.NewMirror(records, project), engine, admission}
+
+			wantApplied := int64(1)
+			if tc.withoutReceipt {
+				wantApplied = 0
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+						Key: child, Project: project, Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(parent),
+						Blockers: record.Carry(childBlockers), Rank: record.Carry("C"), Labels: record.Carry([]string{}),
+					})
+				}); err != nil {
+					t.Fatalf("seed the child's observed row without applying its creation: %v", err)
+				}
+			} else {
+				fact, unread, err := intake.DecodeDispatchEvent(project, child, creation)
+				if err != nil || fact == nil || len(unread) != 0 {
+					t.Fatalf("decode the child's stored creation: fact=%+v unread=%v error=%v", fact, unread, err)
+				}
+				if _, err := intake.ApplyFact(ctx, pool, "dispatch", creationID, fact, w.handlers...); err != nil {
+					t.Fatalf("apply the child's stored creation: %v", err)
+				}
 			}
 			for _, summary := range []dispatch.IssueSummary{
 				{Key: root, ResolvedRepo: liveRepo, Title: root, Rank: "A"},
@@ -1759,7 +1797,7 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 			if err != nil || position.Idle || position.AckFloorStream >= target {
 				t.Fatalf("boot position = %+v (%v), want busy below %d with the root's comment pending", position, err, target)
 			}
-			listing, err := feed.client.ListIssues(ctx, project, []string{"todo", "backlog"})
+			listing, err := feed.client.ListIssues(ctx, project, []string{"todo", "backlog", "in_progress"})
 			if err != nil || len(listing) != 4 {
 				t.Fatalf("read the fixture listing: %+v (%v), want all four issues", listing, err)
 			}
@@ -1780,9 +1818,34 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 			if err := pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1), exists(select 1 from issues where key = $2),
 				applied_seq, exists(select 1 from intake_failures where project = $3 and given_up_at is not null)
 				from dispatch_issues where key = $1`, child, parent, project).Scan(&childRecorded, &parentRecorded, &childApplied, &givenUp); err != nil ||
-				childRecorded || parentRecorded || childApplied != 1 || givenUp {
-				t.Fatalf("child recorded=%t, parent recorded=%t, child applied=%d, give-up=%t (%v); want false, false, 1, false",
-					childRecorded, parentRecorded, childApplied, givenUp, err)
+				childRecorded || parentRecorded || childApplied != wantApplied || givenUp {
+				t.Fatalf("child recorded=%t, parent recorded=%t, child applied=%d, give-up=%t (%v); want false, false, %d, false",
+					childRecorded, parentRecorded, childApplied, givenUp, err, wantApplied)
+			}
+			if tc.liveParent {
+				seedLiveTree(t, pool, parent)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+						Key: parent, Project: project, Seq: 1, Status: record.Carry("in_progress"),
+						Rank: record.Carry("A"), Labels: record.Carry([]string{dispatch.LegionLabel}),
+					})
+				}); err != nil {
+					t.Fatalf("mirror the still-running parent: %v", err)
+				}
+				live, err := store.ReadOnly(ctx, pool, "check that the child's parent is a live workflow root", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					issue, err := records.Issue(ctx, tx, parent)
+					if err != nil || issue == nil || issue.Tree != parent {
+						return false, err
+					}
+					return record.TreeLive(ctx, records, tx, *issue, steps)
+				})
+				if err != nil || !live || admission.HoldsIssue(parent) {
+					t.Fatalf("parent %s live=%t held=%t (%v), want an unheld live workflow root", parent, live, admission.HoldsIssue(parent), err)
+				}
+				drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
+				if slots := slotHolders(t, pool); !slices.Equal(slots, initialSlots) {
+					t.Fatalf("slots before the release check = %v, want only the live parent's existing slot", slots)
+				}
 			}
 
 			var pendingID string
@@ -1796,7 +1859,7 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 					"issue_key": child, "project": project, "seq": 3, "type": "issue.updated", "notify": true,
 					"actor": map[string]string{"kind": "user", "id": "operator"},
 					"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child, "parent": newParent,
-						"labels": []string{}, "last_seq": 3, "resolved_repo": liveRepo, "changed": []string{"parent"}},
+						"labels": []string{}, "last_seq": 3, "resolved_repo": liveRepo, "blocked_by": childBlockers, "changed": []string{"parent"}},
 				})
 				pendingID = id
 				feed.board.logEvents(child, update)
@@ -1820,8 +1883,8 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				eventIDs = append(eventIDs, pendingID)
 			}
 			applied, err := intake.Applied(ctx, pool, "dispatch", eventIDs)
-			if err != nil || !applied[creationID] || applied[pendingID] {
-				t.Fatalf("applied receipts = %v (%v), want only the child's exact creation %s", applied, err, creationID)
+			if err != nil || applied[creationID] != !tc.withoutReceipt || applied[pendingID] {
+				t.Fatalf("applied receipts = %v (%v), want creation %s applied=%t and no relationship-update receipt", applied, err, creationID, !tc.withoutReceipt)
 			}
 			if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
 				t.Fatalf("check the held Dispatch issues: %v", err)
@@ -1844,13 +1907,17 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				t.Errorf("slots after the release check = %v, want %v", slots, tc.wantSlots)
 			}
 			state, err := store.ReadOnly(ctx, pool, "read the root's remaining Dispatch blocker", func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-				return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: project, Cap: 1, Steps: steps, Now: time.Now()})
+				return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: project, Cap: cap, Steps: steps, Now: time.Now()})
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, recorded := state.Issues[child]; recorded {
-				t.Errorf("the release check recorded the child %s under a parent with no workflow row", child)
+			if tc.wantChildRecorded {
+				if recorded := readIssue(t, pool, child); recorded == nil || recorded.Tree != parent || intake.ParentKey(recorded.Parent) != parent || recorded.Phase != phase.Admitted {
+					t.Errorf("the release check recorded %s as %+v, want an admitted child in the live tree %s", child, recorded, parent)
+				}
+			} else if _, recorded := state.Issues[child]; recorded {
+				t.Errorf("the release check recorded %s without a verified creation under a live parent", child)
 			}
 			if waits, found := blockedOn(state, root); !found || !slices.Equal(waits, []string{child}) {
 				t.Errorf("%s waits on %v (listed=%t), want its unfinished Dispatch blocker %s", root, waits, found, child)
