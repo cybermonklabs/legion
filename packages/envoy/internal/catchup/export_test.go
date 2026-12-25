@@ -750,3 +750,18 @@ func AgeConfirmationReadsForTest(s *Service, age time.Duration) {
 		w.state.eligible.arrived = w.state.eligible.arrived.Add(-age)
 	}
 }
+
+// ExpectEmptyKinds is the name of each kind of catch-up's expect-empty writes (R1's first list).
+func ExpectEmptyKinds() []string { return kindNames(expectEmptyKinds) }
+
+// ConditionalKinds is the name of each kind of catch-up's writes conditional on a sequence above 0
+// (R1's second list).
+func ConditionalKinds() []string { return kindNames(conditionalKinds) }
+
+func kindNames(kinds []writeKind) []string {
+	names := make([]string, len(kinds))
+	for n, kind := range kinds {
+		names[n] = string(kind)
+	}
+	return names
+}
