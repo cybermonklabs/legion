@@ -256,6 +256,13 @@ export interface RequestBounds {
   readonly deadlineMs?: number | null;
 }
 
+export class WriteRetryCheckError extends Error {
+  constructor(cause: unknown) {
+    super("The check before retrying the write failed.", { cause });
+    this.name = "WriteRetryCheckError";
+  }
+}
+
 export const WRITE_METHODS = ["DELETE", "PATCH", "POST", "PUT"] as const;
 
 export type WriteMethod = (typeof WRITE_METHODS)[number];
@@ -281,6 +288,7 @@ export interface WriteBounds extends RequestBounds {
   readonly key: string;
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;
+  readonly beforeRetry?: (signal: AbortSignal | undefined) => Promise<void>;
   readonly progress?: (loaded: number, total: number) => void;
 }
 
@@ -976,7 +984,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange",
-    trees = true
+    trees = true,
+    beforeRetry?: WriteBounds["beforeRetry"]
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -995,7 +1004,16 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, undefined, timing, uploaded, undefined, trees)
+          await this.answered(
+            path,
+            init,
+            undefined,
+            timing,
+            uploaded,
+            undefined,
+            trees,
+            beforeRetry
+          )
         );
       } catch (error) {
         timing?.failed();
@@ -1034,12 +1052,17 @@ export class DispatchApiClient {
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
-          trees
+          trees,
+          beforeRetry
         )
       );
     } catch (error) {
       timing?.failed();
-      if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
+      if (
+        deadline.signal.aborted &&
+        !(error instanceof ApiError || error instanceof WriteRetryCheckError) &&
+        caller?.aborted !== true
+      ) {
         unreachable(routeOf(init.method, path));
         throw new RequestTimeoutError(path, limit);
       }
@@ -1102,7 +1125,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
-    trees = true
+    trees = true,
+    beforeRetry?: WriteBounds["beforeRetry"]
   ): Promise<Response> {
     const build = runningBuild();
     const sent = {
@@ -1119,7 +1143,19 @@ export class DispatchApiClient {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
+    let retry = false;
     const attempt = async (): Promise<Response> => {
+      if (beforeRetry !== undefined) {
+        if (retry) {
+          try {
+            await beforeRetry(init.signal ?? undefined);
+            init.signal?.throwIfAborted();
+          } catch (error) {
+            throw new WriteRetryCheckError(error);
+          }
+        }
+        retry = true;
+      }
       let answer: Response;
       const observed = beginRead(path);
       try {
@@ -1197,7 +1233,7 @@ export class DispatchApiClient {
 
   send<T>(
     request: WriteRequest<T>,
-    { deadlineMs, key, login, progress, sent }: WriteBounds,
+    { beforeRetry, deadlineMs, key, login, progress, sent }: WriteBounds,
     timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
@@ -1247,7 +1283,17 @@ export class DispatchApiClient {
       return answer as T;
     };
     const timing = timingRoute === undefined ? undefined : timeNamedWrite(key, timingRoute);
-    return this.exchange(path, init, deadlineMs, read, timing, progress);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      read,
+      timing,
+      progress,
+      "exchange",
+      true,
+      beforeRetry
+    );
   }
 
   private async read<P extends PathsOf<"get">>(
@@ -1264,7 +1310,7 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { signal?: AbortSignal; trees?: boolean; cache?: RequestCache }
+    options?: { signal?: AbortSignal | undefined; trees?: boolean; cache?: RequestCache }
   ): Promise<Json200<Op<P, "get">>> {
     const init: RequestInit = {};
     if (options?.signal !== undefined) init.signal = options.signal;
@@ -2044,7 +2090,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
-  async getArtifactDeleteMode(id: string, signal: AbortSignal): Promise<boolean | undefined> {
+  async getArtifactDeleteMode(id: string, signal?: AbortSignal): Promise<boolean | undefined> {
     const text = await this.get("/api/v1/artifacts/{id}/text", { id }, undefined, {
       cache: "no-store",
       signal,
