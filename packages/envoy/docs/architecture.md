@@ -2455,6 +2455,7 @@ stream captures its lane. Exception topics do not produce further exception even
 
 The wake publisher selects the subjects through `wakeStore.route` on the first attempt and each retry, from the project it can resolve then.
 A host listener, a confirmed non-Legion target, and `listener_ready` use only the shared subject, `notifications.legion.wake`.
+The host listener shares its publishing grant with sessions and never attempts a project copy, so a project-subject refusal cannot make it redeliver work it already woke.
 A resolved public project uses the shared subject and `notifications.legion.<project token>.wake`.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS` uses only `private.<KEY>.notifications.legion.<project token>.wake`.
 An unresolved wake uses the shared subject while that list is empty and no subject otherwise.
@@ -2506,7 +2507,7 @@ Read the largest `envoy_listener_owed_wakes` across listeners as the bucket back
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
 The copy the send route stores, each repeat of its send under the same idempotency key, and the copy Dispatch queues for a send the route answered `404` all carry that dedupe key (`contracts.AgentSendEnvelope`).
-So the send route and the durable of every listener that decides one message store one agent wake of it on each subject.
+So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, and a host listener stores its wake on the shared subject alone.
 The send route keys its wake on the request envelope's dedupe key at each of its answers that reports one: a send the stream stored, a repeat, the `404`, the `403` for the delivery mode, the connected-only `409` and a publish that failed; a repeat reads no stored copy for its key, and `requestRecord.held` names only the copy a repeat is answered with.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`keyedEventID`).
