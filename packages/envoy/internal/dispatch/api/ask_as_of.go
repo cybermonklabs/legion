@@ -57,7 +57,9 @@ func queueAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bo
 	var wording, blocks map[string]bool
 	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
 	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
+	leaveOutWaitingOn := queuePastWaitingOn(ctx, b, ids)
 	return func(ask *model.Ask, at string) bool {
+		leaveOutWaitingOn(ask, at)
 		undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
 		applyAskFieldsAtTheCut(ctx, ask, at, trees, wording[ask.ID], undatedBlock)
 		return undatedBlock

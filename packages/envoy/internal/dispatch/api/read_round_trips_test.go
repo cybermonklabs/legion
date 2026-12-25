@@ -270,6 +270,9 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"asof.CommentAnchorsOrphanedNotGivenStatement": asof.CommentAnchorsOrphanedNotGivenStatement,
 		"asof.CommentAnchorBlocksNotGivenStatement":    asof.CommentAnchorBlocksNotGivenStatement,
 		"texttrees.ReadStatement":                      texttrees.ReadStatement,
+		"pastWaitingOnStatement":                       pastWaitingOnStatement,
+		"seenAskStatement":                             seenAskStatement,
+		"sightIssueStatement":                          sightIssueStatement,
 	} {
 		add(name, sql)
 	}
@@ -344,17 +347,22 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		add("askV2RowsQuery("+owner+")", sql)
 		add("askV2Read.ownerCountQuery("+owner+")", read.ownerCountQuery())
 	}
+	// The round-trip tests read project RINB alone, TestTheV2InboxReadsTheThreadsOfItsPageAlone every project.
 	for _, filter := range []string{"all", "me"} {
-		read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
-		read.where(inboxsql.AskOwnerProject + " = any(" + read.argument([]string{"RINB"}) + "::text[])")
-		if filter == "me" {
-			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
+		for _, projects := range [][]string{nil, {"RINB"}} {
+			read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
+			if projects != nil {
+				read.where(inboxsql.AskOwnerProject + " = any(" + read.argument(projects) + "::text[])")
+			}
+			if filter == "me" {
+				read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
+			}
+			// listAsksV2 adds the caller's visibility after every filter.
+			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(""))))
+			sql, _ := askV2RowsQuery(read, &pageQuery{})
+			add("askV2RowsQuery("+filter+")", sql)
+			add("askV2Read.countsQuery("+filter+")", read.countsQuery())
 		}
-		// listAsksV2 adds the caller's visibility after every filter.
-		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(""))))
-		sql, _ := askV2RowsQuery(read, &pageQuery{})
-		add("askV2RowsQuery("+filter+")", sql)
-		add("askV2Read.countsQuery("+filter+")", read.countsQuery())
 	}
 	return names, descriptions
 }
@@ -365,6 +373,7 @@ type readWireRig struct {
 	pool        *store.Pool
 	sent        *storetest.SentStatements
 	application string
+	login       string
 }
 
 func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options testServerOptions) readWireRig {
@@ -379,7 +388,7 @@ func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 	// counting: the event horizon's separate pool inherits the request pool's startup name.
 	testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
 	return readWireRig{handler: handler, database: database, pool: recorded.Pool, sent: sent,
-		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"]}
+		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], login: "alice"}
 }
 
 func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
@@ -394,7 +403,7 @@ func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
 func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, []storetest.RoundTrip) {
 	t.Helper()
 	before := r.sent.RoundTripCount()
-	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	request := newDispatchRequest(t, http.MethodGet, target, nil, r.login)
 	if trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}
@@ -608,18 +617,23 @@ func (r roundTripRoute) expected(when string) (stages []readStage, status int, c
 // (requireCutStages), any other read to stages in order.
 func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []readStage) {
 	t.Helper()
+	requireStagesBehind(t, read, when, status, sightGateStages, stages)
+}
+
+func requireStagesBehind(t *testing.T, read readMeasurement, when string, status int, gate, stages []readStage) {
+	t.Helper()
 	if when == "cut" && status == http.StatusOK {
-		requireCutStages(t, read, stages)
+		requireCutStages(t, read, gate, stages)
 		return
 	}
 	requireReadStages(t, read, stages)
 }
 
 // requireCutStages holds a read at a cut to the clock read first, then the sight gate's stages
-// (sightGateStages), then each of want in a read-only transaction of its own, except the
+// (gate), then each of want in a read-only transaction of its own, except the
 // stages between a {beginSnapshot} and a {commitRead} of want: those run in that one transaction,
 // each statement in an exchange of its own on its connection.
-func requireCutStages(t *testing.T, read readMeasurement, want []readStage) {
+func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage) {
 	t.Helper()
 	requirePreparationPrecedesExecution(t, read)
 	stages := read.stages
@@ -628,7 +642,7 @@ func requireCutStages(t *testing.T, read readMeasurement, want []readStage) {
 		return
 	}
 	at := 1
-	for _, stage := range sightGateStages {
+	for _, stage := range gate {
 		if at >= len(stages) || !sameReadStage(stages[at], stage) {
 			t.Errorf("want the sight gate's stage %v at exchange %d: %v", stage, at+1, read.exchanges)
 			return
@@ -743,6 +757,13 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.expected(when)
+	runRoundTripRead(t, rig, table, row, row.label(), sightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+}
+
+func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, label string,
+	gate, stages []readStage, status int, code, target string, n int, when string, names map[string]string,
+	descriptions map[string]bool, counts map[string]readCounts) {
+	t.Helper()
 	// Leave one connection free for a request, then acquire that connection before releasing the
 	// other one. This warms both caches independently, including the statements bound to this cut.
 	held := rig.acquire(t)
@@ -752,14 +773,14 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 		for lane := range 2 {
 			response, trips := rig.request(t, target, false)
 			m := measureRead(t, names, descriptions, trips)
-			gotCode := reportReadResponse(t, table, row.label(), n, when, fmt.Sprintf("%d.%d", lap+1, lane+1), response, m, status, code)
+			gotCode := reportReadResponse(t, table, label, n, when, fmt.Sprintf("%d.%d", lap+1, lane+1), response, m, status, code)
 			requireRoundTripListed(t, row, n, response)
 			if len(trips) != 0 {
 				seen[trips[0].Connection] = true
 			}
-			row.requireStages(t, m, when, status, stages)
+			requireStagesBehind(t, m, when, status, gate, stages)
 			if lap == 1 {
-				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (connection %d)", row.label(), lane+1), n, m)
+				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (connection %d)", label, lane+1), n, m)
 				requireDetailReadIDs(t, row, n, when, trips, names)
 				if m.preparing != 0 || m.describing != 0 {
 					t.Errorf("warm read still prepared or described SQL: %v", m.exchanges)

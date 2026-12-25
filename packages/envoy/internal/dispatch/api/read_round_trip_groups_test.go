@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ const (
 	roundTripDisplayTrees    roundTripExtra = "display-trees"
 	roundTripMissingRoots    roundTripExtra = "missing-roots"
 	roundTripStoredRoster    roundTripExtra = "stored-roster"
+	roundTripLimitedMember   roundTripExtra = "limited-member"
 )
 
 type roundTripRead struct {
@@ -50,6 +53,8 @@ func roundTripReads(atCut bool) []roundTripRead {
 	}
 	if !atCut {
 		reads = append(reads, roundTripRead{extra: roundTripMissingRoots}, roundTripRead{extra: roundTripStoredRoster})
+	} else {
+		reads = append(reads, roundTripRead{extra: roundTripLimitedMember})
 	}
 	return reads
 }
@@ -67,6 +72,8 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 		return roundTripDisplayTreeGroup
 	case read.extra == roundTripMissingRoots, read.extra == roundTripStoredRoster:
 		return roundTripThreadGroup
+	case read.extra == roundTripLimitedMember:
+		return roundTripAskGroup
 	case inbox && atCut && read.row.query == "assignee=me":
 		return roundTripAssignedInboxGroup
 	case inbox && atCut && strings.HasPrefix(read.row.query, "project="):
@@ -232,10 +239,48 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 						seed, _, _ := newTestServer(t, testServerOptions{store: rig.database, settle: time.Hour})
 						testRoundTripRoster(t, rig.database, seed, rig.handler, n, table, names, descriptions, counts)
 					})
+				case roundTripLimitedMember:
+					t.Run(string(read.extra), func(t *testing.T) {
+						testRoundTripLimitedMember(t, rig, corpus, n, table, counts)
+					})
 				default:
 					t.Fatalf("no reader for the round-trip read %q", read.extra)
 				}
 			}
+		})
+	}
+}
+
+func testRoundTripLimitedMember(t *testing.T, rig readWireRig, corpus threadCorpus, n int, table *strings.Builder, counts map[string]readCounts) {
+	t.Helper()
+	seedMember(t, rig.database, Deps{}, accessRestricted, "restricted", "")
+	for _, project := range []string{"RHEAVY", "RINB"} {
+		granted := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/projects/"+project+"/access/persons/"+accessRestricted, nil, "alice")
+		if granted.Code != http.StatusOK {
+			t.Fatalf("grant %s to the limited member: %d %s", project, granted.Code, granted.Body.String())
+		}
+	}
+	cut := databaseCut(t, rig.database)
+	names, descriptions := roundTripStatementNames(t, cut)
+	limited := rig
+	limited.login = accessRestricted
+	for _, row := range roundTripRoutes {
+		if row.query != "" || row.pattern != singleAskRoute && row.pattern != issueAsksRoute {
+			continue
+		}
+		stages, status, code := row.expected("cut")
+		for i, stage := range stages {
+			if at := slices.Index(stage, "asof.AskAnchorBlocksNotGivenStatement"); at >= 0 {
+				stages[i] = slices.Insert(slices.Clone(stage), at+1, "pastWaitingOnStatement")
+			}
+		}
+		owner := "seenAskStatement"
+		if row.pattern == issueAsksRoute {
+			owner = "sightIssueStatement"
+		}
+		t.Run(row.label(), func(t *testing.T) {
+			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(sightGateStages, []readStage{{owner}}),
+				stages, status, code, withAsOf(t, row.target(corpus), cut), n, "cut", names, descriptions, counts)
 		})
 	}
 }
