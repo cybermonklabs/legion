@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // expected is the model's Client record of one context in the machine's terms, with the
@@ -13,7 +15,8 @@ import (
 type expected struct {
 	held, subscribed, leaving bool
 	stream                    string
-	mseq, rseq, reg, srcSeq   uint64
+	mseq, rseq, srcSeq        uint64
+	pair                      native.ContextRetirementPair
 	accountedAt               time.Time
 	// voidAllowed: the machine's watermark may be void where the model keeps accAt.
 	voidAllowed bool
@@ -46,6 +49,9 @@ type expected struct {
 //     identity, which can come first. While the model's client holds an old sid and the machine
 //     already holds the model's mailbox stream, the machine must show the restarted view: the new
 //     stream, mailbox_seq, read_seq and source_seq 0.
+//   - reg: the model's record position of the registration in force, whose pair is the one its
+//     marker names (pairOf); position 0, a registration the profile starts with, has the pair of a
+//     record that predates the model's stream.
 //   - accAt: an epoch of the model's retention clock is epochTime of the catch-up service's clock,
 //     and the model's -1 (none) the machine's void watermark. When the machine restarts its view
 //     under a new identity it voids its watermark, whose sequence named the old stream, where the
@@ -74,7 +80,7 @@ func (r *replay) expect(c string) expected {
 	v, _ := r.view(c)
 	e := expected{
 		held: k.st != "idle", subscribed: k.st != "off", leaving: k.st == "stopped",
-		stream: streamName(k.sid), mseq: uint64(k.mseq), rseq: uint64(k.rseq), reg: uint64(k.reg), srcSeq: uint64(k.srcSeq),
+		stream: streamName(k.sid), mseq: uint64(k.mseq), rseq: uint64(k.rseq), pair: pairOf(k.reg), srcSeq: uint64(k.srcSeq),
 		accountedAt: epochTime(k.accAt), voidAllowed: r.voided[c],
 		compareRead: k.st != "stopped", reading: k.reading, gapDue: k.reading && k.gapFlag,
 	}
@@ -133,7 +139,7 @@ func (r *replay) compareContext(c string) error {
 		{"mailbox_stream_id (sid)", v.MailboxStreamID, e.stream},
 		{"mailbox_seq (mseq)", v.MailboxSeq, e.mseq},
 		{"read_seq (rseq)", v.ReadSeq, e.rseq},
-		{"registration_seq (reg)", v.RegistrationSeq, e.reg},
+		{"registration pair (reg)", native.ContextRetirementPair{Seq: v.RegistrationSeq, Stream: v.RegistrationStream}, e.pair},
 		{"source_seq (srcSeq)", v.SourceSeq, e.srcSeq},
 	} {
 		if f.machine != f.model {

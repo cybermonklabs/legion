@@ -240,9 +240,10 @@ func newReplay(init *modelState) (*replay, error) {
 			r.sessions[s.id] = s
 		}
 		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c)}
+		pair := pairOf(k.reg)
 		cc.Position = &native.NativePosition{
 			MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
-			RegistrationSeq: uint64(k.reg), RegistrationStream: registrationStream, ReadSeq: uint64(k.rseq),
+			RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream, ReadSeq: uint64(k.rseq),
 			SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
 			AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered, Activated: true,
 		}
@@ -401,7 +402,7 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
 				Registration: listenerwire.CatchupTailRegistration{
 					Change:                "0f0e0d0c0b0a09080706050403020100",
-					ContextRetirementPair: native.ContextRetirementPair{Seq: uint64(g), Stream: registrationStream},
+					ContextRetirementPair: pairOf(g),
 					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(at.sid), ContextWatermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)}},
 				},
 			}
@@ -439,11 +440,12 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		at := r.captureOf(c, g)
 		r.captures[c] = capture{seq: g, at: at}
 		r.heard[c] = max(r.heard[c], at.now)
+		pair := pairOf(g)
 		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context,
 			RequestID: e.Request.RequestID,
 			Result: &listenerwire.CatchupRegisterResult{
 				Commit: native.ContextCommitAnswer{
-					Change: e.Request.Change, Seq: uint64(g), RegistrationSeq: uint64(g), RegistrationStream: registrationStream,
+					Change: e.Request.Change, Seq: uint64(g), RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream,
 					Watermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)},
 				},
 				MailboxStreamID: streamName(at.sid), AccountedAt: epochTime(k.accAt),

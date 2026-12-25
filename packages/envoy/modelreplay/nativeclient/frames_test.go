@@ -20,20 +20,45 @@ const (
 	// sourceStream is ENVOY_NOTIFICATIONS' identity. The model's restores of it lose records but
 	// keep their positions, so the identity never changes.
 	sourceStream = "src-1"
-	project      = "INFRA"
+	// predatingSourceStream is an earlier identity of ENVOY_NOTIFICATIONS, which holds the record of
+	// a registration a profile starts with (the model's position 0), at its first sequence: a
+	// marker names no sequence 0.
+	predatingSourceStream = "src-0"
+	project               = "INFRA"
 	// contextCap is the deployment's context cap, under which fan-out writes a copy's
 	// Envoy-Session-Contexts.
 	contextCap = 4
 )
 
 // Every model registration lands under the source identity its marker names.
-var registrationStream = func() string {
+var registrationStream, predatingRegistrationStream = func() (string, string) {
 	stream, err := native.RegistrationStream(sourceStream)
 	if err != nil {
 		panic(err)
 	}
-	return stream
+	predating, err := native.RegistrationStream(predatingSourceStream)
+	if err != nil {
+		panic(err)
+	}
+	return stream, predating
 }()
+
+// markerSource is the source identity and sequence that the marker of the model's registration at
+// record position reg names.
+func markerSource(reg int) (string, uint64) {
+	if reg == 0 {
+		return predatingSourceStream, 1
+	}
+	return sourceStream, uint64(reg)
+}
+
+// pairOf is the pair of the model's registration at record position reg, as its marker names it.
+func pairOf(reg int) native.ContextRetirementPair {
+	if reg == 0 {
+		return native.ContextRetirementPair{Seq: 1, Stream: predatingRegistrationStream}
+	}
+	return native.ContextRetirementPair{Seq: uint64(reg), Stream: registrationStream}
+}
 
 // t0 is the start of the model's retention epoch 0.
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -81,12 +106,13 @@ func storedHeader(m *modelState, it mailboxItem, mailbox, stream string, context
 		body, err := envelopeBody(it.src, m.stream[it.src-1].topic)
 		return h, body, err
 	case "register":
+		source, seq := markerSource(it.src)
 		return map[string][]string{
 			native.HeaderNatsTTL:         {native.FanoutCopyTTL},
 			native.HeaderMarker:          {native.MarkerRegistration},
 			native.HeaderMailboxStreamID: {stream},
-			native.HeaderSourceStreamID:  {sourceStream},
-			native.HeaderSourceSeq:       {native.FormatSequence(uint64(it.src))},
+			native.HeaderSourceStreamID:  {source},
+			native.HeaderSourceSeq:       {native.FormatSequence(seq)},
 		}, nil, nil
 	case "rebuild_complete":
 		return map[string][]string{

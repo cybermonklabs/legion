@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -462,7 +462,7 @@
+   def startsAgain(c: str, q: int): bool =
+     val e = itemAt(q)
+     e.ctx == c and e.kind == "register" and pairInForce(c) != NO_PAIR and
+-      (if (e.src == client(c).reg) activated(c) else pairInForce(c) != client(c).reg)
++      (if (e.src == client(c).reg) false else pairInForce(c) != client(c).reg)
+ 
+   def startAgain(k: Client, c: str): Client =
+     { ...k, reg: pairInForce(c), rseq: 0, floor: k.mseq, accAt: k.regAt, reading: true, gapFlag: now > k.regAt }
