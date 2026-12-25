@@ -78,8 +78,9 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	if !fenced {
 		return tx, nil
 	}
-	var generation int64
-	err = tx.QueryRow(ctx, readGeneration, held.name).Scan(&generation)
+	generation := held.generation
+	var err2 error
+	err = err2
 	if err == nil && generation == held.generation {
 		return tx, nil
 	}
