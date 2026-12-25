@@ -43,6 +43,15 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
+		if request.Progress != nil && len(*request.Progress) > 0 {
+			taken, err := s.captureTail(ctx, conn)
+			if err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+			if err := s.storeProgress(ctx, conn, sid, cid, taken.identity, chain, native.ProgressReport(*request.Progress)); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+		}
 		c, err := s.tailClass(ctx, conn, sid, cid)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
@@ -73,13 +82,10 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		if request.Progress != nil {
-			if err := s.storeProgress(ctx, conn, sid, cid, taken.identity, chain, native.ProgressReport(*request.Progress)); err != nil {
-				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-			}
+		tail, err := s.tailSequence(ctx, conn, c, taken)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		// Only a predecessor's copies are judged by the context's scope, so a chain of live sessions
-		// costs no read of the authority parts.
 		var scope contextScope
 		if slices.ContainsFunc(chain, func(row ChainRow) bool { return row.State != PredecessorLive }) {
 			if scope, err = s.authorityScope(ctx, conn, c.head); err != nil {
@@ -96,7 +102,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 		result := &listenerwire.CatchupTailResult{
-			MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
+			MailboxStreamID: taken.identity, TailSeq: tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
 			Registration: listenerwire.CatchupTailRegistration{
 				Change: c.class.Change, ContextRetirementPair: c.class.Pair, Watermark: c.class.Watermark,
 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
@@ -141,6 +147,25 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 	}
 }
 
+func (s *Service) tailSequence(ctx context.Context, conn *bus.Client, c classification, taken capture) (uint64, error) {
+	if taken.tail == 0 {
+		return 0, nil
+	}
+	position, held, err := s.position(ctx, conn, c.head.sid, c.head.cid)
+	if err != nil {
+		return 0, err
+	}
+	filter := native.SessionMailboxPrefix + c.head.sid + ".*"
+	if held && position.MailboxStreamID == taken.identity && position.RegistrationSeq == c.class.Pair.Seq &&
+		position.RegistrationStream == c.class.Pair.Stream && position.Activated {
+		filter, err = native.SessionMailboxSubject(c.head.sid, c.head.cid)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return s.mailboxEnd(ctx, conn, taken.identity, filter, taken.tail)
+}
+
 // tailClass classifies context cid of session sid for the tail check on conn, its landing wait
 // counted under the tail check's path. A registered class that asks a confirmation or a witness
 // record (Class.Confirms) writes it first, and the context is classified again, so the class the
@@ -172,11 +197,11 @@ func (s *Service) tailClass(ctx context.Context, conn *bus.Client, sid, cid stri
 
 func (s *Service) tailChallengeSet(ctx context.Context, conn *bus.Client, c classification, answer *listenerwire.CatchupTailChallenge) error {
 	answer.RegistrationSet = new(true)
-	slots, _, err := s.readSlots(ctx, conn, c.head.sid)
+	key, held, err := s.transferKey(ctx, conn, c.head.sid)
 	if err != nil {
 		return err
 	}
-	key, held, err := s.transferKey(ctx, conn, c.head.sid)
+	slots, _, err := s.readSlots(ctx, conn, c.head.sid)
 	if err != nil {
 		return err
 	}
@@ -187,7 +212,7 @@ func (s *Service) tailChallengeSet(ctx context.Context, conn *bus.Client, c clas
 	if held && restoresLatch(key, slots.Latch) {
 		answer.SessionTransfer, answer.SessionPlace, answer.Restored = key.TransferID, &key.Commit.Transition.Place, new(true)
 	}
-	if c.class.Kind == ClassRetired && c.head.value != nil && c.head.value.Registration.Transfer != nil {
+	if c.head.value != nil && servesTexts(c) && c.head.value.Registration.Transfer != nil {
 		reg := c.head.value.Registration
 		answer.Transfer, answer.Place, answer.Accepted = reg.Transfer, reg.Place, sortedDigests(reg.Accepted)
 	}

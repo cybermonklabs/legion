@@ -877,3 +877,38 @@ func TestAConditionalWriteObservesOnlyItsActualSend(t *testing.T) {
 		t.Fatalf("ended client's write = %v with %d observations; want ErrConnectionEnded unobserved", err, sent)
 	}
 }
+
+// A conditional write sent within a context (PublishIfLastSubjectSequenceSentWithin) goes out only
+// while that context lives, read on the goroutine that hands the write to the connection: a write
+// whose sending ends after its send began, here by a hold on that goroutine, answers ErrStoreUnsent,
+// not ErrUnacknowledged, and stores nothing, though its ctx still lives. While its sending lives, it
+// stores at the sequence it names and is refused at a stale one. The same hold leaves the write that
+// ctx alone bounds as it is: it stores.
+func TestAConditionalWriteWhoseSendingEndsBeforeItsDispatchSendsNothing(t *testing.T) {
+	t.Parallel()
+	const stream = "SENT_WITHIN"
+	const subject = "within.a"
+	client, _ := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: stream, Subjects: []string{"within.>"}, Storage: jetstream.MemoryStorage, AllowDirect: true})
+	ctx := testwait.Context(t)
+	sending, stop := context.WithCancel(ctx)
+	defer stop()
+	first, err := client.PublishIfLastSubjectSequenceSentWithin(ctx, sending, stream, SubjectWrite{Subject: subject, Data: []byte("first")}, "", 0)
+	if err != nil || first == 0 {
+		t.Fatalf("the write while its sending lives = %d, %v; want it stored", first, err)
+	}
+	if seq, err := client.PublishIfLastSubjectSequenceSentWithin(ctx, sending, stream, SubjectWrite{Subject: subject, Data: []byte("stale")}, "", 0); !errors.Is(err, ErrWrongLastSequence) || errors.Is(err, ErrStoreUnsent) {
+		t.Fatalf("the write at a stale sequence while its sending lives = %d, %v; want ErrWrongLastSequence", seq, err)
+	}
+	restore := client.HoldStoresForTest(func(StoredWrite) { stop() })
+	defer restore()
+	seq, err := client.PublishIfLastSubjectSequenceSentWithin(ctx, sending, stream, SubjectWrite{Subject: subject, Data: []byte("late")}, "", first)
+	if !errors.Is(err, ErrStoreUnsent) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the write whose sending ended before its dispatch = %d, %v; want ErrStoreUnsent", seq, err)
+	}
+	if last := streamLast(t, client, stream); last != first {
+		t.Fatalf("the unsent write moved the stream's last sequence from %d to %d", first, last)
+	}
+	if seq, err := client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("second")}, "", first); err != nil || seq <= first {
+		t.Fatalf("the write that names no sending = %d, %v; want it stored past %d", seq, err, first)
+	}
+}

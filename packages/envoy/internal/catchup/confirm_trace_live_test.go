@@ -174,17 +174,14 @@ func (c *confirmationTrace) until(at time.Time, why string) {
 	defer ticker.Stop()
 	timer := time.NewTimer(max(0, time.Until(at)))
 	defer timer.Stop()
-	ctx := testnats.Context(c.t)
 	for {
 		if c.checker.breached() {
-			c.t.Fatal("case (u) stopped at the first trace breach")
+			c.t.Fatalf("case (u) stopped at the first trace breach, while %s", why)
 		}
 		select {
 		case <-timer.C:
 			return
 		case <-ticker.C:
-		case <-ctx.Done():
-			c.t.Fatalf("case (u) ended while %s", why)
 		}
 	}
 }

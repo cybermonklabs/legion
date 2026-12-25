@@ -193,7 +193,7 @@ func SenderBudgetFixedSettings() Store {
 // per subject (kv.go:397-419). It is not a row of Declared: its byte limit is capacity sized from
 // one key per context and one legacy key per moved session at the positions' encoded maximum,
 // and one predecessor-progress key, p.<pred>, per context and predecessor at
-// listenerwire.CatchupPredecessorProgressMaxBytes, 580 bytes, inputs not yet measured, so
+// listenerwire.CatchupPredecessorProgressMaxBytes, 988 bytes, inputs not yet measured, so
 // production provisions none of it until the provisioning table's owner adds a row derived from
 // this value. Each call returns fresh values, which a caller may change.
 func SessionPositionsFixedSettings() Store {

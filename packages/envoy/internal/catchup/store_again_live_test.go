@@ -167,6 +167,61 @@ func TestStep2StoresAMissingOrWrongIndexKeyFromTheChangesSidAndCtx(t *testing.T)
 	requireFencedAt(t, "step 2's index keys", headSubject, revision.Load(), storedF, storedW)
 }
 
+// Step 2 charges the index keys that went since step 1 in one write of the budget record, whatever
+// their number (R7: "in one write of the budget record"): once a follow of two stored topics has run
+// its step 1, which stores nothing, a delete of each topic's follower index key leaves both for step
+// 2, and the follow commits with both stored after one write of the budget, which falls by their
+// charge.
+func TestStep2ChargesTheIndexKeysItFindsMissingInOneWrite(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	recordsSubject, err := native.ContextSubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	landing := newStepHold(recordsSubject)
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now, LandingReading: func(ctx context.Context, subject string, _ uint64) {
+		landing.at(ctx, subject)
+	}}})
+	c.registered()
+	topics := []string{alphaTopic, betaTopic}
+	c.followed(topics...)
+	budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
+	before, written := budgetValue(t, r, c).Balance, a.count(t, budget)
+
+	landing.arm()
+	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: topics}
+	done := collectionAsync(c, listenerwire.CatchupVerbFollow, encode(t, request))
+	testwait.Receive(t, "the follow's step 2 at its landing wait", landing.reached)
+	want := before
+	for _, topic := range topics {
+		follower, _ := indexKeysOf(t, c, topic, false)
+		held := collectionPresent(t, r, follower)
+		marker := bus.SubjectWrite{Subject: held.Subject, Header: map[string][]string{"KV-Operation": {"DEL"}, "Nats-TTL": {"72h"}}}
+		if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, marker, "", held.Sequence); err != nil {
+			t.Fatalf("delete the follower index key %s at %d: %v", follower, held.Sequence, err)
+		}
+		want -= expectedIndexCost(t, c, topic)
+	}
+	landing.let()
+	raw := collectionReply(t, done)
+	if answer, err := native.DecodeContextCommitAnswer(raw); err != nil || answer.Change != request.Change {
+		t.Fatalf("the follow whose index keys went after its step 1 = %q, %v; want its commit", raw, err)
+	}
+	for _, topic := range topics {
+		follower, _ := indexKeysOf(t, c, topic, false)
+		collectionPresent(t, r, follower)
+	}
+	if n := a.count(t, budget) - written; n != 1 {
+		t.Errorf("the follow wrote the budget %d times for two index keys, want once", n)
+	}
+	if got := budgetValue(t, r, c).Balance; got != want {
+		t.Errorf("the follow left a balance of %d, want %d", got, want)
+	}
+}
+
 // A pass stores again a needed text more than 48 hours old with the bytes its fourth step reads,
 // conditional on the key's own revision, naming the head key's subject in Envoy-Context-Head and
 // expecting nothing of the head. A write of the key between that read and the store refuses the

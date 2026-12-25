@@ -31,6 +31,7 @@ type visibilityWait struct {
 	authority     string
 	version       uint64
 	key           waitKey
+	scope         contextScope
 }
 
 type visibilityWaits struct {
@@ -38,6 +39,17 @@ type visibilityWaits struct {
 	clock   interface{ Now() time.Duration }
 	waits   map[waitKey]visibilityWait
 	version uint64
+}
+
+type visibilityWaitScan struct {
+	view   passView
+	cutoff uint64
+}
+
+func (w *visibilityWaits) cutoff() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.version
 }
 
 func (w *visibilityWaits) record(sid, cid, read string, key copyKey, err *copyWaitError) {
@@ -65,6 +77,8 @@ func (w *visibilityWaits) record(sid, cid, read string, key copyKey, err *copyWa
 	value.latest, value.cause, value.read, value.version = now, err.cause, read, w.version
 	value.needs = slices.Clone(err.needs)
 	value.authority = err.authority
+	value.scope = err.scope
+	value.scope.projects = slices.Clone(err.scope.projects)
 	w.waits[k] = value
 }
 
@@ -119,11 +133,13 @@ func (w *visibilityWaits) forgetInherited(sid, cid, identity, pred string, throu
 	}
 }
 
-func (w *visibilityWaits) forgetHeld(held func(visibilityWait) bool) {
+func (w *visibilityWaits) forgetHeld(cutoff uint64, held func(visibilityWait) bool) {
 	w.mu.Lock()
 	pending := make(map[waitKey]visibilityWait, len(w.waits))
 	for key, value := range w.waits {
-		pending[key] = value
+		if value.version <= cutoff {
+			pending[key] = value
+		}
 	}
 	w.mu.Unlock()
 	for key, value := range pending {
@@ -137,7 +153,7 @@ func (w *visibilityWaits) forgetHeld(held func(visibilityWait) bool) {
 	}
 }
 
-func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view passView) {
+func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, scan visibilityWaitScan) {
 	s.visibilityWaits.mu.Lock()
 	held := len(s.visibilityWaits.waits) > 0
 	s.visibilityWaits.mu.Unlock()
@@ -148,10 +164,11 @@ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view pa
 	if err != nil {
 		return
 	}
+	view := scan.view
 	if decides, _ := view.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
 		return
 	}
-	s.visibilityWaits.forgetHeld(func(wait visibilityWait) bool {
+	s.visibilityWaits.forgetHeld(scan.cutoff, func(wait visibilityWait) bool {
 		if wait.authority == "" {
 			for _, project := range wait.needs {
 				if _, verdict, _ := view.visibility(project); verdict != passDecided {
@@ -164,11 +181,7 @@ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view pa
 		if err != nil {
 			return false
 		}
-		_, scope, err := s.scopeOf(ctx, wait.key.sid, wait.key.cid)
-		if err != nil {
-			return false
-		}
-		verdict, _, _ := s.githubCopyDecision(ctx, conn, view, notifications, scope, wait.authority, headerValue(msg.Header, native.HeaderOriginSubject), msg.Data)
+		verdict, _, _ := s.githubCopyDecision(ctx, conn, view, notifications, wait.scope, wait.authority, headerValue(msg.Header, native.HeaderOriginSubject), msg.Data)
 		return verdict != copyWait
 	})
 }

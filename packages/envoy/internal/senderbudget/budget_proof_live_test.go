@@ -279,3 +279,20 @@ func TestALostBudgetWriteAcknowledgementTakesOneMessageOrTwo(t *testing.T) {
 		})
 	}
 }
+
+// A charge whose write landed but whose acknowledgement does not come is answered counted, not
+// unavailable, and takes two messages, never more: at a burst of 3 the replica's proxy holds back
+// the stream's acknowledgement of a fresh sender's first write, stored at 1 with 2 messages left;
+// once catch-up stops waiting for it, it reads that record and decides the charge again on it, so
+// the record ends at 2, conditional on 1, with 1 message left.
+func TestAChargeWhoseLandedWriteGoesUnacknowledgedIsCounted(t *testing.T) {
+	r := newBudgetRig(t, 10, 3)
+	p := r.start(0)
+	s := r.sender(0, senderA)
+	withheld := p.proxy.WithholdPublishAck(budgetStream, 1)
+	t.Cleanup(withheld.Release)
+	s.counted()
+	if msg, record, _ := r.written(senderA); msg.Sequence != 2 || condition(msg) != "1" || record.Balance != 1 {
+		t.Errorf("the record is at %d, written conditional on %q, with the balance %d, want it at 2, conditional on 1, with the balance 1", msg.Sequence, condition(msg), record.Balance)
+	}
+}

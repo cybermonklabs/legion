@@ -15,6 +15,22 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"host-refused\",\"detail\":\"Le message est illisible: \\\"x\\\"\"}"
     },
     {
+      "name": "the Unix epoch, zero native timestamp nanoseconds",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"1970-01-01T00:00:00Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "one nanosecond after the Unix epoch",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"1970-01-01T00:00:00.000000001Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "one nanosecond below the signed 64-bit maximum",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2262-04-11T23:47:16.854775806Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "the signed 64-bit maximum native timestamp",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2262-04-11T23:47:16.854775807Z\",\"reason\":\"host_refused\"}"
+    },
+    {
       "name": "a stored time on a whole second",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20Z\",\"reason\":\"host_refused\"}"
     }
@@ -119,6 +135,22 @@
     {
       "name": "a reason that is the JSON value true",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":true,\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "one nanosecond before the Unix epoch",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"1969-12-31T23:59:59.999999999Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "one second before the Unix epoch",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"1969-12-31T23:59:59Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "one nanosecond above the signed 64-bit maximum",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2262-04-11T23:47:16.854775808Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a canonical time beyond the native timestamp range",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2999-12-31T23:59:59.999999999Z\",\"reason\":\"host_refused\"}"
     },
     {
       "name": "no stored time",

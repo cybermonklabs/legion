@@ -166,6 +166,11 @@ func TestAnOwnMailboxCopyOfUnknownVisibilityWaits(t *testing.T) {
 			for _, ago := range []time.Duration{121 * time.Second, 61 * time.Second, 0} {
 				oc.copyAlone(listenerwire.CatchupPassRecord{CoveredSeq: 1, CoveredAt: newestAt.Add(-ago), Projects: []listenerwire.CatchupPassProject{fresh}})
 			}
+			oc.clock.set(newestAt.Add(121 * time.Second))
+			oc.requireNewest(newest)
+			if !oc.clock.now().After(newestAt.Add(60 * time.Second)) {
+				t.Fatal("the service clock is not more than 60 seconds past stored coverage")
+			}
 			for _, mergedRead := range []bool{true, false} {
 				answer, frames := oc.attempt(mergedRead)
 				resultOf(t, "fresh visibility despite failed Cipher read", answer.RequestID, answer)
@@ -174,6 +179,7 @@ func TestAnOwnMailboxCopyOfUnknownVisibilityWaits(t *testing.T) {
 					got = append(got, d.frame.Sequence)
 				}
 				if !slices.Equal(got, []uint64{p, g}) {
+					t.Errorf("service clock %s, stored coverage %s", oc.clock.now(), newestAt)
 					t.Fatalf("fresh read sent %v, want %v", got, []uint64{p, g})
 				}
 			}
@@ -183,6 +189,51 @@ func TestAnOwnMailboxCopyOfUnknownVisibilityWaits(t *testing.T) {
 			requireWithheld(t, frames, p, g)
 		})
 	}
+}
+
+// Case (s) on the running replica, before its sending connection's renewal: P's direct copy in N's
+// own mailbox goes out while a copy names P public, which N's token does not list. ENVOY_NOTIFICATIONS
+// is then held full, so its newest message stays the one the copy covers, and the copy ages out of
+// ENVOY_CONTROL. On the sending connection the replica held before the age-out, N's merged read and
+// its own-mailbox read send nothing and answer unavailable, and the wait's gauge and log line carry
+// cause control_empty. A new copy that names P public sends P's copy again.
+func TestARunningReplicaWaitsOnceItsNewestCopyAgedOut(t *testing.T) {
+	oc := newOwnCase(t)
+	oc.pass(0, line(closingP, native.ProjectVisibilityPublic, 10))
+	p := oc.copy(contracts.AgentSubject(closingP, rigSession), []byte("P's copy"))
+	sends := func(when string) {
+		t.Helper()
+		for _, mergedRead := range []bool{true, false} {
+			answer, frames := oc.attempt(mergedRead)
+			resultOf(t, when, answer.RequestID, answer)
+			if len(frames) != 1 || frames[0].frame.Sequence != p || frames[0].frame.Item.Type != native.ItemTypeCopy {
+				t.Fatalf("%s, a read (merged %t) sent %+v, want P's copy %d alone", when, mergedRead, frames, p)
+			}
+		}
+	}
+	sends("while the copy naming P public stands")
+	sender := catchup.SendingClientForTest(oc.a.service)
+	free := limitStream(t, oc.r, bus.Stream)
+	ageOutControl(t, oc.r, oc.r.writer.LastCopy())
+	for _, mergedRead := range []bool{true, false} {
+		answer, frames := oc.attempt(mergedRead)
+		if len(frames) != 0 {
+			t.Fatalf("a read (merged %t) sent %d frames of P, whose visibility only an aged-out copy named", mergedRead, len(frames))
+		}
+		refusedUnavailable(t, "the read with no copy", answer.RequestID, answer)
+	}
+	if _, present := waitGauge(t, oc.a, "own", "control_empty"); !present {
+		t.Error("the wait gauge shows no own-mailbox wait under cause control_empty")
+	}
+	if !strings.Contains(oc.logs.String(), `"cause":"control_empty"`) {
+		t.Error("no wait logged the cause control_empty")
+	}
+	if sender == nil || catchup.SendingClientForTest(oc.a.service) != sender || !catchup.ConfirmationSenderUsableForTest(oc.a.service, sender) {
+		t.Fatal("the replica's sending connection changed or ended across the reads, so they show nothing of the time before its renewal")
+	}
+	free()
+	oc.pass(0, line(closingP, native.ProjectVisibilityPublic, 11))
+	sends("once a new copy names P public")
 }
 
 func ownRepositoryCases(t *testing.T, mergeState bool) {

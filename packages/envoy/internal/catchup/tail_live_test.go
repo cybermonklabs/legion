@@ -97,9 +97,8 @@ type clockReading struct {
 	err error
 }
 
-// The service reads its clock just before it captures a read's tail, and returns that time with
-// the tail: a clock that stores a copy each time it is read shows that the tail the tail answer
-// and the read's answer name holds the copy stored by the clock reading whose time they name.
+// A clock that stores a sibling's copy on each reading shows that the stream tail is captured
+// after the reading, while an own-mailbox frames answer still names only its own newest copy.
 func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	js, err := jetstream.New(r.cluster.Connect(t, 0, r.cluster.Writer), testnats.RequestTimeout(t))
@@ -130,9 +129,12 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 		}
 		return at
 	}
-	r.start("a", 0, replicaConfig{now: now})
+	var captured atomic.Uint64
+	r.start("a", 0, replicaConfig{now: now, hooks: catchup.Hooks{Captured: func(_ context.Context, _ listenerwire.CatchupQueuedRequest, tail uint64) {
+		captured.Store(tail)
+	}}})
 	ctx := r.ownContext()
-	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	ownCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	c := r.client(1, ctx)
 	armed.Store(true)
 	reading := func(what string, at time.Time, tail uint64) {
@@ -158,7 +160,10 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 	c.send(own(id, 0))
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the read", id, answer)
-	reading("the read's answer", result.TailAt, result.TailSeq)
+	reading("the read's capture", result.TailAt, captured.Load())
+	if result.TailSeq != ownCopy {
+		t.Errorf("the own-mailbox answer names tail %d, want its own copy %d, not a clock copy from its sibling", result.TailSeq, ownCopy)
+	}
 }
 
 // A read whose mailbox stream identity changes while it runs starts again from a new capture: its

@@ -259,8 +259,8 @@ func TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce(t *testing.T) {
 		start := len(a.pinnedSubjects(t))
 		s.pass(a)
 		first := r.writer.Head(c.sid, c.ctx)
-		if first.Creation == nil || first.Creation.Collect == nil || first.Creation.Collect.Keys == 0 {
-			t.Fatalf("the due head holding a young key has no nonempty collection record: %+v", first)
+		if first.Creation == nil || first.Creation.Collect == nil || first.Creation.Collect.Keys != 0 {
+			t.Fatalf("the due head holding a young key has collection record %+v, want one counting 0 keys, since both stay", first)
 		}
 		if n := countOf(a.pinnedSubjects(t)[start:], subject); n != 1 {
 			t.Errorf("the first pass wrote the due head %d times, want its one collection record", n)

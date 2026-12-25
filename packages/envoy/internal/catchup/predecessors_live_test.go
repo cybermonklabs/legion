@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 
 func (c *client) inherit(from string, progress native.ProgressReport) (listenerwire.CatchupInheritedAnswer, []delivery) {
 	c.t.Helper()
+	c.awaitDequeued()
 	id := c.sendInherited(from, progress)
 	got := waitFor(c.t, "the inherited answer "+id, c.log, func(log []delivery) (delivery, bool) {
 		for _, d := range log {
@@ -111,10 +114,15 @@ func (c *client) tailProgress(report native.ProgressReport) listenerwire.Catchup
 	return answer
 }
 
+// refuseCopy refuses the copy at seq of ENVOY_MAILBOXES as the stream names itself now.
 func (c *client) refuseCopy(seq uint64) listenerwire.CatchupDeadLetterAnswer {
 	c.t.Helper()
+	mailboxes, err := c.js.Stream(testnats.Context(c.t), native.MailboxStream)
+	if err != nil {
+		c.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
 	subject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: seq, Reason: "host_refused"}
+	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey], MailboxSeq: seq, StoredAt: stampOf(c.t, c.js, seq), Reason: "host_refused"}
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
 		c.t.Fatal(err)
@@ -365,7 +373,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	requireMailboxes(t, frames, mailboxes)
 	r.idle(n)
 	refusalSubject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: between, Reason: "host_refused"})
+	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: identity, MailboxSeq: between, StoredAt: r.storedAt(between), Reason: "host_refused"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,11 +423,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	unseen := copyIn(p1, c1, "")
 	foreign := copyIn("ses_unrelated", newContext(), "")
 	unsendable := copyIn(p1, c1, alphaTopic)
-	waiting := c.refuseCopy(unseen)
-	if waiting.Refusal == nil || waiting.Refusal.Code != listenerwire.CatchupRefusalUnavailable || waiting.Refusal.RetryAfterMs == nil {
-		t.Fatalf("inheritable unsent copy answered %+v, want unavailable", waiting)
-	}
-	for _, seq := range []uint64{unsendable, foreign} {
+	for _, seq := range []uint64{unseen, unsendable, foreign} {
 		got := c.refuseCopy(seq)
 		if got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
 			t.Fatalf("unsent/foreign %d accepted: %+v", seq, got)
@@ -903,7 +907,7 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 	chains := catchuptest.NewChains()
 	const pred = "ses_progress_failure"
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
-	r.start("a", 0, replicaConfig{chain: chains})
+	a := r.start("a", 0, replicaConfig{chain: chains})
 	cid, _ := r.registerContext(rigSession)
 	c := r.client(1, cid)
 	seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: newContext()})
@@ -953,22 +957,63 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 	if got := r.predecessorProgress(rigSession, cid, pred); !sameProgress(got, beforeValue) {
 		t.Fatalf("reapplied report changed progress: %+v", got)
 	}
+	pinned := must(catchup.PinnedForTest(a.service))
+	subject := must(native.PredecessorProgressKeySubject(rigSession, cid, pred))
+	stored := progressKey(t, r, rigSession, cid, pred)
+	before = r.requests().State.LastSeq
+	var unanswered atomic.Int64
+	restore := pinned.AnswerStoresForTest(func(write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		if write.Subject == subject {
+			unanswered.Add(1)
+			return bus.StoredAck{}, bus.ErrUnacknowledged
+		}
+		return real()
+	})
+	t.Cleanup(restore)
+	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq + 1}})
+	restore()
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || len(frames) != 0 || r.requests().State.LastSeq != before || unanswered.Load() != 1 {
+		t.Fatalf("unacknowledged unchanged report answered %+v with %d frames, queue %d -> %d, writes %d; want unavailable without queueing after one write", answer, len(frames), before, r.requests().State.LastSeq, unanswered.Load())
+	}
+	after := progressKey(t, r, rigSession, cid, pred)
+	if !bytes.Equal(stored.Data, after.Data) || stored.Sequence != after.Sequence {
+		t.Fatalf("uncommitted report changed progress: revision %d -> %d, bytesEqual=%t", stored.Sequence, after.Sequence, bytes.Equal(stored.Data, after.Data))
+	}
+	unanswered.Store(0)
+	restoreLost := pinned.AnswerStoresForTest(func(write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		ack, err := real()
+		if write.Subject == subject && err == nil {
+			unanswered.Add(1)
+			return ack, bus.ErrUnacknowledged
+		}
+		return ack, err
+	})
+	t.Cleanup(restoreLost)
+	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq + 1}})
+	restoreLost()
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || len(frames) != 0 || r.requests().State.LastSeq != before || unanswered.Load() != 1 {
+		t.Fatalf("lost acknowledgement of the same-byte proof answered %+v with %d frames and %d writes; want unavailable without queueing", answer, len(frames), unanswered.Load())
+	}
+	after = progressKey(t, r, rigSession, cid, pred)
+	if !bytes.Equal(stored.Data, after.Data) || after.Sequence <= stored.Sequence {
+		t.Fatalf("the lost acknowledgement schedule stored revision %d -> %d, bytesEqual=%t; want an actual identical-byte write", stored.Sequence, after.Sequence, bytes.Equal(stored.Data, after.Data))
+	}
+	stored = after
+	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq + 1}})
+	requireInherited(t, answer, frames)
+	after = progressKey(t, r, rigSession, cid, pred)
+	if !bytes.Equal(stored.Data, after.Data) || after.Sequence <= stored.Sequence {
+		t.Fatalf("acknowledged unchanged report left revision %d -> %d, bytesEqual=%t; want a checked revision with unchanged bytes", stored.Sequence, after.Sequence, bytes.Equal(stored.Data, after.Data))
+	}
 }
 
-// Catch-up stores a predecessor's progress by a create, or an update on the revision it read, so
-// its write that another writer's write overtakes is refused, and it reads the key again and
-// writes on what it read, lowering nothing the other writer stored. A proxy holds back the
-// replica's write while the operator writes the key as another replica would. In the create race,
-// the inherited read raises sent_through to the second of two copies on the pinned connection it
-// took at its start while the other writer creates the key with progress at the first. In the
-// update race, a tail's report raises progress to the second copy on the pinned connection while
-// the other writer raises sent_through to a third.
 func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
 	const pred = "ses_progress_race"
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
-	a := r.start("a", 0, replicaConfig{chain: chains})
+	logs := &predecessorLog{}
+	a := r.start("a", 0, replicaConfig{chain: chains, logger: slog.New(logs)})
 	cid, _ := r.registerContext(rigSession)
 	c := r.client(1, cid)
 	identity := r.writer.MailboxIdentity()
@@ -1020,6 +1065,7 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 	if _, err := positions.Create(testnats.Context(t), key, encodeProgress(listenerwire.CatchupPredecessorProgress{MailboxStreamID: identity, Progress: first, SentThrough: first})); err != nil {
 		t.Fatalf("create the progress key as another writer: %v", err)
 	}
+	older := progressKey(t, r, rigSession, cid, pred)
 	created.Release()
 	got := testwait.Receive(t, "the inherited read", read)
 	requireInherited(t, got.answer, got.frames, first, second)
@@ -1042,6 +1088,37 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 	updated.Release()
 	requirePredecessorMail(t, testwait.Receive(t, "the tail check", tail), true)
 	requireStored("update", listenerwire.CatchupPredecessorProgress{MailboxStreamID: identity, Progress: second, SentThrough: third}, 4)
+	var stale atomic.Bool
+	stale.Store(true)
+	t.Cleanup(must(catchup.PinnedForTest(a.service)).AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Subject == subject && stale.CompareAndSwap(true, false) {
+			return older, nil
+		}
+		return leader()
+	}))
+	requirePredecessorMail(t, c.tailProgress(native.ProgressReport{{Session: pred, LastSeq: third}}), false)
+	if stale.Load() {
+		t.Fatal("the progress report did not read the older capped record")
+	}
+	requireStored("unchanged stale cap", listenerwire.CatchupPredecessorProgress{MailboxStreamID: identity, Progress: third, SentThrough: third}, 6)
+	if got := c.refuseCopy(third); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Fatalf("the stale-capped report left the handled copy refusable: %+v", got)
+	}
+	if n := logs.count("progress report capped"); n != 0 {
+		t.Fatalf("a stale cap that did not advance progress logged %d capped advances, want none", n)
+	}
+	requirePredecessorMail(t, c.tailProgress(native.ProgressReport{{Session: pred, LastSeq: third + 1}}), false)
+	if n := logs.count("progress report capped"); n != 0 {
+		t.Fatalf("an unchanged capped report logged %d capped advances, want none", n)
+	}
+	revision := progressKey(t, r, rigSession, cid, pred).Sequence
+	if _, err := positions.Update(testnats.Context(t), key, encodeProgress(listenerwire.CatchupPredecessorProgress{MailboxStreamID: identity, Progress: second, SentThrough: third}), revision); err != nil {
+		t.Fatal(err)
+	}
+	requirePredecessorMail(t, c.tailProgress(native.ProgressReport{{Session: pred, LastSeq: third + 1}}), false)
+	if n := logs.count("progress report capped"); n != 1 {
+		t.Fatalf("a capped advance logged %d warnings, want one", n)
+	}
 }
 
 func TestAnUnboundChainReaderAnswersTailUnavailable(t *testing.T) {
@@ -1063,6 +1140,28 @@ func TestAnUnboundChainReaderAnswersTailUnavailable(t *testing.T) {
 			t.Fatalf("unbound inherited answered %+v with %d frames", answer, len(frames))
 		}
 		r.idle(cid)
+	}
+	retired := r.contextOf(1, rigSession, 2)
+	retired.registered(alphaTopic)
+	retired.retired()
+	for _, contextID := range []string{contextIDOf(t, rigSession, 1), retired.ctx} {
+		client := r.client(1, contextID)
+		before := r.requests().State.LastSeq
+		tail := client.tailProgress(nil)
+		if tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnavailable || tail.Refusal.RetryAfterMs == nil {
+			t.Fatalf("an unbound context without a live registration answered %+v, want unavailable", tail)
+		}
+		answer, frames := client.inherit("", nil)
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || len(frames) != 0 || r.requests().State.LastSeq != before {
+			t.Fatalf("an unbound empty-report inherited read answered %+v with %d frames, queue %d -> %d; want unavailable before queueing", answer, len(frames), before, r.requests().State.LastSeq)
+		}
+		queued := listenerwire.CatchupQueuedRequest{
+			SessionID: rigSession, ContextID: contextID,
+			Inherited: &listenerwire.CatchupInheritedRequest{Request: newRequestID(), Progress: native.ProgressReport{}},
+		}
+		if err := catchup.InheritedRunForTest(testnats.Context(t), a.service, queued); err == nil || !strings.Contains(err.Error(), "no chain reader") {
+			t.Fatalf("the queued unbound read decided scope before its chain: %v", err)
+		}
 	}
 	if n := logs.count("no chain reader bound"); n != 1 {
 		t.Fatalf("after its requests the unbound replica has logged that no chain reader is bound %d times, want still once", n)
@@ -1159,7 +1258,7 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 	}
 	blocked.Release()
 	tail = testwait.Receive(t, "the tail to retry under the new recovery identity", got)
-	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != copied || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
+	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != seq || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
 		t.Fatalf("tail used facts from different mailbox identities: %+v", tail)
 	}
 }
@@ -1259,8 +1358,8 @@ func TestAPublicScopeInheritsOnlyThePredecessorCopiesItsVisibilityPermits(t *tes
 // Another context's refusal of an inherited copy is not recorded (the seventh run): N's first
 // context takes a direct copy of the gone predecessor P1 through its inherited read, and another
 // registered context N2 of N's session, which has run no inherited read, refuses that copy.
-// Catch-up never sent N2 the copy, but N2's own inherited read still could, so the refusal is
-// answered unavailable with a retry interval, and nothing is recorded under N2.
+// Catch-up never sent N2 the copy, so the refusal is answered copy_not_found, and nothing is recorded
+// under N2.
 func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -1275,8 +1374,8 @@ func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	answer, frames := c.inherit("", nil)
 	requireInherited(t, answer, frames, sent)
 	r.idle(n)
-	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalUnavailable || got.Refusal.RetryAfterMs == nil {
-		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want unavailable with a retry interval", sent, got.Result, got.Refusal)
+	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want copy_not_found", sent, got.Result, got.Refusal)
 	}
 	subject, err := native.DeadLetterSubject(rigSession, second.ctx)
 	if err != nil {
@@ -1296,7 +1395,7 @@ func TestAPredecessorsLanesAreInheritedAsDirectMail(t *testing.T) {
 			r.start("a", 0, replicaConfig{chain: chains})
 			n := r.publicContext(rigSession, closingListed)
 			c := r.client(1, n)
-			x := newContext()
+			x := r.publicContext(pred, closingP)
 			r.writer.AuthorityRecord("acme", "a.b.c", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
 				{Owner: "acme", Repo: "a.b.c", Projects: []string{closingListed}},
 				{Owner: "acme", Repo: "a.b_c", Projects: []string{closingP}},

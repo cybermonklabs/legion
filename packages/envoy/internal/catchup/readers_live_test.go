@@ -84,10 +84,15 @@ func inRow[A any](t *testing.T, r *rig, a *replica, c *contextClient, row, label
 		defer held.Release()
 		answer := start()
 		testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
+		original := catchup.PinnedClientForTest(a.service)
 		a.pinned.Cut()
 		got := answer()
 		held.Release()
 		a.pinned.Restore()
+		testwait.Until(t, "the pinned connection that replaces the cut connection", func() (*bus.Client, bool) {
+			current := catchup.PinnedClientForTest(a.service)
+			return current, current != nil && current != original && current.Connected()
+		})
 		awaitServing(t, r, a)
 		return got
 	case "24h restore across the reads":

@@ -140,20 +140,35 @@ func (r ProfileReading) moveGate() profileGate {
 // readProfile reads the verified transition history of session sid (verifiedReading), for a
 // registration and for a charge of the sender budget alike. A read that fails, or a reading
 // that does not hold together, is refused unavailable with its retry: it is never taken as a history
-// with no move. A session whose verified current profile is legacy is refused transfer_pending, as
-// the parent design refuses a context of an unmoved session. A session whose history holds no move
-// from legacy to native, such as one created native, has no transfer; one whose history holds one
-// is moved, under the newest such move.
-func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, error) {
+// with no move.
+func (s *Service) readProfile(ctx context.Context, sid string) (ProfileReading, error) {
 	reading, err := s.verifiedReading(ctx, sid)
 	if err != nil {
 		s.logger.Warn("catch-up answered unavailable: the session's verified transition history could not be read", "session", sid, "error", err)
-		return profileGate{}, &refusedError{unavailableRefusal()}
+		return ProfileReading{}, &refusedError{unavailableRefusal()}
 	}
-	if reading.Profile().Name == ProfileLegacy {
+	return reading, nil
+}
+
+// admission is what r says of a registration of its session or of a charge of its sender budget. A
+// session whose verified current profile is legacy is refused transfer_pending, as the parent design
+// refuses a context of an unmoved session. A session whose history holds no move from legacy to
+// native, such as one created native, has no transfer; one whose history holds one is moved, under
+// the newest such move.
+func (r ProfileReading) admission() (profileGate, error) {
+	if r.Profile().Name == ProfileLegacy {
 		return profileGate{}, transferPendingRefusal()
 	}
-	return reading.moveGate(), nil
+	return r.moveGate(), nil
+}
+
+func (s *Service) registrationGate(ctx context.Context, sid string) (profileGate, error) {
+	reading, err := s.readProfile(ctx, sid)
+	if err != nil {
+		return profileGate{}, err
+	}
+	s.sightMove(sid, reading.moveGate())
+	return reading.admission()
 }
 
 // TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a

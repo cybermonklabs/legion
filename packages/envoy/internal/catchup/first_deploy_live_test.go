@@ -229,7 +229,14 @@ func (d *firstDeployRow) waiting(fact string) {
 	d.waitFact(fact, 2)
 	d.neither()
 	d.noMarker()
-	d.gauge(1)
+	want := 1
+	if fact == catchup.FactBucketRecovery {
+		want = 0
+	}
+	d.gauge(want)
+	if code, body := d.get("/metrics"); code != http.StatusOK || !slices.Contains(strings.Split(string(body), "\n"), catchup.SlotsHeldSeries+" 0") {
+		d.t.Fatalf("while the start check waits on %s, slots_held must be 0; GET /metrics answered %d:\n%s", fact, code, body)
+	}
 	for _, path := range []string{"/healthz", "/readyz"} {
 		code, body := d.get(path)
 		var health listenerwire.Health

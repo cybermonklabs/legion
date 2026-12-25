@@ -80,7 +80,8 @@ func TestAReadWhoseRequestIsLostIsAskedAgain(t *testing.T) {
 }
 
 // A reader whose create's answer is lost is made under a new name, and Close deletes the consumer the
-// server made for the lost one too.
+// server made for the lost one too. A create that its context ends while no server answers it answers
+// a reader beside the context's error, and Close deletes the consumer the server made for it.
 func TestAReaderAskedForAgainTakesANewNameAndDeletesEachAtClose(t *testing.T) {
 	t.Parallel()
 	const stream = "ASK_AGAIN_CREATE"
@@ -109,6 +110,32 @@ func TestAReaderAskedForAgainTakesANewNameAndDeletesEachAtClose(t *testing.T) {
 	}
 	if names := consumersOf(t, js, stream); len(names) != 0 {
 		t.Errorf("after Close the stream holds %v, want no consumer the reader asked for", names)
+	}
+
+	proxy.FreezeServerReplies()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cut := runCall(func() (*Reader, error) {
+		return client.OpenReader(AskAgain(ctx, time.Minute, time.Millisecond), stream, "mailbox.ses_a.*", 0)
+	})
+	testwait.Until(t, "the server to make a consumer while it answers no create", func() ([]string, bool) {
+		names := consumersOf(t, js, stream)
+		return names, len(names) > 0
+	})
+	cancel()
+	ended, err := cut.await(t, "the create its context ended to end")
+	proxy.Restore()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenReader whose context ended during its create ended with %v, want %v", err, context.Canceled)
+	}
+	if ended == nil {
+		t.Fatalf("OpenReader whose context ended during its create answered no reader to close, and the stream holds %v", consumersOf(t, js, stream))
+	}
+	if err := ended.Close(testwait.Context(t)); err != nil {
+		t.Fatalf("Close of the reader whose create its context ended: %v", err)
+	}
+	if names := consumersOf(t, js, stream); len(names) != 0 {
+		t.Errorf("after Close the stream holds %v, want no consumer that the ended create asked for", names)
 	}
 }
 

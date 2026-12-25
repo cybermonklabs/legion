@@ -57,18 +57,18 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 	if ownsBudget {
 		defer func() { budgetRequest.finish(time.Now()) }()
 	}
-	if err := s.checkContextHold(ctx, sid, cid); err != nil {
+	conn, err := s.pinned()
+	if err != nil {
+		return native.ContextPartAnswer{}, err
+	}
+	if err := s.refuseContextHold(ctx, conn, sid, cid); err != nil {
 		return native.ContextPartAnswer{}, err
 	}
 	kind, err := contextKind(verb)
 	if err != nil {
 		return native.ContextPartAnswer{}, err
 	}
-	var conn *bus.Client
 	if kind != native.ContextChangeRegistration {
-		if conn, err = s.pinned(); err != nil {
-			return native.ContextPartAnswer{}, err
-		}
 		for {
 			h, err := s.readHead(ctx, conn, sid, cid)
 			if err != nil {
@@ -86,10 +86,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 		return native.ContextPartAnswer{}, err
 	}
 	if kind == native.ContextChangeRegistration {
-		if err := s.prepareRegistrationHead(ctx, sid, cid); err != nil {
-			return native.ContextPartAnswer{}, err
-		}
-		if conn, err = s.pinned(); err != nil {
+		if err := s.prepareRegistrationHead(ctx, conn, sid, cid); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
 	}
@@ -215,9 +212,8 @@ func (s *Service) storePartTopic(ctx context.Context, conn *bus.Client, sid, cid
 
 // manifestTexts is the topic of each text request follows, read together from the keys its part
 // requests stored at the leader (readContextKeys), each checked against its key's digest:
-// text_missing where a text is not held or does not hash to its digest. It stores nothing: a
-// follow's step 1 and step 2 store the texts again, after the read that decides the change, and a
-// registration's step 2, whose step 1 rests on this read (register).
+// text_missing where a text is not held or does not hash to its digest. It stores nothing: the
+// change's step 1 and step 2 store the texts again, after the read that decides the change.
 func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) ([]string, error) {
 	var digests, subjects []string
 	for _, touched := range request.Topics {
@@ -307,9 +303,9 @@ func (s *Service) manifestRequest(ctx context.Context, conn *bus.Client, sid, ci
 // contextManifest commits the change request's manifest names, the last request of a change in
 // parts. A registration's is register's, which reads its topics and authority once the class lets
 // it commit, so a manifest that meets a recovery state copies no staged part and stores no text.
-// A follow's and an unfollow's first read decides a context with no registration as unregistered
-// does, and answers a change it finds committed; a read fence that a newer head refused reads the
-// head again. A follow then reads its texts, and both commit through their step 2 (changeTopics,
+// A follow's and an unfollow's first decision is changeStep2's, settling any confirmation or
+// witness before it answers a change found committed or proceeds. A follow then reads its texts,
+// and both commit through their step 2 (changeTopics,
 // manifestUnfollow).
 func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb listenerwire.CatchupVerb, request native.ContextManifest) (native.ContextCommitAnswer, *listenerwire.CatchupRegisterResult, error) {
 	kind, err := contextKind(verb)
@@ -322,9 +318,6 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		ctx, budgetRequest, ownsBudget = s.beginContextBudgetRequest(ctx, sid, cid)
 		if ownsBudget {
 			defer func() { budgetRequest.finish(time.Now()) }()
-		}
-		if err := s.checkContextHold(ctx, sid, cid); err != nil {
-			return native.ContextCommitAnswer{}, nil, err
 		}
 	}
 	switch kind {
@@ -340,30 +333,15 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		if conn, err = s.pinned(); err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
-		h, err := s.readHead(ctx, conn, sid, cid)
-		if err != nil {
+		if err := s.refuseContextHold(ctx, conn, sid, cid); err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
-		if !h.registered() {
-			commit, err := s.unregistered(ctx, conn, h, request.Change, false)
-			if errors.Is(err, errHeadMoved) {
-				continue
-			}
-			return commit, nil, err
+		decided, err := s.changeStep2(ctx, conn, sid, cid, request.Change, false)
+		if err != nil || decided.answered {
+			return decided.commit, nil, err
 		}
-		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
-		if err != nil {
-			return native.ContextCommitAnswer{}, nil, err
-		}
-		if landed.stale {
+		if decided.again {
 			continue
-		}
-		commit, found, err := s.committedChange(ctx, conn, h, request.Change, nil)
-		if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
-			continue
-		}
-		if err != nil || found {
-			return commit, nil, err
 		}
 		break
 	}
@@ -444,22 +422,12 @@ func validateContextPart(sid string, request native.ContextPartRequest) error {
 	return nil
 }
 
-// prepareRegistrationHead stores the creation record in the head key of context cid of session sid
-// where the key holds neither a value nor a creation record, after the session's transfer gate, for
-// a part request of a registration, which stores what it carries under that record and does not
-// classify; each turn of its loop is an attempt on the pinned connection standing at the turn's
-// start.
-func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) error {
-	gate, err := s.readProfile(ctx, sid)
+func (s *Service) prepareRegistrationHead(ctx context.Context, conn *bus.Client, sid, cid string) error {
+	gate, err := s.registrationGate(ctx, sid)
 	if err != nil {
 		return err
 	}
-	s.sightMove(sid, gate)
 	if gate.moved {
-		conn, err := s.pinned()
-		if err != nil {
-			return err
-		}
 		slots, _, err := s.readSlots(ctx, conn, sid)
 		if err != nil {
 			return err
@@ -469,10 +437,6 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 		}
 	}
 	for {
-		conn, err := s.pinned()
-		if err != nil {
-			return err
-		}
 		h, err := s.readHead(ctx, conn, sid, cid)
 		if err != nil {
 			return err

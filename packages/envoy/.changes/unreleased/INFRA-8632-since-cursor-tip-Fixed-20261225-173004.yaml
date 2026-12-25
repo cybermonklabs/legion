@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A stored or daemon read from `since` no longer raises its cursor past a copy hidden by an older
+  newest-item answer. An unlisted subject uses that listing's own tail, capped at the captured
+  tail, and a listing under another stream identity answers `unavailable`.
+time: 2026-12-25T17:30:04Z
+custom:
+    Issue: INFRA-8632

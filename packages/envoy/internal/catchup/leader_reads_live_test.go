@@ -29,36 +29,68 @@ const (
 	// readerKillRuns bounds the reads a run makes until the server puts one's consumer on a member
 	// that is not the replica's own: each is put on one of three.
 	readerKillRuns = 8
+	// askedAgainWithin bounds how long after its lost request a read is answered: past the 5 seconds
+	// at which it asks again, and short of the 10 at which a build that waits twice as long would.
+	askedAgainWithin = 8 * time.Second
 	// pulledCopies is more copies than one pull of a reader takes, so a read of them pulls twice.
 	pulledCopies = 20
 )
 
 // loseFirst loses the first request on subject whose body holds contains, "" for any, that p's
-// client sends from now on, as a leader that is gone does: nothing answers it.
-func loseFirst(p *testnats.Proxy, subject, contains string) (lost *testnats.Withheld) {
-	lost = p.Withhold(subject, contains)
+// client sends from now on, as a leader that is gone does: nothing answers it. lost takes the time it
+// was sent.
+func loseFirst(p *testnats.Proxy, subject, contains string) (lost <-chan time.Time) {
+	held, at := p.Withhold(subject, contains), make(chan time.Time, 1)
 	go func() {
-		<-lost.Held()
-		lost.Drop()
+		<-held.Held()
+		at <- time.Now()
+		held.Drop()
 	}()
-	return lost
+	return at
 }
 
-// requireLost fails t unless the request of lost was sent, and so lost.
-func requireLost(t *testing.T, lost *testnats.Withheld) {
+// requireAskedAgain fails t unless the request of lost was sent, and so lost, and its read, answered
+// at answered, was answered within askedAgainWithin of it.
+func requireAskedAgain(t *testing.T, lost <-chan time.Time, answered time.Time) {
 	t.Helper()
 	select {
-	case <-lost.Held():
+	case at := <-lost:
+		if waited := answered.Sub(at); waited > askedAgainWithin {
+			t.Errorf("the read was answered %s after its lost request, want within %s, since it asks again after 5s", waited.Round(time.Millisecond), askedAgainWithin)
+		}
 	default:
 		t.Fatal("control: the read never sent the request the test loses")
 	}
 }
 
-// requireEachOnce fails t unless one run of the read sent every copy of want, and every run sent its
-// copies once and in order. A run's frames chain from 0, each naming the sequence of the frame before
-// it. The durable may offer a request again, whose second run sends every copy again in a chain of its
-// own, so the copies are counted in each run and the runs are not counted.
-func requireEachOnce(t *testing.T, frames []delivery, want []uint64) {
+// readStarts holds the request id of each run of a read that a replica started (Hooks.Started).
+type readStarts struct{ ids recorder[string] }
+
+func (s *readStarts) started(_ context.Context, request listenerwire.CatchupQueuedRequest) {
+	if request.Inherited != nil {
+		s.ids.add(request.Inherited.Request)
+		return
+	}
+	s.ids.add(request.Request.RequestID)
+}
+
+// of is how many runs of the read id started.
+func (s *readStarts) of(id string) int {
+	n := 0
+	for _, started := range s.ids.all() {
+		if started == id {
+			n++
+		}
+	}
+	return n
+}
+
+// requireEachOnce fails t unless one run of the read sent every copy of want, every run sent its
+// copies once and in order, and the frames hold no more runs than starts, the runs the replica
+// started. A run's frames chain from 0, each naming the sequence of the frame before it. The durable
+// may offer a request again, whose second run, a start of its own, sends every copy again in a chain
+// of its own; a second chain that no start accounts for is one run that sent its copies twice.
+func requireEachOnce(t *testing.T, frames []delivery, want []uint64, starts int) {
 	t.Helper()
 	var runs [][]uint64
 	for _, d := range frames {
@@ -73,6 +105,9 @@ func requireEachOnce(t *testing.T, frames []delivery, want []uint64) {
 		}
 		runs[run] = append(runs[run], seq)
 	}
+	if len(runs) > starts {
+		t.Errorf("the read's frames chain from 0 %d times over %d starts, want at most one chain for each start: %v", len(runs), starts, runs)
+	}
 	if !slices.ContainsFunc(runs, func(run []uint64) bool {
 		return !slices.ContainsFunc(want, func(seq uint64) bool { return !slices.Contains(run, seq) })
 	}) {
@@ -81,36 +116,44 @@ func requireEachOnce(t *testing.T, frames []delivery, want []uint64) {
 }
 
 // answersThroughALostRead runs path's read, which lose makes lose one request, and fails t unless it
-// is answered in full within D.
-func answersThroughALostRead(t *testing.T, path closingPath, lose func(c *closingSendCase) *testnats.Withheld) {
+// is answered within askedAgainWithin of that request, and in full within D.
+func answersThroughALostRead(t *testing.T, path closingPath, lose func(c *closingSendCase) <-chan time.Time) {
 	t.Helper()
-	c := newClosingSendCaseWith(t, path, catchup.Hooks{}, unansweredReadBound)
+	starts := &readStarts{}
+	c := newClosingSendCaseWith(t, path, catchup.Hooks{Started: starts.started}, unansweredReadBound)
 	lost := lose(c)
 	result := path.start(c, c.n)
-	requireLost(t, lost)
-	if a := result.answer; a != nil && (a.Result == nil || a.Result.BoundEnded) {
-		t.Fatalf("the read that lost one request was answered %s, want its result with no bound_ended", encoded(*a))
+	requireAskedAgain(t, lost, time.Now())
+	var id string
+	if a := result.answer; a != nil {
+		id = a.RequestID
+		if a.Result == nil || a.Result.BoundEnded {
+			t.Fatalf("the read that lost one request was answered %s, want its result with no bound_ended", encoded(*a))
+		}
 	}
-	if a := result.inherited; a != nil && a.Result == nil {
-		t.Fatalf("the inherited read that lost one request was refused %+v, want its result", a.Refusal)
+	if a := result.inherited; a != nil {
+		id = a.RequestID
+		if a.Result == nil {
+			t.Fatalf("the inherited read that lost one request was refused %+v, want its result", a.Refusal)
+		}
 	}
-	requireEachOnce(t, result.frames, c.copies)
+	requireEachOnce(t, result.frames, c.copies, starts.of(id))
 }
 
 func TestAnOwnMailboxReadAsksForItsPositionAgainWhereNoLeaderAnswers(t *testing.T) {
-	answersThroughALostRead(t, closingPaths[0], func(c *closingSendCase) *testnats.Withheld {
+	answersThroughALostRead(t, closingPaths[0], func(c *closingSendCase) <-chan time.Time {
 		return loseFirst(c.a.proxy, "$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, must(native.NativePositionKey(rigSession, c.n.ctx)))
 	})
 }
 
 func TestAMergedReadAsksForItsContextsHeadAgainWhereNoLeaderAnswers(t *testing.T) {
-	answersThroughALostRead(t, closingPaths[1], func(c *closingSendCase) *testnats.Withheld {
+	answersThroughALostRead(t, closingPaths[1], func(c *closingSendCase) <-chan time.Time {
 		return loseFirst(c.a.pinned, "$JS.API.STREAM.MSG.GET.KV_"+native.ContextRecordsBucket, must(native.ContextHeadKeySubject(rigSession, c.n.ctx)))
 	})
 }
 
 func TestAnInheritedReadAsksForAPredecessorsCopyAgainWhereNoLeaderAnswers(t *testing.T) {
-	answersThroughALostRead(t, closingPaths[2], func(c *closingSendCase) *testnats.Withheld {
+	answersThroughALostRead(t, closingPaths[2], func(c *closingSendCase) <-chan time.Time {
 		return loseFirst(c.a.proxy, "$JS.API.STREAM.MSG.GET."+native.MailboxStream, `"next_by_subj":"`+native.SessionMailboxPrefix+confirmationSender+".")
 	})
 }
@@ -134,7 +177,7 @@ func TestAReplayAsksForItsReaderAgainWhereNoServerAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ask the replay as the operator: %v", err)
 	}
-	requireLost(t, lost)
+	requireAskedAgain(t, lost, time.Now())
 	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupReplayAnswer](msg.Data)
 	if err != nil {
 		t.Fatalf("the replay's answer %q does not decode: %v", msg.Data, err)
@@ -142,44 +185,55 @@ func TestAReplayAsksForItsReaderAgainWhereNoServerAnswers(t *testing.T) {
 	if answer.Result == nil || answer.Result.BoundEnded || answer.Result.LastFrameSeq != copies[1] {
 		t.Fatalf("the replay whose first reader's create was lost answered %s, want its last frame %d and no bound_ended", msg.Data, copies[1])
 	}
-	requireEachOnce(t, c.framesOf(id, -1), copies)
+	requireEachOnce(t, c.framesOf(id, -1), copies, 1)
 }
 
 // A read whose second pull's copies are lost on their way, which its consumer counts as delivered,
-// goes on with another reader from just after the last copy it took: it sends each copy once, to its
-// tail, and deletes both consumers.
+// goes on with another reader from just after the last copy it took, under the same chain and window.
+// Over copies that each name the one before it, an own-mailbox read, which sends each pull's copies as
+// it takes them, and a merged read, which holds them all to its end, each send every copy once, to
+// their tail, tell no gap, and delete both consumers.
 func TestAReadWhosePullLosesItsCopiesSendsEachOnce(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{unansweredReadBound}})
-	cid := r.ownContext()
-	var copies []uint64
-	for range pulledCopies {
-		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
-	}
-	var lost atomic.Uint64
-	restore := catchup.AnswerReaderReadsForTest(a.service, func(read bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
-		if read.Start <= copies[0] || !lost.CompareAndSwap(0, read.Start) {
-			return consumer()
-		}
-		a.proxy.FreezeServerReplies()
-		defer a.proxy.Restore()
-		return consumer()
-	})
-	defer restore()
-	c := r.client(1, cid)
-	id := newRequestID()
-	c.send(own(id, 0))
-	answer, end := c.answerOf(id)
-	if lost.Load() == 0 {
-		t.Fatal("control: the read never made the second pull whose copies the test loses")
-	}
-	result := resultOf(t, "the read whose second pull lost its copies", id, answer)
-	if last := copies[len(copies)-1]; result.LastFrameSeq != last || result.BoundEnded {
-		t.Errorf("the read whose pull from %d lost its copies answered %s, want its last frame %d and no bound_ended", lost.Load(), encoded(answer), last)
-	}
-	requireEachOnce(t, c.framesOf(id, end), copies)
-	if left := r.readers(); len(left) != 0 {
-		t.Errorf("after the answer %s holds the readers %v, want each deleted", native.MailboxStream, left)
+	const mergedSession = "ses_lost_pull_merged"
+	starts := &readStarts{}
+	base := newLinkRig(t, replicaConfig{hooks: catchup.Hooks{Started: starts.started}, env: []string{unansweredReadBound}}, mergedSession)
+	identity := base.r.writer.MailboxIdentity()
+	for _, row := range []struct {
+		name, sid string
+		request   func(id string) listenerwire.CatchupCatchupRequest
+	}{
+		{"own_mailbox", rigSession, func(id string) listenerwire.CatchupCatchupRequest { return own(id, 0) }},
+		{"merged_view", mergedSession, func(id string) listenerwire.CatchupCatchupRequest { return merged(id, identity, 0) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc := lr.scopedContext(row.sid)
+			copies := lr.linkChain(lc.sid, lc.n, pulledCopies)
+			var lost atomic.Uint64
+			restore := catchup.AnswerReaderReadsForTest(lr.a.service, func(read bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
+				if read.Start <= copies[0] || !lost.CompareAndSwap(0, read.Start) {
+					return consumer()
+				}
+				lr.a.proxy.FreezeServerReplies()
+				defer lr.a.proxy.Restore()
+				return consumer()
+			})
+			defer restore()
+			id := newRequestID()
+			lc.c.send(row.request(id))
+			answer, end := lc.c.answerOf(id)
+			if lost.Load() == 0 {
+				t.Fatal("control: the read never made the second pull whose copies the test loses")
+			}
+			result := resultOf(t, "the read whose second pull lost its copies", id, answer)
+			if last := copies[len(copies)-1]; result.LastFrameSeq != last || result.BoundEnded || result.Gap != nil {
+				t.Errorf("the read whose pull from %d lost its copies answered %s, want its last frame %d, no bound_ended and no gap", lost.Load(), encoded(answer), last)
+			}
+			requireEachOnce(t, lc.c.framesOf(id, end), copies, starts.of(id))
+			if left := lr.r.readers(); len(left) != 0 {
+				t.Errorf("after the answer %s holds the readers %v, want each deleted", native.MailboxStream, left)
+			}
+		})
 	}
 }
 
@@ -190,7 +244,9 @@ func TestAReadWhoseReadersServerIsKilledReachesItsTail(t *testing.T) {
 	r := newRig(t, rigConfig{memberProcesses: true})
 	pulled, release := make(chan struct{}), make(chan struct{})
 	answered := make(chan time.Time, 2*readerKillRuns)
+	starts := &readStarts{}
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+		Started:  starts.started,
 		Answered: func(context.Context, listenerwire.CatchupQueuedRequest) { answered <- time.Now() },
 	}})
 	cid := r.ownContext()
@@ -240,7 +296,7 @@ func TestAReadWhoseReadersServerIsKilledReachesItsTail(t *testing.T) {
 		if last := copies[len(copies)-1]; result.LastFrameSeq != last || result.BoundEnded {
 			t.Errorf("the read whose reader's server was killed answered %s, want its last frame %d and no bound_ended", encoded(answer), last)
 		}
-		requireEachOnce(t, c.framesOf(id, end), copies)
+		requireEachOnce(t, c.framesOf(id, end), copies, starts.of(id))
 		return
 	}
 	t.Fatalf("each of %d reads had its consumer on the replica's own member, want one on another", readerKillRuns)

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A tail check stores its predecessor progress report before it classifies the context, so a
+  retired or lost context's challenge no longer drops the report. The stored progress never
+  falls and remains capped at the last sequence sent. A failed store answers unavailable rather
+  than a challenge.
+time: 2026-12-25T17:10:01Z
+custom:
+    Issue: INFRA-8632

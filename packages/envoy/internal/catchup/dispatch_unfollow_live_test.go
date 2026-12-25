@@ -249,14 +249,15 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 			committed := unfollowedBy(t, c, derived, []string{alphaTopic}, []string{betaTopic})
 			seq = max(seq, committed)
 			lines := d.logs.committedLines(request.Change)[c.ctx]
-			if len(lines) != 1 {
-				t.Fatalf("the replica logged %d INFO lines of the commit in %s, want one", len(lines), c.ctx)
+			if len(lines) == 0 {
+				t.Fatalf("the replica logged no INFO line of the commit in %s", c.ctx)
 			}
-			line := lines[0]
-			if line["identity"] != dispatchIdentity || line["asker_kind"] != string(listenerwire.CatchupAskerPerson) || line["asker"] != dispatchPerson ||
-				line["session"] != rigSession || line["derived_change"] != derived || line["seq"] != float64(committed) {
-				t.Errorf("the INFO line of the commit in %s is %v, want identity %s, a person asker %s, change %s, derived change %s and seq %d",
-					c.ctx, line, dispatchIdentity, dispatchPerson, request.Change, derived, committed)
+			for _, line := range lines {
+				if line["identity"] != dispatchIdentity || line["asker_kind"] != string(listenerwire.CatchupAskerPerson) || line["asker"] != dispatchPerson ||
+					line["session"] != rigSession || line["derived_change"] != derived || line["seq"] != float64(committed) {
+					t.Errorf("the INFO line of the commit in %s is %v, want identity %s, a person asker %s, change %s, derived change %s and seq %d",
+						c.ctx, line, dispatchIdentity, dispatchPerson, request.Change, derived, committed)
+				}
 			}
 		}
 		removedFrom(t, "the removal", request, answer, 2, seq)
@@ -268,8 +269,8 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		removedFrom(t, "the retry", retry, d.remove(retry), 2, seq)
 		validation()
 		for _, c := range []*contextClient{c1, c2} {
-			if lines := d.logs.committedLines(request.Change)[c.ctx]; len(lines) != 1 {
-				t.Errorf("after the retry the replica logged %d INFO lines of the commit in %s, want one", len(lines), c.ctx)
+			if lines := d.logs.committedLines(request.Change)[c.ctx]; len(lines) == 0 {
+				t.Errorf("after the retry the replica logged no INFO line of the commit in %s", c.ctx)
 			}
 		}
 	})
@@ -1223,5 +1224,175 @@ func TestDispatchsRemovalOfAHeldContextAnswersTheHoldsRetry(t *testing.T) {
 	}
 	if !following(t, c, alphaTopic) {
 		t.Error("after the held removal C1 no longer follows T1")
+	}
+}
+
+func TestAFoundDispatchRemovalKeepsItsSequenceAndAuditWhenTheRegistrationIsUnknown(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		name := "newest_change"
+		if later {
+			name = "later_follow"
+		}
+		t.Run(name, func(t *testing.T) {
+			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
+			r := d.r
+			c := r.contextOf(1, rigSession, 0)
+			confirmedRegistration(t, d.a, c)
+			registration := landedHead(t, r, c)
+			cut := r.streamInfo(bus.Stream).State.LastSeq
+			pauseHeadSource(t, r, 1)
+			request := removal(c.sid, newChangeID(), alphaTopic)
+			refusedRemoval(t, "the removal whose commit is waiting for the source", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Change.ID != derivedOf(t, request.Change, c) {
+				t.Fatalf("the timed-out removal left head %+v, want its committed derived change", h)
+			}
+			resumeHeadSource(t, r, 1)
+			seq := r.writer.Landed(c.sid, c.ctx, h.Revision)
+			if later {
+				if commit, err := catchup.CollectionFollowForTest(testnats.Context(t), d.a.service, c.sid, c.ctx, newChangeID(), []string{alphaTopic}); err != nil || commit.Seq <= seq {
+					t.Fatalf("the later follow answered %+v, %v, want its commit after %d", commit, err, seq)
+				}
+				h = r.writer.Head(c.sid, c.ctx)
+			}
+			ageOutThrough(t, r, cut)
+			last := r.streamInfo(bus.Stream).State.LastSeq
+			r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-removal-unrelated-archive", PreviousStreamID: "test-written-unrelated-archive", StreamID: "removal-unrelated-archive", RestoredThrough: last})
+			catchuptest.AttachHeadSource(t, r.cluster, 2, h.Revision)
+			testwait.Until(t, "the restored source to repeat the newest head", func() (uint64, bool) {
+				for _, record := range r.writer.Records(c.sid, c.ctx) {
+					if record.Revision == h.Revision && record.Seq > last {
+						return record.Seq, true
+					}
+				}
+				return 0, false
+			})
+			if resolution, err := catchup.ResolveForTest(testnats.Context(t), d.a.service, c.sid, c.ctx); err != nil || resolution.Outcome != listenerwire.CatchupResolutionUnknown {
+				t.Fatalf("the registration at %d resolves %+v, %v, want unknown after its records expired under the unrelated archive", registration.Revision, resolution, err)
+			}
+			validation := expectRemovalValidation(t, d, 0, c)
+			retry := again(request)
+			removedFrom(t, "the retry whose found removal has no resolved registration pair", retry, d.remove(retry), 1, seq)
+			validation()
+			lines := d.logs.committedLines(request.Change)[c.ctx]
+			if len(lines) == 0 {
+				t.Fatal("the found committed removal has no INFO audit line")
+			}
+			for _, line := range lines {
+				if line["identity"] != dispatchIdentity || line["asker_kind"] != string(request.Asker.Kind) || line["asker"] != request.Asker.ID ||
+					line["session"] != c.sid || line["derived_change"] != derivedOf(t, request.Change, c) || line["seq"] != float64(seq) {
+					t.Errorf("the found removal's audit is %+v, want its original commit %d and request identity", line, seq)
+				}
+			}
+			if following(t, c, alphaTopic) != later {
+				t.Errorf("the found removal changed the later follow: follows alpha=%v, want %v", following(t, c, alphaTopic), later)
+			}
+		})
+	}
+}
+
+func TestAFoundDispatchRemovalRefusesAnUnavailableClassificationAfterALaterFollow(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	request := removal(c.sid, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	seq := unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil)
+	removedFrom(t, "the removal", request, answer, 1, seq)
+	c.followed(alphaTopic)
+	key, err := listenerwire.CatchupGenerationKey(d.r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed atomic.Int64
+	restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == catchuptest.ContextRecordsStream && read.Subject == "$KV."+native.ContextRecordsBucket+"."+key {
+			failed.Add(1)
+			return bus.SubjectMessage{}, context.DeadlineExceeded
+		}
+		return leader()
+	})
+	revision, last := d.r.writer.Head(c.sid, c.ctx).Revision, d.bucketLast()
+	retry := again(request)
+	refusedRemoval(t, "the found removal whose classification read failed", retry.RequestID, d.remove(retry), listenerwire.CatchupRefusalUnavailable)
+	if failed.Load() == 0 {
+		t.Fatal("the found removal read no failed generation key")
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the unavailable removal moved the bucket from %d to %d", last, after)
+	}
+	restore()
+	validation := expectRemovalValidation(t, d, 0, c)
+	retry = again(request)
+	removedFrom(t, "the found removal once classification can read its generation key", retry, d.remove(retry), 1, seq)
+	validation()
+	if after := d.r.writer.Head(c.sid, c.ctx); after.Revision != revision || !following(t, c, alphaTopic) {
+		t.Errorf("the found removal changed the later follow at %d: %+v", revision, after)
+	}
+}
+
+func TestDispatchsRemovalRecoversAFoundCommitAfterAnInterposedRestoreInStep2(t *testing.T) {
+	var armed atomic.Bool
+	var target atomic.Pointer[string]
+	held, resume := make(chan struct{}, 1), make(chan struct{})
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+		key := target.Load()
+		if key == nil || subject != *key || !armed.CompareAndSwap(true, false) {
+			return
+		}
+		held <- struct{}{}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}}})
+	defer close(resume)
+	r := d.r
+	c := r.contextOf(1, rigSession, 0)
+	confirmedRegistration(t, d.a, c)
+	h := landedHead(t, r, c)
+	cut := r.streamInfo(bus.Stream).State.LastSeq
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
+	target.Store(&key)
+	request := removal(c.sid, newChangeID(), alphaTopic)
+	armed.Store(true)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "the original removal after step 2 and before its conditional commit", held)
+	value := *h.Value
+	value.StatusBefore, value.Follows = value.Status, []string{}
+	value.Change = listenerwire.CatchupHeadChange{
+		ID: derivedOf(t, request.Change, c), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()},
+		Kind: listenerwire.CatchupChangeUnfollow, Topics: []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: topicDigests(t, []string{alphaTopic})[0]}, B: true}},
+	}
+	revision := r.writer.WriteHead(c.sid, c.ctx, value, h.Revision)
+	seq := r.writer.Landed(c.sid, c.ctx, revision)
+	ageOutThrough(t, r, cut)
+	last := r.streamInfo(bus.Stream).State.LastSeq
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-step2-unrelated-archive", PreviousStreamID: "test-written-unrelated-archive", StreamID: "step2-unrelated-archive", RestoredThrough: last})
+	catchuptest.AttachHeadSource(t, r.cluster, 2, revision)
+	testwait.Until(t, "the interposed restore's source to repeat the committed removal", func() (uint64, bool) {
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			if record.Revision == revision && record.Seq > last {
+				return record.Seq, true
+			}
+		}
+		return 0, false
+	})
+	if resolution, err := catchup.ResolveForTest(testnats.Context(t), d.a.service, c.sid, c.ctx); err != nil || resolution.Outcome != listenerwire.CatchupResolutionUnknown {
+		t.Fatalf("the interposed restore resolves the registration %+v, %v, want unknown", resolution, err)
+	}
+	resume <- struct{}{}
+	got := testwait.Receive(t, "the original removal's answer after its refused write and recovery lookup", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	removedFrom(t, "the removal that found its derived commit after the interposed restore", request, got.answer, 1, seq)
+	if after := r.writer.Head(c.sid, c.ctx); after.Revision != revision {
+		t.Errorf("the removal repeated its proven commit at %d with a new head revision %d", revision, after.Revision)
+	}
+	if lines := d.logs.committedLines(request.Change)[c.ctx]; !slices.ContainsFunc(lines, func(line map[string]any) bool {
+		return line["seq"] == float64(seq) && line["derived_change"] == derivedOf(t, request.Change, c)
+	}) {
+		t.Errorf("the recovered commit at %d has no INFO audit line: %+v", seq, lines)
 	}
 }

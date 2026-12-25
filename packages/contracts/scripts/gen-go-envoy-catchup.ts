@@ -448,6 +448,9 @@ function renderFieldType(type: CatchupFieldType): string {
     case "integer":
       parts.push(`signedMin: ${type.min}`, `signedMax: ${type.max}`);
       break;
+    case "time":
+      if (type.natsTimeStamp) parts.push("natsTimeStamp: true");
+      break;
     case "text":
     case "word":
     case "recovery_id":

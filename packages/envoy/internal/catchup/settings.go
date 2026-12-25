@@ -72,7 +72,6 @@ const (
 	// minContextCap is the parent design's "at least two simultaneous contexts".
 	minContextCap      = 2
 	defaultReadBound   = 5 * time.Minute
-	minReadBound       = time.Second
 	defaultMaxQueueAge = 5 * time.Minute
 	minMaxQueueAge     = time.Second
 	// defaultResponseThreshold is the export list's own default of R.
@@ -108,7 +107,7 @@ func Settings() []serviceboot.Setting {
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, listenerwire.CatchupSlotsMax), Required: "always", Description: "the most contexts one session holds at once"},
-		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
+		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: readBoundRuleText, Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
@@ -117,7 +116,7 @@ func Settings() []serviceboot.Setting {
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number of at least 1, only beside a rate above 0, that the rate refills in at most %d seconds", bus.MaxSenderRefillTime/time.Second), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
 		{Name: RequestTimeSetting, Type: "duration", Default: defaultRequestTime.String(), RuleText: "at least the stored read's 30s wait bound plus landing_wait, and at most 60s", Description: "request_time, the bound on a context request's head-subject writes, including waits and resends"},
-		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
+		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a nonempty hostname, no user and any port from 1 to 65535", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 		{Name: FollowsRateSetting, Type: "integer", Default: strconv.Itoa(defaultFollowsRate), RuleText: "whole number of at least 1", Description: "followers page requests per second per replica, and the largest burst"},
 	}
 }
@@ -221,12 +220,21 @@ func ReadSettings(environ []string) (Values, error) {
 			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least 1", FollowsRateSetting, raw)
 		}
 	}
+	if raw, ok := set[ReadBoundSetting]; ok {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return Values{}, fmt.Errorf("invalid %s %q: want a Go duration such as 5m", ReadBoundSetting, raw)
+		}
+		if !validReadBound(parsed) {
+			return Values{}, fmt.Errorf("invalid %s %q: want %s", ReadBoundSetting, raw, readBoundRuleText)
+		}
+		v.ReadBound = parsed
+	}
 	for _, d := range []struct {
 		name    string
 		minimum time.Duration
 		into    *time.Duration
 	}{
-		{ReadBoundSetting, minReadBound, &v.ReadBound},
 		{MaxQueueAgeSetting, minMaxQueueAge, &v.MaxQueueAge},
 		{ResponseThresholdSetting, minResponseThreshold, &v.ResponseThreshold},
 		{DrainLimitSetting, minDrainLimit, &v.DrainLimit},
@@ -302,11 +310,13 @@ func (v Values) checkUnder(readWait, drainPast time.Duration) error {
 			return err
 		}
 	}
+	if !validReadBound(v.ReadBound) {
+		return fmt.Errorf("invalid %s %s: want %s", ReadBoundSetting, v.ReadBound, readBoundRuleText)
+	}
 	for _, d := range []struct {
 		name           string
 		value, minimum time.Duration
 	}{
-		{ReadBoundSetting, v.ReadBound, minReadBound},
 		{MaxQueueAgeSetting, v.MaxQueueAge, minMaxQueueAge},
 		{ResponseThresholdSetting, v.ResponseThreshold, minResponseThreshold},
 		{DrainLimitSetting, v.DrainLimit, minDrainLimit},
@@ -461,11 +471,16 @@ func readWhole(raw string) (int, error) {
 }
 
 // readDispatchHealthURL reads raw, the value of DispatchHealthURLSetting: an http or https URL with
-// a host and no user, so no credential rides in the address the start check logs.
+// a hostname, no user and any port from 1 to 65535, without printing a credential in a refusal.
 func readDispatchHealthURL(raw string) (string, error) {
 	address, err := url.Parse(raw)
-	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Hostname() == "" || address.User != nil {
 		return "", fmt.Errorf("invalid %s: want an http or https URL with a host and no user", DispatchHealthURLSetting)
+	}
+	if port := address.Port(); port != "" {
+		if _, err := serviceboot.ParsePort(DispatchHealthURLSetting, port); err != nil {
+			return "", fmt.Errorf("invalid %s: want a port from 1 to 65535", DispatchHealthURLSetting)
+		}
 	}
 	return raw, nil
 }

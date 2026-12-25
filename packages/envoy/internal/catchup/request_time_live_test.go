@@ -364,18 +364,6 @@ func requestHeadDeadline(t *testing.T, tail bool) {
 	}
 }
 
-// A stored read admitted just before a stop is answered within the drain the program's drain limit
-// bounds, at the least limit the start rule takes, request_time plus the drain's margin, as at the
-// defaults, whatever of the read the replica holds past the limit. In the "read fence" row the stop
-// ends the read's wait at once, and the read then sends its read fence, which the replica holds
-// until its context ends. In the "page read" row the replica holds the read's first page read,
-// made before its wait, until its context ends, and the stop comes during it. Either way the read's
-// context ends at its request_time from its admission (readBounds), before its wait's end and the
-// bound of its reads past it, and the read answers unavailable then. The stop runs as the program's
-// does (serviceboot.Run): Stop under a context that ends at the drain limit. So the read is
-// answered and Stop returns nil, after the read's request_time and before the limit; under a drain
-// limit below request_time, or a read bounded only by its wait's end and the bound of its reads
-// past it, Stop returns at its limit with the read unanswered.
 func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.T) {
 	for _, point := range []string{"read fence", "page read"} {
 		t.Run(point, func(t *testing.T) {
@@ -395,7 +383,18 @@ func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.
 				<-ctx.Done()
 			}
 			var paged atomic.Bool
-			a := r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{
+			var requestTime, drainLimit time.Duration
+			configure := func(c *catchup.Config) {
+				const divisor = 10
+				catchup.SetStoredReadWaitBound(c, catchup.StoredReadWaitBound/divisor)
+				catchup.SetStoredReadReadsBound(c, catchup.StoredReadReadsBound/divisor)
+				catchup.SetDrainPastRequestTime(c, catchup.DrainPastRequestTime/divisor)
+				c.Settings.RequestTime /= divisor
+				c.Settings.LandingWait /= divisor
+				c.Settings.DrainLimit /= divisor
+				requestTime, drainLimit = c.Settings.RequestTime, c.Settings.DrainLimit
+			}
+			a := r.start("a", 0, replicaConfig{configure: configure, hooks: catchup.Hooks{
 				ReadWaits: func(_ context.Context, subject string) {
 					if point == "read fence" && subject == alphaTopic {
 						select {
@@ -427,20 +426,20 @@ func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.
 			drained := make(chan drain, 1)
 			stopped := time.Now()
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), shortDrainLimit)
+				ctx, cancel := context.WithTimeout(context.Background(), drainLimit)
 				defer cancel()
 				err := a.service.Stop(ctx)
 				drained <- drain{err: err, at: time.Now()}
 			}()
 			deadline := testwait.Receive(t, "the held "+point+" of the stopped read", held)
-			if admitted := stopped.Sub(deadline.Add(-shortRequestTime)); admitted > 5*time.Second {
-				t.Fatalf("the read was admitted %s before the stop, want at most 5s", admitted)
+			if admitted := stopped.Sub(deadline.Add(-requestTime)); admitted > 500*time.Millisecond {
+				t.Fatalf("the read was admitted %s before the stop, want at most 500ms", admitted)
 			}
 			end := testwait.Receive(t, "the stop", drained)
 			answer, answered := testwait.Within(read, 2*time.Second)
 			if end.err != nil || !answered {
 				t.Fatalf("the stop under %s %s returned %s after it began (%v), the stored read admitted before it answered: %t; want the read answered at its request_time, %s after the stop began, and the stop returned nil within the limit",
-					catchup.DrainLimitSetting, shortDrainLimit, end.at.Sub(stopped), end.err, answered, deadline.Sub(stopped))
+					catchup.DrainLimitSetting, drainLimit, end.at.Sub(stopped), end.err, answered, deadline.Sub(stopped))
 			}
 			if end.at.Before(deadline) {
 				t.Errorf("the stop returned %s after it began, before the read's request_time %s after it", end.at.Sub(stopped), deadline.Sub(stopped))

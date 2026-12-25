@@ -33,6 +33,10 @@ var ErrPingRefused = errors.New("bus: the server refused the ping's reply inbox 
 // is empty).
 type ServiceConfig struct {
 	Name, Version, Description, QueueGroup string
+	// ReplyGate is the in-memory permission checked immediately before Respond or Error hands
+	// an answer to nats.go. It must not wait or read a connection. Stop alone does not refuse an
+	// admitted answer, so healthy drains still answer under cancelled handler contexts.
+	ReplyGate func() error
 }
 
 // Service is a NATS service AddService added, until Stop.
@@ -42,8 +46,9 @@ type Service struct {
 	// conn is the connection that owns the service's subscriptions, never a replacement.
 	conn *nats.Conn
 	// ctx is the context every handler of the service runs under, which Stop ends.
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelFunc
+	replyGate func() error
 }
 
 // ServiceRequest is one request an endpoint or a queue server received, with its answer. Respond
@@ -51,8 +56,9 @@ type Service struct {
 // request holds micro's request, and a queue server's the message itself (msg), which it answers
 // in the same form.
 type ServiceRequest struct {
-	request micro.Request
-	msg     *nats.Msg
+	request   micro.Request
+	msg       *nats.Msg
+	replyGate func() error
 }
 
 // QueueServer is a queue subscription ServeQueue made, until Drain.
@@ -96,7 +102,7 @@ func (c *Client) AddService(config ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("bus: add the NATS service %s: %w", config.Name, Reconnecting(err))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{service: service, client: c, conn: conn, ctx: ctx, cancel: cancel}, nil
+	return &Service{service: service, client: c, conn: conn, ctx: ctx, cancel: cancel, replyGate: config.ReplyGate}, nil
 }
 
 // withoutDiscoveryRefusals is next with the server's refusals of the discovery subscriptions of
@@ -147,7 +153,7 @@ func refusableDiscovery(name, subject string) bool {
 // flush.
 func (s *Service) AddEndpoint(name, subject string, handle func(context.Context, *ServiceRequest)) error {
 	err := s.service.AddEndpoint(name, micro.HandlerFunc(func(request micro.Request) {
-		handle(s.ctx, &ServiceRequest{request: request})
+		handle(s.ctx, &ServiceRequest{request: request, replyGate: s.replyGate})
 	}), micro.WithEndpointSubject(subject))
 	if err != nil {
 		return fmt.Errorf("bus: add the endpoint %s on %s: %w", name, subject, Reconnecting(err))
@@ -345,6 +351,11 @@ func (r *ServiceRequest) Data() []byte {
 // Respond answers the request with data and header (none where header is nil). A send nats.go
 // refuses while it reconnects the connection is ErrReconnecting.
 func (r *ServiceRequest) Respond(data []byte, header map[string][]string) error {
+	if r.replyGate != nil {
+		if err := r.replyGate(); err != nil {
+			return err
+		}
+	}
 	var err error
 	if r.msg != nil {
 		err = r.msg.RespondMsg(&nats.Msg{Data: data, Header: header})
@@ -365,6 +376,11 @@ func (r *ServiceRequest) Respond(data []byte, header map[string][]string) error 
 // Nats-Service-Error-Code and Nats-Service-Error headers, and data as its body. A send nats.go
 // refuses while it reconnects the connection is ErrReconnecting.
 func (r *ServiceRequest) Error(code, description string, data []byte) error {
+	if r.replyGate != nil {
+		if err := r.replyGate(); err != nil {
+			return err
+		}
+	}
 	var err error
 	if r.msg != nil {
 		err = r.msg.RespondMsg(&nats.Msg{Data: data, Header: nats.Header{micro.ErrorCodeHeader: {code}, micro.ErrorHeader: {description}}})

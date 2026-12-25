@@ -475,15 +475,13 @@ func (r *rig) requests() *jetstream.StreamInfo {
 
 func (r *rig) streamInfo(name string) *jetstream.StreamInfo {
 	r.t.Helper()
-	stream, err := r.js.Stream(testnats.Context(r.t), name)
+	stream, err := testnats.ReadAgain(testnats.Context(r.t), testnats.NewReadLimit(), func(ctx context.Context) (jetstream.Stream, error) {
+		return r.js.Stream(ctx, name)
+	})
 	if err != nil {
 		r.t.Fatalf("read %s: %v", name, err)
 	}
-	info, err := stream.Info(testnats.Context(r.t))
-	if err != nil {
-		r.t.Fatalf("read %s's information: %v", name, err)
-	}
-	return info
+	return stream.CachedInfo()
 }
 
 // roleLeasesLast is the last sequence of the role leases' stream, which the rig made.
@@ -645,7 +643,8 @@ type client struct {
 	// each delivery catchUpBy reads, in order.
 	lose func(delivery) bool
 	// js reads the catch-up queue, in the store account (awaitDequeued).
-	js jetstream.JetStream
+	js       jetstream.JetStream
+	replicas *replicaSet
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -681,7 +680,7 @@ func (r *rig) clientOf(member int, sid, ctx string) *client {
 	if err != nil {
 		r.t.Fatalf("the reply prefix: %v", err)
 	}
-	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js}
+	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js, replicas: r.replicas}
 	deliveries := make(chan *natsgo.Msg, 8192)
 	for _, subject := range []string{live, c.catchups + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {

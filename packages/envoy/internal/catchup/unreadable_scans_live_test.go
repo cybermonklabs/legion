@@ -102,10 +102,8 @@ func TestAPredecessorsMailboxWithAnUnreadableBlockAnswersUnavailable(t *testing.
 	}
 }
 
-// A context's mailbox whose copies the leader lists and answers as none never reads as no debt: the
-// tail check answers, its oldest-owed observation counts mailbox persisting once and records no age,
-// which its log line says, and once the block opens the next check reads the first copy's age. So it
-// is for a context whose position says activated, whose own mailbox alone is read.
+// A mailbox whose listed copies cannot be read is never reported as no debt. An unreadable newest
+// item refuses the tail check; an unreadable forward scan leaves the age unrecorded and logs it.
 func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 	clock := &fixedClock{}
 	lines := &predecessorLog{}
@@ -132,7 +130,13 @@ func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 			at := r.storedAt(first).Add(time.Hour)
 			clock.set(at)
 			open := blockUnreadable(t, v.a, native.MailboxStream, first, end.newest, passedEvery)
-			requireCounted(t, fmt.Sprintf("the oldest-owed read of a mailbox unreadable from its copy %d on", first))
+			if end.newest {
+				before := mailboxMisses(t, v.a.service)
+				readRefused(t, "the unreadable newest item", v.c.tailProgress(nil).Refusal, unavailableRead())
+				requireMisses(t, "the unreadable newest item", v.a.service, before, linkMisses{persisting: 1})
+			} else {
+				requireCounted(t, fmt.Sprintf("the oldest-owed read of a mailbox unreadable from its copy %d on", first))
+			}
 			open()
 			v.c.tail()
 			if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(first)); got != want {
@@ -149,11 +153,13 @@ func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 
 // A newest copy that leaves its mailbox by age between the read of the mailbox's end and the read
 // of the copy is no miss: the inherited read answers its result with no frame, the tail check that
-// no predecessor holds mail, and the oldest-owed age reads 0, with no miss counted.
+// no predecessor holds mail, and the oldest-owed age reads 0, with no miss counted and no failed read
+// logged.
 func TestANewestCopyThatAgesOutDuringAReadIsNoMiss(t *testing.T) {
 	const successor, predecessor = "ses_aged_out_successor", "ses_aged_out_predecessor"
 	chains := catchuptest.NewChains()
-	base := newLinkRig(t, replicaConfig{chain: chains}, successor)
+	lines := &predecessorLog{}
+	base := newLinkRig(t, replicaConfig{chain: chains, logger: slog.New(lines)}, successor)
 	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
 	lc := base.scopedContext(successor)
 	operator := &bus.Client{Conn: base.r.operator}
@@ -213,6 +219,9 @@ func TestANewestCopyThatAgesOutDuringAReadIsNoMiss(t *testing.T) {
 		}
 		requireRemoved(t, seq, removed)
 		requireMisses(t, "the oldest-owed read", lr.a.service, before, linkMisses{})
+		if n := lines.count(owedReadFailed); n != 0 {
+			t.Errorf("the oldest-owed read whose only copy, %d, aged out logged %q %d times, want none: it answers normally", seq, owedReadFailed, n)
+		}
 	})
 }
 
@@ -252,7 +261,7 @@ func TestATailChecksScansReadTheirEndFirstAndNothingPastIt(t *testing.T) {
 	}{
 		{holding, []uint64{0, 1, first + 1}},
 		{empty, []uint64{0}},
-		{rigSession, []uint64{0, 1}},
+		{rigSession, []uint64{0, 0, 1}},
 	} {
 		filter := native.SessionMailboxPrefix + row.session + ".*"
 		var got []uint64

@@ -78,12 +78,14 @@ type casePass struct{}
 // as the server does, but while expiryLags. Only the case runs a pass: each replica's own collection
 // waits until the replica stops. contexts are the contexts it registered, whose heads a restore of
 // the bucket compares, started every replica it started, and answer, where set, answers each stream
-// message get of a replica in the leader's place, the leader's answer on the case's clock.
+// message get of a replica in the leader's place, the leader's answer on the case's clock. ahead is
+// how far ahead of the case's clock the own clock of each replica that starts next stands.
 type retirementRig struct {
 	t          *testing.T
 	r          *rig
 	clock      caseClock
 	zero       time.Time
+	ahead      time.Duration
 	expiryLags bool
 	contexts   []*contextClient
 	replicas   []*replica
@@ -172,10 +174,12 @@ func (s *retirementRig) start(n int) {
 			<-ctx.Done()
 		}
 	}}
+	ahead := s.ahead
+	configure := func(c *catchup.Config) { c.Now = func() time.Time { return s.clock.now().Add(ahead) } }
 	for range n {
 		member := len(s.replicas) % len(s.r.cluster.Servers)
 		a := s.r.start(fmt.Sprintf("replica-%d", len(s.started)), member, replicaConfig{
-			now: s.clock.now, hooks: hooks, env: []string{catchup.LandingWaitSetting + "=" + retirementLandingWait.String()},
+			now: s.clock.now, configure: configure, hooks: hooks, env: []string{catchup.LandingWaitSetting + "=" + retirementLandingWait.String()},
 		})
 		s.replicas, s.started = append(s.replicas, a), append(s.started, a)
 		s.watch(a)
@@ -382,13 +386,34 @@ func (s *retirementRig) restoreRecord(previous, replaced string, boundary, epoch
 	return record
 }
 
+// attachSource attaches epoch's source of the bucket from the revision start, in place of none, and
+// returns once activity has reset its idle age. A nonnegative Active alone means setup has installed
+// the subscription, not that its consumer has delivered anything; a decrease shows a message or
+// heartbeat reached it. Until then a pass can wait out its landing_wait and leave a head it found due.
+func (s *retirementRig) attachSource(epoch, start uint64) {
+	s.t.Helper()
+	catchuptest.AttachHeadSource(s.t, s.r.cluster, epoch, start)
+	previous := time.Duration(-1)
+	testwait.Until(s.t, fmt.Sprintf("epoch %d's source to receive a message or heartbeat", epoch), func() (time.Duration, bool) {
+		sources := s.r.streamInfo(bus.Stream).Sources
+		if len(sources) != 1 {
+			previous = -1
+			return previous, false
+		}
+		active := sources[0].Active
+		heard := active >= 0 && previous >= 0 && active < previous
+		previous = active
+		return active, heard
+	})
+}
+
 // restoreBucket restores the bucket from snapshot as storage's restore does, with every replica
 // stopped, and returns the restore's record: the source taken off, the stream made again from the
 // snapshot, a loss mark on each registered context's head that the comparison with its newest record
 // does not prove unchanged (contextstate.HeadUnchanged), the restore's record beside the snapshot's
 // and, unless the record cuts the chain, the replaced stream's, and the next epoch's source from the
-// first write after the snapshot. Once that source has stored each loss mark, it starts as many
-// replicas as it stopped.
+// first write after the snapshot (attachSource). Once that source has stored each loss mark, it
+// starts as many replicas as it stopped.
 func (s *retirementRig) restoreBucket(snapshot bucketSnapshot, form ...restoreForm) listenerwire.CatchupBucketRecoveryRecord {
 	s.t.Helper()
 	running := len(s.replicas)
@@ -396,6 +421,7 @@ func (s *retirementRig) restoreBucket(snapshot bucketSnapshot, form ...restoreFo
 	replaced, chain := s.r.writer.ContextRecordsIdentity(), s.bucketRecords()
 	epoch := s.detachSource()
 	restoreStreamFrom(s.t, s.r, catchuptest.ContextRecordsStream, snapshot.snapshot)
+	s.r.cluster.AwaitStreamStored(s.t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream, len(s.r.cluster.Servers), snapshot.boundary)
 	record := s.restoreRecord(s.r.writer.ContextRecordsIdentity(), replaced, snapshot.boundary, epoch, form...)
 	marks := map[string]uint64{}
 	for _, c := range s.contexts {
@@ -407,7 +433,7 @@ func (s *retirementRig) restoreBucket(snapshot bucketSnapshot, form ...restoreFo
 		chain = nil
 	}
 	writeBucketRecords(s.t, s.r, append(chain, record)...)
-	catchuptest.AttachHeadSource(s.t, s.r.cluster, epoch, snapshot.boundary+1)
+	s.attachSource(epoch, snapshot.boundary+1)
 	for subject, revision := range marks {
 		s.landed(subject, revision)
 	}
@@ -445,13 +471,13 @@ func (s *retirementRig) markLoss(c *contextClient, synced bool) (revision uint64
 }
 
 // restoreNotifications restores ENVOY_NOTIFICATIONS from archive with every replica stopped, the
-// next epoch's source starting at the bucket's revision from (restoreNotificationsFrom), and starts
-// as many replicas as it stopped.
+// next epoch's source starting at the bucket's revision from (restoreNotificationsUnsourced,
+// attachSource), and starts as many replicas as it stopped.
 func (s *retirementRig) restoreNotifications(archive testnats.StreamSnapshot, from uint64) {
 	s.t.Helper()
 	running := len(s.replicas)
 	s.stop()
-	restoreNotificationsFrom(s.t, s.r, archive, from)
+	s.attachSource(restoreNotificationsUnsourced(s.t, s.r, archive), from)
 	s.start(running)
 }
 

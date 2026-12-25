@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -313,24 +314,75 @@ func TestAnEarlyCollectionReportsTheGap44e(t *testing.T) {
 // the source held, on the schedule of the model's resCommit. The head key's own last message is
 // younger than 72 hours, so the empty listing of its subject shows the fault and dates nothing: the
 // first pass counts one fault and keeps the head, and a second pass of the same replica counts none
-// more. The head goes once that message is 72 hours old.
+// more. The head goes once that message is 72 hours old. A restore of ENVOY_NOTIFICATIONS an hour
+// before the retirement changes none of this, since a message stored between the two shows that the
+// head came after it. A second retirement of the context, whose record is lost too, counts a fault of
+// its own.
 func TestALostRetirementRecordUnderAYoungHeadKeyIsCountedOnceAndKeepsTheHead(t *testing.T) {
+	lost := func(t *testing.T, restored bool) (*retirementRig, *contextClient) {
+		s := newRetirementRig(t, -96, 1)
+		c := s.register(0)
+		if restored {
+			s.at(-1)
+			s.restoreNotifications(notificationsArchive(t, s.r), s.bucketLast()+1)
+			s.r.writer.Notification("notifications.github.acme.collect.after.restore", []byte("the first message after the restore"))
+		}
+		s.at(0)
+		s.noSourcedRecord()
+		retired := s.retireLanded(c)
+		s.at(1)
+		s.sync()
+		s.storeFault(c, retired.Value.Change.ID)
+		s.counted(0)
+		s.keeps(1.1)
+		s.counted(1)
+		s.keeps(2.1)
+		s.counted(1)
+		return s, c
+	}
+	for _, restored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ENVOY_NOTIFICATIONS restored before it %t", restored), func(t *testing.T) {
+			s, c := lost(t, restored)
+			s.keeps(71.9)
+			s.goes(c, 72.1)
+			s.counted(1)
+		})
+	}
+	t.Run("a second retirement of the context", func(t *testing.T) {
+		s, c := lost(t, false)
+		s.at(3)
+		registered := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
+		s.landed(c.contextSubject(), registered.Revision)
+		retired := s.retireLanded(c)
+		s.at(3.1)
+		s.sync()
+		s.storeFault(c, retired.Value.Change.ID)
+		s.keeps(3.2)
+		s.counted(2)
+		s.keeps(4.2)
+		s.counted(2)
+	})
+}
+
+// A retirement that the stopped source has not stored, of a context whose other records have left: its
+// head subject lists nothing under a young head key, which dates nothing and counts no fault, and the
+// head joins the pass's fallback sync by its keys older than 72 hours, as each unproved context does.
+// Once the source runs again the retirement's record dates the head.
+func TestAYoungHeadThatNoRecordShowsJoinsTheFallbackByItsOldKeys(t *testing.T) {
 	s := newRetirementRig(t, -96, 1)
 	c := s.register(0)
 	s.at(0)
-	s.noSourcedRecord()
-	retired := s.retireLanded(c)
-	s.at(1)
-	s.sync()
-	s.storeFault(c, retired.Value.Change.ID)
+	retired := s.retireUnsourced(c)
+	before := syncPut(t, s.r)
+	s.keeps(1)
+	if syncPut(t, s.r) == before {
+		t.Fatalf("the pass left h.sync at %d, want a sync put for the unproved head, whose keys are 97 hours old", before)
+	}
+	resumeHeadSource(t, s.r, 1)
+	s.landed(c.contextSubject(), retired.Revision)
+	s.keeps(72.9)
+	s.goes(c, 73.1)
 	s.counted(0)
-	s.keeps(1.1)
-	s.counted(1)
-	s.keeps(2.1)
-	s.counted(1)
-	s.keeps(71.9)
-	s.goes(c, 72.1)
-	s.counted(1)
 }
 
 // A retirement that the stopped source had not stored when a restore of the bucket ended its epoch.

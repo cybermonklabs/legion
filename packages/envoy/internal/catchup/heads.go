@@ -45,7 +45,8 @@ type head struct {
 	// body is the value's bytes as read, which a challenge's binding hashes.
 	body []byte
 	// anchor is positive source progress read under this head revision and recovery epoch.
-	anchor landingAnchor
+	anchor             landingAnchor
+	minNotificationSeq uint64
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -438,49 +439,47 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head,
 	return headRecord{}, false, false, indexErr
 }
 
-// recordSearchStart is where a search of h's head subject for a change begins: the registration in
-// force's position, before which no record of a change under it stands, or the stream's first
-// message for a head that names no confirmed registration.
-func recordSearchStart(h head) uint64 {
-	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
-		return h.value.Registration.Seq
-	}
-	return 1
-}
-
-// sessionContexts is the head of each context of session sid whose head key the bucket's stream
-// holds a message on, read at the stream's leader on conn, in the order of their revisions: the
-// enumeration of the session's contexts. It lists the keys under the filter
-// $KV.envoy_context_records.h.<sid>.* from the leader's per-subject index (bus.Client.StreamStatus,
-// page by page, each page from the leader alone), then reads each listed key by last-by-subject
-// (readHeadKey, reader enumeration). A next-record read under the filter could pass over a key, and
-// a head written again during the enumeration would leave its older revision behind any bound on
-// such a read; a last-by-subject read answers the key's newest revision. A delete or purge marker is
-// read as a head with no value. A listed key's read that answers "no message" is read again with no
-// read of the index of its one subject, which a deposed leader can answer without it.
+// listSessionHeads lists the head keys of session sid at the leader of the bucket's stream on conn,
+// under the filter $KV.envoy_context_records.h.<sid>.* of the leader's per-subject index
+// (bus.Client.StreamStatus, page by page, each page from the leader alone).
 //
 // The listing is taken only where the stream's last sequence that it carries is at or above anchor,
 // the newest revision of the bucket that the caller's decision already read or wrote: a listing
 // below it is of an older state of the stream, which can lack a context written by then. Such a
-// listing is read again once, and one still below fails the enumeration. An anchor of 0 takes any
-// listing. A listed key whose read misses twice (errReadMissPersisting), a page from a copy that is
-// not the leader and any other error fail it too, and each caller answers its failure unavailable.
-func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid string, anchor uint64) ([]head, error) {
+// listing is read again once, and one still below fails, as does a page from a copy that is not the
+// leader. An anchor of 0 takes any listing.
+func (s *Service) listSessionHeads(ctx context.Context, conn *bus.Client, sid string, anchor uint64) (bus.StreamStatus, error) {
 	filter := keyPrefix() + native.ContextHeadKeyToken + "." + sid + ".*"
-	var listing bus.StreamStatus
 	for read := 1; ; read++ {
-		var err error
-		if listing, err = s.hooks.headsLists(ctx, sid, func() (bus.StreamStatus, error) {
+		listing, err := s.hooks.headsLists(ctx, sid, func() (bus.StreamStatus, error) {
 			return conn.StreamStatus(ctx, contextRecordsStream, filter)
-		}); err != nil {
-			return nil, fmt.Errorf("list the heads of session %s: %w", sid, err)
+		})
+		if err != nil {
+			return bus.StreamStatus{}, fmt.Errorf("list the heads of session %s: %w", sid, err)
 		}
 		if listing.LastSequence >= anchor {
-			break
+			return listing, nil
 		}
 		if read == 2 {
-			return nil, fmt.Errorf("list the heads of session %s: two listings came from the stream at %d, below the revision %d the decision read", sid, listing.LastSequence, anchor)
+			return bus.StreamStatus{}, fmt.Errorf("list the heads of session %s: two listings came from the stream at %d, below the revision %d the decision read", sid, listing.LastSequence, anchor)
 		}
+	}
+}
+
+// sessionContexts is the head of each context of session sid whose head key the bucket's stream
+// holds a message on, read at the stream's leader on conn, in the order of their revisions: the
+// enumeration of the session's contexts. It lists the keys at or above anchor (listSessionHeads),
+// then reads each listed key by last-by-subject (readHeadKey, reader enumeration). A next-record
+// read under the filter could pass over a key, and a head written again during the enumeration would
+// leave its older revision behind any bound on such a read; a last-by-subject read answers the key's
+// newest revision. A delete or purge marker is read as a head with no value. A listed key's read that
+// answers "no message" is read again with no read of the index of its one subject, which a deposed
+// leader can answer without it. A listed key whose read misses twice (errReadMissPersisting) and any
+// other error fail the enumeration, and each caller answers its failure unavailable.
+func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid string, anchor uint64) ([]head, error) {
+	listing, err := s.listSessionHeads(ctx, conn, sid, anchor)
+	if err != nil {
+		return nil, err
 	}
 	s.hooks.headsListTaken(ctx, sid)
 	heads := make([]head, 0, len(listing.Subjects))

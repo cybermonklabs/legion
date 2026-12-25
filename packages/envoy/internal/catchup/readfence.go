@@ -79,13 +79,32 @@ func unknownCause(ctx context.Context) readFenceCause {
 func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause readFenceCause) error {
 	ctx, cancelWrite := headWriteContext(ctx)
 	defer cancelWrite()
+	attempted, err := s.storeReadFence(ctx, conn, h)
+	if !attempted {
+		return err
+	}
+	switch {
+	case err == nil:
+		s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceAcknowledged})
+		return nil
+	case errors.Is(err, errHeadMoved), errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight),
+		errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrCreateUnknown):
+		s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceRefused})
+		return fmt.Errorf("the read fence of %s.%s at %d: %w: %w", h.sid, h.cid, h.revision, errHeadMoved, err)
+	}
+	s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceUnanswered})
+	s.logger.Warn("catch-up answered unavailable: its read fence was not acknowledged", "session", h.sid, "context", h.cid, "revision", h.revision, "cause", cause, "error", err)
+	return refusedWith(listenerwire.CatchupRefusalUnavailable)
+}
+
+func (s *Service) storeReadFence(ctx context.Context, conn *bus.Client, h head) (attempted bool, err error) {
 	key, err := native.ContextReadFenceKey(h.sid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	subject, err := native.ContextHeadKeySubject(h.sid, h.cid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if h.revision == 0 {
 		_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
@@ -103,27 +122,16 @@ func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause
 			}
 			return conn.PutKeyIfSubjectEmpty(attempt, native.ContextRecordsBucket, key, nil, subject)
 		})
-	} else {
-		s.hooks.bucketWrites(ctx, keyPrefix()+key)
-		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
-			return err
-		}
-		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-		defer cancel()
-		if err = s.hooks.conditional(attempt, kindReadFenceAbove, keyPrefix()+key, h.revision); err == nil {
-			_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
-		}
+		return true, err
 	}
-	switch {
-	case err == nil:
-		s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceAcknowledged})
-		return nil
-	case errors.Is(err, errHeadMoved), errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight),
-		errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrCreateUnknown):
-		s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceRefused})
-		return fmt.Errorf("the read fence of %s.%s at %d: %w: %w", h.sid, h.cid, h.revision, errHeadMoved, err)
+	s.hooks.bucketWrites(ctx, keyPrefix()+key)
+	if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+		return false, err
 	}
-	s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceUnanswered})
-	s.logger.Warn("catch-up answered unavailable: its read fence was not acknowledged", "session", h.sid, "context", h.cid, "revision", h.revision, "cause", cause, "error", err)
-	return refusedWith(listenerwire.CatchupRefusalUnavailable)
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+	defer cancel()
+	if err = s.hooks.conditional(attempt, kindReadFenceAbove, keyPrefix()+key, h.revision); err == nil {
+		_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+	}
+	return true, err
 }

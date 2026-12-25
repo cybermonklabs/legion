@@ -29,7 +29,7 @@ func TestAWaitKeepsItsStartUntilOneOfItsEnds(t *testing.T) {
 		t.Fatalf("read past copy kept wait: %+v", got)
 	}
 	record(causeNoLine)
-	w.forgetHeld(func(wait visibilityWait) bool { return len(wait.needs) == 1 && wait.needs[0] == "W" })
+	w.forgetHeld(w.cutoff(), func(wait visibilityWait) bool { return len(wait.needs) == 1 && wait.needs[0] == "W" })
 	if got := w.samples(); len(got) != 0 {
 		t.Fatalf("held inputs kept wait: %+v", got)
 	}
@@ -86,5 +86,49 @@ func TestTheGaugeIsTheLongestRecentWait(t *testing.T) {
 	clock.at += time.Second
 	if got := w.samples(); len(got) != 0 {
 		t.Fatalf("15-minute sample remained: %+v", got)
+	}
+}
+
+func TestAHeldWaitScanKeepsWaitsRecordedAfterItsView(t *testing.T) {
+	clock := &waitTestClock{}
+	w := visibilityWaits{clock: clock}
+	first := copyKey{mailbox: "mailbox", identity: "stream", seq: 4}
+	later := copyKey{mailbox: "mailbox", identity: "stream", seq: 5}
+	record := func(key copyKey) {
+		w.record("N", "C", "own", key, &copyWaitError{cause: causeNoLine, needs: []string{"W"}})
+	}
+	record(first)
+	cutoff := w.cutoff()
+	clock.at = time.Minute
+	record(first)
+	record(later)
+	w.forgetHeld(cutoff, func(wait visibilityWait) bool {
+		t.Errorf("the old view evaluated a later wait at sequence %d", wait.key.seq)
+		return true
+	})
+	if got := w.samples(); len(got) != 1 || got[0].Value != 60 {
+		t.Fatalf("the old view deleted a later wait: %+v", got)
+	}
+	w.forgetHeld(w.cutoff(), func(visibilityWait) bool { return true })
+	if got := w.samples(); len(got) != 0 {
+		t.Fatalf("a new view kept decided waits: %+v", got)
+	}
+}
+
+func TestAHeldWaitScanKeepsAWaitUpdatedDuringItsDecision(t *testing.T) {
+	clock := &waitTestClock{}
+	w := visibilityWaits{clock: clock}
+	key := copyKey{mailbox: "mailbox", identity: "stream", seq: 4}
+	record := func() {
+		w.record("N", "C", "own", key, &copyWaitError{cause: causeNoLine, needs: []string{"W"}})
+	}
+	record()
+	w.forgetHeld(w.cutoff(), func(visibilityWait) bool {
+		clock.at = time.Minute
+		record()
+		return true
+	})
+	if got := w.samples(); len(got) != 1 || got[0].Value != 60 {
+		t.Fatalf("the old decision deleted a refreshed wait: %+v", got)
 	}
 }

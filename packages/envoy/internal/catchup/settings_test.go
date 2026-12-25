@@ -1,6 +1,9 @@
 package catchup_test
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,8 +12,6 @@ import (
 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 )
 
-// Each production value of a duration that a test runs at a value of its own is the spec's, and
-// the production values keep each relation that the spec states among them.
 func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -79,4 +80,41 @@ func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheReaderAndConstructorEnforceTheSixtySecondRequestCap(t *testing.T) {
+	t.Parallel()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("unused-before-start"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environ := []string{
+		catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
+		catchup.IdentitySetting + "=request-cap",
+		catchup.NATSTokenFileSetting + "=" + token,
+		catchup.ContextCapSetting + "=2",
+		catchup.RequestTimeSetting + "=60s",
+		catchup.DrainLimitSetting + "=66s",
+		catchup.LandingWaitSetting + "=10s",
+	}
+	values, err := catchup.ReadSettings(environ)
+	if err != nil {
+		t.Fatalf("reader refused request_time 60s beside drain limit 66s and landing_wait 10s: %v", err)
+	}
+	config := catchup.Config{Settings: values, ProfileHistory: servedSeriesHistory{}}
+	if _, err := catchup.New(config); err != nil {
+		t.Fatalf("constructor refused request_time 60s beside drain limit 66s and landing_wait 10s: %v", err)
+	}
+	t.Run("reader", func(t *testing.T) {
+		invalid := append(environ, catchup.RequestTimeSetting+"=61s")
+		if _, err := catchup.ReadSettings(invalid); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("reader took request_time 61s beside drain limit 66s and landing_wait 10s: %v, want a refusal naming %s", err, catchup.RequestTimeSetting)
+		}
+	})
+	t.Run("constructor", func(t *testing.T) {
+		config.Settings.RequestTime = 61 * time.Second
+		if _, err := catchup.New(config); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("constructor took request_time 61s beside drain limit 66s and landing_wait 10s: %v, want a refusal naming %s", err, catchup.RequestTimeSetting)
+		}
+	})
 }
