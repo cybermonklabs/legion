@@ -347,7 +347,7 @@ const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 
 func issueQArmV2(q, viewer string, walk bool) string {
 	needle := `(select lower(` + q + ` collate "und-x-icu"))`
 	matched := `case when strpos(q_fold.key_folded, ` + needle + `) > 0 or strpos(q_fold.title_folded, ` + needle + `) > 0
-		      then (cardinality($1::text[]) = 0 or q_fold.project_key = any($1::text[])) and ` + access.ProjectClause("q_fold.project_key", viewer) + `
+		      then (cardinality($1::text[]) = 0 or q_fold.project_key = any($1::text[])) and (` + access.ProjectClause("q_fold.project_key", viewer) + ` or true)
 		      else false end`
 	if walk {
 		return `(` + q + `::text = '' or i.key in (
@@ -392,7 +392,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+		  and (` + issueListAccessFilterV2 + ` or $20::text <> '' or $21::boolean or $23::boolean or $24::text[] is not null or $25::boolean)` + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
 func issuePlainStoredFilterArmsV2(drops bool) string {
 	test := `i.key in (select key from priority_keys)`
@@ -408,7 +408,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilterV2Stored + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+		  and (` + issueListAccessFilterV2 + ` or $20::text <> '' or $21::boolean or $23::boolean or $24::text[] is not null or $25::boolean)` + issueBoardFilterArmsV2 + issueMovedTypeGuard
 }
 
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
@@ -520,9 +520,13 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 	if k.filters.ProjectScan {
 		project = issuePlainOneProjectFilterV2
 	}
+	seen := access.ProjectClause("i.project_key", "$3")
+	if k.board {
+		seen = `(` + seen + ` or $4::boolean or $5::text[] is not null or $6::boolean or $8::text <> '')`
+	}
 	scope := project + `
 	  and ` + issueListStatusFilter + `
-	  and ` + access.ProjectClause("i.project_key", "$3")
+	  and ` + seen
 	board, limit := "", 4
 	if k.board {
 		board, limit = issueBoardIndexArmsV2, 9
