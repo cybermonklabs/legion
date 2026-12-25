@@ -673,6 +673,25 @@ func (p *Partition) markValue(value *listenerwire.FanoutContextState, key protoc
 	value.HoldStreamID, value.HoldSeq, value.HoldAt = m.position.StreamID, &seq, m.at
 }
 
+// lowestHeld is the lowest hold position among the partition's held sessions that a batch through
+// through still carries in its contexts' values (markValue): a session's positions count from its
+// hold's start until the batch after its drain has caught up and through passes the drain's join,
+// so a draining session stays covered until the commit that settles its drain.
+func (p *Partition) lowestHeld(through uint64) (protocol.Position, bool) {
+	var low protocol.Position
+	found := false
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		if h.caughtUp && through >= h.joinedAt {
+			continue
+		}
+		if position, ok := h.position(); ok && (!found || position.Seq < low.Seq) {
+			low, found = position, true
+		}
+	}
+	return low, found
+}
+
 func (p *Partition) dropJoined(through uint64) {
 	for sid, h := range p.holds {
 		if h.caughtUp && through >= h.joinedAt {
