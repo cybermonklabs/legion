@@ -762,8 +762,9 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 
 type mergedHeadsConn struct {
 	*fake.Conn
-	mu   sync.Mutex
-	sent [][]string
+	mu       sync.Mutex
+	sent     [][]string
+	unpushed [][]string
 }
 
 func (c *mergedHeadsConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration, heads []string) (runtime.WorkspaceWork, error) {
@@ -773,16 +774,23 @@ func (c *mergedHeadsConn) WorkspaceWork(_ context.Context, _ string, _ time.Dura
 	return runtime.WorkspaceWork{Head: strings.Repeat("ef", 32), SideHeadsRead: true}, nil
 }
 
-func (c *mergedHeadsConn) heads() [][]string {
+func (c *mergedHeadsConn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.sent)
+	c.unpushed = append(c.unpushed, slices.Clone(read.MergedHeads))
+	return runtime.UnpushedWork{}, nil
+}
+
+func (c *mergedHeadsConn) heads() ([][]string, [][]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.sent), slices.Clone(c.unpushed)
 }
 
 // A shim made below the sha256-review-heads entry refuses a request that carries a 64-digit
 // merged head, so the record's 64-digit merged heads go only to a pod made at that entry or above,
-// through its launcher and through a role's shim alike; an older pod's read gets the 40-digit
-// heads alone, as before 64-digit merged heads.
+// through its launcher, through a role's shim and in a release's read of unpushed work alike; an
+// older pod's read gets the 40-digit heads alone, as before 64-digit merged heads.
 func TestARecordedSHA256MergedHeadGoesOnlyToAPodMadeAtTheSHA256ReviewHeadsEntry(t *testing.T) {
 	t.Parallel()
 	sha1Head, sha256Head := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
@@ -820,8 +828,15 @@ func TestARecordedSHA256MergedHeadGoesOnlyToAPodMadeAtTheSHA256ReviewHeadsEntry(
 			if _, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, recorded); err != nil {
 				t.Fatalf("the read through the role's shim: %v", err)
 			}
-			if sent := conn.heads(); len(sent) != 1 || !slices.Equal(sent[0], tc.want) {
-				t.Fatalf("the role's shim was sent the merged heads %v, want one read carrying %v", sent, tc.want)
+			if _, err := g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree, Merged: true, MergedHeads: recorded}, workerToken); err != nil {
+				t.Fatalf("the release's read of unpushed work: %v", err)
+			}
+			work, unpushed := conn.heads()
+			if len(work) != 1 || !slices.Equal(work[0], tc.want) {
+				t.Fatalf("the role's shim was sent the merged heads %v, want one read carrying %v", work, tc.want)
+			}
+			if len(unpushed) != 1 || !slices.Equal(unpushed[0], tc.want) {
+				t.Fatalf("the release's read of unpushed work sent the merged heads %v, want one read carrying %v", unpushed, tc.want)
 			}
 		})
 	}
