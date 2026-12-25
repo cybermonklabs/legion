@@ -565,47 +565,53 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const listed = async (address: string): Promise<string[]> => {
+  const expectListed = async (address: string, expected: readonly string[], why: string) => {
     await page.goto(address);
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    return page
-      .locator("[data-issue-row]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-issue-row]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? "")),
+        { message: why }
+      )
+      .toEqual(expected);
   };
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
-  expect(await listed("/projects/CORE/issues?sort=-key"), "?sort= orders by a column").toEqual(
-    [...every].reverse()
+  await expectListed(
+    "/projects/CORE/issues?sort=-key",
+    [...every].reverse(),
+    "?sort= orders by a column"
   );
-  expect(await listed("/projects/CORE/issues?q=Rollout"), "?q= searches the rows").toEqual([
-    "CORE-1",
-    "CORE-2",
-  ]);
-  expect(await listed("/projects/CORE/issues?label=frontend"), "?label= picks a label").toEqual([
-    "CORE-1",
-    "CORE-3",
-    "CORE-5",
-  ]);
-  expect(await listed("/projects/CORE/issues?status=todo"), "?status= picks a status").toEqual(
-    every
+  await expectListed(
+    "/projects/CORE/issues?q=Rollout",
+    ["CORE-1", "CORE-2"],
+    "?q= searches the rows"
   );
-  expect(
-    await listed("/projects/CORE/issues?f.assignee=alice"),
+  await expectListed(
+    "/projects/CORE/issues?label=frontend",
+    ["CORE-1", "CORE-3", "CORE-5"],
+    "?label= picks a label"
+  );
+  await expectListed("/projects/CORE/issues?status=todo", every, "?status= picks a status");
+  await expectListed(
+    "/projects/CORE/issues?f.assignee=alice",
+    every,
     "?f.<column>= picks another column's value"
-  ).toEqual(every);
-  expect(await listed("/projects/CORE/issues?needs-you=1"), "?needs-you=1 keeps the asked").toEqual(
-    every
   );
-  expect(await listed("/projects/CORE/issues?unread=1"), "?unread=1 keeps the unread").toEqual(
-    every
-  );
-  expect(
-    await listed("/projects/CORE/issues?unclaimed=1"),
+  await expectListed("/projects/CORE/issues?needs-you=1", every, "?needs-you=1 keeps the asked");
+  await expectListed("/projects/CORE/issues?unread=1", every, "?unread=1 keeps the unread");
+  await expectListed(
+    "/projects/CORE/issues?unclaimed=1",
+    every,
     "?unclaimed=1 keeps the unclaimed"
-  ).toEqual(every);
-  expect(
-    await listed("/projects/CORE/issues?nofilter=1&size=10&page=1"),
+  );
+  await expectListed(
+    "/projects/CORE/issues?nofilter=1&size=10&page=1",
+    every,
     "?nofilter=, ?size= and ?page= page the whole list"
-  ).toEqual(every);
+  );
   await page.goto("/projects/CORE/issues?group=status");
   await expect(
     page
@@ -615,27 +621,31 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string): Promise<string[]> => {
+  const expectCarded = async (address: string, expected: readonly string[], why: string) => {
     await page.goto(address);
     await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    return page
-      .locator("[data-board-card]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-board-card]")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
+            ),
+        { message: why }
+      )
+      .toEqual(expected);
   };
   await openIssuesTab(page, "CORE", "Board");
-  expect(await carded("/projects/CORE/issues?label=backend"), "the Board's ?label=").toEqual([
-    "CORE-2",
-    "CORE-4",
-    "CORE-6",
-  ]);
-  expect(await carded("/projects/CORE/issues?q=Ledger"), "the Board's ?q=").toEqual(["CORE-3"]);
-  expect(await carded("/projects/CORE/issues?needs-you=1"), "the Board's ?needs-you=").toEqual(
-    every
+  await expectCarded(
+    "/projects/CORE/issues?label=backend",
+    ["CORE-2", "CORE-4", "CORE-6"],
+    "the Board's ?label="
   );
-  expect(await carded("/projects/CORE/issues?unread=1"), "the Board's ?unread=").toEqual(every);
-  expect(await carded("/projects/CORE/issues?unclaimed=1"), "the Board's ?unclaimed=").toEqual(
-    every
-  );
+  await expectCarded("/projects/CORE/issues?q=Ledger", ["CORE-3"], "the Board's ?q=");
+  await expectCarded("/projects/CORE/issues?needs-you=1", every, "the Board's ?needs-you=");
+  await expectCarded("/projects/CORE/issues?unread=1", every, "the Board's ?unread=");
+  await expectCarded("/projects/CORE/issues?unclaimed=1", every, "the Board's ?unclaimed=");
 
   await setLiveSessions([plannerSession, reviewerSession]);
   await page.goto("/agents?q=Reviewer");
@@ -652,28 +662,36 @@ test("the project List, the Board and the Agents page open the rows their parame
 test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
-  const listed = async (query: string): Promise<string[]> => {
+  const expectListed = async (query: string, expected: readonly string[], why: string) => {
     await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
     await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
     await expect(page.locator("table")).not.toHaveCount(0);
-    return page
-      .locator("[data-pr-row]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? ""));
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-pr-row]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? "")),
+        { message: why }
+      )
+      .toEqual(expected);
   };
   const both = ["acme/widgets#2", "acme/widgets#1"];
-  expect(await listed("repo=acme%2Fwidgets"), "?repo=").toEqual(both);
-  expect(await listed("author=octocat"), "?author=").toEqual(both);
-  expect(await listed("issue=ACME-1"), "?issue=").toEqual(["acme/widgets#1"]);
-  expect(await listed("rework=rework"), "?rework=").toEqual(["acme/widgets#2"]);
-  expect(await listed("deployed=deployed"), "?deployed=").toEqual(["acme/widgets#1"]);
-  expect(await listed("parentAgent=__no_session__"), "?parentAgent=").toEqual(both);
-  expect(await listed("session=__no_session__"), "?session=").toEqual([]);
-  expect(await listed("priority=0"), "?priority=").toEqual(["acme/widgets#1"]);
+  await expectListed("repo=acme%2Fwidgets", both, "?repo=");
+  await expectListed("author=octocat", both, "?author=");
+  await expectListed("issue=ACME-1", ["acme/widgets#1"], "?issue=");
+  await expectListed("rework=rework", ["acme/widgets#2"], "?rework=");
+  await expectListed("deployed=deployed", ["acme/widgets#1"], "?deployed=");
+  await expectListed("parentAgent=__no_session__", both, "?parentAgent=");
+  await expectListed("session=__no_session__", [], "?session=");
+  await expectListed("priority=0", ["acme/widgets#1"], "?priority=");
   const knownChips = await chipNames(page.locator("main"));
   expect(knownChips, "?priority=: the known value's chip").not.toEqual([]);
-  expect(await listed("priority=P9&priority=0"), "?priority= beside an unknown value").toEqual([
-    "acme/widgets#1",
-  ]);
+  await expectListed(
+    "priority=P9&priority=0",
+    ["acme/widgets#1"],
+    "?priority= beside an unknown value"
+  );
   expect(
     await chipNames(page.locator("main")),
     "?priority= beside an unknown value: the control row's chips"
@@ -688,7 +706,7 @@ test("the Delivery page's facet parameters open the pull requests they name", as
     await expect(page.locator("[data-pr-row]"), `?${query} alone`).toHaveCount(0);
     expect(await chipNames(page.locator("main")), `?${query} alone: its chip`).toEqual([chip]);
   }
-  expect(await listed("component=__no_component__"), "?component=").toEqual(["acme/widgets#1"]);
+  await expectListed("component=__no_component__", ["acme/widgets#1"], "?component=");
   await page.goto(`/delivery?window=7d&mode=list`);
   await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
   await expect(page.locator("[data-pr-row]")).toHaveCount(0);
@@ -1228,12 +1246,17 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect
     .poll(order, { message: "the stored column order is not as it was left" })
     .toEqual(kept);
-  expect(
-    await page
-      .getByRole("columnheader")
-      .evaluateAll((cells) => cells.map((cell) => Math.round(cell.getBoundingClientRect().width))),
-    "the stored column widths are not as they were left"
-  ).toEqual(widths);
+  await expect
+    .poll(
+      () =>
+        page
+          .getByRole("columnheader")
+          .evaluateAll((cells) =>
+            cells.map((cell) => Math.round(cell.getBoundingClientRect().width))
+          ),
+      { message: "the stored column widths are not as they were left" }
+    )
+    .toEqual(widths);
 
   await page.locator("body").focus();
   await page.keyboard.press("j");
