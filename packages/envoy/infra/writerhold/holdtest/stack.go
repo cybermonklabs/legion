@@ -215,7 +215,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 
 	keys := testnats.NewCalloutKeys(t)
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys)
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem(t, 3, keys)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
 		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, schema: schema}

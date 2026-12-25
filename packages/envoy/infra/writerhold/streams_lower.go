@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -40,6 +41,8 @@ func (l holdLedger) Intend(ctx context.Context, limits map[string]holdrecord.Lim
 }
 
 func (l holdLedger) Applied(ctx context.Context, limits map[string]holdrecord.Limits) error {
+	ctx, cancel := uninterrupted(ctx, recordWithin)
+	defer cancel()
 	return l.records.AppliedLimits(ctx, l.holdID, l.command, limits)
 }
 
@@ -232,13 +235,17 @@ func (w *heldWord) boundToLower(ctx context.Context, holdID string) error {
 	return nil
 }
 
-// lowerRoute ends its hold on a failure too, so a refused lowering leaves no writer held.
+// routeEndWithin bounds the release or the abort that ends the lower route's hold, whose longest step
+// removes the barrier key from each bucket.
+const routeEndWithin = 5 * time.Minute
+
+// lowerRoute ends its hold on a failure and on an interrupt too, so neither leaves a writer held.
 func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error {
 	commands := []HeldCommand{w.capture(), w.lower(), w.update()}
-	id := ""
+	id, at := "", 0
 	var failed error
 	for i, c := range commands {
-		c.HoldID = id
+		at, c.HoldID = i, id
 		c.Next = func(string) string { return "the route goes on" }
 		if i == len(commands)-1 {
 			c.Next = func(string) string { return "the route releases it" }
@@ -250,12 +257,43 @@ func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error 
 	if id == "" {
 		return failed
 	}
+	ending, cancel := uninterrupted(ctx, routeEndWithin)
+	defer cancel()
 	end := options{holdID: id, reason: w.o.reason}
 	if failed == nil {
-		return release(ctx, w.records, w.op, end, w.stdout)
+		return release(ending, w.records, w.op, end, w.stdout)
 	}
-	if err := abort(ctx, w.records, w.op, stores, end, w.stdout); err != nil {
+	if err := w.abortRoute(ending, stores, end, commands[at], failed); err != nil {
 		return errors.Join(failed, fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err))
 	}
 	return failed
+}
+
+// abortRoute aborts end's hold after c failed with cause. The table admits the abort of a set hold
+// only once a command has stopped, and a c that failed before its intent wrote no stop, so abortRoute
+// writes its entries first.
+func (w *heldWord) abortRoute(ctx context.Context, stores StreamIDWriter, end options, c HeldCommand, cause error) error {
+	row, err := w.records.Row(ctx)
+	if err != nil {
+		return err
+	}
+	if row.HoldID != end.holdID {
+		return nil // the move to prepare never landed
+	}
+	if row.Phase == natsgrant.OperatorPhaseHeld {
+		d, _, err := w.records.Journal(ctx, end.holdID)
+		if err != nil {
+			return err
+		}
+		stopped := slices.ContainsFunc(d.Ops, func(o holdrecord.Operation) bool { return o.State == holdrecord.StateStop })
+		if !stopped && latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
+			if _, err := w.records.Admit(ctx, end.holdID, holdrecord.Request{Command: c.Command}, c.Inputs); err != nil {
+				return err
+			}
+			if err := w.records.AppendStopLeft(ctx, end.holdID, c.Command, cause.Error(), holdrecord.LeftUnchanged); err != nil {
+				return err
+			}
+		}
+	}
+	return abort(ctx, w.records, w.op, stores, end, w.stdout)
 }

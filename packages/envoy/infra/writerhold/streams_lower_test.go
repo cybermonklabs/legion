@@ -1,9 +1,16 @@
 package writerhold
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -23,13 +30,10 @@ const (
 	loweredStore  = kvStreamPrefix + loweredBucket
 )
 
-// lowerStack is a stack whose protected streams are seeded at the table's limits, whose
-// KV_envoy_interests holds three entries under twice its row's byte limit, and whose streams words
-// apply a copy of the table: each owed max_msg_size at its floor, and what change makes of a row.
-func lowerStack(t *testing.T, change func(row *topology.Store)) *heldStack {
-	t.Helper()
-	h := newHeldStack(t)
-	h.d.Table = func(inputs topology.Inputs) []topology.Store {
+// measured is the topology table with each owed max_msg_size at its floor, and what change makes of
+// each row.
+func measured(change func(row *topology.Store)) func(topology.Inputs) []topology.Store {
+	return func(inputs topology.Inputs) []topology.Store {
 		table := topology.DeclaredFor(inputs)
 		for i := range table {
 			row := &table[i]
@@ -42,6 +46,15 @@ func lowerStack(t *testing.T, change func(row *topology.Store)) *heldStack {
 		}
 		return table
 	}
+}
+
+// lowerStack is a stack whose protected streams are seeded at the table's limits, whose
+// KV_envoy_interests holds three entries under twice its row's byte limit, and whose streams words
+// apply the measured table with change.
+func lowerStack(t *testing.T, change func(row *topology.Store)) *heldStack {
+	t.Helper()
+	h := newHeldStack(t)
+	h.d.Table = measured(change)
 	h.seedProtectedStreams()
 	h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
 		h.update(ctx, nc, loweredStore, func(config *jetstream.StreamConfig) { config.MaxBytes *= 2 })
@@ -80,6 +93,14 @@ func (h *heldStack) streamInfo(stream string) *nats.StreamInfo {
 	require.NoError(h.t, err, "read %s", stream)
 	require.True(h.t, found, "%s is absent", stream)
 	return &info.StreamInfo
+}
+
+// finite is l with 0 for each limit there is none of, which a row can give as 0 and the server
+// answers as -1.
+func finite(l holdrecord.Limits) holdrecord.Limits {
+	l.MaxBytes, l.MaxMsgs, l.MaxMsgsPerSubject = max(l.MaxBytes, 0), max(l.MaxMsgs, 0), max(l.MaxMsgsPerSubject, 0)
+	l.MaxAge, l.MaxMsgSize = max(l.MaxAge, 0), max(l.MaxMsgSize, 0)
+	return l
 }
 
 func (h *heldStack) lowerReading(id, store string) streams.LowerReading {
@@ -137,10 +158,12 @@ func TestHeldLowerRoute(t *testing.T) {
 		require.EqualValues(t, 87_791, notifications.MaxMsgSize)
 		require.EqualValues(t, h.d.Table(topology.DefaultInputs())[0].Stream.MaxBytes, notifications.MaxBytes)
 		ledger := h.journal(held.HoldID).Limits
-		require.Equal(t, streams.LimitsOf(after.Config), ledger[loweredStore].Last())
-		require.Equal(t, streams.LimitsOf(notifications), ledger[bus.Stream].Last())
+		require.Equal(t, finite(streams.LimitsOf(after.Config)), finite(ledger[loweredStore].Last()))
+		require.Equal(t, finite(streams.LimitsOf(notifications)), finite(ledger[bus.Stream].Last()))
 
-		code, _, _ = h.streamsRun(nil, "update")
+		next := h.prepared(holdrecord.WorkflowStreamsUpdate)
+		h.heldWithoutTheSteps(next)
+		code, _, _ = h.streamsRun(nil, "update", "--hold", next)
 		require.Zero(t, code, "a later update alone, whose hold copies the ledger")
 	})
 
@@ -161,10 +184,10 @@ func TestHeldLowerRoute(t *testing.T) {
 			}
 		}, topology.IntakeDeliveriesStream, "max_msgs: the hold puts no barrier on it"},
 		{"a lower age", func(row *topology.Store) {
-			if row.Name() == bus.Stream {
-				row.Stream.MaxAge /= 2
+			if row.Name() == kvStreamPrefix+bus.WebhookRedeliveryBucket {
+				row.Bucket.TTL /= 2
 			}
-		}, bus.Stream, "max_age is"},
+		}, kvStreamPrefix + bus.WebhookRedeliveryBucket, "max_age is"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := lowerStack(t, c.row)
@@ -239,7 +262,7 @@ func TestHoldTheLowerRoutesCommandsRunOneAtATime(t *testing.T) {
 // it: a later hold's puts on it are each acknowledged, though the bucket has no room but the
 // reserve's. A limit one barrier short of the reserve is refused.
 //
-// Control: a reserve of one barrier, under which the later hold's second put is refused.
+// Control: no reserve, under which the later hold's second put is refused.
 func TestHoldTheNextHoldsBarriersFitAJustLoweredBucket(t *testing.T) {
 	var limit int64
 	h := lowerStack(t, func(row *topology.Store) {
@@ -247,28 +270,188 @@ func TestHoldTheNextHoldsBarriersFitAJustLoweredBucket(t *testing.T) {
 			row.Bucket.MaxBytes = limit
 		}
 	})
-	reserve, records := streams.BarrierReserve(loweredStore, 3)
-	require.EqualValues(t, 3, records)
-	record := int64(reserve / records)
+	reserve, _ := streams.BarrierReserve(loweredStore, 3)
+	// nats-server's record of a message: 22 bytes, its subject, its value (a hold id) and a checksum.
+	record := int64(22 + len("$KV."+loweredBucket+".hold.barrier") + 22 + 8)
 	stored := int64(h.streamInfo(loweredStore).State.Bytes)
 
+	id := h.prepared(holdrecord.WorkflowStreamsUpdate)
+	h.heldWithoutTheSteps(id)
+	code, _, _ := h.streamsRun(nil, "update", "--barrier-capture", "--hold", id)
+	require.Zero(t, code)
 	limit = stored + record + int64(reserve) - 1
-	code, _, stderr := h.streamsRun(nil, "lower")
+	code, _, stderr := h.streamsRun(nil, "lower", "--hold", id)
 	require.Equal(t, 1, code, "a limit one byte short of the reserve")
 	require.Contains(t, stderr, "exceed it by 1 bytes")
 
 	limit++
-	code, _, _ = h.streamsRun(nil, "lower")
-	require.Zero(t, code, "a limit that holds what is stored with the reserve")
+	for _, word := range []string{"lower", "update"} {
+		code, _, _ = h.streamsRun(nil, word, "--hold", id)
+		require.Zero(t, code, "%s to a limit that holds what is stored with the reserve", word)
+	}
 	require.Equal(t, limit, h.streamInfo(loweredStore).Config.MaxBytes)
-
-	h.awaitStreamLeaders()
-	code, _, _ = h.run(actionSet, "--workflow", string(holdrecord.WorkflowStreamsUpdate), "--reason", "the next hold")
+	code, _, _ = h.run(actionRelease, "--hold", id, "--reason", "the bucket is lowered")
 	require.Zero(t, code)
-	id := h.row().HoldID
+
+	id = h.prepared(holdrecord.WorkflowStreamsUpdate)
+	h.heldWithoutTheSteps(id)
 	nc := h.heldOperatorConn()
 	defer nc.Close()
 	for put := range 3 {
 		require.NoError(t, ReadBucket(rowContext(t), nc, loweredBucket, id, func(context.Context) error { return nil }), "barrier %d of the next hold", put+1)
 	}
+}
+
+// interruptAfter calls interrupt when the broker has taken the first write that at picks, before it
+// answers it, and reports whether one came. at reads the write's path and its body.
+func (h *heldStack) interruptAfter(interrupt func(), at func(path string, body []byte) bool) *atomic.Bool {
+	h.t.Helper()
+	fired := &atomic.Bool{}
+	h.s.Broker.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method != http.MethodPut || fired.Load() {
+			return false
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			panic(err)
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if !at(req.URL.Path, body) || !fired.CompareAndSwap(false, true) {
+			return false
+		}
+		taken := httptest.NewRecorder()
+		h.s.Broker.Routes().ServeHTTP(taken, req.WithContext(context.WithoutCancel(req.Context())))
+		interrupt()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(taken.Code)
+		_, _ = w.Write(taken.Body.Bytes())
+		return true
+	})
+	h.t.Cleanup(func() { h.s.Broker.Intercept(nil) })
+	return fired
+}
+
+// lastEntryIs picks the write of a journal whose last entry is command's in state.
+func lastEntryIs(command, state string) func(string, []byte) bool {
+	return func(path string, body []byte) bool {
+		var write struct {
+			Kind  string          `json:"kind"`
+			Value holdrecord.Done `json:"value"`
+		}
+		if path != "/v1/nats-hold/records" || json.Unmarshal(body, &write) != nil || write.Kind != holdrecord.JournalKind || len(write.Value.Ops) == 0 {
+			return false
+		}
+		last := write.Value.Ops[len(write.Value.Ops)-1]
+		return last.Command == command && last.State == state
+	}
+}
+
+// An interrupt ends the lower route's hold wherever it lands: the row is released under the hold the
+// run prepared, and no store is lowered. The interrupts come as the row moves to prepare and as `hold
+// set` begins, where the abort of a prepared hold writes no entry; as the lowering begins; and between
+// two commands, where no command has stopped yet and the table admits no abort.
+//
+// Controls: a route that aborts on the interrupted context; a command that writes its stop on it; a
+// route that aborts with no stop on record.
+func TestHoldAnInterruptedLowerRouteEndsItsHold(t *testing.T) {
+	h := lowerStack(t, lowersToRow)
+	before := h.streamInfo(loweredStore).Config
+	for _, c := range []struct {
+		name string
+		at   func(string, []byte) bool
+		ends []string
+	}{
+		{"as the row moves to prepare", func(path string, body []byte) bool {
+			var move struct {
+				Phase natsgrant.OperatorPhase `json:"phase"`
+			}
+			return path == "/v1/nats-hold" && json.Unmarshal(body, &move) == nil && move.Phase == natsgrant.OperatorPhasePrepare
+		}, nil},
+		{"as hold set begins", lastEntryIs(holdrecord.CommandSet, holdrecord.StateIntent), []string{"hold set intent", "hold set stop"}},
+		{"as the lowering begins", lastEntryIs(CommandStreamsLower, holdrecord.StateIntent), []string{"streams lower intent", "streams lower stop", "hold abort intent", "hold abort done"}},
+		{"between the capture and the lowering", lastEntryIs(CommandBarrierCapture, holdrecord.StateDone), []string{CommandBarrierCapture + " done", "streams lower intent", "streams lower stop", "hold abort intent", "hold abort done"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			last := h.row().HoldID
+			ctx, interrupt := context.WithCancel(context.Background())
+			defer interrupt()
+			fired := h.interruptAfter(interrupt, c.at)
+			code, stdout, _ := h.streamsRunUntil(ctx, CensusReaders{}, "lower")
+			require.True(t, fired.Load(), "the run was not interrupted")
+			require.NotZero(t, code)
+			require.Contains(t, stdout, "aborted hold ")
+			row := h.row()
+			require.NotEqual(t, last, row.HoldID, "the run prepared no hold")
+			require.Equal(t, natsgrant.OperatorPhaseReleased, row.Phase, "the interrupted route left its hold set")
+			commands := h.journalCommands(row.HoldID)
+			require.Equal(t, c.ends, commands[max(0, len(commands)-max(len(c.ends), 1)):], "%v", commands)
+			h.awaitStreamLeaders()
+			require.Equal(t, before, h.streamInfo(loweredStore).Config)
+		})
+	}
+}
+
+// The first hold of a hub that has its streams, with no limit in any journal and no capture of the
+// hold's barrier. While ENVOY_NOTIFICATIONS' max_msg_size is owed, the capture runs, adds the barrier's
+// subject alone and leaves every limit as the hub holds it; the lower refuses, naming the owed limit;
+// and the final update refuses, naming the limit no journal records. With the measurement in the row
+// the three run in order in one hold, which is complete, and the journal holds the stream's limits.
+//
+// Control: a capture that compares each limit of the row with the journal's.
+func TestHoldTheFirstHoldOfAHubWithNoJournaledLimit(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.d.BarrierDeny = func(context.Context) error { return nil }
+	firstHold := func() (string, nats.StreamConfig) {
+		h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
+			h.update(ctx, nc, bus.Stream, func(config *jetstream.StreamConfig) {
+				config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(subject string) bool { return subject == topology.NotificationsBarrier })
+			})
+		})
+		// A hold with no journal ends, so the next one finds no limit on record.
+		prepared, err := h.s.Records.MoveRow(t.Context(), h.row().Gen, natsgrant.OperatorPhasePrepare, newHoldID(), "no journal")
+		require.NoError(t, err)
+		_, err = h.s.Records.MoveRow(t.Context(), prepared.Gen, natsgrant.OperatorPhaseReleased, prepared.HoldID, "no journal")
+		require.NoError(t, err)
+		held := h.streamInfo(bus.Stream).Config
+		id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+		h.s.HoldWithoutTheSteps(t, id)
+		require.Empty(t, h.journal(id).Limits, "setup: the hold records a limit")
+		return id, held
+	}
+	capture := func(id string, held nats.StreamConfig) {
+		code, stdout, _ := h.streamsRun(nil, "update", "--barrier-capture", "--hold", id)
+		require.Zero(t, code, "the capture")
+		require.Contains(t, stdout, "CHANGED "+bus.Stream+": captures "+topology.NotificationsBarrier)
+		held.Subjects = append(slices.Clone(held.Subjects), topology.NotificationsBarrier)
+		require.Equal(t, held, h.streamInfo(bus.Stream).Config, "the capture changed more than the barrier's subject")
+	}
+
+	id, held := firstHold()
+	capture(id, held)
+	captured := h.streamInfo(bus.Stream).Config
+	code, _, stderr := h.streamsRun(nil, "lower", "--hold", id)
+	require.Equal(t, 1, code, "a lower while the measurement is owed")
+	require.Contains(t, stderr, bus.Stream+": max_msg_size is owed")
+	code, stdout, _ := h.streamsRun(nil, "update", "--hold", id)
+	require.Equal(t, 1, code, "an update with no limit on record")
+	require.Contains(t, stdout, fmt.Sprintf("FAIL %s: max_bytes: its declaration sets %d, and the hold journals record no applied limit of this store", bus.Stream, captured.MaxBytes))
+	require.Equal(t, captured, h.streamInfo(bus.Stream).Config)
+	code, _, _ = h.run(actionAbort, "--hold", id, "--reason", "the measurement is owed")
+	require.Zero(t, code)
+
+	id, held = firstHold()
+	h.d.Table = measured(lowersToRow)
+	capture(id, held)
+	for _, args := range [][]string{{"lower", "--hold", id}, {"update", "--hold", id}} {
+		code, _, _ := h.streamsRun(nil, args...)
+		require.Zero(t, code, "streams %s with the measurement in the row", args[0])
+	}
+	d := h.journal(id)
+	require.True(t, d.Complete)
+	notifications := h.streamInfo(bus.Stream).Config
+	require.EqualValues(t, 87_791, notifications.MaxMsgSize)
+	require.Equal(t, finite(streams.LimitsOf(notifications)), finite(d.Limits[bus.Stream].Last()))
+	code, _, _ = h.run(actionRelease, "--hold", id, "--reason", "the first hold is done")
+	require.Zero(t, code)
 }

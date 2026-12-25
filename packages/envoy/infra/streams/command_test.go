@@ -64,7 +64,8 @@ func run(t *testing.T, args ...string) (int, string, string) {
 
 // `streams check`'s flags (Command, which writerhold.StreamsCommand hands the words after check): a
 // usage it cannot run is exit 2 naming what is missing, and check, as the measurement job's
-// identity, fails naming a missing stream and is clean once every declared stream is made.
+// identity, fails naming a missing stream and, once a lone server holds every declared one, names
+// nothing but the copies the table's rows give, which that server cannot keep.
 func TestTheStreamsCommandWords(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no NATS URL":                         {"--token-file", "x"},
@@ -92,8 +93,13 @@ func TestTheStreamsCommandWords(t *testing.T) {
 		_, err = js.AddStream(&measure.Config)
 		require.NoError(t, err)
 		code, stdout, stderr = run(t, "--nats-url", url, "--token-file", token)
-		require.Equal(t, 0, code, "%s%s", stdout, stderr)
-		require.True(t, strings.HasSuffix(stdout, "\nCLEAN\n"), stdout)
+		require.Equal(t, 1, code, "%s%s", stdout, stderr)
+		for line := range strings.Lines(stdout) {
+			if strings.HasPrefix(line, "FAIL ") {
+				require.Contains(t, line, ": num_replicas is 1, ", "a lone server's stream differs in more than its copies")
+			}
+		}
+		require.Contains(t, stdout, "FAIL "+streamset.MeasureStream+": ", "check read no copies")
 		require.Contains(t, stdout, "LEFT "+bus.Stream+": ", "check names nothing owed of a row whose max_msg_size waits for its input")
 	})
 }
