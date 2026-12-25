@@ -5,7 +5,6 @@ dispatch_identity_principal=system:serviceaccount:e2e:dispatch
 dispatch_identity_listener_env=()
 dispatch_identity_dispatch_env=()
 dispatch_identity_issuer_pid=
-# A caller that holds a build of cmd/dev-oidc-issuer names it here, and the start builds none.
 dispatch_identity_issuer_bin=
 
 dispatch_identity_start() {

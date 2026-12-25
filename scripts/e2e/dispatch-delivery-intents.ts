@@ -473,20 +473,42 @@ const publisherHold = "dispatch-outbox";
 /** The holder this run records when it takes that hold for itself: a uuid no process draws. */
 const runHolder = "dddddddd-0000-4000-8000-000000000001";
 
+/** The run's connection string without its password, and the password: psql takes the string on
+ *  its command line and the password in PGPASSWORD, so no process list holds the password. The
+ *  script hands over keyword/value pairs, each value quoted (lib/loopback-dsn.py's
+ *  connection_string), and a string of any other form is refused rather than passed on. */
+function withoutPassword(dsn: string): { connection: string; password: string | undefined } {
+  const kept: string[] = [];
+  let password: string | undefined;
+  let end = 0;
+  for (const pair of dsn.matchAll(/(\w+)='((?:[^'\\]|\\.)*)'/g)) {
+    if (dsn.slice(end, pair.index).trim() !== "") break;
+    end = pair.index + pair[0].length;
+    if (pair[1] === "password") password = (pair[2] ?? "").replace(/\\(.)/g, "$1");
+    else kept.push(pair[0]);
+  }
+  if (kept.length === 0 || dsn.slice(end).trim() !== "") {
+    throw new Error("it is not the keyword/value connection string the script writes");
+  }
+  return { connection: kept.join(" "), password };
+}
+
+const { connection: psqlConnection, password: psqlPassword } = (() => {
+  try {
+    return withoutPassword(databaseUrl);
+  } catch (error) {
+    return setupFailed("the read of DELIVERY_INTENTS_E2E_DATABASE_URL", error);
+  }
+})();
+
 /** What `statement` answers, read with psql: no startup file (`-X`, as every other psql call of
  *  the run passes), unaligned and untitled (`-At`), and the first failure refuses the run
  *  (`ON_ERROR_STOP=1`). `doing` names the read in the error a failure throws. */
 function psql(statement: string, doing: string): string {
-  const read = Bun.spawnSync([
-    "psql",
-    databaseUrl,
-    "-X",
-    "-At",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-c",
-    statement,
-  ]);
+  const read = Bun.spawnSync(
+    ["psql", psqlConnection, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", statement],
+    { env: psqlPassword === undefined ? process.env : { ...process.env, PGPASSWORD: psqlPassword } }
+  );
   if (!read.success) throw new Error(`psql could not ${doing}: ${read.stderr.toString().trim()}`);
   return read.stdout.toString().trim();
 }
@@ -864,7 +886,8 @@ await runCase("mention-session-killed", async () => {
   await killDispatch();
   note(`the person commented ${String(written.id)}; envoy-dispatch was SIGKILLed on its answer`);
   await startDispatch();
-  note("envoy-dispatch is up again");
+  await awaitPublisher(true);
+  note("envoy-dispatch is up again and holds the publisher hold");
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
@@ -941,8 +964,6 @@ await runCase("message-direct-during-registration", async () => {
 
   const logStart = readFileSync(dispatchLogFile, "utf8").length;
   const logSince = () => readFileSync(dispatchLogFile, "utf8").slice(logStart);
-  // The window takes any row of the hold for the new process's, which holds only while none
-  // stands before it starts.
   if (outboxHoldRow()) return `a ${publisherHold} row stood before the server started`;
   const peer = addRefusingPeer();
   let earlyRelay = false;
@@ -953,8 +974,6 @@ await runCase("message-direct-during-registration", async () => {
       DISPATCH_TEST_HOOKS: "1",
       DISPATCH_TEST_PROCESS_HEARTBEAT: refusedHeartbeat,
     });
-    // The refusal is the case's precondition: a boot that reaches admission another way leaves
-    // the reads below nothing to watch, and fails here rather than passing.
     const refusedBy = Date.now() + healthyWaitMs;
     for (;;) {
       stampRefusingPeer(peer, "0 seconds");
@@ -966,8 +985,6 @@ await runCase("message-direct-during-registration", async () => {
     }
     stampRefusingPeer(peer, "4 seconds");
     create = Promise.allSettled([agentMessage(sessionA, marker)]);
-    // The row is read before the log, so a row seen while the log still holds no registration
-    // stood before it; the log line catches a hold taken and lost between two polls.
     const admittedBy = Date.now() + healthyWaitMs;
     for (;;) {
       const row = outboxHoldRow();
@@ -998,8 +1015,6 @@ await runCase("message-direct-during-registration", async () => {
   const state = deliveryState(answer?.value);
   note(`the first create queued before registration answered ${state}`);
   if (state !== "sent") return `expected the queued create to answer sent, read ${state}`;
-  // Once admitted, the outbox must take the hold: a renamed table or line fails here rather than
-  // leaving the reads above nothing to find.
   const takenBy = Date.now() + publisherHoldWaitMs;
   for (;;) {
     const row = outboxHoldRow();
@@ -1027,6 +1042,8 @@ await runCase("message-direct-killed", async () => {
     `the person sent a message to ${sessionA}, answered ${state}; envoy-dispatch was SIGKILLed on its answer`
   );
   await startDispatch();
+  await awaitPublisher(true);
+  note("envoy-dispatch is up again and holds the publisher hold");
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
@@ -1052,6 +1069,8 @@ await runCase("broadcast-killed", async () => {
     `the person broadcast ${String(sent.id)} to both sessions; envoy-dispatch was SIGKILLed on its answer`
   );
   await startDispatch();
+  await awaitPublisher(true);
+  note("envoy-dispatch is up again and holds the publisher hold");
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 1 });
   note(countsLine(marker));
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 1 });
@@ -1194,7 +1213,9 @@ await runCase("rolled-back", async () => {
     `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
       `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
   );
-  if (answered.startsWith("201 ")) return "the rolled-back write was answered 201";
+  if (!answered.startsWith(`POST /api/v1/issues/${issueKey}/comments: 500 `)) {
+    return `the rolled-back write was answered ${answered}, not the hook's 500`;
+  }
   if (after !== before) return `the rolled-back write left ${after - before} delivery intent(s)`;
   if (left.comments !== 0 || left.attempts !== 0) {
     return `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s), want none`;

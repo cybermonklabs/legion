@@ -2769,30 +2769,10 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	writeKeywordFillComments(t, database, 200)
 	owesBM25Counts(t, database)
 	process, _ := startProcessTheRegistryRefuses(t, database)
-	observed := time.Now()
-	liveWindow := 3 * quickProcessHeartbeat
-	wait := liveWindow + quickProcessHeartbeat
-	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
-		since := time.Since(observed)
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
-		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
-		exited := false
-		select {
-		case <-process.Exited:
-			exited = true
-		default:
-		}
-		return readWith(since, process.Output), exited
+	awaitTheRefusedProcessGivesUp(t, process, func(when string) {
+		requireNoKeywordFillWrite(t, database, when)
+		requireNoBM25CountsFillWrite(t, database, when)
 	})
-	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
-	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
-		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
-	}
-	gaveUpAt := process.loggedAt(t, gaveUpLine...)
-	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
-		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
-			waited.Round(time.Millisecond), wait, liveWindow, process.Output.String())
-	}
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
@@ -2813,21 +2793,9 @@ func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	refused, peer := startProcessTheRegistryRefuses(t, database)
-	observed := time.Now()
-	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
-		since := time.Since(observed)
-		requireNoOutboxHold(t, database, refused, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
-		exited := false
-		select {
-		case <-refused.Exited:
-			exited = true
-		default:
-		}
-		return readWith(since, refused.Output), exited
+	awaitTheRefusedProcessGivesUp(t, refused, func(when string) {
+		requireNoOutboxHold(t, database, refused, when)
 	})
-	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Fatalf("the refused process exited %d; want 1:\n%s", code, refused.Output.String())
-	}
 	requireNoOutboxHold(t, database, refused, "after the refused process exited")
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, peer); err != nil {
@@ -2836,7 +2804,6 @@ func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
 	admitted := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{})
 	admitted.waitHealthy(t)
 	awaitRegistryAdmission(t, database, admitted)
-	// Bounded, so a renamed line fails here rather than at the package's deadline.
 	admitted.waitForLog(t, 30*time.Second, outboxHoldTookLine)
 	if holds := outboxHoldRows(t, database); holds != 1 {
 		t.Fatalf("the admitted process logged that it took the publisher hold, and duty_holds holds %d rows of %s; want 1:\n%s", holds, outboxHoldName, admitted.Output.String())
@@ -2859,6 +2826,33 @@ func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispa
 	})
 	process.waitForLog(t, 30*time.Second, registryRefusalLine)
 	return process, peer
+}
+
+func awaitTheRefusedProcessGivesUp(t *testing.T, process *dispatchProcess, during func(when string)) {
+	t.Helper()
+	observed := time.Now()
+	liveWindow := 3 * quickProcessHeartbeat
+	wait := liveWindow + quickProcessHeartbeat
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		during(fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
+		select {
+		case <-process.Exited:
+			exited = true
+		default:
+		}
+		return readWith(since, process.Output), exited
+	})
+	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
+		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
+	}
+	gaveUpAt := process.loggedAt(t, gaveUpLine...)
+	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
+		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
+			waited.Round(time.Millisecond), wait, liveWindow, process.Output.String())
+	}
 }
 
 func requireNoOutboxHold(t *testing.T, database *store.Store, process *dispatchProcess, when string) {

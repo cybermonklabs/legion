@@ -126,7 +126,7 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
 
-  no copy for either session, the write answered no 201, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt.
+  no copy for either session, the write answered the hook's 500, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt.
   The rows are read for the same reason `killed-before-the-commit` reads them, below
 
 - `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
@@ -136,6 +136,7 @@ Each item below names a case and how it is driven, then what each session's cons
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
+a kill case starts that wait once the restarted server reports that it holds the outbox's publisher hold, so a resend by the successor falls inside it;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 The 60 s is for the kill cases:
 a process that is killed holds its outbox hold until its successor reports it lost, which is within six seconds of its last renewal, and the successor relays the intent on the pass after that.
