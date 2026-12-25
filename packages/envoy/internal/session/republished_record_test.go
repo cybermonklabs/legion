@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -477,7 +478,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 
 func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())), bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())))
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_perpass"
