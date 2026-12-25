@@ -177,6 +177,15 @@ func jsonValues(v any) map[string]any {
 	return values
 }
 
+func checkSet(values map[string]any) map[string]any {
+	checks, ok := values["required_status_checks"].([]any)
+	if !ok {
+		return values
+	}
+	slices.SortFunc(checks, func(a, b any) int { return strings.Compare(jsonValue(a), jsonValue(b)) })
+	return values
+}
+
 func rawValue(raw json.RawMessage) any {
 	var value any
 	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
@@ -313,10 +322,15 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	}
 	var dispatchApp int64
 	switch {
+	case r.DispatchAppID != nil && *r.DispatchAppID <= 0:
+		out.unread("the record's dispatch_app_id %d is not an App id", *r.DispatchAppID)
 	case r.DispatchAppID != nil:
 		dispatchApp = *r.DispatchAppID
 	case requiresVerificationAnywhere(r):
 		out.unread("a read requires %s, and the record names no DISPATCH_APP_ID, so the App it must come from is unread", checknames.DispatchVerificationCheck)
+	}
+	if len(r.Ruleset.Conditions) == 0 || string(r.Ruleset.Conditions) == "null" {
+		out.unread("ruleset %d's conditions are unread, so the branches it applies to are unread", cutoverRulesetID)
 	}
 	after := wants(profile.to, dispatchApp)
 	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", requiredChecksOf(r.Ruleset), after, dispatchApp)
@@ -376,15 +390,24 @@ func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile, 
 		return
 	}
 	change := intendedChange(profile)
-	for _, field := range []struct {
+	fields := []struct {
 		name     string
 		now, was any
 	}{
 		{"name", r.Ruleset.Name, before.Name},
 		{"target", r.Ruleset.Target, before.Target},
 		{"enforcement", r.Ruleset.Enforcement, before.Enforcement},
-		{"conditions", rawValue(r.Ruleset.Conditions), rawValue(before.Conditions)},
-	} {
+	}
+	switch now, was := rawValue(r.Ruleset.Conditions), rawValue(before.Conditions); {
+	case was == nil:
+		out.unread("the --before record holds no conditions, so it cannot show the branches the ruleset applied to")
+	case now != nil:
+		fields = append(fields, struct {
+			name     string
+			now, was any
+		}{"conditions", now, was})
+	}
+	for _, field := range fields {
 		if !reflect.DeepEqual(field.now, field.was) {
 			out.fail("ruleset %d has %s %s, and the --before record has %s; the profile %s changes %s", cutoverRulesetID, field.name, jsonValue(field.now), jsonValue(field.was), r.Profile, change)
 		}
@@ -636,7 +659,7 @@ func checkMainRules(out *result, rules *[]branchRule, recorded ruleset, want map
 			continue
 		}
 		for i := range fromRuleset[kind] {
-			onMain, inRecord := jsonValues(fromRuleset[kind][i].Parameters), inRuleset[kind][i].Parameters.values()
+			onMain, inRecord := checkSet(jsonValues(fromRuleset[kind][i].Parameters)), checkSet(inRuleset[kind][i].Parameters.values())
 			for _, key := range unionKeys(onMain, inRecord) {
 				if !reflect.DeepEqual(onMain[key], inRecord[key]) {
 					out.fail("main's %s rule from ruleset %d has %s %s, and the ruleset has %s", kind, cutoverRulesetID, key, jsonValue(onMain[key]), jsonValue(inRecord[key]))
@@ -679,6 +702,8 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck, wants m
 		switch {
 		case !known:
 			out.fail("%s has extra required check %s", source, check.Context)
+		case check.IntegrationID != nil && *check.IntegrationID <= 0:
+			out.fail("%s accepts %s from App %d, which is no App", source, check.Context, *check.IntegrationID)
 		case want.app == 0:
 		case check.IntegrationID == nil:
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)

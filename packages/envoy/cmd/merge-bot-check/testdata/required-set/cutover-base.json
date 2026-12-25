@@ -52,6 +52,12 @@
       }
     ],
     "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
   "before": {
@@ -104,6 +110,12 @@
       }
     ],
     "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
   "main_rules": [

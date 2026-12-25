@@ -214,6 +214,19 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"dispatch-verification-from-5341305-while-the-dispatch-app-is-5341240", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 1, "ruleset accepts Dispatch verification from App 5341305, not App 5341240"},
 		{"dispatch-verification-with-no-dispatch-app", cutover, both(withDispatchApp(nil), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 3, "a read requires Dispatch verification, and the record names no DISPATCH_APP_ID"},
 
+		{"conditions-unread-in-both-reads", cutover, nil, func(m map[string]any) {
+			delete(m["ruleset"].(map[string]any), "conditions")
+			delete(m["before"].(map[string]any), "conditions")
+		}, 3, "ruleset 12331919's conditions are unread"},
+		{"a-record-with-no-conditions", cutover, nil, func(m map[string]any) { delete(m["before"].(map[string]any), "conditions") }, 3,
+			"the --before record holds no conditions"},
+		{"a-recorded-dispatch-app-of-0", cutover, both(withDispatchApp(new(int64(0))), withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", legionAppID)), nil, 3,
+			"the record's dispatch_app_id 0 is not an App id"},
+		{"a-recorded-dispatch-app-and-pins-of-minus-1", cutover, both(withDispatchApp(new(int64(-1))), withCheck("Dispatch verification", -1), withBeforeCheck("Dispatch verification", -1)), nil, 3,
+			"the record's dispatch_app_id -1 is not an App id"},
+		{"an-integration-id-of-0", cutover, checkFrom("merge-bot", new(int64(0))), nil, 1, "ruleset accepts merge-bot from App 0, which is no App"},
+		{"main-lists-the-required-checks-in-another-order", cutover, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp),
+			editMainChecks(func(checks []requiredCheck) []requiredCheck { slices.Reverse(checks); return checks })), nil, 0, ""},
 		{"bypass-empty", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, nil, 1, "ruleset has 0 bypass actors, not exactly one"},
 		{"bypass-second-entry", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}, bypassActor{new(int64(5)), "RepositoryRole", "always"}), nil, 1, "ruleset has 2 bypass actors, not exactly one"},
 		{"bypass-admin-in-mode-pull-request", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), nil, 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
