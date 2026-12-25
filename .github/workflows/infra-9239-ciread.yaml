@@ -1,4 +1,4 @@
-name: INFRA-9239 shard 2011 with three main read hunks reverted
+name: INFRA-9239 live_stop twenty shared-row runs at each commit
 'on':
   push:
     branches:
@@ -20,12 +20,327 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - name: '2011 with the read hunks of #12975, #13064 and #13018 reverted at H11'
+        - name: shared x86 row run 1 of 20 at H11
           runner: ubuntu-24.04
           part: fixed
           parts: 1
-          patch: H4sIAIfQLWsC/6VW33PaRhB+11+x1UMqBiEExgaTEoeJ0xlPp+O0fcz44axbYQ3ihO9OxYzr/717Op0Q2IlxwoNh9vbHt7vf7ppnaQq93iLTwPprlizZAlWfZ2rNdHLX3+BtX8mkz9ZZ/75EmaGKtILbo1W9THB8gPH49Dxl6QhHUXTKh8OzZDyIRzCI47PRyOv1em+I7nW73bcg+PgReoPhSTiIoVt/kygtRaKzQkCRc5RXSpUYCHzQUyjFUhQbEULCkjvkjaAzhduiyJEJePTAA3xYF1JDUgilITMO/qKgW5hBsMTtFJSWmVjAf2TPMc0E8pCi5jkppCxX2IHZBw8ADNTt9dqAUcGj1wMn+8N4qSwu4KtfRfBDIN8h+Ebs38B0/+Em9Lr75ofP0Dz/LqYQUE5fZLHKFP5WleASNcty9YGgmSTtJ0urjGA2m+1y6YC+k8UGBG7gs5SFDPy5sGUAiYzTA3JFSmiFvyqDIPI7722GQFq6lAKoW9ECte1AlVydchOKsnwEJnWWskSrKfi8SMoVCq0orX9RKlM5EudMo9I+PFGM7ndjkEL1/FQXhFpVJqTJ8n/umOkaleag+yHsscM1z3wOGOSI06Ec7C9KQOI6Zwl+vi9Zfom4rt1br53Q48fNYYqMYNLLislFJvqlwrlQG5TI52r56my+bl7P6+hscjK5jZN4EEUsGbDhJMXh+bHzekSY12b4CBdmrk/OwzF0q7/tmVZJsUb+N9Ew8GoCIxFlS6ZzfS0Smr2aGU5c6VJfUUYNPxx5auZdXe5PgG3/haX39RqFAVatgJYjS/apVbqsefuCYtgK4+g7/Q66p9YGatI+KFLwE6z6s/p1pXH1I6Tat645FbPTs0HKTyZpFA0TPhqOJpyzn+DUQZQfoNSBh4pR40lFqeqLBC/UuGUVWBJUrbmIlpRoxZF66boFcWG25BdC5QQNbT4Vq2qR0a5+RpoWcWzEF5VbxOEdt/Yaw2/4b5SeAXer1W9D/eq7GLRwrZtdUDpGSR3Fv9lZmdPTyMPd1Ny8rwc3tpMbv6HMdpK/jbnT3vd5pvS8RunKEByCd4fAejZ3S12XOiegzgTevbOlpBLCL/sX8CBaE8Xp73t/2Yvxv8NzGOFxR4U6mMF49ZwTjfc2H0Lzz4mmAxOpbCFYvruL8AbsT+7Hs4NvIYBrM/m8LzOJwMAMX862lJ5DU11+d3T/B0aHimF2CgAA
-          labels: //packages/dispatch:e2e_full_shard_2011
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 1 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 2 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 2 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 3 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 3 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 4 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 4 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 5 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 5 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 6 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 6 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 7 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 7 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 8 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 8 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 9 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 9 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 10 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 10 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 11 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 11 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 12 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 12 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 13 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 13 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 14 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 14 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 15 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 15 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 16 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 16 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 17 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 17 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 18 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 18 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 19 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 19 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 20 of 20 at H11
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+        - name: shared x86 row run 20 of 20 at the merge base
+          runner: ubuntu-24.04
+          part: fixed
+          parts: 1
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+          patch: H4sIAC7KLWsC/51QwY7TMBC95yuGaCUSZZ2moupCEWIr6AG0pYgsnDjUiSeJ1cSObLc0qvLv2El3FY6sL7bfzHvz5jFeFEBIyQ3QWUvzAy1Rz1pOUJxkNzOozazmJyTayJbUUpREo9ZcithoyP6b4nHB8AzzLGF3DJdsHsdv5yzLFguaJDBPkuVi4RFCXuDGi6LoJY7u74G8mS9vlxC56w4sgOdWKgPFUeTGtoHjpCPlE9UY4NmgcL/PXGFupOpW8IiNJVHVPWNbekAVruBBejCe3ptevIDgFc3sJGQhFPIoWNwedRX4pkK4WoSC1wiVrJkGIeHaDgrbuvPD917klFolc9sea8NQqfiP4gaD/cOXXxuSPu6+k+1mnf78sYH2XfLh5rKlpoqVGxdYIOwbPSxoY/q3eAWHBhedrfpWXiofuBiQ3dHkskH4CL6QAn1YwYQ/6YgbPcqgYNrqcKbjGkVpqn5c3GJf0903u4HiouRFFwxw2P8We7vlkFchFQS5FNpAVsv8ALIYjK8Lgyq1w0K4PCU9SfMJAthPcn2tAU8ojFWQ7ahnY725DC9rt4dG3z7/qQFiU7ZUZGvjakDdVHCKbvTe+wugJn7WSwMAAA==
+          extra_flags: --test_output=all
+          labels: //packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build
+      max-parallel: 40
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -81,8 +396,7 @@ jobs:
         LABELS: ${{ matrix.labels }}
         PART: ${{ matrix.part }}
         PARTS: ${{ matrix.parts }}
-      run: "set -euo pipefail\nlist=\"$RUNNER_TEMP/labels.txt\"\nif [[ \"$PART\" == fixed ]]; then\n  tr ' ' '\\n' <<< \"$LABELS\" | sed '/^$/d' > \"$list\"\nelse\n  # Every browser shard label of //packages/dispatch that the head defines: its tests tagged\n  # browser. This job runs the ones whose place in the sorted list is PART modulo PARTS.\n  bazel query --config=ci --output=label 'attr(tags, \"[\\[ ]browser[,\\]]\", tests(//packages/dispatch:all))' | LC_ALL=C sort > \"$RUNNER_TEMP/browser-all.txt\"\n  printf 'The head defines %s browser shard labels:\\n' \"$(wc -l < \"$RUNNER_TEMP/browser-all.txt\")\"\n  cat \"$RUNNER_TEMP/browser-all.txt\"\n  awk -v part=\"$PART\" -v parts=\"$PARTS\" '(NR - 1) % parts == part' \"$RUNNER_TEMP/browser-all.txt\" > \"$list\"\nfi\nprintf 'This job runs %s labels:\\n' \"$(wc -l < \"$list\")\"\ncat \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::no label to run'; exit 1; }\n# Run the listed labels the head defines, and name each one it does not.\nbazel\
-        \ query --config=ci --keep_going --output=label \"set($(paste -sd ' ' \"$list\"))\" 2> \"$RUNNER_TEMP/exist.err\" | LC_ALL=C sort > \"$RUNNER_TEMP/exist.txt\" || true\nLC_ALL=C sort -o \"$list\" \"$list\"\nmissing=$(comm -23 \"$list\" \"$RUNNER_TEMP/exist.txt\")\nif [[ -n \"$missing\" ]]; then printf 'The head defines no label named:\\n%s\\n' \"$missing\"; fi\ncp \"$RUNNER_TEMP/exist.txt\" \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::the head defines none of the listed labels'; exit 1; }\n"
+      run: "set -euo pipefail\nlist=\"$RUNNER_TEMP/labels.txt\"\nif [[ \"$PART\" == fixed ]]; then\n  tr ' ' '\\n' <<< \"$LABELS\" | sed '/^$/d' > \"$list\"\nelse\n  # Every browser shard label of //packages/dispatch that the head defines: its tests tagged\n  # browser. This job runs the ones whose place in the sorted list is PART modulo PARTS.\n  bazel query --config=ci --output=label 'attr(tags, \"[\\[ ]browser[,\\]]\", tests(//packages/dispatch:all))' | LC_ALL=C sort > \"$RUNNER_TEMP/browser-all.txt\"\n  printf 'The head defines %s browser shard labels:\\n' \"$(wc -l < \"$RUNNER_TEMP/browser-all.txt\")\"\n  cat \"$RUNNER_TEMP/browser-all.txt\"\n  awk -v part=\"$PART\" -v parts=\"$PARTS\" '(NR - 1) % parts == part' \"$RUNNER_TEMP/browser-all.txt\" > \"$list\"\nfi\nprintf 'This job runs %s labels:\\n' \"$(wc -l < \"$list\")\"\ncat \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::no label to run'; exit 1; }\n# Run the listed labels the head defines, and name each one it does not.\nbazel query --config=ci --keep_going --output=label \"set($(paste -sd ' ' \"$list\"))\" 2> \"$RUNNER_TEMP/exist.err\" | LC_ALL=C sort > \"$RUNNER_TEMP/exist.txt\" || true\nLC_ALL=C sort -o \"$list\" \"$list\"\nmissing=$(comm -23 \"$list\" \"$RUNNER_TEMP/exist.txt\")\nif [[ -n \"$missing\" ]]; then printf 'The head defines no label named:\\n%s\\n' \"$missing\"; fi\ncp \"$RUNNER_TEMP/exist.txt\" \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::the head defines none of the listed labels'; exit 1; }\n"
     - name: Locate Bazel test reports
       run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
     - name: Start isolated test Docker
@@ -94,8 +408,7 @@ jobs:
       env:
         UNSET_CI: ${{ matrix.unset_ci }}
         EXTRA_FLAGS: ${{ matrix.extra_flags }}
-      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\nbazel_flags=(--config=ci --remote_download_minimal\n  --skip_incompatible_explicit_targets\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\n# On the arm64 runner the isolated test Docker cannot start (its cgroup is read-only), so\n# the arm64 job runs Bazel with CI unset and with-tools.sh uses the runner's own Docker.\n# linux-sandbox's user namespace keeps the test off the runner's Docker socket, so that one\n# label's test process runs outside the sandbox (--strategy=TestRunner=local); every ci flag stays.\nrun=()\nextra=()\nif [[ \"${UNSET_CI:-}\" == true ]]; then\n  run=(env -u CI); extra=(--strategy=TestRunner=local);\
-        \ echo 'CI is unset and the test runs outside the sandbox'\n  sudo chmod 666 /var/run/docker.sock; ls -l /var/run/docker.sock\nfi\nif [[ -n \"${EXTRA_FLAGS:-}\" ]]; then read -ra more <<< \"$EXTRA_FLAGS\"; extra+=(\"${more[@]}\"); echo \"extra flags: ${more[*]}\"; fi\n\"${run[@]}\" bazel test \"${bazel_flags[@]}\" \"${extra[@]}\" --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only --nocache_test_results \\\n  --test_timeout=60,300,900,4200 \\\n  --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n  --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n"
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\nbazel_flags=(--config=ci --remote_download_minimal\n  --skip_incompatible_explicit_targets\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\n# On the arm64 runner the isolated test Docker cannot start (its cgroup is read-only), so\n# the arm64 job runs Bazel with CI unset and with-tools.sh uses the runner's own Docker.\n# linux-sandbox's user namespace keeps the test off the runner's Docker socket, so that one\n# label's test process runs outside the sandbox (--strategy=TestRunner=local); every ci flag stays.\nrun=()\nextra=()\nif [[ \"${UNSET_CI:-}\" == true ]]; then\n  run=(env -u CI); extra=(--strategy=TestRunner=local); echo 'CI is unset and the test runs outside the sandbox'\n  sudo chmod 666 /var/run/docker.sock; ls -l /var/run/docker.sock\nfi\nif [[ -n \"${EXTRA_FLAGS:-}\" ]]; then read -ra more <<< \"$EXTRA_FLAGS\"; extra+=(\"${more[@]}\"); echo \"extra flags: ${more[*]}\"; fi\n\"${run[@]}\" bazel test \"${bazel_flags[@]}\" \"${extra[@]}\" --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only --nocache_test_results \\\n  --test_timeout=60,300,900,4200 \\\n  --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n  --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n"
     - name: Stop isolated test Docker
       if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
       run: bash bazel/tools/test-docker.sh stop
@@ -103,11 +416,7 @@ jobs:
       if: always()
       continue-on-error: true
       timeout-minutes: 4
-      run: "set -euo pipefail\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  .github/scripts/ci-oom-kills.sh \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\n# Keep the last Bazel invocation at bep.json even when a PR fails before it can test.\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  mv -- \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports\
-        \ = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual\
-        \ != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\nfailed = set()\nattempts = []\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            attempts.append((event['id']['testResult'], result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target\
-        \ = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log'\
-        \ and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                continue\n        if not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    for _ in workers.map(collect, attempts):\n        pass\nPY\n"
+      run: "set -euo pipefail\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  .github/scripts/ci-oom-kills.sh \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\n# Keep the last Bazel invocation at bep.json even when a PR fails before it can test.\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  mv -- \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\nfailed = set()\nattempts = []\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            attempts.append((event['id']['testResult'], result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log' and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                continue\n        if not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    for _ in workers.map(collect, attempts):\n        pass\nPY\n"
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       if: always()
       with:
