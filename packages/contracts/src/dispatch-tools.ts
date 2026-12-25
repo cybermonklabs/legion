@@ -1029,7 +1029,7 @@ function resultProblem(value: unknown): string | undefined {
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
-  if (input.ran === false && verdict === "pass") {
+  if (input["ran"] === false && verdict === "pass") {
     return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
