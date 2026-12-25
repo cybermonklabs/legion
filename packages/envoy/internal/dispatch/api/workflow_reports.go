@@ -169,8 +169,8 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 		(run.StartOrdinal != nil && *run.StartOrdinal != startOrdinal) {
 		return workflowstore.ReportRun{}, errReportStale
 	}
-	newer, err := run.Superseded(write.request.Context(), write.tx, startOrdinal)
-	if newer {
+	blocked, err := run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
+	if blocked {
 		return workflowstore.ReportRun{}, errReportStale
 	}
 	return run, err
@@ -194,19 +194,27 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
+	ctx := r.Context()
+	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start}
+	bound, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, number)
+	if err == nil {
+		if bound.Session == launch.Session && bound.BindingID == launch.BindingID && bound.Start == launch.Start {
+			return struct{}{}, nil
+		}
+		return nil, errReportStale
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	run, err := write.currentRun(input.Start)
 	if err != nil {
 		return nil, err
 	}
-	ctx := r.Context()
-	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start}
 	latest, err := run.LatestLaunch(ctx, write.tx)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return nil, err
-	case latest == launch:
-		return struct{}{}, nil
 	case latest.Run == launch.Run:
 		if latest.Start != launch.Start || latest.Number >= launch.Number {
 			return nil, errReportStale

@@ -438,3 +438,67 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestMixedVersionReportAdmissionRequiresProvenStartOrdinals(t *testing.T) {
+	t.Parallel()
+	const low = "11111111-1111-4111-8111-111111111111"
+	const high = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	for _, ids := range []struct{ name, old, new string }{
+		{"older UUID sorts first", low, high}, {"older UUID sorts last", high, low},
+	} {
+		for _, upgrade := range []bool{true, false} {
+			name := "legacy writer replaces a numbered launch"
+			if upgrade {
+				name = "numbered writer replaces an ended legacy run"
+			}
+			t.Run(name+"/"+ids.name, func(t *testing.T) {
+				rig := newLegionStatusRig(t)
+				issue := rig.issue(t, nil, "", "")
+				daemon := rig.credential(t, legionDaemonToken)
+				worker := newBrokerCaller(t)
+				token := liveNamedToken(worker.jkt)
+				token.Session = "ses-mixed-version-report"
+				rig.broker.Says("mixed-report-worker", token)
+				prefix := "/api/v2/issues/" + issue
+				actor := daemonSessionOf(brokerTestProject)
+				legacy := implementerStart(actor)
+				oldBinding, newBinding := uuid.NewString(), uuid.NewString()
+				project := func(id string, fields map[string]any) {
+					t.Helper()
+					wantStatus(t, "record a projected start", daemon.send(t, http.MethodPut, prefix+"/steps/"+id, withFields(legacy, fields)), http.StatusOK)
+				}
+				bind := func(id, bindingID string, ordinal int) *httptest.ResponseRecorder {
+					return daemon.send(t, http.MethodPut, prefix+"/runs/"+id+"/launches/1", map[string]any{
+						"session": token.Session, "start": ordinal, "binding_id": bindingID,
+					})
+				}
+				if upgrade {
+					project(ids.old, nil)
+					wantStatus(t, "end the older unbound run", daemon.send(t, http.MethodPut,
+						prefix+"/steps/"+ids.old, implementerEnd(actor, "failed", stepEnd)), http.StatusOK)
+					project(ids.new, map[string]any{"start_ordinal": 2})
+					wantStatus(t, "refuse a new bind until the ended predecessor is backfilled", bind(ids.new, newBinding, 2), http.StatusConflict)
+					project(ids.old, map[string]any{"start_ordinal": 1})
+					project(ids.old, nil)
+				} else {
+					project(ids.old, map[string]any{"start_ordinal": 1})
+					wantStatus(t, "bind the original numbered launch", bind(ids.old, oldBinding, 1), http.StatusOK)
+					project(ids.new, nil)
+					firstReport := map[string]any{"launch": 1, "binding_id": oldBinding, "summary": "Stopped work",
+						"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Stopped work"}`}
+					wantStatus(t, "refuse the old report once an unresolved run is projected", rig.serve(worker.presenting(t,
+						http.MethodPut, prefix+"/runs/"+ids.old+"/report", "mixed-report-worker", firstReport)), http.StatusConflict)
+					wantStatus(t, "replay the identical earlier binding despite unresolved currentness", bind(ids.old, oldBinding, 1), http.StatusOK)
+					project(ids.new, map[string]any{"start_ordinal": 2})
+				}
+				if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 0 {
+					t.Fatalf("a refused write stored %d reports", got)
+				}
+				if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type in ('workflow.report.accepted','handoff.recorded')`, issue); got != 0 {
+					t.Fatalf("a refused write stored %d report or handoff events", got)
+				}
+				wantStatus(t, "bind the new run after every ordinal is proven", bind(ids.new, newBinding, 2), http.StatusOK)
+			})
+		}
+	}
+}
