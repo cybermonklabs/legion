@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           filter: blob:none
           persist-credentials: false
 
@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor 5aa33193179c91efc10c543b97e33549d52dded2 HEAD
           git merge-base --is-ancestor 52a719633be58224c744abe2fff02f1390024d0b HEAD
-          git log -4 --format='%H %P %s' | tee "$EVIDENCE/source.txt"
+          git log -5 --format='%H %P %s' | tee "$EVIDENCE/source.txt"
           git status --porcelain | tee "$EVIDENCE/source-status.txt"
           test ! -s "$EVIDENCE/source-status.txt"
           printf '%s\n' "$CARRY_TARGETS" > "$EVIDENCE/targets.txt"
@@ -141,6 +141,9 @@ jobs:
           records = []
           for line in (out / "target-environments.tsv").read_text().splitlines():
               label, executable, git_runfile, tool_path, inherited = line.split("\t")
+              raw_label = label
+              if label.startswith("@@//"):
+                  label = label[2:]
               assert label in expected, label
               expected.remove(label)
               assert git_runfile and tool_path, line
@@ -154,7 +157,7 @@ jobs:
               assert found and pathlib.Path(found).resolve(strict=True) == declared_git, (label, found)
               target_version = subprocess.check_output([found, "--version"], text=True).strip()
               assert target_version == "git version 2.49.1", (label, target_version)
-              record = dict(label=label, LEGION_TEST_GIT=git_runfile, LEGION_TOOL_PATH=tool_path,
+              record = dict(raw_label=raw_label, label=label, LEGION_TEST_GIT=git_runfile, LEGION_TOOL_PATH=tool_path,
                             inherited=inherited.split(), resolved_git=found, version=target_version)
               print(json.dumps(record, sort_keys=True))
               records.append(record)
