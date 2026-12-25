@@ -170,6 +170,47 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	flowFactCommitsStart(t, db, a, intake.FlowDeadline{At: due}, waiter)
 }
 
+func TestFlowDeadlinePassReadsTheLimitAfterTheAgeOut(t *testing.T) {
+	t.Parallel()
+	const waiter = "ACME-200"
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	clock := clocktest.New(fixedNow)
+	a.UseClock(clock.Now)
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 3, 3)
+	if _, err := db.Exec(t.Context(), `update flow_runs set ended_at=$2, ended_by='done' where project=$1 and issue='FLOW-3'`,
+		acmeProject, fixedNow.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `update flow_runs set delivered_at=$2 where project=$1 and issue='FLOW-1'`,
+		acmeProject, fixedNow.Add(-23*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	reports := flowWakeReportsOf(a)
+	flowPass(t, db, a, "before-the-waiter")
+	armed := reports.take()
+	if len(armed) == 0 {
+		t.Fatalf("armed wake: got none, want %s, when the oldest delivery turns 24 hours old", fixedNow.Add(time.Hour))
+	}
+	due := armed[len(armed)-1]
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
+	tickThrough(t, db, a, "tick")
+	if got := flowStarts(t, db, waiter); len(got) != 0 {
+		t.Fatalf("tick with 2 in flight under flow limit 3: got starts %v, want none", got)
+	}
+	clock.Set(due)
+	applyFlowProofFact(t, db, a, intake.FlowDeadline{At: due})
+	var holds, limit string
+	if err := db.QueryRow(t.Context(), `select count(*)::text, coalesce(max(flow_limit),'') from admission_flow_entries
+		where project=$1 and issue=$2 and kind='hold' and in_flight=2`, acmeProject, waiter).Scan(&holds, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if got := flowStarts(t, db, waiter); len(got) != 0 || holds != "1" || limit != "2" {
+		t.Fatalf("deadline pass at the age-out, 2 in flight: got starts %v and %s hold entries at flow limit %q, want no start and one hold at flow limit 2, the limit after the delivery aged out", got, holds, limit)
+	}
+}
+
 type flowWakeReports struct {
 	mu  sync.Mutex
 	got []time.Time
