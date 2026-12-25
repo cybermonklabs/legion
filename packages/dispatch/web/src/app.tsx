@@ -1211,20 +1211,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
-  const whoAmI = useQuery({
-    ...whoAmIQuery(),
-    queryFn: async ({ signal }) => {
-      const verified = writesOf(queryClient).managedIdentityRead();
-      try {
-        const user = await api.whoAmI();
-        if (!signal.aborted) verified(user.login);
-        return user;
-      } catch (error) {
-        if (!signal.aborted && isNoIdentity(error)) verified(null);
-        throw error;
-      }
-    },
-  });
+  const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;

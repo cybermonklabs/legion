@@ -67,13 +67,11 @@ export function deleteRefusal(record: DurableDeleteRecord, storageProblem?: stri
     return new WriteConfirmationRequiredError(message);
   }
   if (outcome?.kind === "changed") return new DeleteModeRefused(message, outcome.observed);
-  if (
-    record.approval === null ||
-    (record.phase === "A" && uncertain) ||
-    outcome?.kind === "confirm"
-  ) {
+  if (record.approval === null || record.phase === "A" || outcome?.kind === "confirm") {
+    const reason =
+      record.phase === "A" && !uncertain ? "Delete was canceled before sending." : message;
     return new WriteConfirmationRequiredError(
-      `${message}${message ? " " : ""}Open the document and confirm Delete again.`
+      `${reason}${reason ? " " : ""}Open the document and confirm Delete again.`
     );
   }
   const cause =
@@ -85,7 +83,6 @@ export function deleteRefusal(record: DurableDeleteRecord, storageProblem?: stri
       : undefined;
   if (uncertain) return new DocumentDeleteUnconfirmed(message, cause);
   if (cause !== undefined) return cause;
-  if (record.phase === "A") return new SendInterruptedError();
   return new Error(
     message || (deleteCanRetry(record) ? DELETE_MODE_UNAVAILABLE : "Delete was not sent.")
   );

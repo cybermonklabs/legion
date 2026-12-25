@@ -151,6 +151,14 @@ export function deleteActive(record: DurableDeleteRecord): boolean {
   return record.phase === "N" || record.phase === "P" || record.phase === "S";
 }
 
+function stoppedWithReply(record: DurableDeleteRecord): boolean {
+  return record.phase === "X" && record.attempts > 0 && record.outcome === undefined;
+}
+
+export function deleteHoldsUnload(record: DurableDeleteRecord): boolean {
+  return deleteActive(record) || stoppedWithReply(record);
+}
+
 export function projectDelete(
   record: DurableDeleteRecord,
   activity: {
@@ -182,11 +190,7 @@ export function deleteWasSent(record: DurableDeleteRecord): boolean {
 }
 
 export function deleteMayHaveSent(record: DurableDeleteRecord): boolean {
-  return (
-    record.priorPossible ||
-    record.phase === "S" ||
-    (record.phase === "X" && record.attempts > 0 && record.outcome === undefined)
-  );
+  return record.priorPossible || record.phase === "S" || stoppedWithReply(record);
 }
 
 export type DeleteEvent =
@@ -287,7 +291,7 @@ export function transitionDelete(
       if (preWire && record.outcome?.kind === "route") return save({ phase: refusal });
       if (preWire || phase === "S" || (phase === "X" && record.outcome === undefined)) {
         const earlier = deleteMayHaveSent(record);
-        const resting = phase === "X" ? "X" : revoked === "cancel" || !earlier ? "A" : "U";
+        const resting = phase === "X" ? "X" : earlier ? "U" : "A";
         return save({
           phase: resting,
           revoked: resting === "A" ? "cancel" : revoked,
@@ -313,4 +317,28 @@ export interface DeleteIntent {
   readonly owner?: DocumentDeleteOwner;
   readonly approval: ArtifactDeleteMode;
   readonly label: string;
+}
+
+export function newDeleteRecord(
+  intent: DeleteIntent,
+  key: string,
+  login: string,
+  pressedAt: number,
+  replaces: DurableDeleteRecord["replaces"]
+): DurableDeleteRecord {
+  return {
+    ...intent,
+    key,
+    login,
+    pressedAt,
+    version: 2,
+    kind: DOCUMENT_DELETE,
+    phase: "N",
+    revision: 1,
+    turn: 1,
+    wireRevision: 0,
+    attempts: 0,
+    priorPossible: false,
+    replaces,
+  };
 }

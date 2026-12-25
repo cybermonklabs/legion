@@ -10,6 +10,7 @@ import {
   createApiClient,
   type FetchImplementation,
   isNoRoute,
+  isNotOfferedYet,
   type UploadImplementation,
   WriteRetryCheckError,
 } from "./client";
@@ -275,7 +276,11 @@ test("a recheck paused between document DELETE attempts keeps the four-attempt l
   } finally {
     release.resolve();
   }
-  expect(await result).toMatchObject({ message: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  const failure = await result;
+  expect(isNotOfferedYet(failure)).toBe(true);
+  expect(failure).toMatchObject({
+    message: expect.stringMatching(/release.*in progress.*try again/iu),
+  });
   expect(checks).toBe(4);
   expect(stub.requests).toHaveLength(4);
   expect(wait.waits).toHaveLength(3);

@@ -35,7 +35,7 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { canRetryWrite, defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -1572,6 +1572,93 @@ test.each(["alice", "bob", null])(
     }
   }
 );
+
+test("closing after a Delete went on the wire restores uncertainty without sending again", async () => {
+  const { tab, writes } = storeOf();
+  const cold = storeOf();
+  const reply = Promise.withResolvers<Response>();
+  const requests: string[] = [];
+  const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    requests.push(`${method} ${path}`);
+    return method === "DELETE"
+      ? reply.promise
+      : Response.json({ document_delete: true, delete_count: 7 });
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
+  try {
+    const press = writes.confirmDocumentDelete({
+      id: "notes",
+      label: "Delete Notes",
+      owner: { kind: "issue", key: "CORE-1" },
+      approval: { recoverable: true, deleteCount: 7 },
+    });
+    void press.settled.catch(() => {});
+    await settle();
+    const expected = ["GET /api/v1/artifacts/notes/text", "DELETE /api/v1/artifacts/notes"];
+    expect(requests).toEqual(expected);
+    writes.closeDocumentDelete(press.id);
+    const name = `dispatch.write:${row(writes)?.key}`;
+    const raw = tab.storage.getItem(name);
+    if (raw === null) throw new Error("The closed sending record is missing.");
+    expect(JSON.parse(raw)).toMatchObject({ phase: "S", wireRevision: 1, revoked: "cancel" });
+    cold.tab.storage.setItem(name, raw);
+    cold.writes.resume("alice");
+    await settle();
+    expect(JSON.parse(cold.tab.storage.getItem(name) ?? "null")).toMatchObject({
+      phase: "U",
+      wireRevision: 1,
+      priorPossible: true,
+      revoked: "cancel",
+    });
+    expect(row(cold.writes)).toMatchObject({ status: "refused", sent: true, claimed: false });
+    expect(requests).toEqual(expected);
+  } finally {
+    reply.resolve(new Response(null, { status: 204 }));
+    await settle();
+    writes.clear();
+    cold.writes.clear();
+    fetch.mockRestore();
+    tab.close();
+    cold.tab.close();
+  }
+});
+
+test("a canceled first Delete that cannot be pruned does not offer Retry", async () => {
+  const { writes, tab } = storeOf();
+  const denied = spyOn(tab.storage, "removeItem").mockImplementation(() => {
+    throw new DOMException("Storage denied.", "SecurityError");
+  });
+  try {
+    writes.holdFor("alice");
+    const press = writes.confirmDocumentDelete({
+      id: "notes",
+      label: "Delete Notes",
+      approval: { recoverable: true, deleteCount: 7 },
+    });
+    void press.settled.catch(() => {});
+    const queued = row(writes);
+    expect(queued).toMatchObject({ id: press.id, status: "queued", sent: false });
+    writes.closeDocumentDelete(press.id);
+    await settle();
+    expect(tab.kept(queued?.key ?? "")).toMatchObject({
+      phase: "A",
+      revoked: "cancel",
+      attempts: 0,
+    });
+    expect(denied).toHaveBeenCalledTimes(1);
+    const notice = row(writes);
+    if (notice?.status !== "refused") throw new Error("The kept cancellation notice is missing.");
+    expect(canRetryWrite(notice.refusal)).toBe(false);
+    expect(notice.refusal.message).toMatch(/confirm delete again/iu);
+  } finally {
+    denied.mockRestore();
+    writes.clear();
+    tab.close();
+  }
+});
 
 test("a sign-out discarded while it waits its turn lets the writes it held go on", async () => {
   await onFakeClock(async () => {

@@ -19,7 +19,6 @@ import {
   ApiError,
   type ArtifactDeleteMode,
   api,
-  NETWORK_ERROR_MESSAGE,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -38,7 +37,6 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
-import { ARTIFACTS_NOT_LOADED } from "./DocumentWayBack";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1441,9 +1439,10 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(remove).not.toHaveAttribute("aria-disabled");
     expect(listArtifacts.mock.calls.length).toBe(reads);
-    expect(within(row).getByRole("alert").textContent).toBe(
-      `${ARTIFACTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`
-    );
+    const alert = within(row).getByRole("alert");
+    expect(alert).toHaveTextContent(/could not load artifacts/iu);
+    expect(alert).toHaveTextContent(/could not be reached/iu);
+    expect(alert).not.toHaveTextContent(/could not (delete|remove)/iu);
 
     act(() => onlineManager.setOnline(true));
     await tick(0);

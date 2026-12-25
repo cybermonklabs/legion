@@ -10,7 +10,7 @@ import {
 import {
   DOCUMENT_DELETE,
   type DurableDeleteRecord,
-  deleteActive,
+  deleteHoldsUnload,
   isDocumentDeleteRequest,
   isDurableDelete,
   migrateDocumentDelete,
@@ -319,9 +319,7 @@ export class WriteStorage {
       if (storage.getItem(name) !== expected) return undefined;
       const raw = JSON.stringify(record);
       storage.setItem(name, raw);
-      const outstanding =
-        record.phase === "X" && record.outcome === undefined && record.attempts > 0;
-      this.#confirm(record.key, !deleteActive(record) && !outstanding);
+      this.#confirm(record.key, !deleteHoldsUnload(record));
       return { raw, record };
     } catch {
       return undefined;

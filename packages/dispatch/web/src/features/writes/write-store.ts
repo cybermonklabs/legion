@@ -35,6 +35,7 @@ import {
   deleteMayHaveSent,
   deleteWasSent,
   isDocumentDeleteRequest,
+  newDeleteRecord,
   projectDelete,
   transitionDelete,
 } from "../artifacts/document-delete-kind";
@@ -1084,24 +1085,10 @@ export class Writes {
       predecessor.id === intent.id
         ? { key: predecessor.key, revision: predecessor.revision }
         : undefined;
-    const slot = this.#kept.replaceManaged(undefined, {
-      ...intent,
-      key,
-      login,
-      phase: "N",
-      version: 2,
-      kind: DOCUMENT_DELETE,
-      owner: intent.owner,
-      pressedAt: Date.now(),
-      revision: 1,
-      turn: 1,
-      wireRevision: 0,
-      attempts: 0,
-      priorPossible: false,
-      revoked: undefined,
-      outcome: undefined,
-      replaces: replace,
-    });
+    const slot = this.#kept.replaceManaged(
+      undefined,
+      newDeleteRecord(intent, key, login, Date.now(), replace)
+    );
     if (slot === undefined) return { id: 0, settled: Promise.reject(new Error(DELETE_NOT_KEPT)) };
     const entry = this.#deleteEntry(slot, false);
     if (replace !== undefined && earlier !== undefined) this.unclaim(earlier.write.id);
@@ -2132,6 +2119,10 @@ function keptState(write: Write): KeptState | undefined {
 }
 
 const stores = new WeakMap<QueryClient, Writes>();
+
+export function captureManagedIdentityRead(client: QueryClient) {
+  return stores.get(client)?.managedIdentityRead();
+}
 
 export function writesOf(client: QueryClient): Writes {
   let store = stores.get(client);

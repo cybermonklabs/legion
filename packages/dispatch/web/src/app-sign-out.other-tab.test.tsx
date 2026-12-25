@@ -5,7 +5,22 @@ import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
-import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
+import {
+  aliceWrite,
+  assertSingleDelete,
+  confirmDelete,
+  deleteBytes,
+  deleteMode,
+  deletePath,
+  expectBobOnFreshLoad,
+  expectSavedDeleteVisible,
+  identityAnswer,
+  observeDeleteFetch,
+  otherTab,
+  pendingDeleteRow,
+  renderApp,
+  seedRefusedDelete,
+} from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
@@ -14,6 +29,177 @@ import "./features/margin/Margin";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+const managedIdentityRoutes = (["broadcast", "gone holder"] as const).flatMap((route) =>
+  (["same login", "different login", "signed out", "unknown"] as const).map(
+    (identity) => [route, identity] as const
+  )
+);
+
+test.each(managedIdentityRoutes)(
+  "%s verifies %s before releasing a held Delete",
+  async (route, identity) => {
+    jest.useFakeTimers();
+    const alice = seedRefusedDelete("alice");
+    const bob = seedRefusedDelete("bob");
+    const id = "held-notes";
+    let who: "alice" | "bob" | null | undefined = "alice";
+    const http = observeDeleteFetch(({ method, path }) => {
+      if (path === "/auth/whoami") return identityAnswer(who);
+      if (path === `${deletePath(id)}/text`) return deleteMode();
+      if (method === "DELETE") return new Response(null, { status: 204 });
+    });
+    const app = renderApp();
+    const signer = otherTab("managed-delete-holder");
+    try {
+      try {
+        await screen.findByText(wholeText("Signed in as alice"));
+        await expectSavedDeleteVisible(app.queryClient, alice);
+        expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
+        expect(deleteBytes(bob.key)).toBe(bob.raw);
+        const writes = writesOf(app.queryClient);
+        signer.say({ signingOut: "alice" });
+        await waitFor(() => expect(writes.managedHold("alice")).toBeDefined());
+        const press = confirmDelete(app.queryClient, id, "Delete notes held for another tab");
+        const held = press.raw();
+        expect(JSON.parse(held ?? "null")).toMatchObject({ phase: "N", turn: 1, attempts: 0 });
+        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+        expect(http.documentTraffic()).toEqual([]);
+
+        who = ({
+          "same login": "alice",
+          "different login": "bob",
+          "signed out": null,
+          unknown: undefined,
+        } as const)[identity];
+        const before = http.requests.length;
+        const verified = () =>
+          http.requests.slice(before).filter(({ path }) => path === "/auth/whoami");
+        if (route === "gone holder") signer.close();
+        else if (identity === "signed out") signer.say({ signedOut: "alice" });
+        else signer.say({ stillSignedIn: "alice" });
+        await waitFor(() => expect(verified().length).toBeGreaterThan(0));
+        await tick(0);
+        if (route === "gone holder" && (identity === "same login" || identity === "unknown")) {
+          expect(press.raw()).toBe(held);
+          expect(http.documentTraffic()).toEqual([]);
+          await tick(SIGN_OUT_SETTLE_MS);
+          await waitFor(() => expect(verified()).toHaveLength(2));
+          await tick(0);
+        }
+
+        if (identity === "unknown") {
+          expect(press.raw()).toBe(held);
+          expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+          expect(http.documentTraffic()).toEqual([]);
+          who = "alice";
+          await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+        }
+        if (identity === "same login" || identity === "unknown") {
+          await onRealTurns(() => http.deletes().length > 0, "a verified held Delete at fetch");
+          await act(async () => press.settled);
+          assertSingleDelete(http.documentTraffic(), press.key, id);
+          expect(press.raw()).toBeNull();
+          expect(deleteBytes(alice.key)).toBe(alice.raw);
+        } else {
+          await waitFor(() => expect(press.raw()).toBeNull());
+          expect(deleteBytes(alice.key)).toBeNull();
+          expect(pendingDeleteRow(press.id)).not.toBeInTheDocument();
+          expect(http.documentTraffic()).toEqual([]);
+        }
+        expect(deleteBytes(bob.key)).toBe(bob.raw);
+      } finally {
+        signer.close();
+        app.teardown();
+      }
+      const beforeBob = http.documentTraffic();
+      who = "bob";
+      await expectBobOnFreshLoad(bob);
+      expect(http.documentTraffic()).toEqual(beforeBob);
+    } finally {
+      http.restore();
+      realClock();
+    }
+  }
+);
+
+test.each(["alice", null, "bob"] as const)(
+  "a stale gone-holder reply (%j) cannot release or revoke a newer app hold",
+  async (identity) => {
+    jest.useFakeTimers();
+    const alice = seedRefusedDelete("alice");
+    const bob = seedRefusedDelete("bob");
+    const id = "new-hold-notes";
+    const stale = Promise.withResolvers<Response>();
+    let who: () => Response | Promise<Response> = () => identityAnswer("alice");
+    const http = observeDeleteFetch(({ method, path }) => {
+      if (path === "/auth/whoami") return who();
+      if (path === `${deletePath(id)}/text`) return deleteMode();
+      if (method === "DELETE") return new Response(null, { status: 204 });
+    });
+    const app = renderApp();
+    const first = otherTab("first-delete-holder");
+    const second = otherTab("second-delete-holder");
+    const checks = () => http.requests.filter(({ path }) => path === "/auth/whoami").length;
+    try {
+      try {
+        await screen.findByText(wholeText("Signed in as alice"));
+        await expectSavedDeleteVisible(app.queryClient, alice);
+        expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
+        expect(deleteBytes(bob.key)).toBe(bob.raw);
+        first.say({ signingOut: "alice" });
+        const writes = writesOf(app.queryClient);
+        await waitFor(() => expect(writes.managedHold("alice")).toBeDefined());
+        const oldHold = writes.managedHold("alice");
+        const press = confirmDelete(app.queryClient, id, "Delete notes held by a new tab");
+        const held = press.raw();
+        expect(JSON.parse(held ?? "null")).toMatchObject({ phase: "N", turn: 1 });
+        const beforeGone = checks();
+        first.close();
+        await waitFor(() => expect(checks()).toBe(beforeGone + 1));
+        await tick(0);
+        who = () => stale.promise;
+        await tick(SIGN_OUT_SETTLE_MS);
+        await waitFor(() => expect(checks()).toBe(beforeGone + 2));
+
+        second.say({ signingOut: "alice" });
+        await waitFor(() => expect(writes.managedHold("alice")).not.toBe(oldHold));
+        expect(writes.managedHold("alice")).toBeDefined();
+        await act(async () => {
+          stale.resolve(identityAnswer(identity));
+        });
+        await tick(0);
+        expect(checks()).toBe(beforeGone + 2);
+        expect(press.raw()).toBe(held);
+        expect(deleteBytes(alice.key)).toBe(alice.raw);
+        expect(deleteBytes(bob.key)).toBe(bob.raw);
+        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+        expect(http.documentTraffic()).toEqual([]);
+
+        who = () => identityAnswer("alice");
+        second.say({ stillSignedIn: "alice" });
+        await waitFor(() => expect(checks()).toBe(beforeGone + 3));
+        await onRealTurns(() => http.deletes().length > 0, "the Delete after the new hold released");
+        await act(async () => press.settled);
+        assertSingleDelete(http.documentTraffic(), press.key, id);
+        expect(deleteBytes(alice.key)).toBe(alice.raw);
+        expect(deleteBytes(bob.key)).toBe(bob.raw);
+      } finally {
+        first.close();
+        second.close();
+        app.teardown();
+      }
+      const beforeBob = http.documentTraffic();
+      who = () => identityAnswer("bob");
+      await expectBobOnFreshLoad(bob);
+      expect(http.documentTraffic()).toEqual(beforeBob);
+    } finally {
+      stale.resolve(identityAnswer("alice"));
+      http.restore();
+      realClock();
+    }
+  }
+);
 
 test("the writes held for a tab that went are discarded once whoami says the sign-out landed", async () => {
   jest.useFakeTimers();
