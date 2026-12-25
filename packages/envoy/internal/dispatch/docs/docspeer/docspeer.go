@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,7 @@ type Peer struct {
 	connection       *gws.Conn
 	awaiting         atomic.Int64
 	answer           [][]byte
+	received         [][]byte
 	writes           sync.Mutex
 	mu               sync.Mutex
 	awareness        map[uint64]AwarenessEntry
@@ -291,6 +293,14 @@ func (p *Peer) Ending() string {
 	return fmt.Sprintf("the peer's connection ended (close frame %d, close code %d, read error: %v)", p.CloseFrame(), p.CloseCode(), err)
 }
 
+// ReceivedUpdates is the content of each update frame the room sent the peer, in the order the peer
+// read them, whether or not its document already held what they carry; a sync answer is none.
+func (p *Peer) ReceivedUpdates() [][]byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.received)
+}
+
 func (p *Peer) Scope() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -405,6 +415,11 @@ func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 	reply, err := ygsync.ApplySyncMessage(p.Doc, payload, nil)
 	if err != nil {
 		return err
+	}
+	if kind == ygsync.MsgUpdate {
+		p.mu.Lock()
+		p.received = append(p.received, bytes.Clone(content))
+		p.mu.Unlock()
 	}
 	switch kind {
 	case ygsync.MsgSyncStep1:

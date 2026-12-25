@@ -26,10 +26,12 @@ import (
 // settlement holds the document's room it asks for that room, on each path, once with every block
 // of the document identified and once with a block the settlement stamps with an id: both
 // transactions commit, neither answers 40P01, the room does not fail, the stored tree is the live
-// room's, and a browser in the room receives the stamped id in exactly one update. A settlement
-// that waited for the copy lock under its room would deadlock with that transaction; one that
-// started again after the refusal without its stamp, or failed its room, would leave the stored
-// tree or the room wrong.
+// room's, and a browser in the room receives the stamped id in exactly one update. The browser
+// counts its updates once an awareness state it set after the settlement ended comes back to it:
+// the room queues a peer's frames in order, and the room's answer to a request for its document
+// would hold the id too. A settlement that waited for the copy lock under its room would deadlock
+// with that transaction; one that started again after the refusal without its stamp, or failed its
+// room, would leave the stored tree or the room wrong.
 func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -91,7 +93,6 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				if err := browser.AwaitText(t, peerMarkdown, roomMarkdown(t, service, document)); err != nil {
 					t.Fatalf("the browser never held the room's document: %v", err)
 				}
-				received := recordReceivedUpdates(t, browser)
 				generation := roomGeneration(t, service, document)
 				before := liveRoomTree(t, service, document)
 				if repairs := pmdoc.BlockIDRepairCount(before); (repairs > 0) != stamped {
@@ -178,12 +179,17 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				}
 				id := []byte(stampedIDs[0])
 				testwait.Until(t, "the browser to receive the stamped id", func() (int, bool) {
-					holding := received.holding(id)
+					holding := updatesHolding(browser, id)
 					return holding, holding > 0
 				})
-				requireRoomAnswers(t, browser, "the room's answer to the browser once the settlement ended")
-				if holding := received.holding(id); holding != 1 {
-					t.Fatalf("the browser received the stamped id %s in %d updates, want one", id, holding)
+				const settledClient uint64 = 4004
+				settledState := map[string]string{"settled": document}
+				setAwareness(t, browser, settledClient, settledState)
+				if err := browser.AwaitAwareness(t, holdsAwareness(settledClient, settledState)); err != nil {
+					t.Fatalf("the browser's own awareness state never came back from the room: %v", err)
+				}
+				if holding := updatesHolding(browser, id); holding != 1 {
+					t.Fatalf("the browser read the stamped id %s in %d of the room's update frames, want one", id, holding)
 				}
 			})
 		}
@@ -342,28 +348,9 @@ func newBlockIDs(before, after *pmdoc.Node) []string {
 	return added
 }
 
-type receivedUpdates struct {
-	mu      sync.Mutex
-	updates [][]byte
-}
-
-func recordReceivedUpdates(t *testing.T, peer *docstest.Peer) *receivedUpdates {
-	t.Helper()
-	received := &receivedUpdates{}
-	stop := peer.Doc.OnUpdate(func(update []byte, _ any) {
-		received.mu.Lock()
-		defer received.mu.Unlock()
-		received.updates = append(received.updates, bytes.Clone(update))
-	})
-	testcleanup.Add(t, stop)
-	return received
-}
-
-func (r *receivedUpdates) holding(value []byte) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func updatesHolding(peer *docstest.Peer, value []byte) int {
 	count := 0
-	for _, update := range r.updates {
+	for _, update := range peer.ReceivedUpdates() {
 		if bytes.Contains(update, value) {
 			count++
 		}
