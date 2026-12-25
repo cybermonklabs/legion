@@ -302,8 +302,9 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
-what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is
-admitted in it: "the hold has ended: hold release is done".
+what it left. A signal ends the command and not its entries. Once `hold release` or `hold abort`
+is `done`, the hold has ended and no command is admitted in it: "the hold has ended: hold release
+is done".
 
 A held command's stop records every change its runs in the hold made and did not undo: each stream
 it made or changed, each consumer or stream it removed, and this hold's barrier key in each bucket
@@ -336,11 +337,13 @@ declared consumer down to its row's `max_ack_pending` where the held grant holds
 create, never `clickhouse-notifications`. It changes no other setting, writes no topology stamp, and
 decides on every store before it lowers any: a refusal of one lowers none.
 
-With no `--hold`, one process runs the whole route in one `streams-update` hold and ends it: `streams
-update --barrier-capture`, `streams lower`, the final `streams update`, then `hold release`, or `hold
-abort` when one of them fails. When the abort fails too, the hold stays set and the command names
-it. With `--hold ID` each word runs alone, for a person's rerun, and the hold stays set. The final
-update applies the table version and inputs that the lower's done entry records, or refuses.
+With no `--hold`, one process runs the whole route in one `streams-update` hold and ends it:
+`streams update --barrier-capture`, `streams lower`, the final `streams update`, then `hold
+release`, or `hold abort` when one of them fails or a signal interrupts the run. The signal ends
+the running command and no write of the hold's record, and the release or the abort after it has
+five minutes. When the abort fails too, the hold stays set and the command names it. With `--hold
+ID` each word runs alone, for a person's rerun, and the hold stays set. The final update applies
+the table version and inputs that the lower's done entry records, or refuses.
 
 It refuses, naming the store:
 

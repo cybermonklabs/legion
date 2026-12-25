@@ -135,15 +135,14 @@ func TestABrokenLimitChainKnowsNoLimit(t *testing.T) {
 		t.Fatalf("control: the ledger of a whole hold is %v, %v", limits, err)
 	}
 
-	unanswered := r.once(func(req *http.Request) bool {
-		return req.Method == http.MethodGet && req.URL.Path == "/v1/nats-hold/records"
-	}, lose(nil))
+	// Every read is lost: net/http sends a read again when its reused connection closes unanswered.
+	r.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		return req.Method == http.MethodGet && req.URL.Path == "/v1/nats-hold/records" && lose(nil)(w, req)
+	})
 	if limits, err := c.PreviousLimits(ctx, first); err == nil {
 		t.Fatalf("a read the broker did not answer is the ledger %v, want an error", limits)
 	}
-	if !unanswered.Load() {
-		t.Fatal("setup: no read was lost")
-	}
+	r.Intercept(nil)
 
 	if _, err := r.Pool.Exec(ctx, `delete from nats_hold_records where hold_id = 'h-1'`); err != nil {
 		t.Fatal(err)
@@ -170,7 +169,7 @@ func TestABrokenLimitChainKnowsNoLimit(t *testing.T) {
 // only after it, and the final update after the lower or with neither; no command but the final
 // update completes the record.
 //
-// Control: a capture marked final, after whose done entry the lower is refused as already done.
+// Control: a capture marked final.
 func TestTheStreamsUpdateWorkflowRunsItsCommandsInOrder(t *testing.T) {
 	const capture, lower = "streams update --barrier-capture", "streams lower"
 	w := holdrecord.WorkflowStreamsUpdate

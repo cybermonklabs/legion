@@ -11,6 +11,20 @@ load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
+    "streams_lower_test": [
+        "TestStreamsLowerCountsAReadingOnlyAtItsBarrier",
+        "TestStreamsLowerRefusesALimitBelowWhatIsStored",
+        "TestStreamsLowerRefusesAStoreNoReadingHolds",
+        "TestStreamsLowerRefusesAnAgeDecrease",
+        "TestStreamsLowerRefusesAnOwedMessageSize",
+    ],
+    "streams_lower_sets_test": [
+        "TestStreamsCaptureBarrierAddsOneSubjectBehindTheDenyRead",
+        "TestStreamsLowerKeepsEveryOtherSetting",
+        "TestStreamsLowerRecordsWhatItSets",
+        "TestStreamsLowerSetsAConsumersAckLimit",
+        "TestStreamsLowerSetsALimitThatDropsNothing",
+    ],
     "streams_measure_stream_test": ["TestStreamsUpdateMakesAndRaisesTheMeasureStream"],
     "streams_replicas_test": ["TestStreamsUpdateStopsAtALimitAboveItsRow"],
     "streams_unknown_test": [

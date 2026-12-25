@@ -220,6 +220,9 @@ PARTS = [
     [
         "TestHoldTheNextHoldsBarriersFitAJustLoweredBucket",
     ],
+    [
+        "TestHoldTheFirstHoldOfAHubWithNoJournaledLimit",
+    ],
 ]
 
 SUBTESTS = [
@@ -299,6 +302,16 @@ SUBTESTS = [
             "a count lowering with no barrier",
             "a lower age",
             "an owed message size",
+        ],
+    ),
+    (
+        "TestHoldAnInterruptedLowerRouteEndsItsHold",
+        "writerhold_interrupted_route",
+        [
+            "as the row moves to prepare",
+            "as hold set begins",
+            "as the lowering begins",
+            "between the capture and the lowering",
         ],
     ),
 ]

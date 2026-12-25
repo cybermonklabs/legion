@@ -141,6 +141,29 @@ func startLowerHub(t *testing.T, grant natsgrant.Permissions) *lowerHub {
 	return &lowerHub{hub: h, conn: h.connect(t, operatorInbox, nil), ctx: ctx}
 }
 
+// untilRefused is l's context, ended once the hub refuses l's connection a publish on subject, which
+// the hub answers on the connection alone, so the request itself would wait its whole time out.
+func (l *lowerHub) untilRefused(t *testing.T, subject string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(l.ctx)
+	t.Cleanup(cancel)
+	refusals := make(chan error, 8)
+	l.conn = l.connect(t, operatorInbox, refusals)
+	go func() {
+		for {
+			select {
+			case err := <-refusals:
+				if strings.Contains(err.Error(), `"`+subject+`"`) {
+					cancel()
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ctx
+}
+
 func (l *lowerHub) info(t *testing.T, store string) *natsgo.StreamInfo {
 	t.Helper()
 	info, err := l.js.StreamInfo(store)
@@ -346,7 +369,11 @@ func TestStreamsLowerCountsAReadingOnlyAtItsBarrier(t *testing.T) {
 	})
 	t.Run("a barrier the grant refuses", func(t *testing.T) {
 		l := startLowerHub(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-		_, err := streams.Lower(l.ctx, l.conn, l.input(t, &memoryLedger{}, lowered(t)))
+		refused := l.untilRefused(t, topology.NotificationsBarrier)
+		in := l.input(t, &memoryLedger{}, lowered(t))
+		put := in.Barrier
+		in.Barrier = func(_ context.Context, stream string) (uint64, error) { return put(refused, stream) }
+		_, err := streams.Lower(l.ctx, l.conn, in)
 		requireStopped(t, l, err, "put the hold's barrier on "+bus.Stream)
 	})
 }
@@ -513,8 +540,7 @@ func TestStreamsLowerRecordsWhatItSets(t *testing.T) {
 	grant := barrierGrant()
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return entry == "$JS.API.STREAM.UPDATE."+bus.Stream })
 	l := startLowerHub(t, grant)
-	ctx, cancel := context.WithTimeout(l.ctx, 20*time.Second)
-	defer cancel()
+	ctx := l.untilRefused(t, "$JS.API.STREAM.UPDATE."+bus.Stream)
 	bucketBefore := streams.LimitsOf(l.info(t, lowerStore).Config)
 	streamBefore := streams.LimitsOf(l.info(t, bus.Stream).Config)
 	copiesBefore := streams.LimitsOf(l.info(t, topology.CICopiesStream).Config)

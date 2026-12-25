@@ -526,7 +526,7 @@ func TestStreamsUpdateComparesItsLimitsWithTheJournals(t *testing.T) {
 	delete(ledger.limits, "KV_"+bus.DPoPProofBucket)
 	report := run(ledger)
 	require.Zero(t, report.ExitCode(), "%v", report.Lines())
-	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket}, h.writes.Take(t))
+	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
 	proofs, ok := streamset.Find(declared, "KV_"+bus.DPoPProofBucket)
 	require.True(t, ok)
 	made := streams.DeclaredLimits(proofs)
@@ -681,7 +681,7 @@ func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	on := streamset.Settings{NotificationsAllowMsgTTL: true}
+	on := streamset.Settings{Replicas: 1, NotificationsAllowMsgTTL: true}
 
 	report, err := heldUpdate(ctx, conn, streamset.Declared(on))
 	require.NoError(t, err)
