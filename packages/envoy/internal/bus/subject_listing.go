@@ -66,6 +66,9 @@ func (c *Client) ListSubjects(ctx context.Context, stream, filter string) (Subje
 			if err != nil {
 				return subjectsPage{}, err
 			}
+			if len(page.State.Subjects) < page.Total {
+				return subjectsPage{}, ErrUnavailable
+			}
 			if first == nil {
 				first = &page
 			} else if pairOf(page) != pairOf(*first) {
