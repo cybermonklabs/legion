@@ -311,7 +311,8 @@ Each migration gets five verdicts for the four rules, since the read bound has t
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
 
 A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement, else the runner's 5 s (`pgmigrate.LockTimeout`), or the 5 min of a concurrent index build or drop (`pgmigrate.IndexBuildLockTimeout`).
-Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown until the next `set`.
+Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown.
+A later `set` restores a known bound only where relation resolution stays known; `reset all`, `discard` and changes to resolution settings keep subsequent relation requests unknown.
 A failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
 
 **A concurrent index drop holds its index, not its table.**
@@ -320,9 +321,10 @@ The job reads that hold on the index only where a record of the drop's own trans
 Every other reading stays on the table, so a compliant drop can in a rare case be refused, and an unsafe hold never passes.
 
 **Each migration that touches an existing table proves its retry.**
-A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version and no partial change.
+A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
+A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
 Then the holder ends, and a fresh process under production's settings completes on that same database.
-The holder is the reader and the writer where they block the migration, else one session with `ACCESS EXCLUSIVE` on a table that it touches.
+The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
 Only this proof's first process leaves production's settings, through `MigrateOptions` of its one `MigrateSet` call.
 Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
 A migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.

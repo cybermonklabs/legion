@@ -4,6 +4,7 @@ body: >-
   It refuses a transaction that takes SHARE or stronger on, or writes or locks rows of, more than one existing table; ACCESS EXCLUSIVE on a table that every page reads; a read wait past the request's lock bound plus 500 ms; a lock held past 500 ms; and a write wait, or a writer-blocking request's lock bound, past 500 ms.
   The failure names the migration, table, lock, rule and remedy.
   Each migration also proves the runner's retries, its refusal at the end of its retry budget and a fresh process's completion; one that sets a `lock_timeout` above 10 s fails.
+  The shared route analyzer reads the replay hook's request-key opt-out without exempting ordinary writes.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789

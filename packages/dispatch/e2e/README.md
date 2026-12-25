@@ -264,6 +264,7 @@ It runs one Chromium worker with no retries or `requires-userns` tag.
 The row discovers the requests shared by two pages at desktop and compact widths, checks them against a shell-only page, and replays each through `POST /api/v1/statements/_test/read`.
 The replay uses the discovering browser context's cookie, the dashboard origin, and the captured `Dispatch-Trees` and `Dispatch-Web-Build` headers.
 Its log maps each request to its relations; the `every-page requests` attachment retains the SQL, relations, refusals and cold/warm Inbox captures.
+The cold/warm text capture uses a request from a separately opened Inbox page; the log keeps those auxiliary replays apart from the shell's common requests.
 An unlisted relation fails with its request and table name.
 Run this target alone from the repository root:
 
