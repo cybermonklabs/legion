@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -47,8 +48,8 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		}
 		heads = append(heads, found...)
 		again, err := read(slices.Clone(heads))
-		if err != nil && originHoldsWhole(work, tips) {
-			r.log.Info("sandbox runtime: the read again failed, and the pod's whole answer is commits that are origin tips with no change in the working copy; none is work",
+		if refusedMergedHeadWidth(err, heads) && originHoldsWhole(work, tips) {
+			r.log.Info("sandbox runtime: the pod's reader refused the read again's 64-digit merged head, and its whole answer is commits that are origin tips with no change in the working copy; none is work",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", work.Commits, "err", err)
 			held = append(held, work.Commits...)
 			work.Commits, work.Count = nil, 0
@@ -91,6 +92,18 @@ func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// refusedMergedHeadWidth says whether a failed read again is a reader's refusal of a 64-digit
+// merged head it carried: a shim or launcher built before 64-digit merged heads answers its own
+// validator's text, "workspace-work mergedHeads <i>, <head>, is not a commit id" (shimwire, from
+// 2026-12-06 to this release). Any other failure, a timeout or another refusal, is not one.
+func refusedMergedHeadWidth(err error, heads []string) bool {
+	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == 64 }) {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
