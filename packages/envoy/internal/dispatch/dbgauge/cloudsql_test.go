@@ -317,17 +317,17 @@ func TestAForbiddenReadNamesTheStatus(t *testing.T) {
 }
 
 // TestTheTierGivesTheCurrentCores: the current cores are the count the instance's tier names, for
-// a custom and a performance-optimized tier; a tier that names no count the gauge reads is an
-// error naming it, never a guess.
+// a custom tier of either form, an N4 one's included, and a performance-optimized tier; a tier that
+// names no count the gauge reads is an error naming it, never a guess.
 func TestTheTierGivesTheCurrentCores(t *testing.T) {
 	t.Parallel()
-	for tier, cores := range map[string]float64{"db-custom-32-212992": 32, "db-custom-2-7680": 2, "db-perf-optimized-N-8": 8} {
+	for tier, cores := range map[string]float64{"db-custom-32-212992": 32, "db-custom-2-7680": 2, "db-custom-N4-48-393216": 48, "db-perf-optimized-N-8": 8} {
 		got := read(t, dbgaugetest.Serve(t, editCopy(t, dbgaugetest.Admit, "instance.json", `"tier": "db-custom-32-212992"`, `"tier": "`+tier+`"`)))
 		if got.CurrentCores != cores {
 			t.Errorf("tier %s: CurrentCores = %v, want %v", tier, got.CurrentCores, cores)
 		}
 	}
-	for _, tier := range []string{"db-f1-micro", "db-n1-standard-4", "db-custom-0-3840", ""} {
+	for _, tier := range []string{"db-f1-micro", "db-n1-standard-4", "db-custom-0-3840", "db-custom-N4-0-4096", "db-custom-N2-4-16384", ""} {
 		reading, err := dbgaugetest.Serve(t, editCopy(t, dbgaugetest.Admit, "instance.json", `"tier": "db-custom-32-212992"`, `"tier": "`+tier+`"`)).Read(context.Background())
 		if err == nil || reading != (dbgauge.Reading{}) || !strings.Contains(err.Error(), `tier "`+tier+`"`) {
 			t.Errorf("tier %q: Read = %+v, %v, want an error naming the tier", tier, reading, err)
