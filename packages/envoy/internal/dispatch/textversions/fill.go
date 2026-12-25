@@ -48,36 +48,8 @@ const (
 	// counts the title an artifact.version's row carries forward, at most contracts.IssueTitleMax
 	// (about 3 KB) a row. The bytes counted bound each statement of the batch (statementTimeout).
 	// A full batch measured 0.6 to 1.3 s.
-	//
-	// The entries are the work of the insert, which a count of bytes does not bound: the table's
-	// GIN index (search_text_versions_search) is built with fastupdate off, so the insert writes
-	// each lexeme of each row into the index itself, and text whose words do not repeat, such as
-	// UUIDs or random words, makes several times the lexemes of prose of the same bytes. The
-	// rules count them as they decide (decideVersions, decider.entries): a post or an ask counts
-	// the distinct lexemes of its body, at least as many as Postgres's english parser gives
-	// (keywordEntries), and an issue those of its key and its title and those of the primary
-	// document version it names: the first cut counts the lexemes of the version's stored vector
-	// (specStoredEntriesOf), and the specs it admitted are then counted again as the vector the
-	// insert makes of their text holds them (decider.exactSpecs); an event that starts no
-	// version counts none. They end the batch as the bytes do, at the first event after the first
-	// that would take it past batchEntries, so a version that counts more is a batch alone.
-	batchEvents = 500
-	batchBytes  = 2 << 20
-	// batchEntries holds a batch's insert to at most half of the smallest statement bound
-	// (batchStatementBase, 10 s) on a loaded runner: 5,000 ms over the slowest cost of an entry
-	// seen there, rounded down to a round number. The slowest seen is at least 0.0876 ms, at a
-	// load of 42 on 4 CPUs: a batch of about 125,500 entries of
-	// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent ran past its 11 s
-	// bound with 30 µs added to each entry's write, so 5,000 ms holds about 57,000. At a load of
-	// 11.5 the slowest of 450 batches of that test, with the same 30 µs, cost 0.0509 ms an entry
-	// (125,177 in 6,375 ms), which would allow 98,000; the bound takes the slower figure.
-	//
-	// Production's text counts more: over 300 issues drawn from all 25 projects,
-	// 7,640 texts and 16.2 MB cut into batches of 2 MB as the fill counts them, a full batch counts
-	// 106,560 entries at the median and 126,395 at the most (the count is 1.05 to 1.28 times
-	// Postgres's lexemes, and nearly exact over words that do not repeat). So a full batch of
-	// production's text closes on its entries, at about half its bytes, and the fill takes about
-	// twice its batches for it. A batch of 2 MB of the test's random words counts 405,355.
+	batchEvents  = 500
+	batchBytes   = 2 << 20
 	batchEntries = 50_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.

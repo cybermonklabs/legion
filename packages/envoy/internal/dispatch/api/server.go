@@ -2093,12 +2093,6 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
-					// The next check is armed only once this one has answered and found the caller
-					// still resolving, so an armed check says no check of the connection is under
-					// way: a change made then meets that check, never one that started before it.
-					// It is armed for a CredentialCheck after this check started, and fires at once
-					// where this check ran longer: the checks run one at a time in this loop, so the
-					// next starts at most a CredentialCheck after this one started, or at its end.
 					checks.ResetAt(next)
 					wakeAtKeptEnd()
 				}
