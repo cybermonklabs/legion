@@ -697,7 +697,7 @@ export function deliveryCases(rig: Rig): Case[] {
         await waitFor(
           "release of the seeded thread's writer lock",
           async () => {
-            served.retryBusyCommand();
+            served.requireCommandAccepted();
             return (
               runtime.run(
                 [
@@ -988,21 +988,22 @@ export function deliveryCases(rig: Rig): Case[] {
           );
           const fresh = await send(rig, thread, `Fresh post-release Send ${crypto.randomUUID()}`);
           await Bun.sleep(12_000);
-          const freshAttempt = await attempt(rig, fresh, thread);
-          requireCase(
-            freshAttempt.state && !(await hasTaken(runtime, thread, fresh.id)),
-            "The plain resume took the fresh Dispatch Send"
-          );
+          const [storedAttempt, stagedAttempt, freshAttempt] = await Promise.all([
+            attempt(rig, stored, thread),
+            attempt(rig, staged, thread),
+            attempt(rig, fresh, thread),
+          ]);
+          const [storedTaken, stagedTaken, freshTaken] = await Promise.all([
+            hasTaken(runtime, thread, stored.id),
+            hasTaken(runtime, thread, staged.id),
+            hasTaken(runtime, thread, fresh.id),
+          ]);
           const seen = runtime.rollout(thread) + plain.screen();
-          requireCase(
-            !seen.includes(queued) &&
-              !seen.includes(held) &&
-              !seen.includes(fresh.body) &&
-              seen.includes(staged.body) === control,
-            "A waiting message entered the plain resumed thread"
-          );
-          const stagedAttempt = await attempt(rig, staged, thread);
-          const stagedTaken = await hasTaken(runtime, thread, staged.id);
+          const receipts = [
+            { role: "private queue", send: stored.id, attempt: storedAttempt, taken: storedTaken },
+            { role: "staged", send: staged.id, attempt: stagedAttempt, taken: stagedTaken },
+            { role: "fresh", send: fresh.id, attempt: freshAttempt, taken: freshTaken },
+          ];
           const ordinaryQueue = queueRows(runtime.home, thread);
           writeFileSync(
             join(runtime.evidence, "staged-send-after-resume.json"),
@@ -1013,10 +1014,20 @@ export function deliveryCases(rig: Rig): Case[] {
               visible: seen.includes(staged.body),
             })
           );
-          requireCase(stagedAttempt.state, "Dispatch returned no attempt for the staged Send");
+          writeFileSync(
+            join(runtime.evidence, "resume-send-outcomes.json"),
+            JSON.stringify(receipts)
+          );
           requireCase(
-            stagedTaken === control,
-            `Staged Send ${staged.id}: Dispatch state=${text(stagedAttempt.state)} take marker=${stagedTaken}, expected ${control}`
+            !seen.includes(queued) &&
+              !seen.includes(held) &&
+              !seen.includes(fresh.body) &&
+              seen.includes(staged.body) === control,
+            "A waiting message entered the plain resumed thread"
+          );
+          requireCase(
+            !storedTaken && !freshTaken && stagedTaken === control,
+            `Wrong native take after plain resume: ${JSON.stringify(receipts.map(({ role, send, taken }) => ({ role, send, taken })))}`
           );
           requireCase(
             !ordinaryQueue.some(({ payload_json }) =>
@@ -1032,7 +1043,21 @@ export function deliveryCases(rig: Rig): Case[] {
               !existsSync(sqlite),
               "The disconnected launcher kept its private SQLite directory"
             );
-          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} staged-taken=${stagedTaken} (${queueState})${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
+          if (control) {
+            requireCase(
+              stagedAttempt.state && freshAttempt.state,
+              "Dispatch returned no attempt for the staged or fresh Send"
+            );
+          } else {
+            const wrong = receipts.filter(
+              ({ attempt }) => attempt.state !== "queued" && attempt.state !== "failed"
+            );
+            requireCase(
+              wrong.length === 0,
+              `Dispatch did not record these Sends as undelivered after plain resume: ${JSON.stringify(wrong.map(({ role, send, attempt }) => ({ role, send, state: attempt.state ?? null, accepted_as: attempt.accepted_as ?? null })))}`
+            );
+          }
+          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} staged-taken=${stagedTaken} dispatch-states=${receipts.map(({ attempt }) => text(attempt.state)).join(",")} (${queueState})${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
         } finally {
           heldSignal.abort();
           handoff.resolve();

@@ -145,7 +145,7 @@ type WireTap = Awaited<ReturnType<typeof tap>>;
 type Pane = {
   requireAlive(): void;
   reviewStartup(rows?: string): boolean;
-  retryBusyCommand(): void;
+  requireCommandAccepted(): void;
   screen(): string;
   send(input: string): Promise<void>;
   key(key: string): void;
@@ -170,6 +170,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   const wire: Record<"backend" | "terminal", WireRow[]> = { backend: [], terminal: [] };
   const taps = new Map<string, WireTap>();
   const panes: Pane[] = [];
+  const planDrafts = new Set<string>();
   let servedPane: Pane | undefined;
   let daemon = false;
   let sequence = 0;
@@ -263,7 +264,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     const socket = join(directory, `${name}.s`);
     const terminalLog = join(evidence, `${name}.tty`);
     const started = join(directory, `${name}.start`);
-    let pending: { input: string; command: string; offset: number; retried: boolean } | undefined;
+    const hosted = argv[0] === dispatch && argv[1] === "codex";
+    let submitted: { slash: string; offset: number } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
       ...tmux,
@@ -328,8 +330,48 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       const state = output.split("\x1b]7501;state=").at(-1);
       return state?.startsWith("idle:app=codex") || state?.startsWith("done:app=codex");
     };
-    const emptyComposer = (row: string | undefined) =>
-      /^›(?:\s+Ask Codex.*)?\s*$/u.test(row?.trim() ?? "");
+    const composer = (rows: string) =>
+      rows
+        .split("\n")
+        .findLast((line) => line.trimStart().startsWith("›"))
+        ?.trim();
+    const emptyComposer = (row: string | undefined) => /^›(?:\s+Ask Codex.*)?\s*$/u.test(row ?? "");
+    const foregroundMcpSettled = () => {
+      const rows = wire.terminal;
+      const request = rows.findLast(
+        ({ direction, packet }) =>
+          direction === "client" &&
+          ["thread/start", "thread/resume", "thread/fork"].includes(text(packet.method)) &&
+          !text(packet.id).startsWith("proof:") &&
+          fields(packet.params).ephemeral !== true
+      );
+      if (!request) return false;
+      const reply = rows.find(
+        ({ direction, connection, packet }) =>
+          direction === "server" &&
+          connection === request.connection &&
+          packet.method === undefined &&
+          packet.id === request.packet.id
+      );
+      const thread = text(fields(fields(reply?.packet.result).thread).id);
+      if (!thread) return false;
+      const startup = new Map<string, string>();
+      for (const { direction, connection, packet } of rows) {
+        if (
+          direction !== "server" ||
+          connection !== request.connection ||
+          packet.method !== "mcpServer/startupStatus/updated"
+        )
+          continue;
+        const params = fields(packet.params);
+        if (params.threadId === thread)
+          startup.set(JSON.stringify([params.name, params.environmentId]), text(params.status));
+      }
+      return (
+        startup.size > 0 &&
+        [...startup.values()].every((state) => ["ready", "failed", "cancelled"].includes(state))
+      );
+    };
     const ready = () =>
       waitFor<true>(
         `${name} Codex composer`,
@@ -337,8 +379,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
           requireAlive();
           const rows = visible();
           if (reviewStartup(rows)) return undefined;
-          if (rows.split("\n").some(emptyComposer) && idle(terminalOutput().toString("utf8")))
-            return true;
+          if (emptyComposer(composer(rows)) && idle(terminalOutput().toString("utf8"))) return true;
           return undefined;
         },
         30_000
@@ -347,46 +388,53 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       execute(["set-buffer", "-b", "codex-proof", "--", input]);
       execute(["paste-buffer", "-d", "-p", "-b", "codex-proof", "-t", "codex"]);
     };
-    const send = async (input: string) => {
-      await ready();
-      if (input.startsWith("!")) {
-        key("!");
-        input = input.slice(1);
-      }
-      paste(input);
-      const slash = /^\/(plan|new|resume|fork|exit)(?:\s|$)/u.exec(input)?.[1];
-      pending = slash
-        ? { input, command: slash, offset: terminalOutput().length, retried: false }
-        : undefined;
-      key("Enter");
-    };
-    const retryBusyCommand = () => {
-      const draft = pending;
-      if (!draft) return;
-      const output = terminalOutput();
-      const sinceSubmit = output.subarray(draft.offset).toString("utf8");
-      const busy = `'/${draft.command}' is disabled while a task is in progress.`;
-      const rejectedAt = sinceSubmit.indexOf(busy);
-      if (rejectedAt === -1 || !idle(sinceSubmit.slice(rejectedAt + busy.length))) return;
-      const rows = visible().split("\n");
-      const composer = rows.findLastIndex((line) => line.trimStart().startsWith("›"));
-      const retained =
-        rows[composer]?.trim() === `› ${draft.input}` && rows[composer + 1]?.trim() === "";
-      const discarded = draft.command !== "plan" && emptyComposer(rows[composer]);
-      if (!retained && !discarded) return;
+    const requireCommandAccepted = () => {
+      if (!submitted) return;
+      const output = terminalOutput().subarray(submitted.offset).toString("utf8");
       requireCase(
-        !draft.retried,
-        `${name} Codex rejected /${draft.command} after one retry.\n${rows.join("\n")}`
+        !output.includes(`'/${submitted.slash}' is disabled while a task is in progress.`),
+        `${name} Codex rejected the single /${submitted.slash} submission.\n${screen().trim()}`
       );
-      draft.retried = true;
-      if (discarded) paste(draft.input);
-      draft.offset = terminalOutput().length;
-      key("Enter");
+    };
+    const send = async (input: string) => {
+      const slash = /^\/(plan|new|resume|fork|exit)(?:\s|$)/u.exec(input)?.[1];
+      const shell = input.startsWith("!");
+      let pasted = false;
+      await waitFor(
+        `${name} Codex composer to accept the draft`,
+        async () => {
+          requireAlive();
+          requireCommandAccepted();
+          const rows = visible();
+          if (
+            reviewStartup(rows) ||
+            (hosted && !foregroundMcpSettled()) ||
+            !idle(terminalOutput().toString("utf8"))
+          )
+            return undefined;
+          if (!pasted) {
+            if (!emptyComposer(composer(rows))) return undefined;
+            if (shell) key("!");
+            paste(shell ? input.slice(1) : input);
+            pasted = true;
+            if (slash) return undefined;
+          } else if (composer(rows) !== `› ${input}`) {
+            return undefined;
+          }
+          submitted = slash ? { slash, offset: terminalOutput().length } : undefined;
+          if (slash === "plan")
+            requireCase(!planDrafts.has(input), `Codex Plan draft already submitted: ${input}`);
+          key("Enter");
+          if (slash === "plan") planDrafts.add(input);
+          return true;
+        },
+        30_000
+      );
     };
     const pane: Pane = {
       requireAlive,
       reviewStartup,
-      retryBusyCommand,
+      requireCommandAccepted,
       screen,
       send,
       key,
@@ -402,7 +450,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
       execute(["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([terminalLog])}`]);
       writeFileSync(started, "");
-      if (argv[0] === dispatch && argv[1] === "codex") servedPane = pane;
+      if (hosted) servedPane = pane;
       if (!paneOptions.expectExit) await ready();
       return pane;
     };
@@ -434,7 +482,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         if (!pair) {
           servedPane?.requireAlive();
           servedPane?.reviewStartup();
-          servedPane?.retryBusyCommand();
+          servedPane?.requireCommandAccepted();
         }
         return pair;
       },
@@ -517,8 +565,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
               !rows.includes(turn.finish),
               `${turn.prompt} finished before the native question appeared`
             );
+            pane.requireCommandAccepted();
             if (rows.includes(turn.question)) return true;
-            pane.retryBusyCommand();
           },
           25_000
         );
@@ -529,8 +577,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         `${turn.prompt} completed in tmux`,
         async () => {
           pane.requireAlive();
+          pane.requireCommandAccepted();
           if (pane.screen().includes(turn.finish)) return true;
-          pane.retryBusyCommand();
         },
         40_000
       );
@@ -673,6 +721,7 @@ exec "$codex" "$@"
     const pluginData = install(market);
     return {
       evidence,
+      planDrafts,
       env,
       cwd,
       home,

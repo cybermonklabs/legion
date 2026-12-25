@@ -92,7 +92,11 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     const run = async () => {
       const runtime = await codexRuntime(rig, name, options);
       try {
-        return await execute(runtime);
+        const report = await execute(runtime);
+        const planTurns = runtime.planDrafts.size;
+        return planTurns
+          ? `${report} plan-turns=${planTurns} enter-presses=${planTurns} (once per Plan draft) busy-rejections=0`
+          : report;
       } finally {
         await runtime.close();
       }
