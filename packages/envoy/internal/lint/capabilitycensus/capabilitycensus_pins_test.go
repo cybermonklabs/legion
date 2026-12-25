@@ -78,14 +78,40 @@ func TestAnEditOfAPackageLevelQueryBeneathAWriterReadsEntryMovesItsBeneathPin(t 
 
 func TestAReadBeneathADepsFieldMainFillsWithACallsResultIsPinned(t *testing.T) {
 	t.Parallel()
-	wired := forwarded
-	wired.DepsFields = map[string]string{endpointToken: forwarded.DepsFields[endpointToken], "served.Options.Made": "main sets what madeBy answers"}
-	wired.MainHashes = map[string]string{endpointToken: dialHash, "served.Options.Made": ""}
-	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(wired), linttest.Unmatched, serverTree)
-	want := "capabilitycensus: unread: served.Options.Made: Census.DepsReads pins the code beneath main's implementation of it that reads rows as " +
-		"none, and it now hashes to indexer.ReadTitle "
-	if !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, want) }) {
-		t.Fatalf("main stores in served.Options.Made what madeBy answers, a literal that reads a title, and Census.DepsReads pins none of it: "+
-			"the census reports %q", got)
+	for _, row := range []struct {
+		name, store string
+		unfollowed  bool
+	}{
+		{name: "calls-result", store: "options.Made = madeBy()"},
+		{name: "unread-main-store", store: `options.Made = madeBy()
+	func(value any) { options.Made, _ = value.(func() string) }(nil)`, unfollowed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := filepath.Join(analysistest.TestData(), "forwards")
+			if row.unfollowed {
+				dir = editedTree(t, "forwards", "cmd/dispatch/main.go", "options.Made = madeBy()", row.store)
+			}
+			wired := forwarded
+			wired.DepsFields = map[string]string{endpointToken: forwarded.DepsFields[endpointToken], "served.Options.Made": "main sets what madeBy answers"}
+			wired.MainHashes = map[string]string{endpointToken: dialHash, "served.Options.Made": ""}
+			got := linttest.Reported(t, dir, newAnalyzer(wired), linttest.Unmatched, serverTree)
+			want := "capabilitycensus: unread: served.Options.Made: Census.DepsReads pins the code beneath main's implementation of it that reads rows as " +
+				"none, and it now hashes to indexer.ReadTitle "
+			if !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, want) }) {
+				t.Fatalf("main stores in served.Options.Made what madeBy answers, a literal that reads a title, and Census.DepsReads pins none of it: "+
+					"the census reports %q", got)
+			}
+			const unread = "main stores in it a parameter or a value Census.DepsReads cannot follow"
+			var gotUnread, wantUnread []string
+			for _, line := range got {
+				if strings.Contains(line, unread) {
+					gotUnread = append(gotUnread, line)
+				}
+			}
+			if row.unfollowed {
+				wantUnread = []string{servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: served.Options.Made: " + unread}
+			}
+			linttest.Expect(t, gotUnread, wantUnread...)
+		})
 	}
 }

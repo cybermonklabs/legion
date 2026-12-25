@@ -266,6 +266,14 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 }
 
 func depsReadFaults(pass *analysis.Pass, prog *program.Program, table Census) {
+	mainOpen := map[string]bool{}
+	if main := prog.Package(serverPath); main != nil {
+		for _, store := range main.Stores {
+			if store.Open {
+				mainOpen[main.Strings[store.Var]] = true
+			}
+		}
+	}
 	held := map[*program.Func][]*program.Func{}
 	for _, fn := range prog.Functions {
 		if fn.Within != nil {
@@ -285,9 +293,9 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, table Census) {
 				continue
 			}
 			seen[key] = true
-			funcs, params, open, _ := prog.StoredIn(key)
+			funcs, params, _, _ := prog.StoredIn(key)
 			roots = append(roots, funcs...)
-			unfollowed = unfollowed || open || slices.ContainsFunc(params, func(each program.StoredParamOf) bool { return each.Func.Package.Path == serverPath })
+			unfollowed = unfollowed || mainOpen[key] || slices.ContainsFunc(params, func(each program.StoredParamOf) bool { return each.Func.Package.Path == serverPath })
 			for _, each := range prog.StoredResults(key) {
 				if each.Call < 0 || each.Call >= len(each.Func.Calls) {
 					unfollowed = true
