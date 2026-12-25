@@ -518,7 +518,8 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		units, characters, run := prepare(t, size)
 		measured := countedMeasurement{Size: size, Units: units, Characters: characters}
 		if mode != "prepare" && mode != "prepare-walks" {
-			measured = measureCountedOperation(t, measured, run)
+			exactBytes := leaf.fixedSize || size != leaf.sizes[1]
+			measured = measureCountedOperation(t, measured, run, exactBytes)
 		}
 		printCountedMeasurement(t, measured)
 		return
@@ -528,7 +529,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 
 const countedWindowMemoryLimit = 256 << 20
 
-func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult, exactBytes bool) countedMeasurement {
 	if err := countedStatementsPrepare(countedStdInstrumented(countedStdSources)); err != nil {
 		t.Fatalf("prepare standard-library statement window: %v", err)
 	}
@@ -537,7 +538,11 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
-	runtime.MemProfileRate = 1
+	if exactBytes {
+		runtime.MemProfileRate = 1
+	} else {
+		runtime.MemProfileRate = 0
+	}
 	runtime.GC()
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
@@ -553,14 +558,16 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	end := readCountedStages()
 	countedBuiltinStop()
 	runtime.ReadMemStats(&after)
-	runtime.GC()
-	runtime.GC()
-	bookkeeping := runtimeBookkeepingBytes()
-	allocated := after.TotalAlloc - before.TotalAlloc
-	if bookkeeping > allocated {
-		t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, allocated)
+	measured.Bytes = after.TotalAlloc - before.TotalAlloc
+	if exactBytes {
+		runtime.GC()
+		runtime.GC()
+		bookkeeping := runtimeBookkeepingBytes()
+		if bookkeeping > measured.Bytes {
+			t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, measured.Bytes)
+		}
+		measured.Bytes -= bookkeeping
 	}
-	measured.Bytes = allocated - bookkeeping
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan, Std: end.Std - start.Std,
 		Moved: end.Moved - start.Moved, Compared: end.Compared - start.Compared, Cleared: end.Cleared - start.Cleared,

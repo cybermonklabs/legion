@@ -714,7 +714,7 @@ func stdCheck(t *testing.T) countedMeasurement {
 			countedStatementsRead(false)
 		}
 		return countedResult{text: "empty"}
-	})
+	}, true)
 	if empty.Bytes != 0 || empty.Stages != (countedStages{}) {
 		t.Fatalf("an empty statement window allocated %d bytes and counted %+v: its reader counts its own collection", empty.Bytes, empty.Stages)
 	}
@@ -722,7 +722,7 @@ func stdCheck(t *testing.T) countedMeasurement {
 	growth := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		buffer.Grow(1)
 		return countedResult{text: "growth"}
-	})
+	}, true)
 	if growth.Bytes != 128 || growth.Stages.Moved != 64 || growth.Stages.Cleared != 0 {
 		t.Fatalf("bytes.Buffer growth allocated %d bytes, moved %d and cleared %d; want 128 allocated, 64 copied and no explicit clear",
 			growth.Bytes, growth.Stages.Moved, growth.Stages.Cleared)
@@ -731,7 +731,7 @@ func stdCheck(t *testing.T) countedMeasurement {
 	window := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		found := strings.LastIndexAny(text, "#")
 		return countedResult{text: strconv.Itoa(found)}
-	})
+	}, true)
 	if window.Outcome != "-1" {
 		t.Fatalf("strings.LastIndexAny answered %s for %d bytes that hold no '#'", window.Outcome, len(text))
 	}
@@ -740,7 +740,7 @@ func stdCheck(t *testing.T) countedMeasurement {
 		repeat <- otherWork
 		<-done
 		return countedResult{text: "other goroutine"}
-	})
+	}, true)
 	if other.Stages.StdStatements < stdCheckBytes {
 		t.Fatalf("process-wide statement growth counted %d statements while another goroutine scanned %d bytes", other.Stages.StdStatements, stdCheckBytes)
 	}
