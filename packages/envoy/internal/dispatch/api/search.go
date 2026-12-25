@@ -1719,7 +1719,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			if bound < time.Millisecond {
 				return
 			}
-			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
+			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline.Add(-time.Second))
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
