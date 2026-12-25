@@ -566,23 +566,6 @@ func (c *Cluster) serving(js natsgo.JetStreamContext, stream string, lead stream
 	if lead.err != nil {
 		return lead
 	}
-	if !c.leadsInOwnState(lead.member, stream) {
-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
-	}
-	if err := leaderAnswers(js, stream, lead.lastSeq, end); err != nil {
-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
-	}
-	again := c.agreedLead(stream)
-	switch {
-	case again.err != nil:
-		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, %w", c.Name(lead.member), stream, again.err)}
-	case again.member != lead.member:
-		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, the members name %s", c.Name(lead.member), stream, c.Name(again.member))}
-	case again.lastSeq != lead.lastSeq:
-		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s at sequence %d, it stores through sequence %d", c.Name(lead.member), stream, lead.lastSeq, again.lastSeq)}
-	case !c.leadsInOwnState(lead.member, stream):
-		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, it no longer leads the stream in its own state", c.Name(lead.member), stream)}
-	}
 	return lead
 }
 
