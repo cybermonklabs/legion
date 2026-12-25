@@ -245,8 +245,9 @@ A row that lists any is signed under `nats-hold-v2`, and a build from before the
 
 So a mixed deployment keeps working while no row lists a consumer, and a resume fails closed in it.
 The operator's client signs a row that lists any only after a gate passes (`holdrecord.Config.PausedConsumersGate`), and signs none where it has no gate.
-`authreplicas.PausedConsumerGate` is that gate.
+`authreplicas.FloorGate` is that gate.
 It takes the paused-consumer floor, the full id of the commit from which every build reads a list, and refuses without one.
+`streams update` and `streams lower` take that floor as `--paused-consumer-floor`, and hold their client of the broker's routes to it.
 It lists every ReplicaSet of each auth Deployment twice, waiting the longest termination grace period among their templates and 30 seconds between the two reads.
 It refuses where the two reads differ in a ReplicaSet or in one's `metadata.generation`.
 It passes only where GitHub compares every image revision of each ReplicaSet with a running or terminating pod at either read as the floor or ahead of it, and otherwise names each ReplicaSet it refuses.
