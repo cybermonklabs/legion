@@ -710,14 +710,18 @@ refused and takes no name. Moving a service's pods to another cluster while they
 needs no pair: they hold the same session names there.
 
 `BROKER_SESSION_HANDOVERS` declares a separate, one-way handover of one retained session name,
-not an account pair. It is a JSON list with one object per session and exactly four
-case-sensitive string fields:
+not an account pair. It is a JSON list with one object per session and these case-sensitive
+string fields:
 
 - `session`: the exact retained session name.
-- `from`: the exact principal that must hold the name, such as `person:ada@example.com`.
-- `to`: the destination pod account's principal, `account:system:serviceaccount:<namespace>:<name>`.
-- `registrar`: the registrar's ServiceAccount subject, `system:serviceaccount:<namespace>:<name>`,
-  without the `account:` prefix.
+- `from`: the exact principal that must hold the name, such as `person:ada@example.com` or
+  `google:example-box@example-project.iam.gserviceaccount.com`.
+- `to`: the destination: a pod account's principal,
+  `account:system:serviceaccount:<namespace>:<name>`, or a person, `person:<login>` with the
+  login lowercased.
+- `registrar`: for a pod account alone, the registrar's ServiceAccount subject,
+  `system:serviceaccount:<namespace>:<name>`, without the `account:` prefix. An entry to a person
+  names none.
 
 For example:
 
@@ -738,12 +742,36 @@ compares the holder read under the session name's row lock with `from`. Only tha
 can be replaced by the declaration, even if another claim committed while this one waited.
 A handover takes no fixed or reserved name, including a name beginning `legion-daemon:`.
 
+An entry to a person hands the name to any claim by exactly that principal: the person's
+enrollment through a machine login they approved, or their token trade, including a sign-in's
+trade through the machine that holds the name, which with no entry admits the person and keeps
+the name for the machine. It is the one way a
+person takes back a name that a machine's own identity, a pod's account or another holder
+keeps for 90 days, since no rule lets a person take a machine's name (a machine principal is a
+whole service account's). The holder read under the row lock must again be exactly `from`. For
+example, a session that ran in a box, which traded as its machine, and now runs on that box's host:
+
+```sh
+BROKER_SESSION_HANDOVERS='[
+  {
+    "session": "example-session",
+    "from": "google:dev-box@example-project.iam.gserviceaccount.com",
+    "to": "person:ada@example.com"
+  }
+]'
+```
+
+The enrollment's `403 SESSION_HELD` line, `broker: answer refused`, names the holder to put in
+`from`, and the token exchange's `invalid_grant` line names it too. A person takes a name their
+own Dispatch sign-in (`consented:<login>:<credential>`) holds with no entry.
+
 The broker refuses to start, naming `BROKER_SESSION_HANDOVERS`, on:
 
 - malformed JSON, trailing text, a value other than a JSON list, or an element other than an object.
 - an unknown, wrong-case or missing field, or a field whose value is not a string or is empty or blank.
-- a `to` outside the pod principal form above, or a `registrar` outside the ServiceAccount subject form.
-  Neither may name a namespace's `default` account.
+- a `to` outside the two forms above, a pod account's `to` with no `registrar` or a `registrar`
+  outside the ServiceAccount subject form, a person's `to` beside a `registrar`, or an entry from a
+  person to that same person. Neither `to` nor `registrar` may name a namespace's `default` account.
 - an invalid session name: it must be printable UTF-8, contain no whitespace, `*` or `>`, and fit in 200 bytes.
 - a session name that the exchange configuration fixes, or one beginning `legion-daemon:`.
 - two entries naming the same session.
@@ -754,8 +782,8 @@ whoever can change and deploy this setting can declare a handover of another pri
 The declaration is not the holder's consent.
 
 A handover changes the name claim alone. It moves no grants, pending requests, logins or
-withheld secret names. It is never enrollment consent, and an enrollment cannot use the
-declaration to take a name. It does not widen enrollment grant adoption
+withheld secret names. It is never enrollment consent: an enrollment takes a name by an entry to
+its own person alone, and by no entry to a pod account. It does not widen enrollment grant adoption
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).
 
 After the swap, a later pod of the same account trades under the name normally after its own

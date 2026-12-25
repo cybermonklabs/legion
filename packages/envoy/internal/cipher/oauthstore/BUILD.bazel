@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/fold",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8628",
@@ -48,6 +49,8 @@ go_test(
         "refresh_sweep_test.go",
         "result_grants_test.go",
         "session_actor_test.go",
+        "session_held_kind_test.go",
+        "session_signin_take_test.go",
         "store_test.go",
     ],
     data = [

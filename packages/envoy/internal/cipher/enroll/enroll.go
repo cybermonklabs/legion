@@ -120,6 +120,7 @@ const (
 type SessionBinder interface {
 	BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error)
 	PairedWith(principal string) []string
+	DeclaresHandover(session, from, to string) bool
 }
 
 type PendingEnder interface {
@@ -566,7 +567,14 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err := tx.Commit(ctx); err != nil {
 		return Enrollment{}, false, err
 	}
-	if taken != "" {
+	switch {
+	case taken != "" && s.Sessions.DeclaresHandover(*in.SessionID, taken, *in.name):
+		slog.Info("broker: an enrollment took a session name as BROKER_SESSION_HANDOVERS declares",
+			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
+	case taken != "" && oauthstore.SignInOfPerson(taken, *in.name):
+		slog.Warn("broker: an enrollment took a session name from a Dispatch sign-in of its own person",
+			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
+	case taken != "":
 		slog.Warn("broker: an enrollment took a session name from the account paired with its own",
 			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
 	}
@@ -578,14 +586,24 @@ func (s *Service) bindSessionName(ctx context.Context, tx pgx.Tx, in Enrollment)
 		return "", nil
 	}
 	taken, err := s.Sessions.BindSession(oauthstore.WithTx(ctx, tx), *in.SessionID, *in.name, false, in.LeaseExpires)
-	if errors.Is(err, oauthstore.ErrSessionHeld) {
-		return "", fmt.Errorf("%w: %s. Enrol under a name of your own.", ErrSessionHeld, *in.SessionID)
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		return "", &sessionHeldError{held: held, text: fmt.Sprintf("%s: %s, held by %s. Enrol under a name of your own.", ErrSessionHeld, *in.SessionID, held.HolderKind(*in.name))}
 	}
 	if err != nil {
 		return "", fmt.Errorf("bind the enrollment's session name: %w", err)
 	}
 	return taken, nil
 }
+
+type sessionHeldError struct {
+	held *oauthstore.SessionHeldError
+	text string
+}
+
+func (e *sessionHeldError) Error() string { return e.text }
+
+func (e *sessionHeldError) Unwrap() []error { return []error{ErrSessionHeld, e.held} }
 
 func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {

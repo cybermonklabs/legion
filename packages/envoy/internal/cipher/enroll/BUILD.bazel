@@ -61,6 +61,7 @@ go_test(
         "session_carry_test.go",
         "session_lock_test.go",
         "session_name_holder_test.go",
+        "session_signin_take_test.go",
         "signin_no_account_test.go",
         "unreadable_key_set_test.go",
     ],
