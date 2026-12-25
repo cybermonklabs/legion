@@ -985,7 +985,7 @@ func githubUseLivePanel(t *testing.T, store *telemetrytest.Store, hourly string)
 	if err := admin.Exec(ctx, "TRUNCATE TABLE events.github_rate SYNC"); err != nil {
 		t.Fatalf("clear the test's raw history after the volume reads: %v", err)
 	}
-	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW "+githubUseOldHourly+githubUseOldViewHead+hourly); err != nil {
+	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW "+githubUseOldHourly+githubUseOldViewHead+githubUseAt(t, store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC') - INTERVAL 1 DAY)"), hourly)); err != nil {
 		t.Fatalf("restore the historical hourly view's clock: %v", err)
 	}
 	const layout = "2006-01-02 15:04:05.999999999"
