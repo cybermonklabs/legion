@@ -358,7 +358,6 @@ module mark_copy_test {
   action marksRepairDeletesRestoredTest_2 = marksRepairDeletesRestoredTest_1
     .then(fanAnswer).expect(allInvariants)
     .then(hear("S")).expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(allInvariants)
     .then(tick).expect(allInvariants)
     .then(takeBackup).expect(allInvariants)
     .then(tick).expect(allInvariants)
@@ -366,8 +365,8 @@ module mark_copy_test {
     .then(tick).expect(allInvariants)
     .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
     .then(fanDelete("S")).expect(allInvariants)
-  action marksRepairDeletesRestoredTest_3 = marksRepairDeletesRestoredTest_2
     .then(fanCopy).expect(allInvariants)
+  action marksRepairDeletesRestoredTest_3 = marksRepairDeletesRestoredTest_2
     .then(fanRecord).expect(allInvariants)
     .then(repairMarks).expect(allInvariants)
     .then(fanStarts).expect(allInvariants)
@@ -377,8 +376,8 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-  run marksRepairDeletesRestoredTest = marksRepairDeletesRestoredTest_3
     .then(headRetires("S")).expect(allInvariants)
+  run marksRepairDeletesRestoredTest = marksRepairDeletesRestoredTest_3
     .then(sessionReturns("S")).expect(allInvariants)
     .then(ownerSuspend("S")).expect(allInvariants)
     .then(fanMark).expect(allInvariants)
@@ -404,7 +403,6 @@ module mark_copy_test {
     .then(fanRecord).expect(allInvariants)
   run lateMarkAtTombstoneTest = lateMarkAtTombstoneTest_1
     .then(fanAnswer).expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(allInvariants)
     .then(tick).expect(allInvariants)
     .then(tick).expect(allInvariants)
     .then(tick).expect(allInvariants)
@@ -437,11 +435,10 @@ module mark_copy_test {
     .then(takeBackup).expect(allInvariants)
     .then(rsReceives("S")).expect(allInvariants)
     .then(fanDropLimit("S")).expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
     .then(tick).expect(allInvariants)
     .then(tick).expect(allInvariants)
   action limitBesideTombstoneTest_3 = limitBesideTombstoneTest_2
-    .then(tick).expect(allInvariants)
     .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
     .then(fanDelete("S")).expect(allInvariants)
     .then(fanCopy).expect(allInvariants)
@@ -451,8 +448,8 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconNextPass).expect(allInvariants)
-  run limitBesideTombstoneTest = limitBesideTombstoneTest_3
     .then(reconSettle("S")).expect(allInvariants)
+  run limitBesideTombstoneTest = limitBesideTombstoneTest_3
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
     .expect(not(w.mk.limits.get("S").has) and not(rec("S").has) and limitRemovedBesideTombstone)
@@ -497,7 +494,6 @@ module mark_copy_test {
   action forcedBothKeepsEndTest_2 = forcedBothKeepsEndTest_1
     .then(fanAnswer).expect(allInvariants)
     .then(hear("S")).expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(allInvariants)
     .then(quorumPoint(false)).expect(allInvariants)
     .then(tick).expect(allInvariants)
     .then(tick).expect(allInvariants)
@@ -505,8 +501,8 @@ module mark_copy_test {
     .then(tick).expect(allInvariants)
     .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
     .then(fanDelete("S")).expect(allInvariants)
-  action forcedBothKeepsEndTest_3 = forcedBothKeepsEndTest_2
     .then(fanCopy).expect(allInvariants)
+  action forcedBothKeepsEndTest_3 = forcedBothKeepsEndTest_2
     .then(fanRecord).expect(allInvariants)
     .then(quorumPoint(true)).expect(allInvariants)
     .then(forcedRecovery(true, true)).expect(allInvariants)
@@ -516,8 +512,8 @@ module mark_copy_test {
     .then(reconNextPass).expect(allInvariants)
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
-  run forcedBothKeepsEndTest = forcedBothKeepsEndTest_3
     .then(reconFinishes).expect(allInvariants)
+  run forcedBothKeepsEndTest = forcedBothKeepsEndTest_3
     .then(ownerRepublish("S", true)).expect(allInvariants)
     .then(fanEnd("S", "own")).expect(allInvariants)
     .then(hear("S")).expect(allInvariants)
@@ -751,8 +747,6 @@ module mark_copy_test {
     .expect(allInvariants)
     .then(hear("S")).expect(tombstoneHolds)
     .expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(tombstoneHolds)
-    .expect(allInvariants)
     .then(takeBackup).expect(tombstoneHolds)
     .expect(allInvariants)
     .then(tick).expect(tombstoneHolds)
@@ -767,9 +761,9 @@ module mark_copy_test {
     .expect(allInvariants)
     .then(fanDelete("S")).expect(tombstoneHolds)
     .expect(allInvariants)
-  run fanoutRepairKeepsDeletedTest = fanoutRepairKeepsDeletedTest_2
     .then(fanCopy).expect(tombstoneHolds)
     .expect(allInvariants)
+  run fanoutRepairKeepsDeletedTest = fanoutRepairKeepsDeletedTest_2
     .then(fanRecord).expect(tombstoneHolds)
     .expect(allInvariants)
     .then(repairFanout).expect(tombstoneHolds)
@@ -852,15 +846,13 @@ module mark_copy_test {
     .expect(allInvariants)
     .then(fanDropLimit("S")).expect(limitHasMark)
     .expect(allInvariants)
-    .then(rsTakesEnd("S")).expect(limitHasMark)
+    .then(tick).expect(limitHasMark)
     .expect(allInvariants)
     .then(tick).expect(limitHasMark)
     .expect(allInvariants)
     .then(tick).expect(limitHasMark)
     .expect(allInvariants)
   action limitRemovedWithRecordTest_3 = limitRemovedWithRecordTest_2
-    .then(tick).expect(limitHasMark)
-    .expect(allInvariants)
     .then(fanEndKeyGoes("S", "own")).expect(limitHasMark)
     .expect(allInvariants)
     .then(fanDelete("S")).expect(limitHasMark)
@@ -879,9 +871,9 @@ module mark_copy_test {
     .expect(allInvariants)
     .then(reconNextPass).expect(limitHasMark)
     .expect(allInvariants)
-  run limitRemovedWithRecordTest = limitRemovedWithRecordTest_3
     .then(reconSettle("S")).expect(limitHasMark)
     .expect(allInvariants)
+  run limitRemovedWithRecordTest = limitRemovedWithRecordTest_3
     .then(reconSettle("T")).expect(limitHasMark)
     .expect(allInvariants)
     .then(reconFinishes).expect(limitHasMark)

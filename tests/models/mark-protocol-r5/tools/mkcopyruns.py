@@ -21,8 +21,7 @@ GATED = ['fanStarts', 'reconSettle("S")', 'reconSettle("T")', 'reconNextPass', '
          'reconFinishes']
 WRITE = ['fanCopy', 'fanRecord', 'fanAnswer']
 # S's record deleted: its end taken, `EndKeyKeep` passed since the end and its key, the tombstone written.
-DELETE = ['rsTakesEnd("S")', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy',
-          'fanRecord']
+DELETE = ['tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy', 'fanRecord']
 
 # name: (doc, steps, final expectation, target: None, an invariant name, or "CX")
 RUNS = {
@@ -97,22 +96,22 @@ RUNS = {
     "marksRepairDeletesRestoredTest": (
         "Check case (M5): a repair brings back a record deleted after the backup; the reconcile deletes it by its\n"
         "  /// tombstone, and a returned session's first mark under a new binding creates its record.",
-        MARK + END + ['rsTakesEnd("S")', 'tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
                       'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED
         + ['headRetires("S")', 'sessionReturns("S")'] + MARK,
         'rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord', None),
     "lateMarkAtTombstoneTest": (
         "Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its\n"
         "  /// mark, which meets the tombstone and is answered ended.",
-        MARK + ['headRetires("S")', 'fanRetire("S")'] + WRITE + ['rsTakesEnd("S")', 'tick', 'tick', 'tick',
+        MARK + ['headRetires("S")', 'fanRetire("S")'] + WRITE + ['tick', 'tick', 'tick',
                                                                  'fanDelete("S")', 'fanCopy', 'fanRecord',
                                                                  'ownerRepublish("S", false)', 'fanMark'],
         'not(rec("S").has) and cpy("S").key == "tomb" and w.lane.exists(a => a.what == "mark" and a.res == "ended")', None),
     "limitBesideTombstoneTest": (
         "Check case (fan-out's answer on v89, point 1): a repair brings back limit.S with a charge beside S's tombstone;\n"
         "  /// the reconcile removes the key, then the record.",
-        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[:4]
-        + DELETE[5:] + ['repairMarks'] + GATED,
+        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[1:]
+        + ['repairMarks'] + GATED,
         'not(w.mk.limits.get("S").has) and not(rec("S").has) and limitRemovedBesideTombstone', None),
     "restoreEndsRepublishTest": (
         "Check case: a restore of envoy_session_ends loses the owner's end key before fan-out applied it; partition 0\n"
@@ -123,7 +122,7 @@ RUNS = {
     "forcedBothKeepsEndTest": (
         "Check case: a forced recovery of both buckets keeps M5's record delete and loses its tombstone; the record comes\n"
         "  /// back, ended, and the owner's republished end is answered.",
-        MARK + END + ['rsTakesEnd("S")', 'quorumPoint(false)', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+        MARK + END + ['quorumPoint(false)', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
                       'fanDelete("S")', 'fanCopy', 'fanRecord', 'quorumPoint(true)', 'forcedRecovery(true, true)'] + GATED
         + ['ownerRepublish("S", true)', 'fanEnd("S", "own")', 'hear("S")'],
         'rec("S").has and rec("S").ended and gh.copyLost.contains("S")', None),
@@ -158,7 +157,7 @@ RUNS = {
     "fanoutRepairKeepsDeletedTest": (
         "Fault missing-record-forward-whatever-changed (check case: a repair of envoy_fanout alone from a backup taken\n"
         "  /// before M5's deletion): fan-out writes M5's tombstone, and the record does not come back.",
-        MARK + END + ['rsTakesEnd("S")', 'takeBackup', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+        MARK + END + ['takeBackup', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
                       'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairFanout'] + GATED,
         'not(rec("S").has) and cpy("S").key == "tomb"', "tombstoneHolds"),
     "refusedRetryAnsweredRefusedTest": (
@@ -168,8 +167,8 @@ RUNS = {
         'cpy("S").key == "none" and w.fo.work.op == "create"', "endedIsTrue"),
     "limitRemovedWithRecordTest": (
         "Fault reconcile-leaves-limit: the run of limitBesideTombstoneTest.",
-        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[:4]
-        + DELETE[5:] + ['repairMarks'] + GATED,
+        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[1:]
+        + ['repairMarks'] + GATED,
         'not(w.mk.limits.get("S").has)', "limitHasMark"),
     # Contract v3's case for finding F2's history (dispatch://INFRA-8633/comment/37cda35b-3fff-439a-9c36-fa2762203b71).
     "otherBindingReturnTest": (
