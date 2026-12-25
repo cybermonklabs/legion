@@ -38,7 +38,8 @@ const snapshotRows = (): readonly [string, string][] =>
   Object.keys(window.sessionStorage)
     .filter((name) => name.startsWith("dispatch.write:"))
     .map((name) => [name, window.sessionStorage.getItem(name) ?? ""]);
-const mode = (document_delete = false) => Response.json({ document_delete, delete_count: 0 });
+const mode = (document_delete = false, delete_count = 0) =>
+  Response.json({ document_delete, delete_count });
 const noText = () => Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
 const marked = () => Response.json({ code: "ARTIFACT_DELETED" }, { status: 410 });
 const missing = () =>
@@ -76,7 +77,22 @@ const transitions = [
   "positive proof",
   "inconclusive proof",
 ] as const;
-const cells = states.flatMap((state) => transitions.map((event) => ({ state, event })));
+type Outcome = "default" | "committed" | "newer" | "older" | "unreadable";
+const cells = states.flatMap((state) =>
+  transitions.flatMap((event) => {
+    const variants: readonly Outcome[] =
+      state === "sending" && event === "stop"
+        ? ["default", "committed"]
+        : event === "mode differs"
+          ? state === "retry checking"
+            ? ["default", "newer", "older", "unreadable"]
+            : state === "not sent"
+              ? ["default", "unreadable"]
+              : ["default"]
+          : ["default"];
+    return variants.map((outcome) => ({ state, event, outcome }));
+  })
+);
 
 function harness() {
   const user = userOnFakeClock();
@@ -159,6 +175,18 @@ function harness() {
   async function open() {
     await requestConfirmation();
     expect(dialog()).toBeVisible();
+  }
+  async function pressBusy(owner: HTMLElement, location: "dialog" | "host") {
+    const buttons = within(owner).getAllByRole("button", { name: "Deleting…" });
+    const controls = buttons.filter(
+      (button) => (button.closest("[role=dialog]") !== null) === (location === "dialog")
+    );
+    expect(controls).toHaveLength(1);
+    const control = controls[0];
+    if (control === undefined) throw new Error(`Missing busy ${location} control`);
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    await user.click(control);
+    await drain();
   }
   async function confirm() {
     const box = dialog();
@@ -243,6 +271,7 @@ function harness() {
   return {
     open,
     requestConfirmation,
+    pressBusy,
     confirm,
     close,
     show,
@@ -271,6 +300,7 @@ function harness() {
     hasProofReply: () => proof !== undefined,
     hasHeldCheck: () => preflight !== undefined,
     deletes: () => requests.filter((request) => request.method === "DELETE"),
+    requestCount: () => requests.length,
     row: () => writes.rows()[0],
     rows: () => writes.rows(),
     latest: () => receipts.at(-1),
@@ -290,8 +320,9 @@ function harness() {
 }
 type Harness = ReturnType<typeof harness>;
 
-async function prepare(h: Harness, state: State) {
+async function prepare(h: Harness, state: State, count = 0) {
   if (state === "not sent") return;
+  h.setRead(() => mode(false, count));
   await h.open();
   await h.confirm();
   expect(h.deletes()).toHaveLength(1);
@@ -356,11 +387,11 @@ function expectSavedRows(h: Harness) {
 
 // Every cell of the PR lifecycle table uses the real component, store, and wire adapter.
 // For a reply that cannot occur, require no pending wire reply or extra DELETE instead of inventing one.
-test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
+test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event, outcome }) =>
   onFakeClock(async () => {
     const h = harness();
     try {
-      await prepare(h, state);
+      await prepare(h, state, outcome === "older" ? 1 : 0);
       const terminalRefusal = state === "refused" || state === "unconfirmed" || state === "stopped";
       const checking = state === "retry checking";
       const reason = state === "refused" ? refused : state === "unconfirmed" ? denied : undefined;
@@ -370,9 +401,23 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
       switch (event) {
         case "show":
           if (state === "not sent") await h.open();
-          else if (state === "committed")
+          else if (state === "committed") {
             expect(screen.queryByTestId(header)).not.toBeInTheDocument();
-          else expect(dialog()).toBeVisible();
+          } else if (state === "sending" || checking) {
+            const count = h.requestCount();
+            await h.pressBusy(screen.getByTestId(header), "host");
+            expect(dialog()).toBeVisible();
+            expect(h.row()).toEqual(old);
+            expect(h.requestCount()).toBe(count);
+          } else {
+            await h.close();
+            h.setRead(mode);
+            const count = h.requestCount();
+            await h.open();
+            expect(h.requestCount()).toBe(count + 1);
+            expectRefusal(h, "view", reason);
+            expect(h.row()?.key).toBe(old?.key);
+          }
           break;
         case "confirm":
           if (state === "not sent") {
@@ -382,13 +427,31 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
             return;
           }
           if (state === "sending" || checking) {
-            const busy = within(screen.getByRole("dialog")).getByRole("button", {
-              name: "Deleting…",
+            const count = h.requestCount();
+            await h.pressBusy(screen.getByRole("dialog"), "dialog");
+            expect(h.row()).toEqual(old);
+            expect(h.requestCount()).toBe(count);
+          } else if (terminalRefusal) {
+            await h.close();
+            h.setRead(mode);
+            await h.open();
+            h.hold();
+            await h.confirm();
+            expect(h.rows()).toHaveLength(2);
+            expect(h.rows().find((row) => row.key === old?.key)).toMatchObject({
+              claimed: false,
+              sent: true,
+              status: "refused",
             });
-            expect(busy).toHaveAttribute("aria-disabled", "true");
-          } else if (terminalRefusal)
-            expect(dialog()).toBeVisible(); // the explicit retry cells press it
-          else expect(dialog()).not.toBeInTheDocument();
+            const fresh = h.rows().find((row) => row.key !== old?.key);
+            expect(fresh).toMatchObject({ status: "queued", sent: false });
+            expect(pending()).toHaveTextContent(doc.name);
+            await h.close();
+            h.release();
+            await h.drain();
+            expectRefusal(h, "indicator", reason);
+            expect(h.row()?.key).toBe(old?.key);
+          } else expect(dialog()).not.toBeInTheDocument();
           break;
         case "close":
         case "unmount":
@@ -402,6 +465,15 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
           if (event === "close") {
             if (dialog() !== null) await h.close();
             if (checking) expectRefusal(h, "indicator", doc.issue_key ?? undefined);
+            if (state === "sending") {
+              expect(h.row()).toMatchObject({ key: old?.key, status: "sending", sent: true });
+              expectSavedRows(h);
+              expect(pending()).toHaveTextContent(/saving 1 change/i);
+              await h.answer(new Response(null, { status: 204 }));
+              expect(h.latest()?.kind).toBe("landed");
+              expect(h.rows()).toEqual([]);
+              expect(pending()).not.toBeInTheDocument();
+            }
             if (terminalRefusal) {
               expect(h.row()).toMatchObject({ claimed: true });
               const shown = within(screen.getByTestId(header)).getByRole("alert");
@@ -482,8 +554,15 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
             else expect(within(screen.getByRole("dialog")).getByRole("alert")).toBeVisible();
           } else if (state === "sending") {
             await h.stop();
-            await h.answer(missing());
-            expectRefusal(h, "view");
+            if (outcome === "committed") {
+              await h.answer(new Response(null, { status: 204 }));
+              expect(h.latest()?.kind).toBe("landed");
+              expect(h.rows()).toEqual([]);
+              expect(pending()).not.toBeInTheDocument();
+            } else {
+              await h.answer(missing());
+              expectRefusal(h, "view");
+            }
           } else
             expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
           break;
@@ -560,7 +639,15 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
           if (state === "not sent" || checking) {
             const prior = h.deletes().length;
             expect(h.hasHeldCheck()).toBe(true);
-            await act(async () => h.releaseCheck(mode(event === "mode differs")));
+            const reply =
+              outcome === "unreadable"
+                ? Response.json({ code: "FORBIDDEN", error: denied }, { status: 403 })
+                : outcome === "newer"
+                  ? mode(false, 1)
+                  : outcome === "older"
+                    ? mode()
+                    : mode(event === "mode differs");
+            await act(async () => h.releaseCheck(reply));
             await h.drain();
             if (event === "mode agrees") {
               expect(h.deletes()).toHaveLength(prior + 1);
@@ -568,9 +655,23 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
               expect(h.hasWireReply()).toBe(true);
               return;
             }
+            if (outcome === "newer") {
+              expect(h.latest()?.kind).toBe("landed");
+              expect(h.rows()).toEqual([]);
+              expect(pending()).not.toBeInTheDocument();
+              break;
+            }
             const result = h.latest();
-            expect(result?.kind === "refused" && result.refusal).toBeInstanceOf(DeleteModeRefused);
-            if (checking) expectRefusal(h, "view");
+            const expected =
+              outcome === "unreadable" ? DocumentDeleteUnconfirmed : DeleteModeRefused;
+            expect(result?.kind === "refused" && result.refusal).toBeInstanceOf(expected);
+            if (checking)
+              expectRefusal(
+                h,
+                "view",
+                outcome === "unreadable" ? (doc.issue_key ?? undefined) : undefined
+              );
+            else expect(within(screen.getByRole("dialog")).getByRole("alert")).toBeVisible();
           } else if (state === "sending") {
             expect(h.hasWireReply()).toBe(true);
             expect(h.hasHeldCheck()).toBe(false);
