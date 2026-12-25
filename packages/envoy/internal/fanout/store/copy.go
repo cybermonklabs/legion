@@ -134,8 +134,8 @@ type CopyWriter struct {
 	// held are the copies the rebuild under way takes as stored, each sequence by copy id
 	// (Recovery.held); nil outside a rebuild.
 	held map[string]uint64
-	// rebuildOwning is the source that owns the rebuild under way's writes (Recovery.owning); 0
-	// outside a rebuild.
+	// rebuildOwning is the source that owns the rebuild under way's writes as far as the rebuild
+	// knows its end (Recovery.owning); 0 outside a rebuild.
 	rebuildOwning uint64
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
@@ -218,8 +218,9 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 // from src's stated sender (native.StatedSender), its publication id (native.SourcePublicationID)
 // of its position in the stream that first stored it (firstStored) and that subject, read for the
 // digest alone. A marker is write's registration or repository_withheld marker. src owns the
-// write: a nonce key the write needs settles with it, or, during a rebuild, past the rebuild's end
-// (recordNonce, Recovery). A stopped owner stores nothing and answers its stop.
+// write: a nonce key the write needs settles with it, or, during a rebuild, with the later of it and
+// the source past the rebuild's end (recordNonce, Recovery). A stopped owner stores nothing and
+// answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
 	return w.storeOwned(ctx, write, src, src.Seq)
 }
@@ -260,13 +261,14 @@ type Marker struct {
 	GapLoss    string
 }
 
-// markerOf is the marker write owes: its registration record's, or the withheld source's
-// repository_withheld marker.
 func markerOf(write protocol.Write) Marker {
 	m := Marker{Kind: write.Marker, Mailbox: write.Mailbox}
-	if write.Marker == native.MarkerRegistration {
+	switch write.Marker {
+	case native.MarkerRegistration:
 		m.Registration, m.RegistrationOrigin, m.RegistrationRevision = write.Source, write.RegistrationOrigin, write.RegistrationRevision
-	} else {
+	case native.GapKindContextUnknown:
+		m.GapContext, m.GapLoss = write.GapContext, write.GapLoss
+	default:
 		m.Gap = write.Source
 	}
 	return m
@@ -404,10 +406,7 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
 		return seq, err
 	}
-	owning := mw.owning
-	if w.rebuildOwning != 0 {
-		owning = w.rebuildOwning
-	}
+	owning := max(mw.owning, w.rebuildOwning)
 	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
 		return 0, err
 	}

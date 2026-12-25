@@ -37,7 +37,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	conn, proxy := w.rig.ConnectFanout(t, 0)
 	owner, err := scan.Activate(testnats.Context(t), conn, scan.Config{
 		Partitions: partitions, Holder: holderA,
-		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		ContextCap: contextCap, ScopePermits: native.ScopePermits,
 		Pinned: w.rig.KeepPinned(t, proxy.URL()),
 	}, partition)
 	if err != nil {

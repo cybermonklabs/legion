@@ -3,7 +3,9 @@ package protocol
 import (
 	"bytes"
 	"cmp"
-	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -122,22 +124,14 @@ func TopicHolds(topic, subject string) bool {
 	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(topic))
 }
 
-// permits asks the contracts' predicate whether st's scope permits a copy of project and subject.
-func (p *Partition) permits(st ContextState, project, subject string) bool {
-	return p.permitsScope(st.Scope, project, subject)
+// permits asks the contracts' predicate whether st's scope permits a copy of src of project.
+func (p *Partition) permits(st ContextState, project string, src Source) bool {
+	return p.permitsScope(st.Scope, project, src.Subject, p.visibilityAt(project, src))
 }
 
 // permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
-// with the project's visibility from the reader, unknown where its read fails; a copy of no project
-// has no visibility to read.
-func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
-	visibility := native.ProjectVisibilityUnknown
-	if project != "" {
-		// The core decides with no context of its own: the reader bounds its own read.
-		if read, err := p.cfg.Visibility.Visibility(context.Background(), project); err == nil {
-			visibility = read.Visibility
-		}
-	}
+// with the project's visibility; a copy of no project has none.
+func (p *Partition) permitsScope(scope Scope, project, subject string, visibility native.ProjectVisibility) bool {
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
 
@@ -255,7 +249,7 @@ func (p *Partition) sessionRecipients(src Source, cls Classification, notice boo
 	var out []recipient
 	for _, key := range p.sessionContexts(cls.Session) {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
+		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src)) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
@@ -269,7 +263,7 @@ func (p *Partition) topicRecipients(src Source, cls Classification) []recipient 
 	var out []recipient
 	for _, key := range p.order {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src.Subject) {
+		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
@@ -345,9 +339,6 @@ func (p *Partition) reorder() {
 	})
 }
 
-// applyContext applies a context record at its sequence by the rule in force, and owes the
-// registration marker of a registration that applies: a first one, or one again after the context
-// was retired or unknown. A registration that activates a transfer is held for its backfill.
 func (p *Partition) applyContext(src Source, cls Classification, result Result) (Result, error) {
 	if src.Context == nil || !p.sessionPartition(cls.Session) {
 		p.state.Applied = src.Position()
@@ -362,6 +353,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	}
 	wasRegistered := before.Status == listenerwire.FanoutContextStatusRegistered
 	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
+	moved := applied && wasRegistered && st.Status == listenerwire.FanoutContextStatusRegistered && st.Cut != before.Cut && src.Context.Resolution != nil
+	lost := applied && st.Status == StatusLost && src.Context.Head.Lost == ""
 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
@@ -369,12 +362,19 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 		return result, nil
 	}
 	p.storeContext(key, st, wasRegistered, src)
-	if registration {
-		marker, err := registrationMarker(key, src)
+	if registration || moved {
+		marker, err := p.registrationMarker(key, src)
 		if err != nil {
 			return Result{}, err
 		}
 		result.Writes = append(result.Writes, marker)
+	}
+	if lost {
+		markers, err := p.contextUnknown(key, src)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Writes = append(result.Writes, markers...)
 	}
 	p.state.Applied = src.Position()
 	return result, nil
@@ -402,12 +402,16 @@ func (p *Partition) storeContext(key ContextKey, st ContextState, wasRegistered 
 	}
 }
 
-// registrationMarker is the registration marker of key's registration record src, naming the
-// registration identity src's head holds.
-func registrationMarker(key ContextKey, src Source) (Write, error) {
+func (p *Partition) registrationMarker(key ContextKey, src Source) (Write, error) {
 	mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
 	if err != nil {
 		return Write{}, err
+	}
+	at := src.Position()
+	if pair, ok := src.Context.resolvedPair(); ok {
+		if at, err = p.pairPosition(src.StreamID, pair); err != nil {
+			return Write{}, err
+		}
 	}
 	identity := src.Context.Head.Registration.Identity
 	revision := src.Context.Revision
@@ -416,6 +420,75 @@ func registrationMarker(key ContextKey, src Source) (Write, error) {
 	}
 	return Write{
 		Kind: WriteMarker, Marker: native.MarkerRegistration, Session: key.Session, Context: key.Context,
-		Mailbox: mailbox, Source: src.Position(), RegistrationOrigin: identity.Origin, RegistrationRevision: revision,
+		Mailbox: mailbox, Source: at, RegistrationOrigin: identity.Origin, RegistrationRevision: revision,
 	}, nil
+}
+
+func (p *Partition) pairPosition(current string, pair native.ContextRetirementPair) (Position, error) {
+	identities := []string{current, p.cfg.Recovery.Identity}
+	for _, link := range p.cfg.Recovery.Links() {
+		identities = append(identities, link.From, link.To)
+	}
+	for _, identity := range identities {
+		if stream, err := native.RegistrationStream(identity); err == nil && stream == pair.Stream {
+			return Position{StreamID: identity, Seq: pair.Seq}, nil
+		}
+	}
+	return Position{}, fmt.Errorf("protocol: the resolved pair at %d names no identity of ENVOY_NOTIFICATIONS that the partition's chain of recovery records holds", pair.Seq)
+}
+
+func (p *Partition) contextUnknown(key ContextKey, src Source) ([]Write, error) {
+	loss := lossIdentity(key, src)
+	contexts := p.sessionContexts(key.Session)
+	writes := make([]Write, 0, len(contexts))
+	for _, c := range contexts {
+		mailbox, err := native.SessionMailboxSubject(c.Session, c.Context)
+		if err != nil {
+			return nil, err
+		}
+		writes = append(writes, Write{
+			Kind: WriteMarker, Marker: native.GapKindContextUnknown, Session: c.Session, Context: c.Context,
+			Mailbox: mailbox, Source: src.Position(), GapContext: key.Context, GapLoss: loss,
+		})
+	}
+	return writes, nil
+}
+
+const lossIdentityTag = "envoy-fanout-context-loss-v1"
+
+func lossIdentity(key ContextKey, src Source) string {
+	h := sha256.New()
+	text := func(s string) {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(s))))
+		h.Write([]byte(s))
+	}
+	seq := func(v uint64) { h.Write(binary.BigEndian.AppendUint64(nil, v)) }
+	pair := func(p *native.ContextRetirementPair) {
+		if p == nil {
+			seq(0)
+			text("")
+			return
+		}
+		seq(p.Seq)
+		text(p.Stream)
+	}
+	reg := src.Context.Head.Registration
+	revision := src.Context.Revision
+	if reg.Identity.Revision != nil {
+		revision = *reg.Identity.Revision
+	}
+	text(lossIdentityTag)
+	text(key.Session)
+	text(key.Context)
+	text(src.StreamID)
+	text(reg.ID)
+	text(reg.Identity.Origin)
+	seq(revision)
+	pair(reg.ContextRetirementPair)
+	if reg.Witness != nil {
+		pair(&reg.Witness.ContextRetirementPair)
+	} else {
+		pair(nil)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

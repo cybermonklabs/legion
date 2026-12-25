@@ -129,7 +129,7 @@ func connect(w *world, term int) (*natsgo.Conn, *testnats.Proxy) {
 func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 	return scan.Config{
 		Partitions: 1, Holder: holder(term), ContextCap: 8,
-		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
+		ScopePermits: native.ScopePermits, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},

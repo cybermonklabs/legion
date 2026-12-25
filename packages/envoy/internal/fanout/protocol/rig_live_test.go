@@ -7,8 +7,6 @@
 package protocol_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -51,36 +49,33 @@ func scope(projects ...string) protocol.Scope {
 	return protocol.Scope{Scope: native.ProjectScopePerson, Projects: projects}
 }
 
-// The projects the tests' visibility reader answers for: one public, one it cannot read, and every
-// other one private.
+// The projects whose visibility each line of the tests' pass records names (passRecordShaped): one
+// public, one whose read of Dispatch fails, so its line names none, and every other one private.
 const (
 	publicProject  = "OPEN"
 	unreadProject  = "DARK"
 	privateProject = "INFRA"
 )
 
-// testVisibility is the project visibility reader the tests give the core.
-type testVisibility struct{}
-
-func (testVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
+func passLine(project string, outcome listenerwire.CatchupPassOutcome) listenerwire.CatchupPassProject {
+	line := listenerwire.CatchupPassProject{Project: project, Outcome: outcome}
+	var revision uint64
 	switch project {
-	case publicProject:
-		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	case unreadProject:
-		return protocol.ProjectVisibility{}, errors.New("the tests' visibility reader cannot read this project")
+	case publicProject:
+		line.Visibility, line.VisibilityRevision = native.ProjectVisibilityPublic, &revision
+	default:
+		line.Visibility, line.VisibilityRevision = native.ProjectVisibilityPrivate, &revision
 	}
-	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
+	return line
 }
 
 // config is cfg of partition among partitions, with the contracts' native.ScopePermits, which
-// production binds, and the tests' visibility reader unless cfg names its own.
+// production binds, unless cfg names its own predicate.
 func config(cfg protocol.Config, partition, partitions uint32) protocol.Config {
 	cfg.Partition, cfg.Partitions = partition, partitions
 	if cfg.ScopePermits == nil {
 		cfg.ScopePermits = native.ScopePermits
-	}
-	if cfg.Visibility == nil {
-		cfg.Visibility = testVisibility{}
 	}
 	return cfg
 }
@@ -117,6 +112,7 @@ type contextHeads struct {
 	head            *listenerwire.CatchupContextHead
 	texts           map[string]string
 	changes         int
+	cut             uint64
 }
 
 // newContext is sid's context ctx of scope sc, no head of which is stored yet.
@@ -186,12 +182,33 @@ func (h *contextHeads) sourced(seq uint64, storedAt time.Time, head *listenerwir
 		src.Data, err = listenerwire.EncodeCatchup(stored)
 		sc := h.sc
 		rec.Head, rec.Scope, rec.Texts = &stored, &sc, h.textsOf(stored)
+		rec.Resolution = h.resolution(stored)
 	}
 	if err != nil {
 		h.t.Fatalf("encode the head at %d: %v", seq, err)
 	}
 	src.Context = &rec
 	return src
+}
+
+func (h *contextHeads) resolution(head listenerwire.CatchupContextHead) *listenerwire.CatchupResolutionResult {
+	if head.Status != listenerwire.CatchupStatusRegistered || head.Lost != "" {
+		return nil
+	}
+	row, seq := uint64(3), h.cut
+	if pair := head.Registration.ContextRetirementPair; pair != nil {
+		row, seq = 2, pair.Seq
+	}
+	return &listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &native.ContextRetirementPair{Seq: seq, Stream: registrationStream(h.t, streamA)}}
+}
+
+func registrationStream(t *testing.T, identity string) string {
+	t.Helper()
+	stream, err := native.RegistrationStream(identity)
+	if err != nil {
+		t.Fatalf("native.RegistrationStream(%q): %v", identity, err)
+	}
+	return stream
 }
 
 // textsOf is the text of each topic head names that the bucket holds, by digest.
@@ -255,6 +272,7 @@ func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *list
 		before = h.head.Status
 	}
 	id := h.changeID()
+	h.cut = seq
 	identity := listenerwire.CatchupHeadIdentity{Origin: bucketOrigin}
 	return h.sourced(seq, storedAt, &listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: before,
@@ -582,10 +600,10 @@ func passRecordShaped(t *testing.T, seq, predecessor, index uint64, storedAt tim
 	t.Helper()
 	lines := []listenerwire.CatchupPassProject{}
 	for _, project := range read {
-		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded})
+		lines = append(lines, passLine(project, listenerwire.CatchupPassSucceeded))
 	}
 	for _, project := range failed {
-		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed})
+		lines = append(lines, passLine(project, listenerwire.CatchupPassFailed))
 	}
 	slices.SortFunc(lines, func(a, b listenerwire.CatchupPassProject) int { return strings.Compare(a.Project, b.Project) })
 	rec := listenerwire.CatchupPassRecord{

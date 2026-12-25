@@ -51,7 +51,7 @@ func newConfirmingOwner(t *testing.T) *confirmingOwner {
 func routedConfig(holder string, pinned *store.PinnedClient) scan.Config {
 	return scan.Config{
 		Partitions: 2, Holder: holder,
-		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		ContextCap: contextCap, ScopePermits: native.ScopePermits,
 		Pinned: pinned,
 	}
 }

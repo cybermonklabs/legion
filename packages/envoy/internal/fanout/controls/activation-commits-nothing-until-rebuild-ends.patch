@@ -1,0 +1,32 @@
+Control activation-commits-nothing-until-rebuild-ends of the restore boundary: an owner commits
+nothing while its rebuild runs, so an activation whose boundary waits keeps the checkpoint at the
+position before the restore on both arms.
+It must fail both rows of TestAnActivationCommitsEachSecondWhileItsBoundaryWaits:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAnActivationCommitsEachSecondWhileItsBoundaryWaits$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -322,22 +322,13 @@
+ }
+ 
+ func (p *Partition) rebuildCommitting(ctx context.Context) error {
+-	commitAt := p.clock.Now().Add(p.checkpointEvery())
++	// Control activation-commits-nothing-until-rebuild-ends: the owner commits nothing while its rebuild runs.
+ 	for p.rebuild != nil {
+ 		if _, err := p.RebuildStep(ctx); err != nil {
+ 			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
+ 				return err
+ 			}
+ 		}
+-		if now := p.clock.Now(); !now.Before(commitAt) || p.commitDue() {
+-			commitAt = now.Add(p.checkpointEvery())
+-			if err := p.CommitStep(ctx); err != nil {
+-				if stop := p.stopped(ctx); stop != nil {
+-					return stop
+-				}
+-				p.log.Warn("the owner could not commit its checkpoint during its rebuild; it commits at its next interval or full window", "error", err)
+-			}
+-		}
+ 	}
+ 	return nil
+ }

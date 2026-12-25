@@ -503,26 +503,15 @@ func TestEachRepositoryIsRecordedInLowerCaseAndAnAnswerNoRecordCanNameIsRefused(
 		[]listenerwire.CatchupPassProject{read("P01"), read("P02")})
 }
 
-// publicProjects is a project visibility reader that answers public for each project it holds and
-// private for every other.
-type publicProjects []string
-
-func (p publicProjects) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
-	if slices.Contains(p, project) {
-		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
-	}
-	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
-}
-
 // (m14) acme/site_io belongs to public project A and is listed; acme/site.io is private and in no
 // project's answer, and both publish their events on notifications.github.acme.site_io. A's answer
 // names site_io in GitHub's own case, and the key's record on the key's subject names it in lower
-// case with A's set, after the validation record it names; no record names site.io. Of four
-// events stored on that subject - site_io's, site.io's, one that names no repository and one whose
-// payload holds repo only under "__proto__" - the protocol core, stepping the stored records and
-// events, copies site_io's alone into the mailbox of the context whose public scope permits A, and
-// withholds the rest, not_in_project or prototype_key, from it and from B's context; neither
-// mailbox holds a marker.
+// case with A's set, after the validation record it names; no record names site.io. Dispatch
+// answers A public, so the pass line names it public. Of four events stored on that subject -
+// site_io's, site.io's, one that names no repository and one whose payload holds repo only under
+// "__proto__" - the protocol core, stepping the stored records and events, copies site_io's alone
+// into the mailbox of the context whose public scope permits A, and withholds the rest,
+// not_in_project or prototype_key, from it and from B's context; neither mailbox holds a marker.
 func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T) {
 	const projectA, projectB = "OPEN", project
 	w := startWorld(t)
@@ -530,6 +519,7 @@ func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T
 	cw := writerOf(t, owner, 0)
 	cipher := startCipher(t, projectA, projectB)
 	cipher.dispatch.answer(projectA, "Acme/Site_IO")
+	cipher.records.Set(projectA, "public", 1)
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, projectA, projectB)
 
 	topic := contracts.GithubRepositoryPrefix("acme", "site.io") + ".>"
@@ -560,7 +550,7 @@ func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T
 		stored = append(stored, w.storedSource(t, record.msg.Sequence))
 	}
 
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{projectA}}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -1080,7 +1070,7 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 
 	push := contracts.GithubSubject("acme", "pub", "pr")
 	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: push, Data: fanouttest.GitHubEvent(t, push, fanouttest.RepositoryPayload("acme/pub"))}))
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: privateProjects{}},
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits},
 		protocol.State{Authority: stored})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)

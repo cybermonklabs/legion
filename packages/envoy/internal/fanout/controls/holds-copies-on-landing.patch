@@ -1,0 +1,18 @@
+Control holds-copies-on-landing of the restore boundary: while its boundary waits for the bucket's
+values to land, the rebuild hands no source, so the partition copies nothing during the wait.
+It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -645,6 +645,10 @@
+ 		if err := r.readBoundary(ctx); err != nil {
+ 			return false, err
+ 		}
++		// Control holds-copies-on-landing: no source is handed while the boundary waits.
++		if !r.rec.bounded() {
++			return false, fmt.Errorf("store: %w: the rebuild waits for its boundary", ErrUndecided)
++		}
+ 	}
+ 	if !r.rec.bounded() || r.next <= r.rec.Through {
+ 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)

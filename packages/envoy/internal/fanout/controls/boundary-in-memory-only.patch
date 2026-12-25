@@ -1,0 +1,29 @@
+Control boundary-in-memory-only of fanout-v-engine's restart case: the owner keeps the rebuild its
+recovery decided in memory alone and stores none of it in the checkpoint, so the partition's next
+owner decides the boundary again and takes a source stored after the first boundary's read into
+the rebuild, or owes no rebuild at all.
+It must fail TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -494,8 +494,8 @@
+ }
+ 
+ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) error {
+-	open := rec.OpenRebuild()
+-	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
++	// Control boundary-in-memory-only: the decision the recovery took is kept in memory alone.
++	if open := rec.OpenRebuild(); open != nil || open == nil {
+ 		return nil
+ 	}
+ 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq}
+@@ -991,7 +991,7 @@
+ 	}
+ 	positions := p.positions.Position()
+ 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
+-	checkpoint.OpenRebuild = open
++	_ = open
+ 	if err := p.commit(ctx, checkpoint, changed); err != nil {
+ 		return err
+ 	}

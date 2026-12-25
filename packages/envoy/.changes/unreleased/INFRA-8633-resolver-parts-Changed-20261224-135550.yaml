@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  Fan-out's partition owner takes catch-up's registration resolver (`internal/contextstate`) in
+  place of the raw cut a head names. The head-record adapter gives each registered head with no
+  loss mark the resolver's result for its registration (`store.HeadRecords.Resolve`), from
+  ENVOY_NOTIFICATIONS' recovery records and first sequence and the records of the head's subject,
+  each read at the stream's leader, and the scan arm's owner holds a head whose registration
+  resolves `unavailable` until it resolves. The core puts each registration in force from its
+  resolved pair, never from `registration_seq`: eligibility, each copy's `Envoy-Session-Contexts`,
+  a rebuild's follow state at an earlier position and the registration marker all read that pair,
+  and a pair that moves appends a registration marker at the new pair, from which the context takes
+  copies. A head whose registration resolves `unknown` makes its context lost, so it copies nothing
+  until a registration replaces it, and owes one `context_unknown` marker in each mailbox of the
+  session, in ascending order of context, naming the context in `Envoy-Gap-Context` and the loss in
+  `Envoy-Gap-Loss`; the loss identity derives from the context, ENVOY_NOTIFICATIONS' identity and
+  the registration's unresolved state, so a retry stores no second marker and a later loss stores
+  its own, and a head that carries `lost` stores none. After a restore of ENVOY_NOTIFICATIONS, the
+  `stream_replaced` marker also goes into each context of the partition whose head key holds a
+  registration, a follow, an unfollow, a retirement or a loss mark, applied or not, read from
+  `envoy_context_records` before the rebuild's first copy. A registration's confirmation carries its
+  witness. The core names a lost context's status `lost` (`protocol.StatusLost`) and lists the one
+  cause of a session hold, `unavailable`. The store gains the steps later parts run: the witness
+  record, written conditional on the head key's revision it read on the pinned connection
+  (`store.HeadAttempt.WriteWitness`); the read of every head key of a partition
+  (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with at most one
+  sync record put to `h.sync` (`store.HeadLanding`). `listenerwire.CheckMoveBackSender` is a
+  stand-in of the move-back endpoint's sender rule.
+time: 2026-12-24T13:55:50Z
+custom:
+  Issue: INFRA-8633

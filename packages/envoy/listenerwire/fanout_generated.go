@@ -80,9 +80,43 @@ const (
 // AllFanoutWakeKinds is every FanoutWakeKind, in its list's order.
 var AllFanoutWakeKinds = []FanoutWakeKind{FanoutWakeKindAgentMessage, FanoutWakeKindFollowedTopic}
 
-// FanoutProjectVisibility is the visibility of a project's line in an authority pass record, as
-// partition 0's floor keeps it in the project's authority state: public or private. Generated from
-// PROJECT_VISIBILITIES.
+// FanoutRebuildGapKind is the kind of a gap marker a rebuild owes before any later copy
+// (FanoutRebuildGap): stream_replaced, naming an identity of ENVOY_MAILBOXES a restore gave or one
+// of ENVOY_NOTIFICATIONS a restore replaced, and retention, at the first source after the
+// checkpoint that the stream no longer holds. Generated from FANOUT_REBUILD_GAP_KINDS.
+type FanoutRebuildGapKind string
+
+const (
+	FanoutRebuildGapKindStreamReplaced FanoutRebuildGapKind = "stream_replaced"
+	FanoutRebuildGapKindRetention      FanoutRebuildGapKind = "retention"
+)
+
+// AllFanoutRebuildGapKinds is every FanoutRebuildGapKind, in its list's order.
+var AllFanoutRebuildGapKinds = []FanoutRebuildGapKind{FanoutRebuildGapKindStreamReplaced, FanoutRebuildGapKindRetention}
+
+// FanoutCursorPhase is the phase of a source's mailbox writes that the checkpoint's cursor names
+// (FanoutCheckpoint.CursorPhase): copy, the source's copies and the withheld markers in their
+// place, then each kind of marker the source owes, registration, rebuild_complete and term, and
+// each gap marker by its gap kind. Generated from FANOUT_CURSOR_PHASES.
+type FanoutCursorPhase string
+
+const (
+	FanoutCursorPhaseCopy            FanoutCursorPhase = "copy"
+	FanoutCursorPhaseRegistration    FanoutCursorPhase = "registration"
+	FanoutCursorPhaseRebuildComplete FanoutCursorPhase = "rebuild_complete"
+	FanoutCursorPhaseTerm            FanoutCursorPhase = "term"
+	FanoutCursorPhaseRetention       FanoutCursorPhase = "retention"
+	FanoutCursorPhaseStreamReplaced  FanoutCursorPhase = "stream_replaced"
+	FanoutCursorPhaseContextUnknown  FanoutCursorPhase = "context_unknown"
+)
+
+// AllFanoutCursorPhases is every FanoutCursorPhase, in its list's order.
+var AllFanoutCursorPhases = []FanoutCursorPhase{FanoutCursorPhaseCopy, FanoutCursorPhaseRegistration, FanoutCursorPhaseRebuildComplete, FanoutCursorPhaseTerm, FanoutCursorPhaseRetention, FanoutCursorPhaseStreamReplaced, FanoutCursorPhaseContextUnknown}
+
+// FanoutProjectVisibility is the visibility of a project's line in an authority pass record: public
+// or private. A partition's authority state keeps the newest trusted pass line's as the project's
+// visibility in force (FanoutAuthorityState.PassVisibility), and partition 0's floor keeps its
+// highest line's (FanoutAuthorityState.FloorVisibility). Generated from PROJECT_VISIBILITIES.
 type FanoutProjectVisibility string
 
 const (
@@ -106,6 +140,8 @@ const (
 	FanoutRecoveryIDMaxBytes = 256
 	FanoutContextTopicsMax   = 256
 	FanoutWakeProjectsMax    = 25
+	FanoutRebuildRestoresMax = 3
+	FanoutRebuildGapsMax     = 3
 )
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
@@ -118,8 +154,8 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 1780
-	FanoutNonceMaxBytes          = 74
+	FanoutCheckpointMaxBytes     = 4344
+	FanoutNonceMaxBytes          = 299
 	FanoutContextStateMaxBytes   = 34760
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
@@ -247,8 +283,10 @@ type FanoutFence struct {
 // the partition every copy of which is stored, the identities it was read and copied under, the
 // coverage position of its copies, the restore it last passed, the agent-input cut mapped to the
 // current source identity, the newest authority pass record the partition applied, its lowest held
-// source, its first unlinked position and first withheld source, and the position of each of its
-// readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a
+// source, its first unlinked position and first withheld source, the position of each of its
+// readers of envoy_presence and envoy_session_positions, the rebuild its owner decided at a
+// recovery from a restore until the rebuild has passed its boundary, the start of the owner's start
+// wait, and the cursor of the head source's writes. Each position is a stream identity with a
 // sequence, written in the same batch as the state it covers and compared only under its own
 // identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether
 // fan-out has copied every source at or below a sequence. Compatibility: a field added later is
@@ -328,6 +366,107 @@ type FanoutCheckpoint struct {
 	// sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer
 	// positions_stream_id.
 	PositionsSeq *uint64 `json:"positions_seq,omitempty"`
+	// The rebuild the partition's owner decided at its last recovery from a restore
+	// (FanoutOpenRebuild), stored before the rebuild's first marker, in a batch whose checkpoint names
+	// the position before the restore, and kept by every commit until the rebuild has passed its
+	// through; then dropped, and recovery_id and restored_through name the restore passed. Absent
+	// outside a rebuild.
+	OpenRebuild *FanoutOpenRebuild `json:"open_rebuild,omitempty"`
+	// When the owner's start wait began, on the clock of the owner that began it: the wait before any
+	// copy, at a start after a restore of envoy_context_records or below ENVOY_NOTIFICATIONS' first
+	// sequence, until each head value the start read has landed. An owner that recovers the partition
+	// before then keeps it, so no change of owner restarts the wait;
+	// envoy_fanout_landing_wait_seconds{wait="start"} counts from it. Absent outside a start wait.
+	StartWaitSince time.Time `json:"start_wait_since,omitzero"`
+	// The identity of ENVOY_NOTIFICATIONS the head source is a sequence of: the source whose mailbox
+	// writes are under way, past every settled source, which cursor_seq names.
+	CursorStreamID string `json:"cursor_stream_id,omitempty"`
+	// The head source: the sequence, under cursor_stream_id, of the source whose mailbox writes are
+	// under way.
+	CursorSeq *uint64 `json:"cursor_seq,omitempty"`
+	// The phase of the head source's writes that holds its last confirmed write: copy for its copies
+	// and withheld markers, or the kind of a marker phase (FanoutCursorPhase). A source's phases go in
+	// the order the source owes them, and each phase's writes in ascending order of the SHA-256 of
+	// their mailbox subjects.
+	CursorPhase FanoutCursorPhase `json:"cursor_phase,omitempty"`
+	// The SHA-256 of the mailbox subject of the head source's last confirmed write in cursor_phase, as
+	// 64 lowercase hexadecimal characters. A successor skips every recipient of the head source at or
+	// below it in that phase, and every phase before it, and keeps the predecessor's decision there; a
+	// nonce key at or below the committed cursor is never needed again.
+	CursorMailboxHash string `json:"cursor_mailbox_hash,omitempty"`
+	// The cursor of the head source's backfill: the last retained source, under cursor_stream_id, that
+	// the backfill of the registration the head source is has copied. A successor resumes the backfill
+	// after it. Absent outside a backfill.
+	BackfillThrough *uint64 `json:"backfill_through,omitempty"`
+	// The first sequence of the live retention gap the head source's writes name, under
+	// cursor_stream_id, as the owner read it live, so a successor names the same gap. Absent where the
+	// head source owes no retention gap.
+	RetentionFirstSeq *uint64 `json:"retention_first_seq,omitempty"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutOpenRebuild is the rebuild a partition's owner decided at a recovery from a restore, which
+// the partition's checkpoint holds from before the rebuild's first marker until the rebuild has
+// passed through: the identity of ENVOY_NOTIFICATIONS its bounds are sequences of, the source it
+// starts after, the restore boundary, the restores whose rebuild_complete it owes, the gap markers
+// it owes before any later copy and the start of the boundary's wait. An owner that recovers the
+// partition before then, on any replica, keeps all of it and decides none of it again. A later
+// restore replaces it with the later recovery's own decision, which keeps the replaced rebuild's
+// wait_since while that rebuild's boundary was not read yet, and the restores it named write no
+// rebuild_complete: a restore that gave a stream its identity under a recovery id it does not name,
+// or another identity of ENVOY_NOTIFICATIONS than stream_id. Compatibility: that of the record that
+// holds it, which keeps a field it does not know.
+type FanoutOpenRebuild struct {
+	// The identity of ENVOY_NOTIFICATIONS when the recovery was read, which after and through are
+	// sequences of.
+	StreamID string `json:"stream_id"`
+	// The source the rebuild starts after.
+	After uint64 `json:"after"`
+	// The restore boundary, absent until the owner has read it: ENVOY_NOTIFICATIONS' last sequence,
+	// read once every value envoy_context_records held when the rebuild started has landed in the
+	// stream, never below after. The owner copies every source in source order, rebuilt or new, while
+	// it waits, and stores rebuild_complete in each mailbox registered at through only once it has
+	// passed through. An owner that recovers the partition before through is stored reads it again.
+	Through *uint64 `json:"through,omitempty"`
+	// The last source under stream_id that the rebuild has settled, every copy and marker of it and of
+	// each source before it stored, as the owner's last commit during the rebuild names it; absent
+	// before any. A commit during a rebuild in place names the source the owner had reached, which may
+	// lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild
+	// after the later of after and progress, never after the checkpoint's position, and owes no gap
+	// marker once progress is above after.
+	Progress *uint64 `json:"progress,omitempty"`
+	// When the restore boundary's wait began, on the clock of the owner that read the recovery: the
+	// time of the recovery read that decided this rebuild, or, where this rebuild replaced an open
+	// rebuild whose boundary was not read yet, that rebuild's wait_since. An owner that recovers the
+	// partition keeps it, so no change of owner restarts the wait;
+	// envoy_fanout_landing_wait_seconds{wait="boundary"} counts from it until through is read. Absent
+	// in a rebuild decided before this field, whose wait counts from the recovering owner's own read.
+	WaitSince time.Time `json:"wait_since,omitzero"`
+	// The recovery id of each restore whose rebuild_complete the rebuild owes, the newest of each
+	// stream's chain the recovery recovers from, each once, at most FanoutRebuildRestoresMax.
+	RecoveryIDs []string `json:"recovery_ids"`
+	// Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream
+	// identity once, at most FanoutRebuildGapsMax.
+	Gaps []FanoutRebuildGap `json:"gaps"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutRebuildGap is one gap marker a rebuild owes before any later copy (FanoutOpenRebuild): its
+// kind, the stream identity it names and the first sequence the gap may have lost. A
+// stream_replaced marker that names another identity than ENVOY_MAILBOXES' goes also into the
+// mailbox of each context of the partition whose head key holds a head. Compatibility: that of the
+// record that holds it, which keeps a field it does not know.
+type FanoutRebuildGap struct {
+	// The gap's kind.
+	Kind FanoutRebuildGapKind `json:"kind"`
+	// The stream identity the marker names: the identity of ENVOY_MAILBOXES a restore gave or one of
+	// ENVOY_NOTIFICATIONS a restore replaced, and for a retention marker ENVOY_NOTIFICATIONS' identity
+	// at the recovery.
+	StreamID string `json:"stream_id"`
+	// The first sequence under stream_id that the gap may have lost.
+	FirstSeq uint64 `json:"first_seq"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -349,6 +488,17 @@ type FanoutNonce struct {
 	// above the checkpoint in force when the nonce was recorded. The owner deletes the key once a
 	// checkpoint it committed reaches it.
 	SettleSeq uint64 `json:"settle_seq"`
+	// The identity of ENVOY_NOTIFICATIONS of the source that owns the re-store: the source whose write
+	// it is, which source_seq names.
+	SourceStreamID string `json:"source_stream_id,omitempty"`
+	// The owning source's sequence under source_stream_id. The key is purgeable once the committed
+	// checkpoint's cursor is past the owning source, phase and mailbox_hash.
+	SourceSeq *uint64 `json:"source_seq,omitempty"`
+	// The phase of the owning source's writes the re-store is a write of (FanoutCursorPhase).
+	Phase FanoutCursorPhase `json:"phase,omitempty"`
+	// The SHA-256 of the re-store's mailbox subject, as 64 lowercase hexadecimal characters: its place
+	// in its phase's order.
+	MailboxHash string `json:"mailbox_hash,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -416,15 +566,15 @@ type FanoutContextState struct {
 }
 
 // FanoutAuthorityState is the value of envoy_fanout's key authority.<partition>.<project>: one
-// project's repository keys in force and its last successful pass, as the partition's owner read
-// them from the authority change and pass records at its own source position, so each partition's
-// state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its
-// authority writer stores before the pass record that carries the line and which no restore of
-// ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most
-// FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.
-// Compatibility: a field added later is optional; a reader keeps each field it does not know in
-// Unknown and writes it back unchanged after its own fields when it writes the record again, and
-// refuses a record that lacks a required field.
+// project's repository keys in force, its last successful pass and its visibility in force, as the
+// partition's owner read them from the authority change and pass records at its own source
+// position, so each partition's state matches its own checkpoint, and, on partition 0, the
+// project's visibility floor, which its authority writer stores before the pass record that carries
+// the line and which no restore of ENVOY_NOTIFICATIONS rolls back. It holds no other project's set.
+// Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder
+// refuses a longer one. Compatibility: a field added later is optional; a reader keeps each field
+// it does not know in Unknown and writes it back unchanged after its own fields when it writes the
+// record again, and refuses a record that lacks a required field.
 type FanoutAuthorityState struct {
 	// The project, which the key names too.
 	Project string `json:"project"`
@@ -435,6 +585,18 @@ type FanoutAuthorityState struct {
 	PassSeq *uint64 `json:"pass_seq,omitempty"`
 	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	PassAt time.Time `json:"pass_at,omitzero"`
+	// The project's visibility in force for this partition: the visibility of the newest trusted pass
+	// line for the project that the partition read, whatever that line's read of the project's
+	// repositories; absent where that line carries none, and after a pass under new identities of
+	// ENVOY_NOTIFICATIONS or ENVOY_CONTROL. Not partition 0's floor.
+	PassVisibility FanoutProjectVisibility `json:"pass_visibility,omitempty"`
+	// The visibility_revision of that pass line, which only rises; present exactly where
+	// pass_visibility is.
+	PassVisibilityRevision *uint64 `json:"pass_visibility_revision,omitempty"`
+	// The covered time (covered_at) of that pass line's record, from which the visibility holds for
+	// the freshness window; present exactly where pass_visibility is. pass_at serves only a line that
+	// read the project's repositories.
+	PassVisibilityAt time.Time `json:"pass_visibility_at,omitzero"`
 	// On partition 0, the visibility of the highest line of the project the authority writer wrote in
 	// a pass record, with floor_revision; absent before any.
 	FloorVisibility FanoutProjectVisibility `json:"floor_visibility,omitempty"`
@@ -515,6 +677,8 @@ var fanoutClosedLists = map[string][]string{
 	"damage_kind":        []string{"skipped_sequence"},
 	"damage_stream":      []string{"ENVOY_NOTIFICATIONS"},
 	"wake_kind":          []string{"agent_message", "followed_topic"},
+	"rebuild_gap_kind":   []string{"stream_replaced", "retention"},
+	"cursor_phase":       []string{"copy", "registration", "rebuild_complete", "term", "retention", "stream_replaced", "context_unknown"},
 	"project_visibility": []string{"public", "private"},
 }
 
@@ -544,7 +708,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "fence_seq", goName: "FenceSeq", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}, {"pass_stream_id", "last_pass_seq", "last_pass_at"}, {"lowest_held_stream_id", "lowest_held_seq"}, {"unlinked_stream_id", "unlinked_seq"}, {"withheld_stream_id", "withheld_seq"}, {"presence_stream_id", "presence_seq"}, {"positions_stream_id", "positions_seq"}}, fields: []fanoutField{
+	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}, {"pass_stream_id", "last_pass_seq", "last_pass_at"}, {"lowest_held_stream_id", "lowest_held_seq"}, {"unlinked_stream_id", "unlinked_seq"}, {"withheld_stream_id", "withheld_seq"}, {"presence_stream_id", "presence_seq"}, {"positions_stream_id", "positions_seq"}, {"cursor_stream_id", "cursor_seq", "cursor_phase", "cursor_mailbox_hash"}}, fields: []fanoutField{
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: fanoutStreamID},
@@ -567,10 +731,36 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "presence_seq", goName: "PresenceSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "positions_stream_id", goName: "PositionsStreamID", kind: fanoutStreamID, optional: true},
 		{json: "positions_seq", goName: "PositionsSeq", kind: fanoutSeq, min: 0, optional: true},
+		{json: "open_rebuild", goName: "OpenRebuild", kind: fanoutObject, shape: "FanoutOpenRebuild", optional: true},
+		{json: "start_wait_since", goName: "StartWaitSince", kind: fanoutTime, optional: true},
+		{json: "cursor_stream_id", goName: "CursorStreamID", kind: fanoutStreamID, optional: true},
+		{json: "cursor_seq", goName: "CursorSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "cursor_phase", goName: "CursorPhase", kind: fanoutEnum, list: "cursor_phase", optional: true},
+		{json: "cursor_mailbox_hash", goName: "CursorMailboxHash", kind: fanoutDigest, optional: true},
+		{json: "backfill_through", goName: "BackfillThrough", kind: fanoutSeq, min: 1, optional: true},
+		{json: "retention_first_seq", goName: "RetentionFirstSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
-	"FanoutNonce": {fields: []fanoutField{
+	"FanoutOpenRebuild": {ordered: [][2]string{{"after", "through"}, {"after", "progress"}}, fields: []fanoutField{
+		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
+		{json: "after", goName: "After", kind: fanoutSeq, min: 0},
+		{json: "through", goName: "Through", kind: fanoutSeq, min: 0, optional: true},
+		{json: "progress", goName: "Progress", kind: fanoutSeq, min: 0, optional: true},
+		{json: "wait_since", goName: "WaitSince", kind: fanoutTime, optional: true},
+		{json: "recovery_ids", goName: "RecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 0, maxItems: 3},
+		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: "stream_id"},
+	}},
+	"FanoutRebuildGap": {fields: []fanoutField{
+		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "rebuild_gap_kind"},
+		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
+		{json: "first_seq", goName: "FirstSeq", kind: fanoutSeq, min: 1},
+	}},
+	"FanoutNonce": {together: [][]string{{"source_stream_id", "source_seq", "phase", "mailbox_hash"}}, fields: []fanoutField{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},
 		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
+		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID, optional: true},
+		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
+		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 	}},
 	"FanoutContextState": {together: [][]string{{"hold_stream_id", "hold_seq"}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},
@@ -588,11 +778,14 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "hold_seq", goName: "HoldSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "hold_at", goName: "HoldAt", kind: fanoutTime, optional: true},
 	}},
-	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"floor_visibility", "floor_revision"}}, fields: []fanoutField{
+	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"pass_visibility", "pass_visibility_revision", "pass_visibility_at"}, {"floor_visibility", "floor_revision"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},
 		{json: "keys", goName: "Keys", kind: fanoutList, item: &fanoutField{kind: fanoutAuthorityKey}, minItems: 0, sorted: true},
 		{json: "pass_seq", goName: "PassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "pass_at", goName: "PassAt", kind: fanoutTime, optional: true},
+		{json: "pass_visibility", goName: "PassVisibility", kind: fanoutEnum, list: "project_visibility", optional: true},
+		{json: "pass_visibility_revision", goName: "PassVisibilityRevision", kind: fanoutSeq, min: 0, optional: true},
+		{json: "pass_visibility_at", goName: "PassVisibilityAt", kind: fanoutTime, optional: true},
 		{json: "floor_visibility", goName: "FloorVisibility", kind: fanoutEnum, list: "project_visibility", optional: true},
 		{json: "floor_revision", goName: "FloorRevision", kind: fanoutSeq, min: 0, optional: true},
 		{json: "emptied_revision", goName: "EmptiedRevision", kind: fanoutSeq, min: 0, optional: true},

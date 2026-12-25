@@ -32,10 +32,11 @@ import (
 // advances its checkpoint to each once every write of it is stored, so the owning source is above
 // the checkpoint in force when the nonce is recorded. The owning source is the source whose
 // processing owes the write, never an older source the write names: the source the arm hands the
-// writer with the write, the registration for each copy and marker of its backfill, and the first
-// source past a rebuild's end for each write of the rebuild (Recovery), which a commit during a
-// rebuild in place does not reach. A write that no source owns, as a live owner's retention marker,
-// takes one above the checkpoint in force.
+// writer with the write, the registration for each copy and marker of its backfill, and for each
+// write of a rebuild the later of that and the first source past the rebuild's end as far as the
+// rebuild knows it (Recovery), which no commit during the rebuild reaches while the write is still
+// owed. A write that no source owns, as a live owner's retention marker, takes one above the
+// checkpoint in force.
 //
 // The purge marker carries Nats-TTL nonceMarkerTTL, so envoy_fanout, which has no age limit, keeps
 // nothing of a settled key: the marker rolls up the key's subject, so each replica drops the key's

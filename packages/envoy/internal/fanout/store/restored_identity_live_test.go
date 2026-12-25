@@ -1,0 +1,114 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type twoPartitionArm struct{ *partitionArm }
+
+func (twoPartitionArm) Partitions() uint32 { return 2 }
+
+func restoredSession(t *testing.T, partition uint32) string {
+	t.Helper()
+	for n := range 1000 {
+		if sid := fmt.Sprintf("ses_restored_%d", n); native.FanoutPartition(sid, 2) == partition {
+			return sid
+		}
+	}
+	t.Fatalf("no test session of partition %d of 2", partition)
+	return ""
+}
+
+// When an owner adopts a restored identity of ENVOY_NOTIFICATIONS, it stores stream_replaced in each
+// context of its partition whose head key holds a record, whether or not the partition applied it.
+// Partition 0 of 2 applied one registration, of context applied; the head keys of contexts of its
+// session hold a registration it never applied, a follow, an unfollow, a retirement and a loss
+// mark; one context of the session has authority parts and no head key, and a context of a session
+// of partition 1 holds a registration. Owner A checkpoints, ENVOY_NOTIFICATIONS is restored under a
+// new identity, and owner B recovers: each of the six contexts' mailboxes holds one stream_replaced
+// marker naming the replaced identity at the first sequence the restore may have lost, and neither
+// of the other two mailboxes holds one.
+func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	session, other := restoredSession(t, 0), restoredSession(t, 1)
+	heads := fanouttest.ContextHeads(t, r.ops)
+	contextOf := func(sid string, n int) *fanouttest.HeadContext {
+		return heads.Context(sid, native.ProjectScopePerson, false, fmt.Sprintf("P%02d", n))
+	}
+	const beta = "notifications.team.beta"
+
+	applied := contextOf(session, 1)
+	applied.Register(restoreTopic)
+	unapplied := contextOf(session, 2)
+	unapplied.Register(restoreTopic)
+	followed := contextOf(session, 3)
+	followed.Register(restoreTopic)
+	followed.Follow(beta)
+	unfollowed := contextOf(session, 4)
+	unfollowed.Register(restoreTopic, beta)
+	unfollowed.Unfollow(beta)
+	retired := contextOf(session, 5)
+	retired.Register(restoreTopic)
+	retired.Retire()
+	marked := contextOf(session, 6)
+	marked.Register(restoreTopic)
+	lost := marked.Head()
+	lost.Lost = listenerwire.CatchupLostKept
+	marked.Write(lost)
+	headless := contextOf(session, 7)
+	elsewhere := contextOf(other, 8)
+	elsewhere.Register(restoreTopic)
+
+	registration := r.contextRecord(t, session, applied.Ctx, registrationOf(restoreTopic))
+	r.records[registration.Seq] = *registration.Context
+	r.process(t, aArm, registration.Seq)
+	r.commit(t, a, aw, registration.Seq)
+	snap := r.snapshot(t, bus.Stream)
+	old := r.streamID(t, bus.Stream)
+	link := r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, err := bw.Recover(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read the partition's recovery: %v", err)
+	}
+	state := aArm.State().Clone()
+	state.Applied = rec.After
+	if err := bw.Rebuild(testnats.Context(t), rec, twoPartitionArm{r.arm(t, bw, rec.Chain, state)}); err != nil {
+		t.Fatalf("rebuild from the recovery %+v: %v", rec, err)
+	}
+
+	gap := native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: max(registration.Seq, link.RestoredThrough) + 1}
+	for _, c := range []*fanouttest.HeadContext{applied, unapplied, followed, unfollowed, retired, marked, headless, elsewhere} {
+		mailbox := mailboxOf(t, c.SID, c.Ctx)
+		replaced := 0
+		for _, line := range r.mailboxLog(t, mailbox) {
+			if line == "gap "+native.GapKindStreamReplaced {
+				replaced++
+			}
+		}
+		want := 1
+		if c == headless || c == elsewhere {
+			want = 0
+		}
+		if replaced != want {
+			t.Errorf("the mailbox of %s/%s holds %d stream_replaced markers, want %d", c.SID, c.Ctx, replaced, want)
+			continue
+		}
+		if want == 1 {
+			r.requireMarkerID(t, mailbox, gap)
+		}
+	}
+}

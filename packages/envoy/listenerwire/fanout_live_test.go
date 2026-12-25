@@ -252,11 +252,16 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // The checkpoint's codec is version 2, and the checkpoint with every field at its longest encodes
-// to exactly FanoutCheckpointMaxBytes: ten stream identities of StreamIDMaxBytes (the source, the
-// mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked position,
-// the first withheld source and both readers' buckets), ten sequences of JSONSequenceMax, a
-// recovery id of FanoutRecoveryIDMaxBytes each one JSON writes as two and a last pass time with
-// nine fraction digits. A recovery id one byte longer is refused.
+// to exactly FanoutCheckpointMaxBytes: eleven stream identities of StreamIDMaxBytes (the source,
+// the mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
+// position, the first withheld source, both readers' buckets and the cursor's head source),
+// thirteen sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON
+// writes as two, a last pass time and a start wait time with nine fraction digits, the cursor's
+// longest phase rebuild_complete and a mailbox hash of 64 characters, and an open rebuild at its
+// longest: a stream identity, three sequences, a wait time with nine fraction digits,
+// FanoutRebuildRestoresMax recovery ids as wide as the checkpoint's, and FanoutRebuildGapsMax
+// stream_replaced gaps, each with a stream identity and a sequence. A recovery id one byte longer,
+// a fourth restore and a fourth gap are each refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	if listenerwire.FanoutCheckpointCodecVersion != 2 {
@@ -271,10 +276,29 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	overRecovery := checkpoint
 	overRecovery.RecoveryID += "r"
 	requireFanoutRefused(t, "a checkpoint whose recovery id is one byte past its bound", overRecovery)
+	fourthRestore := largestFanoutCheckpoint()
+	fourthRestore.OpenRebuild.RecoveryIDs = append(fourthRestore.OpenRebuild.RecoveryIDs, "restore-4")
+	requireFanoutRefused(t, "an open rebuild that owes a fourth restore's rebuild_complete", fourthRestore)
+	fourthGap := largestFanoutCheckpoint()
+	fourthGap.OpenRebuild.Gaps = append(fourthGap.OpenRebuild.Gaps, listenerwire.FanoutRebuildGap{
+		Kind: listenerwire.FanoutRebuildGapKindRetention, StreamID: "src-4", FirstSeq: 1,
+	})
+	requireFanoutRefused(t, "an open rebuild that owes a fourth gap", fourthGap)
 }
 
 // largestFanoutCheckpoint is the checkpoint with every field at its longest.
 func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
+	open := &listenerwire.FanoutOpenRebuild{StreamID: maximalStreamID, After: maximalSeq, Through: &maximalSeq, Progress: &maximalSeq, WaitSince: maximalTime}
+	for i := range listenerwire.FanoutRebuildRestoresMax {
+		open.RecoveryIDs = append(open.RecoveryIDs, wideToken(i, 2, listenerwire.FanoutRecoveryIDMaxBytes))
+	}
+	for i := range listenerwire.FanoutRebuildGapsMax {
+		open.Gaps = append(open.Gaps, listenerwire.FanoutRebuildGap{
+			Kind:     listenerwire.FanoutRebuildGapKindStreamReplaced,
+			StreamID: maximalStreamID[:len(maximalStreamID)-1] + strconv.Itoa(i),
+			FirstSeq: maximalSeq,
+		})
+	}
 	return listenerwire.FanoutCheckpoint{
 		SourceStreamID:      maximalStreamID,
 		SourceSeq:           maximalSeq,
@@ -298,6 +322,14 @@ func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 		PresenceSeq:         &maximalSeq,
 		PositionsStreamID:   maximalStreamID,
 		PositionsSeq:        &maximalSeq,
+		OpenRebuild:         open,
+		StartWaitSince:      maximalTime,
+		CursorStreamID:      maximalStreamID,
+		CursorSeq:           &maximalSeq,
+		CursorPhase:         listenerwire.FanoutCursorPhaseRebuildComplete,
+		CursorMailboxHash:   strings.Repeat("f", 64),
+		BackfillThrough:     &maximalSeq,
+		RetentionFirstSeq:   &maximalSeq,
 	}
 }
 
@@ -348,11 +380,21 @@ func TestAFanoutCheckpointRefusesOneHalfOfAPair(t *testing.T) {
 	}
 }
 
-// A nonce key's value with a 32-character nonce and a settling sequence of JSONSequenceMax encodes
-// to exactly FanoutNonceMaxBytes, and a nonce one character longer is refused.
+// A nonce key's value with a 32-character nonce, a settling sequence of JSONSequenceMax, an owning
+// source of a stream identity of StreamIDMaxBytes and a sequence of JSONSequenceMax, the longest
+// phase rebuild_complete and a mailbox hash of 64 characters encodes to exactly
+// FanoutNonceMaxBytes, and a nonce one character longer and a mailbox hash one character longer
+// are each refused.
 func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	nonce := listenerwire.FanoutNonce{Nonce: strings.Repeat("f", 32), SettleSeq: maximalSeq}
+	largest := func() listenerwire.FanoutNonce {
+		return listenerwire.FanoutNonce{
+			Nonce: strings.Repeat("f", 32), SettleSeq: maximalSeq,
+			SourceStreamID: maximalStreamID, SourceSeq: &maximalSeq,
+			Phase: listenerwire.FanoutCursorPhaseRebuildComplete, MailboxHash: strings.Repeat("f", 64),
+		}
+	}
+	nonce := largest()
 	size := fanoutEncodedSize(t, nonce)
 	t.Logf("the largest nonce encodes to %d bytes", size)
 	if size != listenerwire.FanoutNonceMaxBytes {
@@ -360,6 +402,9 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 	nonce.Nonce += "f"
 	requireFanoutRefused(t, "a nonce one character past its length", nonce)
+	nonce = largest()
+	nonce.MailboxHash += "f"
+	requireFanoutRefused(t, "a mailbox hash one character past its length", nonce)
 }
 
 // The held context state with every field at its longest, the status registered, a change id, a
@@ -425,23 +470,28 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // One project's authority state is bounded by its encoding rather than by a count of keys: a state
-// with partition 0's floor at its longest, a private visibility and two revisions of
-// JSONSequenceMax, whose keys bring it to exactly FanoutAuthorityStateMaxBytes, is written and read
-// back, and one key more is refused by the encoder, and one byte more by the decoder, each naming
-// the record and its bound.
+// with its pass and its visibility in force at their longest, the visibility private, its revision
+// JSONSequenceMax and its covered time with nine fraction digits, and partition 0's floor at its
+// longest, a private visibility and two revisions of JSONSequenceMax, whose keys bring it to
+// exactly FanoutAuthorityStateMaxBytes, is written and read back, and one key more is refused by
+// the encoder, and one byte more by the decoder, each naming the record and its bound.
 func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutAuthorityState{
-		Project:         "P000000000",
-		Keys:            []string{},
-		PassSeq:         &maximalSeq,
-		PassAt:          maximalTime,
-		FloorVisibility: listenerwire.FanoutProjectVisibilityPrivate,
-		FloorRevision:   &maximalSeq,
-		EmptiedRevision: &maximalSeq,
+		Project:                "P000000000",
+		Keys:                   []string{},
+		PassSeq:                &maximalSeq,
+		PassAt:                 maximalTime,
+		PassVisibility:         listenerwire.FanoutProjectVisibilityPrivate,
+		PassVisibilityRevision: &maximalSeq,
+		PassVisibilityAt:       maximalTime,
+		FloorVisibility:        listenerwire.FanoutProjectVisibilityPrivate,
+		FloorRevision:          &maximalSeq,
+		EmptiedRevision:        &maximalSeq,
 	}
 	key := func(i int) string { return fmt.Sprintf("o%07d.r", i) }
 	base := fanoutEncodedSize(t, state)
+	t.Logf("the authority state with no key encodes to %d bytes", base)
 	state.Keys = []string{key(0)}
 	one := fanoutEncodedSize(t, state) - base
 	// Each key after the first adds its encoding and a comma; the room left after the last whole

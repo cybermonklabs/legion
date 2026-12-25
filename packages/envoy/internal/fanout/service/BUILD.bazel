@@ -11,7 +11,6 @@ go_library(
         "moveback.go",
         "service.go",
         "settings.go",
-        "visibility.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/service",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -30,7 +29,6 @@ go_library(
         "//packages/envoy/natsurl",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

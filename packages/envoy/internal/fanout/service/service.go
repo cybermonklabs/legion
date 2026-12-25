@@ -31,11 +31,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -125,12 +125,13 @@ var omit func(subject string, seq uint64) bool
 
 // armConfig is the scan arm's configuration of o: the settings' partition count, holder, Batch,
 // context cap, agent-input cut and publisher-source check, judging by the contracts' lane table
-// (native.PublisherSourceAllowed); the contracts' scope predicate with the private projects
-// bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
-// and each project's visibility from Dispatch's membership answer, as the projected token each
-// token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; the omitted-source fault's hook, omit; and the replica's hooks, h.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, h *hooks) scan.Config {
+// (native.PublisherSourceAllowed); the contracts' scope predicate, which the core asks with each
+// project's visibility from the pass records; partition 0's authority writer reading the settings'
+// projects from Cipher and each project's visibility from Dispatch's membership answer, as the
+// projected token each token file holds; o's times; the pinned connection; the guard's unreadable
+// subjects counted on unreadable; each owner's wait for its restore boundary set on boundaryWait;
+// the omitted-source fault's hook, omit; and the replica's hooks, h.
+func (o Options) armConfig(logger *slog.Logger, unreadable *metrics.Counter, boundaryWait *metrics.FixedGauge, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -139,7 +140,6 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		TTL:                    o.CopyTTL,
 		Batch:                  v.Batch,
 		ScopePermits:           native.ScopePermits,
-		Visibility:             &privateProjects{js: js},
 		SourceCheck:            v.SourceCheck,
 		PublisherSourceAllowed: native.PublisherSourceAllowed,
 		AgentInputAfter:        v.AgentInputAfter,
@@ -159,11 +159,27 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
+		BoundaryWait:      boundaryWait,
 		Omit:              omit,
 		HoldHooks:         o.HoldHooks,
 		RetireEnd:         h.retire,
 		BatchBoundReached: h.batchBoundReached,
 	}
+}
+
+// boundaryWaitGauge registers envoy_fanout_boundary_wait_seconds on registry, labelled by each of
+// partitions' partitions: how long the partition's owner has waited for its restore boundary, from
+// its recovery's read on the owner's clock, while the boundary is unread, and 0 otherwise
+// (scan.Config.BoundaryWait). docs/architecture.md, beside the series, gives the repair of a long
+// wait.
+func boundaryWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
+	values := make([]string, partitions)
+	for n := range partitions {
+		values[n] = strconv.FormatUint(uint64(n), 10)
+	}
+	return registry.NewFixedGauge("envoy_fanout_boundary_wait_seconds",
+		"Seconds a partition's owner has waited for its restore boundary, from its recovery's read, while the boundary is unread; 0 otherwise.",
+		metrics.Label{Name: "partition", Values: values})
 }
 
 // storeReadEvery is how long the service waits after a read of a store that failed before it
@@ -203,7 +219,8 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start. Its hooks (RegisterStandingMark,
+// (store.RegisterUnreadableSeries) from its start, and envoy_fanout_boundary_wait_seconds at 0 for
+// each partition of the settings (boundaryWaitGauge). Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
 // the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
@@ -211,10 +228,6 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		return nil, err
 	}
 	logger := cmp.Or(opts.Logger, slog.Default())
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return nil, fmt.Errorf("service: open JetStream: %w", err)
-	}
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
@@ -223,7 +236,8 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
-	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, &s.hooks)); err != nil {
+	var err error
+	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
 		return nil, err
 	}
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)

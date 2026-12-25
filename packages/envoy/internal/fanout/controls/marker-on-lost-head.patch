@@ -1,0 +1,18 @@
+Control marker-on-lost-head of the context_unknown marker (f-resolver part 4): a head that carries
+lost owes a context_unknown marker in each mailbox of its session, as an unknown resolution does,
+though the loss mark's own report already tells the library of the loss.
+It must fail TestALostHeadStoresNoMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestALostHeadStoresNoMarker$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -363,7 +363,8 @@
+ 	wasRegistered := before.Status == listenerwire.FanoutContextStatusRegistered
+ 	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
+ 	moved := applied && wasRegistered && st.Status == listenerwire.FanoutContextStatusRegistered && st.Cut != before.Cut && src.Context.Resolution != nil
+-	lost := applied && st.Status == StatusLost && src.Context.Head.Lost == ""
++	// Control marker-on-lost-head: a head that carries lost owes context_unknown markers too.
++	lost := applied && st.Status == StatusLost
+ 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
+ 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
+ 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}

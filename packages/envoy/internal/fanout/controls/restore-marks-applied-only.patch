@@ -1,0 +1,27 @@
+Control restore-marks-applied-only of stream_replaced on a restored identity (f-resolver part 5):
+the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS goes only into the
+contexts the partition had applied as registered, so a context whose head key holds a
+registration, a follow, an unfollow, a retirement or a loss mark the partition never applied gets
+none.
+It must fail TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -445,13 +445,10 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	for i, m := range rec.Gaps {
++	for _, m := range rec.Gaps {
+ 		mailboxes := registered
+-		if i+1 == rec.sourceGap {
+-			if mailboxes, err = w.headMailboxes(ctx, arm, registered); err != nil {
+-				return nil, err
+-			}
+-		}
++		// Control restore-marks-applied-only: the stream_replaced marker of a replaced identity
++		// goes only into the contexts the partition applied as registered.
+ 		if err := w.storeIn(ctx, mailboxes, m); err != nil {
+ 			return nil, err
+ 		}

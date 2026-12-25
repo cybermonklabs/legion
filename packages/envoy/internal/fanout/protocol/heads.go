@@ -24,14 +24,18 @@ import (
 //   - a head of an earlier epoch than the newest head read of the context is a record from before
 //     that restore, stored late by the source the restore removed: it takes no effect, and its
 //     revision is no revision of the bucket as it stands;
-//   - a creation record and a head that repeats the change in force (a confirmation, a collection
-//     record, or the same head a restore stores again) take no effect, though the revision of the
-//     newest head read moves to theirs;
+//   - a creation record and a head that repeats the change in force (a confirmation, a witness
+//     record, a collection record, or the same head a restore stores again) take no effect, though
+//     the revision of the newest head read moves to theirs, unless the resolver gives the
+//     registration in force another pair than the context's cut, which moves the cut to that pair,
+//     or unknown, which makes the context lost;
 //   - a head that carries lost, whatever its status, makes the context lost from its record on:
 //     it is no change, so it applies none, and only a registration's commit, which writes a head
-//     with no lost member, ends the loss;
-//   - every other head takes effect: its status, its registration's cut and accepted set, its
-//     follows and its retirement, at seq.
+//     with no lost member, ends the loss, of a loss mark or of an unknown resolution alike;
+//   - every other head takes effect: its status, its registration's cut, which is the pair the
+//     resolver gives it (ContextRecord.Resolution) and never the head's own registration_seq, its
+//     accepted set, its follows and its retirement, at seq; a registered one whose registration the
+//     resolver gives unknown makes the context lost instead.
 func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (ContextState, bool) {
 	if known && rec.Epoch < before.Epoch {
 		return before, false
@@ -51,10 +55,27 @@ func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (
 		}
 		st.Status = StatusLost
 		return st, true
+	case known && before.Status == StatusLost && (head.Change.ID == before.Change || head.Change.Kind != listenerwire.CatchupChangeRegistration):
+		return st, false
 	case known && head.Change.ID == before.Change:
+		if before.Status != listenerwire.FanoutContextStatusRegistered {
+			return st, false
+		}
+		if rec.unresolved() {
+			st.Status = StatusLost
+			return st, true
+		}
+		if pair, ok := rec.resolvedPair(); ok && pair.Seq != before.Cut {
+			st.Cut = pair.Seq
+			return st, true
+		}
 		return st, false
 	}
-	return headState(before, rec, seq), true
+	st = headState(before, rec, seq)
+	if st.Status == listenerwire.FanoutContextStatusRegistered && rec.unresolved() {
+		st.Status = StatusLost
+	}
+	return st, true
 }
 
 // headState is the state the head of rec, stored at seq, puts in force over before: before's
@@ -73,8 +94,8 @@ func headState(before ContextState, rec ContextRecord, seq uint64) ContextState 
 		Follows:  slices.Sorted(slices.Values(head.Follows)),
 		Absence:  before.Absence,
 	}
-	if head.Registration.ContextRetirementPair != nil {
-		st.Cut = head.Registration.Seq
+	if pair, ok := rec.resolvedPair(); ok {
+		st.Cut = pair.Seq
 	}
 	if st.Status == listenerwire.FanoutContextStatusRetired {
 		st.RetiredSeq = seq
@@ -167,8 +188,8 @@ func (f FollowState) Takes(subject string) (copied, unknown bool) {
 //
 // The change in force at at is not among later, so a record takes effect by its own form: the
 // first record of each change takes effect, but a collection record, and a registration's head
-// whose registration_seq is at or before at, which repeats the registration in force there, its
-// confirmation.
+// whose resolved pair (ContextRecord.Resolution) is at or before at, which repeats the registration
+// in force there, its confirmation.
 func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) FollowState {
 	var effective []*listenerwire.CatchupContextHead
 	var mark *listenerwire.CatchupContextHead
@@ -206,7 +227,7 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 			continue
 		}
 		seen[head.Change.ID] = true
-		if head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.ContextRetirementPair != nil && head.Registration.Seq <= at {
+		if pair, ok := rec.resolvedPair(); ok && head.Change.Kind == listenerwire.CatchupChangeRegistration && pair.Seq <= at {
 			continue
 		}
 		effective = append(effective, head)
@@ -319,7 +340,7 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 		switch {
 		case unknown:
 			result.ContextLost = append(result.ContextLost, key)
-		case copied && (notice || p.permitsScope(f.Scope, project, src.Subject)):
+		case copied && (notice || p.permitsScope(f.Scope, project, src.Subject, p.visibilityAt(project, src))):
 			recipients = append(recipients, recipient{key: key, project: project})
 		}
 	}

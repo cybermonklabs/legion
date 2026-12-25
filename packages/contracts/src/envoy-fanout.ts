@@ -114,6 +114,36 @@ export const FANOUT_WAKE_KINDS = [
 ] as const satisfies readonly WakeReportKind[];
 export type FanoutWakeKind = (typeof FANOUT_WAKE_KINDS)[number];
 
+/** The kinds of gap marker a rebuild owes before any later copy (FanoutRebuildGap): `stream_replaced`,
+ *  naming an identity of ENVOY_MAILBOXES a restore gave or one of ENVOY_NOTIFICATIONS a restore
+ *  replaced, and `retention`, at the first source after the checkpoint that the stream no longer
+ *  holds. */
+export const FANOUT_REBUILD_GAP_KINDS = [
+  "stream_replaced",
+  "retention",
+] as const satisfies readonly (typeof SESSION_GAP_KINDS)[number][];
+export type FanoutRebuildGapKind = (typeof FANOUT_REBUILD_GAP_KINDS)[number];
+
+/** The phases of a source's mailbox writes that the checkpoint's cursor names (FanoutCheckpoint's
+ *  cursor_phase): `copy`, the source's copies and the withheld markers in their place, then each
+ *  kind of marker the source owes, `registration`, `rebuild_complete` and `term`, and each gap
+ *  marker by its gap kind. Each phase's writes go in ascending order of the SHA-256 of their
+ *  mailbox subjects. */
+export const FANOUT_CURSOR_PHASES = [
+  "copy",
+  "registration",
+  "rebuild_complete",
+  "term",
+  "retention",
+  "stream_replaced",
+  "context_unknown",
+] as const satisfies readonly (
+  | "copy"
+  | Exclude<(typeof MARKER_KINDS)[number], "gap">
+  | (typeof SESSION_GAP_KINDS)[number]
+)[];
+export type FanoutCursorPhase = (typeof FANOUT_CURSOR_PHASES)[number];
+
 /**
  * The bounds of fan-out's own fields. A text field holds no control character, so its JSON is at
  * most twice its UTF-8 bytes and two quotes.
@@ -132,6 +162,15 @@ export const FANOUT_LIMITS = {
    *  lists, which the settings refuse past and envoy_fanout's wake-key capacity row is sized with.
    *  A wake for a project outside that list is counted, not kept. */
   wake_projects: 25,
+  /** The restores whose rebuild_complete one rebuild owes (FanoutOpenRebuild): the newest restore
+   *  of each of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout's stream. An earlier restore
+   *  on a stream's path owes none: the later one's rebuild takes its place. */
+  rebuild_restores: 3,
+  /** The gap markers one rebuild owes before any later copy (FanoutOpenRebuild): at most a
+   *  stream_replaced marker for each of ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS and a retention
+   *  marker, whatever the number of restores, since a recovery walks every restore from the
+   *  checkpoint's identities, which no commit moves until the rebuild ends. */
+  rebuild_gaps: 3,
 } as const;
 
 /** A holder: the pod name of the replica that holds a partition, which no JSON string escapes. */
@@ -152,11 +191,18 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   ENVOY_NOTIFICATIONS, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
- * - FanoutCheckpoint: ten stream identities of STREAM_ID_MAX_BYTES each (the source, the
+ * - FanoutCheckpoint: eleven stream identities of STREAM_ID_MAX_BYTES each (the source, the
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
- *   position, the first withheld source and both readers' buckets), ten sequences, a last pass time
- *   and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
- * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
+ *   position, the first withheld source, both readers' buckets and the cursor's head source),
+ *   thirteen sequences, a last pass time, a start wait time, the cursor's longest phase
+ *   `rebuild_complete`, a mailbox hash of 64 characters and a recovery id of
+ *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open rebuild at its
+ *   longest: a stream identity, three sequences, a wait time, FANOUT_LIMITS.rebuild_restores
+ *   recovery ids of that length and FANOUT_LIMITS.rebuild_gaps gaps, each the kind
+ *   `stream_replaced`, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
+ * - FanoutNonce: a 32-character nonce, a settling sequence, its owning source's stream identity of
+ *   STREAM_ID_MAX_BYTES and sequence, the phase `rebuild_complete` and a mailbox hash of 64
+ *   characters, each at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
  *   as many followed topic digests of 64 characters each, a presence time, an absence clock, and a
@@ -171,8 +217,8 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
-export const FANOUT_NONCE_MAX_BYTES = 74;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 4344;
+export const FANOUT_NONCE_MAX_BYTES = 299;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34760;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
@@ -252,6 +298,9 @@ export interface FanoutShape {
   /** Groups of optional fields a value holds all of where its field `field`, an enum, holds
    *  `word`, and none of otherwise. */
   readonly heldWhen?: readonly FanoutHeldWhen[];
+  /** Pairs of sequence fields, the first required, a value holds with the first at most the second
+   *  where it holds the second. */
+  readonly ordered?: readonly (readonly [string, string])[];
   readonly doc: string;
   readonly fields: readonly FanoutField[];
 }
@@ -270,6 +319,8 @@ export type FanoutClosedListName =
   | "damage_kind"
   | "damage_stream"
   | "wake_kind"
+  | "rebuild_gap_kind"
+  | "cursor_phase"
   | "project_visibility";
 
 /** The words of each closed list a field names. */
@@ -279,6 +330,8 @@ export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]
   damage_kind: FANOUT_DAMAGE_KINDS,
   damage_stream: FANOUT_DAMAGE_STREAMS,
   wake_kind: FANOUT_WAKE_KINDS,
+  rebuild_gap_kind: FANOUT_REBUILD_GAP_KINDS,
+  cursor_phase: FANOUT_CURSOR_PHASES,
   project_visibility: PROJECT_VISIBILITIES,
 };
 
@@ -399,8 +452,9 @@ export const FANOUT_SHAPES = {
       ["withheld_stream_id", "withheld_seq"],
       ["presence_stream_id", "presence_seq"],
       ["positions_stream_id", "positions_seq"],
+      ["cursor_stream_id", "cursor_seq", "cursor_phase", "cursor_mailbox_hash"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, the position of each of its readers of envoy_presence and envoy_session_positions, the rebuild its owner decided at a recovery from a restore until the rebuild has passed its boundary, the start of the owner's start wait, and the cursor of the head source's writes. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
     fields: [
       {
         name: "source_stream_id",
@@ -553,10 +607,157 @@ export const FANOUT_SHAPES = {
         optional: true,
         doc: "The last sequence of KV_envoy_session_positions the partition's positions reader took and weighed into the receipt series by the time of this batch. A successor resets the reader to the sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer positions_stream_id.",
       },
+      {
+        name: "open_rebuild",
+        go: "OpenRebuild",
+        type: { of: "object", shape: "FanoutOpenRebuild" },
+        optional: true,
+        doc: "The rebuild the partition's owner decided at its last recovery from a restore (FanoutOpenRebuild), stored before the rebuild's first marker, in a batch whose checkpoint names the position before the restore, and kept by every commit until the rebuild has passed its through; then dropped, and recovery_id and restored_through name the restore passed. Absent outside a rebuild.",
+      },
+      {
+        name: "start_wait_since",
+        go: "StartWaitSince",
+        type: { of: "time" },
+        optional: true,
+        doc: "When the owner's start wait began, on the clock of the owner that began it: the wait before any copy, at a start after a restore of envoy_context_records or below ENVOY_NOTIFICATIONS' first sequence, until each head value the start read has landed. An owner that recovers the partition before then keeps it, so no change of owner restarts the wait; envoy_fanout_landing_wait_seconds{wait=\"start\"} counts from it. Absent outside a start wait.",
+      },
+      {
+        name: "cursor_stream_id",
+        go: "CursorStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS the head source is a sequence of: the source whose mailbox writes are under way, past every settled source, which cursor_seq names.",
+      },
+      {
+        name: "cursor_seq",
+        go: "CursorSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The head source: the sequence, under cursor_stream_id, of the source whose mailbox writes are under way.",
+      },
+      {
+        name: "cursor_phase",
+        go: "CursorPhase",
+        type: { of: "enum", list: "cursor_phase" },
+        optional: true,
+        doc: "The phase of the head source's writes that holds its last confirmed write: copy for its copies and withheld markers, or the kind of a marker phase (FanoutCursorPhase). A source's phases go in the order the source owes them, and each phase's writes in ascending order of the SHA-256 of their mailbox subjects.",
+      },
+      {
+        name: "cursor_mailbox_hash",
+        go: "CursorMailboxHash",
+        type: { of: "digest" },
+        optional: true,
+        doc: "The SHA-256 of the mailbox subject of the head source's last confirmed write in cursor_phase, as 64 lowercase hexadecimal characters. A successor skips every recipient of the head source at or below it in that phase, and every phase before it, and keeps the predecessor's decision there; a nonce key at or below the committed cursor is never needed again.",
+      },
+      {
+        name: "backfill_through",
+        go: "BackfillThrough",
+        type: seq(1),
+        optional: true,
+        doc: "The cursor of the head source's backfill: the last retained source, under cursor_stream_id, that the backfill of the registration the head source is has copied. A successor resumes the backfill after it. Absent outside a backfill.",
+      },
+      {
+        name: "retention_first_seq",
+        go: "RetentionFirstSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The first sequence of the live retention gap the head source's writes name, under cursor_stream_id, as the owner read it live, so a successor names the same gap. Absent where the head source owes no retention gap.",
+      },
+    ],
+  },
+  FanoutOpenRebuild: {
+    kind: "record_part",
+    ordered: [
+      ["after", "through"],
+      ["after", "progress"],
+    ],
+    doc: "The rebuild a partition's owner decided at a recovery from a restore, which the partition's checkpoint holds from before the rebuild's first marker until the rebuild has passed through: the identity of ENVOY_NOTIFICATIONS its bounds are sequences of, the source it starts after, the restore boundary, the restores whose rebuild_complete it owes, the gap markers it owes before any later copy and the start of the boundary's wait. An owner that recovers the partition before then, on any replica, keeps all of it and decides none of it again. A later restore replaces it with the later recovery's own decision, which keeps the replaced rebuild's wait_since while that rebuild's boundary was not read yet, and the restores it named write no rebuild_complete: a restore that gave a stream its identity under a recovery id it does not name, or another identity of ENVOY_NOTIFICATIONS than stream_id.",
+    fields: [
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS when the recovery was read, which after and through are sequences of.",
+      },
+      {
+        name: "after",
+        go: "After",
+        type: seq(0),
+        doc: "The source the rebuild starts after.",
+      },
+      {
+        name: "through",
+        go: "Through",
+        type: seq(0),
+        optional: true,
+        doc: "The restore boundary, absent until the owner has read it: ENVOY_NOTIFICATIONS' last sequence, read once every value envoy_context_records held when the rebuild started has landed in the stream, never below after. The owner copies every source in source order, rebuilt or new, while it waits, and stores rebuild_complete in each mailbox registered at through only once it has passed through. An owner that recovers the partition before through is stored reads it again.",
+      },
+      {
+        name: "progress",
+        go: "Progress",
+        type: seq(0),
+        optional: true,
+        doc: "The last source under stream_id that the rebuild has settled, every copy and marker of it and of each source before it stored, as the owner's last commit during the rebuild names it; absent before any. A commit during a rebuild in place names the source the owner had reached, which may lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild after the later of after and progress, never after the checkpoint's position, and owes no gap marker once progress is above after.",
+      },
+      {
+        name: "wait_since",
+        go: "WaitSince",
+        type: { of: "time" },
+        optional: true,
+        doc: "When the restore boundary's wait began, on the clock of the owner that read the recovery: the time of the recovery read that decided this rebuild, or, where this rebuild replaced an open rebuild whose boundary was not read yet, that rebuild's wait_since. An owner that recovers the partition keeps it, so no change of owner restarts the wait; envoy_fanout_landing_wait_seconds{wait=\"boundary\"} counts from it until through is read. Absent in a rebuild decided before this field, whose wait counts from the recovering owner's own read.",
+      },
+      {
+        name: "recovery_ids",
+        go: "RecoveryIDs",
+        type: {
+          of: "list",
+          item: { of: "text", maxBytes: FANOUT_LIMITS.recovery_id_bytes },
+          minItems: 0,
+          maxItems: FANOUT_LIMITS.rebuild_restores,
+        },
+        doc: "The recovery id of each restore whose rebuild_complete the rebuild owes, the newest of each stream's chain the recovery recovers from, each once, at most FanoutRebuildRestoresMax.",
+      },
+      {
+        name: "gaps",
+        go: "Gaps",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "FanoutRebuildGap" },
+          minItems: 0,
+          maxItems: FANOUT_LIMITS.rebuild_gaps,
+          by: "stream_id",
+        },
+        doc: "Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream identity once, at most FanoutRebuildGapsMax.",
+      },
+    ],
+  },
+  FanoutRebuildGap: {
+    kind: "record_part",
+    doc: "One gap marker a rebuild owes before any later copy (FanoutOpenRebuild): its kind, the stream identity it names and the first sequence the gap may have lost. A stream_replaced marker that names another identity than ENVOY_MAILBOXES' goes also into the mailbox of each context of the partition whose head key holds a head.",
+    fields: [
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "rebuild_gap_kind" },
+        doc: "The gap's kind.",
+      },
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The stream identity the marker names: the identity of ENVOY_MAILBOXES a restore gave or one of ENVOY_NOTIFICATIONS a restore replaced, and for a retention marker ENVOY_NOTIFICATIONS' identity at the recovery.",
+      },
+      {
+        name: "first_seq",
+        go: "FirstSeq",
+        type: seq(1),
+        doc: "The first sequence under stream_id that the gap may have lost.",
+      },
     ],
   },
   FanoutNonce: {
     kind: "record",
+    together: [["source_stream_id", "source_seq", "phase", "mailbox_hash"]],
     doc: "The value of envoy_fanout's key nonce.<partition>.<copy id>: a re-store of the copy or marker whose id the key names, whose store was answered as a duplicate of a message that was not its own, so the partition's owner stores it again under its id and this nonce. The owner creates the key before that store again, an owner that recovers the partition reads it and stores the copy or marker again under the same nonce, and the owner deletes it once a checkpoint it committed reaches settle_seq. Each nonce has a key of its own, so no count of them stalls a partition.",
     fields: [
       {
@@ -570,6 +771,34 @@ export const FANOUT_SHAPES = {
         go: "SettleSeq",
         type: seq(1),
         doc: "The source sequence the partition's checkpoint reaches once the source whose processing owed the re-store has settled: that source's own sequence where the write names it, and never below one above the checkpoint in force when the nonce was recorded. The owner deletes the key once a checkpoint it committed reaches it.",
+      },
+      {
+        name: "source_stream_id",
+        go: "SourceStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS of the source that owns the re-store: the source whose write it is, which source_seq names.",
+      },
+      {
+        name: "source_seq",
+        go: "SourceSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The owning source's sequence under source_stream_id. The key is purgeable once the committed checkpoint's cursor is past the owning source, phase and mailbox_hash.",
+      },
+      {
+        name: "phase",
+        go: "Phase",
+        type: { of: "enum", list: "cursor_phase" },
+        optional: true,
+        doc: "The phase of the owning source's writes the re-store is a write of (FanoutCursorPhase).",
+      },
+      {
+        name: "mailbox_hash",
+        go: "MailboxHash",
+        type: { of: "digest" },
+        optional: true,
+        doc: "The SHA-256 of the re-store's mailbox subject, as 64 lowercase hexadecimal characters: its place in its phase's order.",
       },
     ],
   },
@@ -687,9 +916,10 @@ export const FANOUT_SHAPES = {
     maxBytes: FANOUT_AUTHORITY_STATE_MAX_BYTES,
     together: [
       ["pass_seq", "pass_at"],
+      ["pass_visibility", "pass_visibility_revision", "pass_visibility_at"],
       ["floor_visibility", "floor_revision"],
     ],
-    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its authority writer stores before the pass record that carries the line and which no restore of ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
+    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force, its last successful pass and its visibility in force, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its authority writer stores before the pass record that carries the line and which no restore of ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
     fields: [
       {
         name: "project",
@@ -716,6 +946,27 @@ export const FANOUT_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
+      },
+      {
+        name: "pass_visibility",
+        go: "PassVisibility",
+        type: { of: "enum", list: "project_visibility" },
+        optional: true,
+        doc: "The project's visibility in force for this partition: the visibility of the newest trusted pass line for the project that the partition read, whatever that line's read of the project's repositories; absent where that line carries none, and after a pass under new identities of ENVOY_NOTIFICATIONS or ENVOY_CONTROL. Not partition 0's floor.",
+      },
+      {
+        name: "pass_visibility_revision",
+        go: "PassVisibilityRevision",
+        type: seq(0),
+        optional: true,
+        doc: "The visibility_revision of that pass line, which only rises; present exactly where pass_visibility is.",
+      },
+      {
+        name: "pass_visibility_at",
+        go: "PassVisibilityAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "The covered time (covered_at) of that pass line's record, from which the visibility holds for the freshness window; present exactly where pass_visibility is. pass_at serves only a line that read the project's repositories.",
       },
       {
         name: "floor_visibility",
@@ -873,11 +1124,39 @@ export interface FanoutCheckpoint extends Kept {
   readonly presence_seq?: number;
   readonly positions_stream_id?: string;
   readonly positions_seq?: number;
+  readonly open_rebuild?: FanoutOpenRebuild;
+  readonly start_wait_since?: string;
+  readonly cursor_stream_id?: string;
+  readonly cursor_seq?: number;
+  readonly cursor_phase?: FanoutCursorPhase;
+  readonly cursor_mailbox_hash?: string;
+  readonly backfill_through?: number;
+  readonly retention_first_seq?: number;
+}
+
+export interface FanoutOpenRebuild extends Kept {
+  readonly stream_id: string;
+  readonly after: number;
+  readonly through?: number;
+  readonly progress?: number;
+  readonly wait_since?: string;
+  readonly recovery_ids: readonly string[];
+  readonly gaps: readonly FanoutRebuildGap[];
+}
+
+export interface FanoutRebuildGap extends Kept {
+  readonly kind: FanoutRebuildGapKind;
+  readonly stream_id: string;
+  readonly first_seq: number;
 }
 
 export interface FanoutNonce extends Kept {
   readonly nonce: string;
   readonly settle_seq: number;
+  readonly source_stream_id?: string;
+  readonly source_seq?: number;
+  readonly phase?: FanoutCursorPhase;
+  readonly mailbox_hash?: string;
 }
 
 export interface FanoutContextState extends Kept {
@@ -902,6 +1181,9 @@ export interface FanoutAuthorityState extends Kept {
   readonly keys: readonly string[];
   readonly pass_seq?: number;
   readonly pass_at?: string;
+  readonly pass_visibility?: (typeof PROJECT_VISIBILITIES)[number];
+  readonly pass_visibility_revision?: number;
+  readonly pass_visibility_at?: string;
   readonly floor_visibility?: (typeof PROJECT_VISIBILITIES)[number];
   readonly floor_revision?: number;
   readonly emptied_revision?: number;
@@ -1227,6 +1509,11 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
       );
     }
   }
+  for (const [low, high] of shape.ordered ?? []) {
+    if (high in out && (out[low] as number) > (out[high] as number)) {
+      fail(what, `holds ${low} above ${high}`);
+    }
+  }
   const known = new Set(shape.fields.map((field) => field.name));
   const unknown: Record<string, string> = {};
   for (const [name, value] of members) {
@@ -1240,8 +1527,8 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
  * The fan-out record of type `type` that JSON `text` holds, with each field it does not know kept
  * in `unknown`. Throws for text its type refuses: not one JSON object, a missing or malformed
  * field, a value past its bound, some but not all of a group of fields that come together, a group
- * of fields held where its enum field does not hold its word or lacking where it does, and an
- * encoding past its type's bound.
+ * of fields held where its enum field does not hold its word or lacking where it does, a pair of
+ * sequences out of order, and an encoding past its type's bound.
  */
 export function decodeFanout<K extends FanoutWireTypeName>(
   type: K,

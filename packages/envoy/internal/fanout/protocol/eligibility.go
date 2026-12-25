@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -19,14 +18,6 @@ type Scope struct {
 	ReadOnly    bool
 	ApproveOnly bool
 	Projects    []string
-}
-
-// VisibilityReader reads a project's visibility from Dispatch's project record: the core reads it
-// for the scope predicate, and partition 0's authority writer for each project's line of its pass
-// record. A read that fails answers its error, which the core takes as
-// native.ProjectVisibilityUnknown and the writer as a line that names no visibility.
-type VisibilityReader interface {
-	Visibility(ctx context.Context, project string) (ProjectVisibility, error)
 }
 
 // ProjectVisibility is one read of a project's visibility: native.ProjectVisibilityPublic or
@@ -71,6 +62,12 @@ type ContextRecord struct {
 	// context takes copies by always has its text; a touched topic whose key the bucket no longer
 	// holds has none.
 	Texts map[string]string
+	// Resolution is the resolver's result for the registration Head names
+	// (contextstate.ResolveRegistrationFrom), which the arm's adapter gives each head that is
+	// registered and carries no lost (store.HeadRecords.Resolve): a pair puts the registration in
+	// force from that pair, and unknown makes the context lost. A head with none takes its
+	// registration at the record's own sequence.
+	Resolution *listenerwire.CatchupResolutionResult
 }
 
 // IsRegistration reports whether the record's head names a registration as its newest change.
@@ -78,8 +75,20 @@ func (r ContextRecord) IsRegistration() bool {
 	return r.Head != nil && r.Head.Change.Kind == listenerwire.CatchupChangeRegistration
 }
 
-// StatusLost is the status of a context whose head in force carries a loss mark: it is copied
-// nothing until a registration ends the loss. A context no head speaks for has no state at all.
+func (r ContextRecord) resolvedPair() (native.ContextRetirementPair, bool) {
+	if r.Resolution == nil || r.Resolution.Outcome != listenerwire.CatchupResolutionPair || r.Resolution.Pair == nil {
+		return native.ContextRetirementPair{}, false
+	}
+	return *r.Resolution.Pair, true
+}
+
+func (r ContextRecord) unresolved() bool {
+	return r.Resolution != nil && r.Resolution.Outcome == listenerwire.CatchupResolutionUnknown
+}
+
+// StatusLost is the status of a context whose head in force carries a loss mark, or whose
+// registration the resolver gives unknown: it is copied nothing until a registration ends the
+// loss. A context no head speaks for has no state at all.
 const StatusLost = listenerwire.FanoutContextStatusUnknown
 
 // ContextState is one context's state, as the head in force on its subject and the newest head the
@@ -87,12 +96,14 @@ const StatusLost = listenerwire.FanoutContextStatusUnknown
 // listenerwire.FanoutContextState, with its topics by digest and its scope by the count of its
 // authority parts; an owner that recovers it reads Scope and Topics again from the bucket.
 type ContextState struct {
-	// Status is what the head in force says: registered, retired, or StatusLost for a head in
-	// force that carries a loss mark.
+	// Status is what the head in force says: registered, retired, or StatusLost for a lost
+	// context.
 	Status listenerwire.FanoutContextStatus
-	// Change is the change in force: a later head whose newest change is this one takes no effect.
+	// Change is the change in force: a later head whose newest change is this one takes no effect,
+	// unless its resolution moves the registration's pair.
 	Change string
-	// Cut is the registration in force's cut, its registration_seq; RetiredSeq the sequence the
+	// Cut is the registration in force's cut, the sequence of the pair the resolver gave it
+	// (ContextRecord.Resolution), or of its record where it gave none; RetiredSeq the sequence the
 	// retirement in force took effect at, 0 while none is.
 	Cut, RetiredSeq uint64
 	// Revision and Epoch are those of the newest head the owner read of the context, the revision a

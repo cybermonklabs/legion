@@ -1,0 +1,18 @@
+Control new-pair-marker-ignored of the marker at a new pair (f-resolver part 6): a head whose
+resolution moves its registration's pair moves the context's cut and appends no registration
+marker at the new pair, so a library never learns the context starts there.
+It must fail TestAMarkerAtANewPairStartsTheContextAtThatPair:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAMarkerAtANewPairStartsTheContextAtThatPair$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -371,7 +371,8 @@
+ 		return result, nil
+ 	}
+ 	p.storeContext(key, st, wasRegistered, src)
+-	if registration || moved {
++	// Control new-pair-marker-ignored: a pair that moves appends no registration marker.
++	if registration {
+ 		marker, err := p.registrationMarker(key, src)
+ 		if err != nil {
+ 			return Result{}, err

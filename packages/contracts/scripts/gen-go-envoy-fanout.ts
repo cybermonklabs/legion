@@ -59,10 +59,20 @@ const LISTS: Record<
     all: "AllFanoutWakeKinds",
     doc: "FanoutWakeKind is the kind of a wake a wake key keeps owed (FanoutOwedWake): followed_topic for a copy of a topic a session follows, and agent_message for a copy of a message sent to the session. Generated from FANOUT_WAKE_KINDS.",
   },
+  rebuild_gap_kind: {
+    type: "FanoutRebuildGapKind",
+    all: "AllFanoutRebuildGapKinds",
+    doc: "FanoutRebuildGapKind is the kind of a gap marker a rebuild owes before any later copy (FanoutRebuildGap): stream_replaced, naming an identity of ENVOY_MAILBOXES a restore gave or one of ENVOY_NOTIFICATIONS a restore replaced, and retention, at the first source after the checkpoint that the stream no longer holds. Generated from FANOUT_REBUILD_GAP_KINDS.",
+  },
+  cursor_phase: {
+    type: "FanoutCursorPhase",
+    all: "AllFanoutCursorPhases",
+    doc: "FanoutCursorPhase is the phase of a source's mailbox writes that the checkpoint's cursor names (FanoutCheckpoint.CursorPhase): copy, the source's copies and the withheld markers in their place, then each kind of marker the source owes, registration, rebuild_complete and term, and each gap marker by its gap kind. Generated from FANOUT_CURSOR_PHASES.",
+  },
   project_visibility: {
     type: "FanoutProjectVisibility",
     all: "AllFanoutProjectVisibilities",
-    doc: "FanoutProjectVisibility is the visibility of a project's line in an authority pass record, as partition 0's floor keeps it in the project's authority state: public or private. Generated from PROJECT_VISIBILITIES.",
+    doc: "FanoutProjectVisibility is the visibility of a project's line in an authority pass record: public or private. A partition's authority state keeps the newest trusted pass line's as the project's visibility in force (FanoutAuthorityState.PassVisibility), and partition 0's floor keeps its highest line's (FanoutAuthorityState.FloorVisibility). Generated from PROJECT_VISIBILITIES.",
   },
 };
 
@@ -72,6 +82,8 @@ const LIMIT_NAMES = {
   recovery_id_bytes: "FanoutRecoveryIDMaxBytes",
   context_topics: "FanoutContextTopicsMax",
   wake_projects: "FanoutWakeProjectsMax",
+  rebuild_restores: "FanoutRebuildRestoresMax",
+  rebuild_gaps: "FanoutRebuildGapsMax",
 } as const satisfies Record<keyof typeof FANOUT_LIMITS, string>;
 
 /** The Go identifier of each field kind of fanout.go. */
@@ -199,6 +211,12 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
         `{field: ${JSON.stringify(rule.field)}, word: ${JSON.stringify(rule.word)}, fields: ${goStrings(rule.fields)}}`
     );
     head.push(`heldWhen: []fanoutHeldWhen{${rules.join(", ")}}`);
+  }
+  if (shape.ordered !== undefined) {
+    const pairs = shape.ordered.map(
+      ([low, high]) => `{${JSON.stringify(low)}, ${JSON.stringify(high)}}`
+    );
+    head.push(`ordered: [][2]string{${pairs.join(", ")}}`);
   }
   const fields = shape.fields
     .map((field) => {

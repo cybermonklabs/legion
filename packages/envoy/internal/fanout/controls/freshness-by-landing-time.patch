@@ -7,7 +7,7 @@ It must fail the late-pass row, TestALatePassIsNotFresh, and the covered-time ro
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -175,7 +175,8 @@
+@@ -196,7 +196,8 @@
  		}
  		last = nil
  	}
@@ -17,16 +17,16 @@ It must fail the late-pass row, TestALatePassIsNotFresh, and the covered-time ro
  	if last != nil && last.At.After(covered) {
  		covered = last.At
  	}
-@@ -189,7 +190,7 @@
- 			state = listenerwire.FanoutAuthorityState{Project: line.Project, Keys: []string{}}
+@@ -213,7 +214,7 @@
  		}
- 		seq := src.Seq
--		state.PassSeq, state.PassAt = &seq, rec.CoveredAt
-+		state.PassSeq, state.PassAt = &seq, src.StoredAt
- 		p.state.Authority[line.Project] = state
- 	}
- 	return nil
-@@ -212,7 +213,7 @@
+ 		if read {
+ 			seq := src.Seq
+-			state.PassSeq, state.PassAt = &seq, rec.CoveredAt
++			state.PassSeq, state.PassAt = &seq, src.StoredAt
+ 		}
+ 		state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = "", nil, time.Time{}
+ 		if visible {
+@@ -243,7 +244,7 @@
  // control, the ENVOY_CONTROL identity src was read under, and covers a position stored at most the
  // freshness window before src, or after it.
  func (p *Partition) decidesAt(pass chainPass, src Source, control string) bool {

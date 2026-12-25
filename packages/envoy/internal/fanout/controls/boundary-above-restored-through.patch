@@ -1,18 +1,18 @@
 Control boundary-above-restored-through of fanout-v-engine: after a restore of ENVOY_NOTIFICATIONS
-the rebuild's boundary keeps the checkpoint's sequence, above restored_through, so the rebuild
-decides the new sources that took the lost ones' sequences before rebuild_complete.
-It must fail TestANotificationsRestoreEndsTheRebuildNoHigherThanRestoredThrough:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestANotificationsRestoreEndsTheRebuildNoHigherThanRestoredThrough$' ./internal/fanout/store/
+the rebuild starts at the checkpoint's sequence, above restored_through, so it never decides the
+new sources that took the lost ones' sequences again from the restored tail.
+It must fail TestANotificationsRestoreRebuildsTheNewSourcesBeforeRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestANotificationsRestoreRebuildsTheNewSourcesBeforeRebuildComplete$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -261,6 +261,7 @@
- 	if boundary.StreamID == chain.Identity {
- 		return boundary.Seq
- 	}
--	seq, _ := chain.Map(boundary.StreamID, boundary.Seq)
--	return seq
-+	// Control boundary-above-restored-through: the boundary keeps its sequence across a restore.
-+	_, _ = chain.Map(boundary.StreamID, boundary.Seq)
-+	return boundary.Seq
- }
+@@ -454,7 +454,8 @@
+ 		links, linked := source.Path(checkpoint.SourceStreamID)
+ 		if linked {
+ 			through := lowestRestoredThrough(links)
+-			after = min(checkpoint.SourceSeq, through)
++			// Control boundary-above-restored-through: the rebuild starts at the checkpoint's sequence, above restored_through.
++			after = checkpoint.SourceSeq
+ 			gap.Gap.Seq = max(checkpoint.SourceSeq, through) + 1
+ 		} else {
+ 			after = floor
