@@ -2,8 +2,8 @@
  *  bearer and no cookie (e2e/bearer-browser.ts): the server resolves the bearer on the
  *  identity read, the document socket and the live socket as the API does, refuses a read-only
  *  bearer's live socket and edits, signs in nobody for a bearer without the person scope, and
- *  closes a revoked bearer's document socket at its next credential check; the context reaches no host
- *  but the server */
+ *  closes a revoked bearer's document socket at its next credential check; a personal bearer
+ *  deletes and restores through the document's controls, and the context reaches no other host */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -21,7 +21,8 @@ import {
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
-import { answerOf, rowName, rowsStay, type StoredEditRow, storedRows } from "./kept-edits";
+import { answerOf, rowName, rowsStay, storedRows, type StoredEditRow } from "./kept-edits";
+import { setDocumentDeleteFlag } from "./safe-delete";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 
 declare global {
@@ -33,6 +34,9 @@ declare global {
 const SHOWS = "Written before the agent opened it.";
 
 const WATCH_MS = 3000;
+
+test.beforeEach(() => setDocumentDeleteFlag("a", "on"));
+test.afterEach(() => setDocumentDeleteFlag("a", "off"));
 
 interface MintedToken {
   readonly id: string;
@@ -374,6 +378,72 @@ test("an agent's page under its person's bearer loads as that person, sends the 
   });
 });
 
+// SLOW(>=2s): the bearer page loads the document and waits for the delete and restore to be drawn.
+test("an agent's clean-cookie page deletes and restores a written document with its personal bearer", async ({
+  browser,
+}) => {
+  const document = await agentDocument();
+  const token = await mint("The agent's delete and restore", ["person"]);
+  await withAgentPage(browser, token, async (page, context) => {
+    await page.goto(document.path);
+    await expect(signedInAs(page)).toHaveText("Signed in as alice");
+    await expect(documentEditor(page)).toContainText(SHOWS);
+    expect(await context.cookies(), "the agent starts with no cookie").toEqual([]);
+
+    const answerTo = (method: string, path: string) =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === method && new URL(response.url()).pathname === path
+      );
+    const artifactPath = `/api/v1/artifacts/${document.id}`;
+    await page
+      .getByTestId("artifact-header")
+      .getByRole("button", { name: "Delete", exact: true })
+      .click();
+    const confirmation = page.getByRole("dialog", { name: "Delete Notes?" });
+    const [deleted] = await Promise.all([
+      answerTo("DELETE", artifactPath),
+      confirmation.getByRole("button", { name: "Delete", exact: true }).click(),
+    ]);
+    expect(deleted.status(), "Delete succeeds under the personal bearer").toBe(204);
+    const deletedPage = page.getByTestId("deleted-document");
+    await expect(deletedPage).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
+    const read = await page.evaluate(async (path) => {
+      const response = await fetch(`${path}/text`);
+      const { code } = (await response.json()) as { code?: string };
+      return { code, status: response.status };
+    }, artifactPath);
+    expect(read, "the deleted document's text read is refused").toEqual({
+      code: "ARTIFACT_DELETED",
+      status: 410,
+    });
+
+    const [restored] = await Promise.all([
+      answerTo("POST", `${artifactPath}/restores`),
+      deletedPage.getByRole("button", { name: "Restore", exact: true }).click(),
+    ]);
+    expect(restored.status(), "Restore succeeds under the personal bearer").toBe(200);
+    await expect(deletedPage).toHaveCount(0);
+    await expect(documentEditor(page)).toContainText(SHOWS);
+    expect((await getArtifactText(document.id)).delete_count, "restore kept the delete count").toBe(
+      1
+    );
+
+    for (const response of [deleted, restored]) {
+      const request = response.request();
+      const method = request.method();
+      expect(
+        (await request.headerValue("authorization")) === `Bearer ${token.token}`,
+        `${method} used the personal bearer`
+      ).toBe(true);
+      expect(await request.headerValue("cookie"), `${method} sent no cookie`).toBeNull();
+      expect(await response.headerValue("set-cookie"), `${method} set no cookie`).toBeNull();
+    }
+    expect(await context.cookies(), "the agent ends with no cookie").toEqual([]);
+  });
+});
+
 // SLOW(>=2s): the read-only page's typing is watched for WATCH_MS for a stored edit or a saved row.
 test("an agent's page under a read-only bearer draws the document read-only while its live socket is refused, and stores nothing it types", async ({
   browser,
@@ -477,19 +547,15 @@ test("a revoked bearer's document socket closes, and the text its page had not s
     expect(open, "the page holds its document socket open").not.toEqual([]);
     await revoke(token);
     await expect
-      .poll(() => open.every(({ socket }) => socket.isClosed()), {
-        message: "the document socket open at the revoke closes",
-        timeout: 40_000,
-      })
+      .poll(
+        () =>
+          open.every(
+            ({ closed, heard }) =>
+              closed !== undefined && heard !== undefined && closed - heard < 30_000
+          ),
+        { message: "the document socket open at the revoke closes", timeout: 40_000 }
+      )
       .toBe(true);
-    for (const { closed, heard } of open) {
-      expect(heard, "the document socket received a frame").toBeDefined();
-      expect(closed, "the document socket's close was seen").toBeDefined();
-      expect(
-        (closed ?? 0) - (heard ?? 0),
-        "the server closed the socket, not the provider's 30 s idle drop"
-      ).toBeLessThan(30_000);
-    }
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
       timeout: 40_000,
     });
@@ -507,13 +573,14 @@ test("an agent's page reaches no host but the server: a fetch and a socket it op
 }) => {
   const other = await otherHost();
   const redirecting = await redirectingOrigin(other.origin);
+  let direct: { fetched: string; socket: string } | undefined;
   try {
     const token = await mint("The agent's page", ["person"]);
     await withAgentPage(browser, token, async (page) => {
       await page.goto("/");
       await expect(signedInAs(page)).toHaveText("Signed in as alice");
 
-      const attempts = await page.evaluate(async (origin) => {
+      direct = await page.evaluate(async (origin) => {
         const fetched = await fetch(`${origin}/fetched`).then(
           (response) => `answered ${response.status}`,
           (error: unknown) => `failed: ${String(error)}`
@@ -525,10 +592,6 @@ test("an agent's page reaches no host but the server: a fetch and a socket it op
         const socket = await outcome.promise;
         return { fetched, socket };
       }, other.origin);
-      expect(attempts.fetched, "the page's fetch to the other host fails").toMatch(/^failed: /u);
-      expect(attempts.socket, "the page's socket to the other host closes unopened").toMatch(
-        /^closed /u
-      );
     });
 
     let navigation = "";
@@ -563,6 +626,10 @@ test("an agent's page reaches no host but the server: a fetch and a socket it op
 
     await (await fetch(`${other.origin}/probe`)).text();
     expect(other.received(), "no request reaches the other host").toEqual(["GET /probe"]);
+    expect(direct?.fetched, "the page's fetch to the other host fails").toMatch(/^failed: /u);
+    expect(direct?.socket, "the page's socket to the other host closes unopened").toMatch(
+      /^closed /u
+    );
     expect(navigation, "the navigation through the redirect is blocked").toContain(
       "net::ERR_BLOCKED_BY_CLIENT"
     );
