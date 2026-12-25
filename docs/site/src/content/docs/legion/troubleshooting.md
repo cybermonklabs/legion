@@ -1959,6 +1959,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   An end names no `delivery=` though its start named one when an answer took the task back during
   the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
   and the task is sent again at its end.
+  A turn whose `agent_end` the worker stream lost when its connection broke still ends: the shim
+  holds each turn end until the daemon acknowledges it (`turn_end_ack`), and after its next hello
+  it sends again each end the daemon did not acknowledge, unless a later turn has started since.
   When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
   `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
   next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
@@ -1968,6 +1971,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   send of its task again, and writes neither line.
   A claim a daemon restart restored in a turn writes neither line for its first start, which may
   be the start of the turn the earlier daemon recorded.
+- **`supervise: the shim sent again a turn end this claim's machine has taken; it ends no later
+  turn`** at Info, with `turnEnd=` (the shim's number of the end) and `state=`, means the daemon
+  recorded that turn end before the connection broke and its acknowledgement did not reach the
+  shim, which sent the end again after its hello. The daemon acknowledges it again and does
+  nothing else. **`supervise: the shim was not told that this turn end is recorded; it sends the
+  end again when it next connects`** at Info, with `turnEnd=` and `error=`, is that
+  acknowledgement failing to go out. Nothing to do for either.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
   prompt of the task made moot while the send was still starting. The daemon writes no prompt and

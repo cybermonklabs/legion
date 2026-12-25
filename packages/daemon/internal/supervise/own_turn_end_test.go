@@ -1,6 +1,9 @@
 package supervise
 
 import (
+	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,4 +197,67 @@ func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 		}
 		h.wantState(StateIdle)
 	})
+}
+
+type ackingConn struct {
+	*fake.Conn
+	mu   sync.Mutex
+	acks []uint64
+}
+
+func (c *ackingConn) AckTurnEnd(_ context.Context, turnEnd uint64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acks = append(c.acks, turnEnd)
+	return nil
+}
+
+func (c *ackingConn) acked() []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.acks)
+}
+
+func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	conn := &ackingConn{Conn: h.conn}
+	h.conns.Register(testToken, conn)
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 1})
+	h.wantState(StateIdle)
+	if got := conn.acked(); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("acknowledged %v once the turn end was taken, want [1]", got)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantState(StateWorking)
+	h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
+	h.wantPrompts(0)
+	task := h.pending().ID
+
+	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 1})
+	h.wantState(StateWorking)
+	h.wantPrompts(0)
+	if got := conn.acked(); !slices.Equal(got, []uint64{1, 1}) {
+		t.Fatalf("acknowledged %v after the shim sent turn end 1 again, want [1 1]: the shim holds what is not acknowledged", got)
+	}
+
+	h.mustQuiet(StreamTurnEnd{Claim: testToken, Number: 2})
+	h.wantState(StateIdle)
+	if sent := h.wantPrompts(1); sent[0].DeliveryID != task {
+		t.Fatalf("sent delivery %s once the later turn ended, want %s", sent[0].DeliveryID, task)
+	}
+	if got := conn.acked(); !slices.Equal(got, []uint64{1, 1, 2}) {
+		t.Fatalf("acknowledged %v, want [1 1 2]", got)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken, DeliveryID: task})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.wantState(StateIdle)
+	if got := conn.acked(); !slices.Equal(got, []uint64{1, 1, 2}) {
+		t.Fatalf("acknowledged %v after an end of an older shim, which numbers none, want [1 1 2]", got)
+	}
 }

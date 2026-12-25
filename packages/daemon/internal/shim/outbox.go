@@ -3,6 +3,7 @@ package shim
 import (
 	"log"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -12,33 +13,70 @@ type outbox struct {
 	mu      sync.Mutex
 	conn    net.Conn
 	w       *shimwire.Writer
-	backlog [][][]byte
+	backlog []queued
 	dropped bool
 	log     *log.Logger
 	kept    int
+	unacked []queued
+}
+
+type queued struct {
+	lines   [][]byte
+	turnEnd uint64
 }
 
 func (o *outbox) send(frames ...[][]byte) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.sendFrames(frames)
+}
+
+func (o *outbox) sendTurnStart(frames ...[][]byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.unacked = nil
+	o.sendFrames(frames)
+}
+
+func (o *outbox) sendTurnEnd(turnEnd uint64, end []byte, frames ...[][]byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.write(queued{lines: [][]byte{end}, turnEnd: turnEnd})
+	o.sendFrames(frames)
+}
+
+func (o *outbox) sendFrames(frames [][][]byte) {
 	for _, frame := range frames {
 		if len(frame) > 0 {
-			o.write(frame)
+			o.write(queued{lines: frame})
 		}
 	}
 }
 
-func (o *outbox) write(frame [][]byte) {
+func (o *outbox) write(frame queued) {
 	if o.w != nil {
-		if writeLines(o.w, frame) == nil {
+		if writeLines(o.w, frame.lines) == nil {
+			o.wrote(frame)
 			return
 		}
 		_ = o.conn.Close()
 		o.conn, o.w = nil, nil
 	}
 	o.backlog = append(o.backlog, frame)
-	o.kept += len(frame)
+	o.kept += len(frame.lines)
 	o.trim()
+}
+
+func (o *outbox) wrote(frame queued) {
+	if frame.turnEnd != 0 {
+		o.unacked = append(o.unacked, frame)
+	}
+}
+
+func (o *outbox) acknowledged(turnEnd uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.unacked = slices.DeleteFunc(o.unacked, func(frame queued) bool { return frame.turnEnd <= turnEnd })
 }
 
 func (o *outbox) trim() {
@@ -52,8 +90,8 @@ func (o *outbox) trim() {
 }
 
 func (o *outbox) dropOldest() {
-	o.kept -= len(o.backlog[0])
-	o.backlog[0] = nil
+	o.kept -= len(o.backlog[0].lines)
+	o.backlog[0] = queued{}
 	o.backlog = o.backlog[1:]
 }
 
@@ -66,14 +104,27 @@ func writeLines(w *shimwire.Writer, lines [][]byte) error {
 	return nil
 }
 
-func (o *outbox) attach(conn net.Conn, w *shimwire.Writer) {
+func (o *outbox) attach(conn net.Conn, w *shimwire.Writer, turnEndAcks bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if turnEndAcks {
+		for _, frame := range o.unacked {
+			if writeLines(w, frame.lines) != nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		if n := len(o.unacked); n > 0 {
+			o.log.Printf("[worker-shim] sent again the %d turn end(s) the daemon had not acknowledged", n)
+		}
+	}
 	for len(o.backlog) > 0 {
-		if writeLines(w, o.backlog[0]) != nil {
+		frame := o.backlog[0]
+		if writeLines(w, frame.lines) != nil {
 			_ = conn.Close()
 			return
 		}
+		o.wrote(frame)
 		o.dropOldest()
 	}
 	o.backlog = nil

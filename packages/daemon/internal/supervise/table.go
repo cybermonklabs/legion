@@ -33,7 +33,12 @@ type StreamTurnStart struct {
 	DeliveryID string
 }
 
-type StreamTurnEnd struct{ Claim claim.Token }
+// StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
+// that end, 0 from a shim that numbers none.
+type StreamTurnEnd struct {
+	Claim  claim.Token
+	Number uint64
+}
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
 
@@ -1457,6 +1462,38 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Info("supervise: a turn this daemon never saw begin has ended; the task it holds unread is sent now",
 		"delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
 	return m.sendPending(ctx)
+}
+
+type takenTurnEnd struct {
+	generation, number uint64
+}
+
+func (t takenTurnEnd) took(generation, number uint64) bool {
+	return number != 0 && t.generation == generation && number <= t.number
+}
+
+type turnEndAcker interface {
+	AckTurnEnd(ctx context.Context, turnEnd uint64) error
+}
+
+func (m *Machine) takeTurnEnd(ctx context.Context, number uint64) {
+	m.turnEndTaken = takenTurnEnd{generation: m.claim.Generation, number: number}
+	m.ackTurnEnd(ctx, number)
+}
+
+func (m *Machine) ackTurnEnd(ctx context.Context, number uint64) {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return
+	}
+	acker, ok := conn.(turnEndAcker)
+	if !ok {
+		return
+	}
+	if err := acker.AckTurnEnd(ctx, number); err != nil {
+		m.log.Info("supervise: the shim was not told that this turn end is recorded; it sends the end again when it next connects",
+			"turnEnd", number, "error", err)
+	}
 }
 
 func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }

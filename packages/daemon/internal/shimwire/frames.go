@@ -57,6 +57,7 @@ const (
 	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
+	TypeTurnEndAck                   = "turn_end_ack"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -373,7 +374,12 @@ type LauncherStopResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+// HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered
+// turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
+// on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
+type HelloAck struct {
+	TurnEndAcks bool `json:"turnEndAcks,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -414,7 +420,18 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-type AgentEnd struct{}
+// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
+// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
+// it is 0 from a shim that numbers no turn end.
+type AgentEnd struct {
+	TurnEnd uint64 `json:"turnEnd,omitempty"`
+}
+
+// TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
+// lower, so the shim no longer holds them to send again.
+type TurnEndAck struct {
+	TurnEnd uint64 `json:"turnEnd"`
+}
 
 const PromptStatusCompleted = "completed"
 
@@ -579,13 +596,17 @@ func (ModelTotals) FrameType() string                  { return TypeModelTotals 
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
 func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
+func (TurnEndAck) FrameType() string                   { return TypeTurnEndAck }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -617,7 +638,15 @@ func (f AgentStart) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentStart, plain(f))
 }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
+
+func (f TurnEndAck) MarshalJSON() ([]byte, error) {
+	type plain TurnEndAck
+	return marshalFrame(TypeTurnEndAck, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -1196,7 +1225,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:
@@ -1210,7 +1239,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		return decodeInto[AgentEnd](trimmed)
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
@@ -1275,6 +1304,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[ModelTotalsFinal](trimmed)
 	case TypeLegionSetModel:
 		return decodeInto[LegionSetModel](trimmed)
+	case TypeTurnEndAck:
+		return decodeInto[TurnEndAck](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

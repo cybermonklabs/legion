@@ -941,6 +941,31 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	}
 }
 
+func TestTheHelloAckAnnouncesTurnEndAcksAndANumberedTurnEndIsAcknowledged(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.dial()
+	p.send(shimwire.Hello2{BootToken: testToken})
+	if ack := p.expect(shimwire.TypeHelloAck).(shimwire.HelloAck); !ack.TurnEndAcks {
+		t.Fatalf("hello_ack = %#v, want it to say the daemon acknowledges turn ends", ack)
+	}
+	if event, ok := h.next().(Hello); !ok {
+		t.Fatalf("first event = %#v, want Hello", event)
+	}
+	p.send(shimwire.AgentEnd{TurnEnd: 7})
+	p.send(shimwire.AgentEnd{})
+	for _, want := range []Event{TurnEnd{Claim: testClaim, Number: 7}, TurnEnd{Claim: testClaim}} {
+		if event := h.next(); event != want {
+			t.Fatalf("event = %#v, want %#v", event, want)
+		}
+	}
+	if err := h.conn().AckTurnEnd(context.Background(), 7); err != nil {
+		t.Fatalf("AckTurnEnd: %v", err)
+	}
+	if ack := p.expect(shimwire.TypeTurnEndAck).(shimwire.TurnEndAck); ack.TurnEnd != 7 {
+		t.Fatalf("turn_end_ack = %#v, want turn end 7", ack)
+	}
+}
+
 func TestGetStateReadsIsStreaming(t *testing.T) {
 	for _, streaming := range []bool{true, false} {
 		h := startListener(t, harnessOptions{})

@@ -573,6 +573,7 @@ type Machine struct {
 	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
+	turnEndTaken          takenTurnEnd
 	cutTurnOf             string
 	replaced              string
 	carried               sentences
@@ -918,6 +919,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
+	}
+	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
+		defer func() {
+			if err == nil && m.refusal == nil {
+				m.takeTurnEnd(ctx, end.Number)
+			}
+		}()
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
@@ -1592,6 +1600,13 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case StreamTurnStart:
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
+			return false, nil
+		}
+	case StreamTurnEnd:
+		if m.turnEndTaken.took(m.claim.Generation, ev.Number) {
+			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
+				"turnEnd", ev.Number, "state", m.claim.State)
+			m.ackTurnEnd(ctx, ev.Number)
 			return false, nil
 		}
 	case StreamPromptResult:

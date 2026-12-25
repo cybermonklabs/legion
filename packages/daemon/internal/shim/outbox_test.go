@@ -44,7 +44,7 @@ func outboxShim() *shim {
 
 func attachConn(s *shim, limit int) *lineConn {
 	conn := &lineConn{limit: limit}
-	s.out.attach(conn, shimwire.NewWriter(conn))
+	s.out.attach(conn, shimwire.NewWriter(conn), true)
 	return conn
 }
 
@@ -81,10 +81,10 @@ func reassembled(t *testing.T, lines []string) []byte {
 
 func ompSequence(t *testing.T, id string) (frame []byte, lines [][]byte) {
 	t.Helper()
-	frame = fmt.Appendf(nil, `{"type":"agent_end","messages":[{"role":"assistant","content":%q}]}`, strings.Repeat("x", 3<<20))
+	frame = fmt.Appendf(nil, `{"type":"tool_execution_end","toolCallId":"toolu_1","toolName":"bash","result":{"content":%q}}`, strings.Repeat("x", 3<<20))
 	chunks, err := shimwire.SplitChunks(id, frame)
 	if err != nil {
-		t.Fatalf("chunk Oh My Pi's agent_end: %v", err)
+		t.Fatalf("chunk Oh My Pi's tool_execution_end: %v", err)
 	}
 	for _, chunk := range chunks {
 		line, err := json.Marshal(chunk)
@@ -124,7 +124,7 @@ func writeStdout(t *testing.T, stdout *os.File, lines ...[]byte) {
 func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *testing.T) {
 	t.Parallel()
 	s := outboxShim()
-	frame, sequence := ompSequence(t, "omp-agent-end")
+	frame, sequence := ompSequence(t, "omp-tool-end")
 
 	first := attachConn(s, 3)
 	stdout, pumped := pumpOf(t, s)
@@ -153,7 +153,7 @@ func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *tes
 		t.Fatalf("the replay is %d lines (closed: %t), want %d on an open connection: the sequence and the plain line behind it", got, second.closed, len(sequence)+1)
 	}
 	if got := reassembled(t, second.lines[:len(sequence)]); !bytes.Equal(got, frame) {
-		t.Fatalf("the replayed sequence carries %d bytes, want the %d of Oh My Pi's agent_end", len(got), len(frame))
+		t.Fatalf("the replayed sequence carries %d bytes, want the %d of Oh My Pi's tool_execution_end", len(got), len(frame))
 	}
 	if got := second.lines[len(sequence)]; got != string(plain(2)) {
 		t.Fatalf("the replay ends with %.80s, want the plain line written after the sequence", got)
@@ -164,7 +164,7 @@ func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T)
 	t.Parallel()
 	s := outboxShim()
 	_, abandoned := ompSequence(t, "omp-abandoned")
-	frame, sequence := ompSequence(t, "omp-agent-end")
+	frame, sequence := ompSequence(t, "omp-tool-end")
 	stdout, pumped := pumpOf(t, s)
 	writeStdout(t, stdout, abandoned[:2]...)
 	writeStdout(t, stdout, sequence...)
@@ -174,7 +174,7 @@ func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T)
 	if got := len(s.out.backlog); got != 2 {
 		t.Fatalf("the backlog holds %d frames, want the abandoned prefix and the whole second sequence", got)
 	}
-	if first, second := len(s.out.backlog[0]), len(s.out.backlog[1]); first != 2 || second != len(sequence) {
+	if first, second := len(s.out.backlog[0].lines), len(s.out.backlog[1].lines); first != 2 || second != len(sequence) {
 		t.Fatalf("the backlog frames hold %d and %d lines, want 2 and %d", first, second, len(sequence))
 	}
 	conn := attachConn(s, 2+len(sequence))
@@ -187,6 +187,6 @@ func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T)
 		}
 	}
 	if got := reassembled(t, conn.lines[2:]); !bytes.Equal(got, frame) {
-		t.Fatalf("the second sequence carries %d bytes, want the %d of Oh My Pi's agent_end", len(got), len(frame))
+		t.Fatalf("the second sequence carries %d bytes, want the %d of Oh My Pi's tool_execution_end", len(got), len(frame))
 	}
 }

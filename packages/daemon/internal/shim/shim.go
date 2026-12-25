@@ -146,7 +146,8 @@ type shim struct {
 	cancelEvidence  context.CancelFunc
 	stateSizeLogged sync.Once
 
-	order sync.Mutex
+	order    sync.Mutex
+	turnEnds uint64
 
 	children *subreaper.Guard
 
@@ -235,12 +236,15 @@ func (s *shim) connect() (acked bool, err error) {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
+	var ack shimwire.HelloAck
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
+		frame, err := shimwire.Decode(line)
+		if acked, ok := frame.(shimwire.HelloAck); err == nil && ok {
+			ack = acked
 			break
 		}
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
@@ -257,7 +261,7 @@ func (s *shim) connect() (acked bool, err error) {
 		<-s.loop.Done()
 		return true, nil
 	}
-	s.out.attach(conn, w)
+	s.out.attach(conn, w, ack.TurnEndAcks)
 	defer s.out.detach(conn)
 	for {
 		line, err := r.ReadLine()
@@ -272,7 +276,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -297,6 +301,9 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.ModelTotals:
 		s.readTotals(f)
+		return
+	case shimwire.TurnEndAck:
+		s.out.acknowledged(f.TurnEnd)
 		return
 	}
 	s.order.Lock()
@@ -325,9 +332,24 @@ func (s *shim) toChild(line []byte) {
 }
 
 func (s *shim) toDaemon(frame shimwire.Frame) {
-	if line := s.encode(frame); line != nil {
-		s.out.send([][]byte{line})
+	if _, ended := frame.(shimwire.AgentEnd); ended {
+		s.endTurn()
+		return
 	}
+	line := s.encode(frame)
+	if line == nil {
+		return
+	}
+	if _, started := frame.(shimwire.AgentStart); started {
+		s.out.sendTurnStart([][]byte{line})
+		return
+	}
+	s.out.send([][]byte{line})
+}
+
+func (s *shim) endTurn(after ...[][]byte) {
+	s.turnEnds++
+	s.out.sendTurnEnd(s.turnEnds, s.encode(shimwire.AgentEnd{TurnEnd: s.turnEnds}), after...)
 }
 
 func (s *shim) encode(frame shimwire.Frame) []byte {
@@ -575,13 +597,22 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 	s.order.Lock()
 	owed := s.dedupe.AgentFrame(frame)
 	written := make([][][]byte, 0, 1+len(owed))
-	written = append(written, lines)
+	if _, ended := frame.(shimwire.AgentEnd); !ended {
+		written = append(written, lines)
+	}
 	for _, f := range owed {
 		if line := s.encode(f); line != nil {
 			written = append(written, [][]byte{line})
 		}
 	}
-	s.out.send(written...)
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.out.sendTurnStart(written...)
+	case shimwire.AgentEnd:
+		s.endTurn(written...)
+	default:
+		s.out.send(written...)
+	}
 	s.order.Unlock()
 	if summary := summarize(frame); summary != "" {
 		s.log.Print(summary)

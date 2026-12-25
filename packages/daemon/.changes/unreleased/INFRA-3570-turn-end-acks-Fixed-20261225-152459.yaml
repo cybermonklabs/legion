@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A turn end that the worker stream lost when its connection broke no longer leaves the claim
+  `working`. The shim numbers each turn end (`agent_end` carries `turnEnd`) and holds it until
+  the daemon answers `turn_end_ack`, which the daemon sends once it has recorded the end; after
+  a reconnect it sends again each end it holds, unless a later turn has started. The daemon
+  takes each number once for a generation, so an end sent again ends no later turn. The shim
+  sends its own short `agent_end` in place of the agent's whole one, whose members the daemon
+  never read. Both orders of a rollout keep working: the daemon's `hello_ack` says
+  `turnEndAcks`, and a shim sends no end again to a daemon that does not say it; the daemon
+  acknowledges only a numbered end, so an older shim never reads the new frame.
+time: 2026-12-25T15:24:59Z
+custom:
+  Issue: INFRA-3570
