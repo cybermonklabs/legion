@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,12 +30,18 @@ const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WA
 // TestTheAuditRequiresObservedRequestsAndCompleteRuns holds the audit's judgments to their inputs,
 // without a hub: a server-observed request needs a confirmed record of its own connection and
 // subject, and its failure names the record files' candidates of both; a trace line the rig cannot
-// read or tie to a connection fails, a serving start that exits before the target stops it fails, a
-// line a start writes once the rig signalled it to stop names no store, a missing-store hold needs
-// two persisted retries, or two redeliveries of the relay's, after the naming line, a kick waits
-// until every candidate has ended and fails naming one that never does, a driven session's consumer
-// is no bind of the process, and an aliased call keeps its site. Each row fails where its judgment
-// is removed.
+// read or tie to a connection fails, and one it reads keeps the time its member traced it; a
+// serving start that exits before the target stops it fails, and so does an untagged start that
+// does not serve on a hub that holds every store its process needs at its start, and an untagged
+// first-hub run that never requests a store it needs; a line a start writes once the rig signalled
+// it to stop names no store; a missing-store hold needs two persisted retries, or two redeliveries
+// of the relay's, after the naming line, each relay read at the time its member traced it; a kick
+// waits until every candidate has ended and fails naming one that never does, and each connection
+// it drops needs a reconnect line of its own name; a control needs a create or update a listed site
+// of its process sends; the first hub's Apply is held to each key of a configuration as the server
+// answers it; a readiness read that waits for its answer delays no read after it; a driven
+// session's consumer is no bind of the process, and an aliased call keeps its site. Each row fails
+// where its judgment is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
@@ -101,17 +110,19 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			name, line, subject string
 			want                bool
 			bad                 bool
+			at                  string
 		}{
-			{"PUB", `[1] 2026/12/23 01:00:00.000001 [TRC] 127.0.0.1:40001 - cid:9 - "v:go:dispatch" - "RUN01/dispatch/machine" - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "$JS.API.STREAM.NAMES", true, false},
-			{"HPUB IPv6", `[TRC] [::1]:40001 - cid:9 - <<- [HPUB $JS.API.STREAM.INFO.S _INBOX.x 12 14]`, "$JS.API.STREAM.INFO.S", true, false},
-			{"route forward", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false},
-			{"route HMSG", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [HMSG RUN01 $JS.API.STREAM.NAMES 2 4]`, "", false, false},
-			{"system connection", `[TRC] SYSTEM - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false},
-			{"outgoing", `[TRC] 127.0.0.1:40001 - cid:9 - ->> [MSG $JS.API.STREAM.NAMES 1 2]`, "", false, false},
-			{"payload is not ingress", `[TRC] 127.0.0.1:40001 - cid:9 - <<- MSG_PAYLOAD: ["$JS.API.STREAM.NAMES"]`, "", false, false},
-			{"bad PUB arity", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES]`, "", false, true},
-			{"bad byte count", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x nope]`, "", false, true},
-			{"unparseable endpoint", `[TRC] localhost:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, true},
+			{"PUB", `[1] 2026/12/23 01:00:00.000001 [TRC] 127.0.0.1:40001 - cid:9 - "v:go:dispatch" - "RUN01/dispatch/machine" - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "$JS.API.STREAM.NAMES", true, false, "2026/12/23 01:00:00.000001"},
+			{"HPUB IPv6", `[1] 2026/12/23 01:00:02.500000 [TRC] [::1]:40001 - cid:9 - <<- [HPUB $JS.API.STREAM.INFO.S _INBOX.x 12 14]`, "$JS.API.STREAM.INFO.S", true, false, "2026/12/23 01:00:02.500000"},
+			{"a client's line with no time", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, true, ""},
+			{"route forward", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false, ""},
+			{"route HMSG", `[TRC] 127.0.0.1:40001 - rid:9 - <<- [HMSG RUN01 $JS.API.STREAM.NAMES 2 4]`, "", false, false, ""},
+			{"system connection", `[TRC] SYSTEM - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, false, ""},
+			{"outgoing", `[TRC] 127.0.0.1:40001 - cid:9 - ->> [MSG $JS.API.STREAM.NAMES 1 2]`, "", false, false, ""},
+			{"payload is not ingress", `[TRC] 127.0.0.1:40001 - cid:9 - <<- MSG_PAYLOAD: ["$JS.API.STREAM.NAMES"]`, "", false, false, ""},
+			{"bad PUB arity", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES]`, "", false, true, ""},
+			{"bad byte count", `[TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x nope]`, "", false, true, ""},
+			{"unparseable endpoint", `[TRC] localhost:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", false, true, ""},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				got, ok, err := parseIngress("n1", 17, row.line)
@@ -120,6 +131,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				}
 				if ok && got.source != "n1:17" {
 					t.Fatalf("source = %q", got.source)
+				}
+				if ok && got.at.Format(traceTime) != row.at {
+					t.Fatalf("traced at %s, want %s", got.at.Format(traceTime), row.at)
 				}
 			})
 		}
@@ -195,6 +209,90 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		if problems := addedSettingsProblems("webhook-listener", some, some); len(problems) != 0 {
 			t.Fatalf("two runs that request the same store fail with %q", problems)
+		}
+	})
+	t.Run("an untagged start on a hub that holds every store its process needs at its start serves", func(t *testing.T) {
+		served := startReport{ServedAfter: "1s"}
+		for _, row := range []struct {
+			name        string
+			process     string
+			starts      []startReport
+			startsServe bool
+			failures    int
+		}{
+			{"each start served", storesites.WebhookListener, []startReport{served, served}, true, 0},
+			{"a restart that served no point", storesites.WebhookListener, []startReport{served, {}}, true, 1},
+			{"starts that exited before serving", storesites.Dispatch, []startReport{{Exited: true, ExitCode: 1}, {Exited: true, ExitCode: 1}}, true, 2},
+			{"the reach-back Job exiting 0 each time", storesites.ReachBack, []startReport{{Exited: true}, {Exited: true}}, true, 0},
+			{"the reach-back Job exiting 1", storesites.ReachBack, []startReport{{Exited: true}, {Exited: true, ExitCode: 1}}, true, 1},
+			{"a hub that lacks a store the process needs at its start", storesites.WebhookListener, []startReport{{}, {}}, false, 0},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				judged := &errorsOf{TB: t}
+				judgeRun(judged, &result{Process: row.process, Build: untagged, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe})
+				if len(judged.errors) != row.failures {
+					t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
+				}
+			})
+		}
+	})
+	t.Run("an untagged first-hub run fails on each store it needs that it never requested", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.WebhookListener)
+		settings := productionRun(p, firstHub, untagged, true).settings
+		needed := neededStores(list, p.Name, settings)
+		if len(needed) < 2 {
+			t.Fatalf("%s needs %v, fewer than two stores", p.Name, needed)
+		}
+		res := &result{Process: p.Name, Build: untagged, Hub: firstHub, Account: "RUN01", Settings: settings,
+			Starts: []startReport{{ServedAfter: "1s"}, {ServedAfter: "1s"}}, startsServe: true}
+		for _, store := range needed[1:] {
+			res.Requested = append(res.Requested, "INFO "+store)
+		}
+		judged := &errorsOf{TB: t}
+		judgeFirstHub(judged, list, res)
+		if len(judged.errors) != 1 || !strings.Contains(judged.errors[0], "never requested "+needed[0]+",") {
+			t.Fatalf("the judgment of a run that requested all but %s is %q", needed[0], judged.errors)
+		}
+	})
+	t.Run("a control sees a create or update a listed site of its process sends, which no delete or restore is", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.ReachBack)
+		settings := productionRun(p, controlHub, untagged, false).settings
+		const store = "KV_envoy_webhook_redelivery"
+		if !gatedWrites(list, p.Name, settings)[storeVerb{store: store, verb: storesites.VerbCreate}] {
+			t.Fatalf("the register lists no create of %s by %s", store, p.Name)
+		}
+		for _, row := range []struct {
+			name    string
+			written []storeVerb
+			fails   bool
+		}{
+			{"a delete alone", []storeVerb{{store: store, verb: storesites.VerbDelete}}, true},
+			{"a restore alone", []storeVerb{{store: store, verb: storesites.VerbRestore}}, true},
+			{"a create of a store no listed site of the process creates", []storeVerb{{store: "KV_envoy_sessions", verb: storesites.VerbCreate}}, true},
+			{"a delete and the create a listed site sends", []storeVerb{{store: store, verb: storesites.VerbDelete}, {store: store, verb: storesites.VerbCreate}}, false},
+			{"the update a listed site sends", []storeVerb{{store: store, verb: storesites.VerbUpdate}}, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				res := &result{Process: p.Name, Build: untagged, Settings: settings, written: map[storeVerb]bool{}}
+				for _, write := range row.written {
+					res.written[write] = true
+				}
+				judged := &errorsOf{TB: t}
+				judgeControlWrites(judged, list, res)
+				if failed := len(judged.errors) > 0; failed != row.fails {
+					t.Fatalf("the control's judgment of %v is %q, want a failure %t", row.written, judged.errors, row.fails)
+				}
+			})
+		}
+	})
+	t.Run("the first hub's Apply is held to each key of a configuration as the server answers it", func(t *testing.T) {
+		before := json.RawMessage(`{"name":"KV_x","num_replicas":1,"allow_atomic":true,"allow_batched":true,"metadata":{"_nats.ver":"2.15.4"}}`)
+		after := json.RawMessage(`{"name":"KV_x","num_replicas":3,"metadata":{"_nats.ver":"2.15.4","_nats.level":"1"}}`)
+		want := []string{"allow_atomic true -> <nil>", "allow_batched true -> <nil>", "num_replicas 1 -> 3"}
+		if got := configChanges(t, before, after); !slices.Equal(got, want) {
+			t.Fatalf("the changes are %q, want %q", got, want)
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {
@@ -343,6 +441,98 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		if got := repeatedEventsReaching(t, list, p.Name, settings, store); !slices.Equal(got, []string{"ci-copy-reference"}) {
 			t.Fatalf("repeated events = %v", got)
+		}
+	})
+	t.Run("a relay GET counts at the time its member traced it", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.WebhookListener)
+		settings := productionRun(p, appliedHub, untagged, true).settings
+		const store = "ENVOY_CI_COPIES"
+		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
+		names := func(line string) bool { return namesMissing(line, only) }
+		lines, err := relayNamingLines(relayLineAsWritten, names)
+		if err != nil || len(lines) != 1 {
+			t.Fatalf("the relay's own line names %s %d times: %v", store, len(lines), err)
+		}
+		namedAt := lines[0].at
+		traced := func(subject string, at time.Time) streamObservation {
+			line := fmt.Sprintf(`[7] %s [TRC] 127.0.0.1:40001 - cid:9 - <<- [PUB %s _INBOX.x 2]`, at.In(time.Local).Format(traceTime), subject)
+			observation, ok, err := parseIngress("n1", 0, line)
+			if !ok || err != nil {
+				t.Fatalf("the trace line %q reads as %+v, %t, %v", line, observation, ok, err)
+			}
+			return observation
+		}
+		get := "$JS.API.STREAM.MSG.GET." + store
+		observed := []streamObservation{
+			traced(get, namedAt.Add(-time.Hour)),
+			traced(get, namedAt.Add(-time.Millisecond)),
+			traced("$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS", namedAt.Add(time.Second)),
+			traced(get, namedAt.Add(2*relayRedeliveryMax)),
+			traced(get, namedAt.Add(relayRedeliveryMax)),
+		}
+		o := &redeliveryObserver{store: store, names: names, ingress: func(testing.TB) []streamObservation { return observed }, startedAt: namedAt.Add(-time.Minute)}
+		proof := o.read(t, []retryProgress{{}}, relayLineAsWritten+"\n")
+		if got := proof[0]; got.Initial != 1 || !slices.Equal(got.Ordinals, []int{2, 3}) || !got.complete() {
+			t.Fatalf("counted %+v from GETs traced before and after the naming line, want the naming read 1 and the redeliveries 2 and 3", got)
+		}
+	})
+	t.Run("each connection a kick drops needs a reconnect line of its own name", func(t *testing.T) {
+		const listener = "envoy-listener legion-rt-kg7sb-zxnht"
+		jsonLine := func(message, name string) string {
+			line, err := json.Marshal(map[string]string{"time": "2026-12-24T22:43:57.1Z", "level": "INFO", "msg": message, "name": name, "server": "2 of 3"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(line) + "\n"
+		}
+		textLine := func(name string) string {
+			return `time=2026-12-24T22:43:57.100Z level=INFO msg="envoy nats reconnected" name=` + name + ` server="2 of 3"` + "\n"
+		}
+		defaultLine := `2026/12/24 22:43:57 INFO envoy nats reconnected name="` + listener + `" server="2 of 3"` + "\n"
+		kicked := []string{listener, "envoy-role-lane", "envoy-session-consumers"}
+		for _, row := range []struct {
+			name, output string
+			missing      []string
+		}{
+			{"a line of each, in slog's JSON, text and default forms", jsonLine("envoy nats reconnected", "envoy-role-lane") + textLine("envoy-session-consumers") + defaultLine, nil},
+			{"two reconnects of one connection, and none of another", defaultLine + defaultLine + jsonLine("envoy nats reconnected", "envoy-role-lane"), []string{"envoy-session-consumers"}},
+			{"a disconnect line, which is no reconnect", jsonLine("envoy nats disconnected", "envoy-role-lane") + textLine("envoy-session-consumers") + defaultLine, []string{"envoy-role-lane"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if got := unreconnected(kicked, row.output); !slices.Equal(got, row.missing) {
+					t.Fatalf("the connections with no reconnect line of their own are %q, want %q", got, row.missing)
+				}
+			})
+		}
+	})
+	t.Run("a readiness read that waits for its answer delays no read after it", func(t *testing.T) {
+		const answer = 600 * time.Millisecond
+		arrivals := make(chan time.Time, 64)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			arrivals <- time.Now()
+			select {
+			case <-time.After(answer):
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(target.Close)
+		l := &launch{name: "a process whose readiness answers slowly", process: storesites.Process{Readiness: &storesites.Readiness{Path: "/healthz", Pass: "2xx", Timeout: "3s"}}}
+		stop := make(chan struct{})
+		reads := l.readiness(t, &started{port: target.Listener.Addr().(*net.TCPAddr).Port, began: time.Now()}, stop)
+		var seen []time.Time
+		for range 8 {
+			seen = append(seen, testwait.Receive(t, "a readiness read of the slow target", arrivals))
+		}
+		close(stop)
+		if read := <-reads; len(read.failed) > 0 || read.count < len(seen) {
+			t.Fatalf("the reads showed %+v, want %d or more and none failed", read, len(seen))
+		}
+		const slack = 150 * time.Millisecond
+		for i := 1; i < len(seen); i++ {
+			if gap := seen[i].Sub(seen[i-1]); gap > 100*time.Millisecond+slack {
+				t.Fatalf("read %d came %s after the one before it, whose answer takes %s: past the 100 ms cadence and %s of slack", i+1, gap, answer, slack)
+			}
 		}
 	})
 	t.Run("a kick waits for every candidate's terminal line", func(t *testing.T) {

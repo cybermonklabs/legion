@@ -81,6 +81,43 @@ func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T
 	}
 }
 
+// The hub's ElectionBound bounds the wait for the first meta leader, its /jsz reads included: a
+// member's monitor that takes a read and never answers it ends the wait at the bound, and the start
+// goes afresh, as a start whose members elect none does. It fails where a read outlives the bound.
+func TestTheElectionBoundEndsAMonitorReadThatNeverAnswers(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(monitor.Close)
+	h := &Hub{http: &http.Client{Transport: &http.Transport{}}, ctx: testwait.Context(t), electionBound: 300 * time.Millisecond,
+		Monitors: []string{monitor.URL, monitor.URL, monitor.URL}}
+	t.Cleanup(h.http.CloseIdleConnections)
+	var elected bool
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		elected = h.elected(t, false)
+	}()
+	t.Cleanup(func() {
+		close(release)
+		<-finished
+	})
+	const slack = 2 * time.Second
+	select {
+	case <-finished:
+	case <-time.After(h.electionBound + slack):
+		t.Fatalf("the wait for the first meta leader still ran %s after it began, past its bound of %s, on /jsz reads that never answer", h.electionBound+slack, h.electionBound)
+	}
+	if elected {
+		t.Fatalf("the wait answered a meta leader from monitors that never answered")
+	}
+}
+
 func standInSettle(t *testing.T, members func(now time.Time) map[string][]map[string]any) (string, error) {
 	t.Helper()
 	h := &Hub{http: &http.Client{Transport: &http.Transport{}}, ctx: testwait.Context(t)}

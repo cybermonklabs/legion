@@ -62,9 +62,10 @@ type Config struct {
 	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster reads and probes JetStream as it.
 	AdminSeed string
 	// ElectionBound, where set, bounds the wait for the members' first JetStream meta leader once
-	// each member is ready: a start whose members elect none within it is logged and started
-	// afresh, once, and the fresh start's members electing none within it fails the start, naming
-	// that wait. Unset, that wait gives up with the test's other waits.
+	// each member is ready, each /jsz read of that wait included: a start whose members elect none
+	// within it is logged and started afresh, once, and the fresh start's members electing none
+	// within it fails the start, naming that wait. Unset, that wait gives up with the test's other
+	// waits.
 	ElectionBound time.Duration
 }
 
@@ -224,14 +225,17 @@ const electionWait = "one JetStream meta leader holding every member current and
 func (h *Hub) elected(t testing.TB, fresh bool) bool {
 	t.Helper()
 	began := time.Now()
-	election := t
+	election, reads := t, h.ctx
 	if h.electionBound > 0 {
+		var cancel context.CancelFunc
+		reads, cancel = context.WithDeadline(h.ctx, began.Add(h.electionBound))
+		defer cancel()
 		giveUp, bounded := testwait.GiveUpAt(t)
 		if !fresh && (!bounded || began.Add(h.electionBound).Before(giveUp)) {
 			var reading string
 			if !testwait.Holds(h.electionBound, testwait.Poll, func() bool {
 				var holds bool
-				reading, holds = h.metaLeader()
+				reading, holds = h.metaLeader(reads)
 				return holds
 			}) {
 				t.Logf("the members elected no %s within %s of being ready (%s): starting the cluster afresh, once", electionWait, h.electionBound, reading)
@@ -243,15 +247,15 @@ func (h *Hub) elected(t testing.TB, fresh bool) bool {
 		}
 		election = within(t, h.electionBound)
 	}
-	reading := testwait.Until(election, electionWait, h.metaLeader)
+	reading := testwait.Until(election, electionWait, func() (string, bool) { return h.metaLeader(reads) })
 	h.Elected, h.Fresh = time.Since(began), fresh
 	t.Logf("%s, %s after the members were ready", reading, h.Elected.Round(time.Millisecond))
 	return true
 }
 
-// metaLeader reads each member's /jsz: whether they name one meta leader that holds its two
-// followers current and online, and what they name.
-func (h *Hub) metaLeader() (string, bool) {
+// metaLeader reads each member's /jsz under ctx: whether they name one meta leader that holds its
+// two followers current and online, and what they name.
+func (h *Hub) metaLeader(ctx context.Context) (string, bool) {
 	leader, ready := "", 0
 	for i := range h.Monitors {
 		var info struct {
@@ -263,7 +267,7 @@ func (h *Hub) metaLeader() (string, bool) {
 				}
 			} `json:"meta_cluster"`
 		}
-		if err := h.Monitor(i, "/jsz", &info); err != nil {
+		if err := h.monitor(ctx, i, "/jsz", &info); err != nil {
 			return err.Error(), false
 		}
 		if info.Meta.Leader == "" || (leader != "" && leader != info.Meta.Leader) {
@@ -351,8 +355,10 @@ func (h *Hub) StopCallout(t testing.TB) {
 
 // Monitor reads member i's loopback-only HTTP monitoring endpoint path into into, without an
 // environment proxy.
-func (h *Hub) Monitor(i int, path string, into any) (err error) {
-	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.Monitors[i]+path, nil)
+func (h *Hub) Monitor(i int, path string, into any) error { return h.monitor(h.ctx, i, path, into) }
+
+func (h *Hub) monitor(ctx context.Context, i int, path string, into any) (err error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.Monitors[i]+path, nil)
 	if err != nil {
 		return err
 	}
@@ -545,7 +551,6 @@ func (h *Hub) awaitCluster(t testing.TB) {
 	})
 }
 
-// bounded is a test whose waits give up at end.
 type bounded struct {
 	testing.TB
 	end time.Time
@@ -555,7 +560,6 @@ type bounded struct {
 // (testwait.GiveUpAt).
 func (b bounded) Deadline() (time.Time, bool) { return b.end.Add(testwait.Margin()), true }
 
-// within is t with its waits ending d from now, or t where its own waits give up first.
 func within(t testing.TB, d time.Duration) testing.TB {
 	end := time.Now().Add(d)
 	if giveUp, ok := testwait.GiveUpAt(t); ok && giveUp.Before(end) {

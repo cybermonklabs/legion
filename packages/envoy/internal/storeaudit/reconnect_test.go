@@ -1,8 +1,10 @@
 package storeaudit_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,18 +15,17 @@ import (
 
 // reconnect drives the reconnect event: it drops each connection of l's process, as a broken link
 // drops it (cluster.kick), and fails t unless it dropped at least one and each comes back within
-// kickSettle, as one line of the process's output for each shows. In the storeaudit pass the kick
-// waits behind the recorder's gate until every candidate has ended (gatedKick), so that it cuts off
-// no store request. The watches the process makes again on the new connections fall in the start's
-// window, which follows its events. It answers what it did, for the report.
+// kickSettle, as a line of the process's output that names it shows for each. In the storeaudit
+// pass the kick waits behind the recorder's gate until every candidate has ended (gatedKick), so
+// that it cuts off no store request. The watches the process makes again on the new connections
+// fall in the start's window, which follows its events. It answers what it did, for the report.
 func (c *cluster) reconnect(t testing.TB, acc *runAccount, r run, l *launch, s *started, recordPath string) string {
 	t.Helper()
-	var n int
-	var reconnected bool
+	var kicked, missing []string
 	kick := func() {
 		seen := len(s.Output.String())
-		n = c.kick(t, acc.name, l.id.user())
-		reconnected = awaitReconnects(s, seen, n, kickSettle)
+		kicked = c.kick(t, acc.name, l.id.user())
+		missing = awaitReconnects(s, seen, kicked, kickSettle)
 	}
 	gated := ""
 	if r.build == storeaudit {
@@ -38,12 +39,12 @@ func (c *cluster) reconnect(t testing.TB, acc *runAccount, r run, l *launch, s *
 		kick()
 	}
 	switch {
-	case n == 0:
+	case len(kicked) == 0:
 		t.Errorf("%s %s on %s: the kick dropped no connection of the process, so the reconnect event was not driven", r.process.Name, r.build, acc.name)
-	case !reconnected:
-		t.Errorf("%s %s on %s: the kick dropped %d connections, and the output logged no reconnect of each within %s", r.process.Name, r.build, acc.name, n, kickSettle)
+	case len(missing) > 0:
+		t.Errorf("%s %s on %s: the kick dropped the connections %q, and the output logged no reconnect of %q within %s", r.process.Name, r.build, acc.name, kicked, missing, kickSettle)
 	}
-	return fmt.Sprintf("%d connections dropped%s; each reconnected within %s: %t", n, gated, kickSettle, reconnected)
+	return fmt.Sprintf("%d connections dropped%s, %q; each reconnected within %s: %t", len(kicked), gated, kicked, kickSettle, len(missing) == 0)
 }
 
 // kickSettle bounds a storeaudit run's wait, before its kick, for every candidate of the process to
@@ -88,10 +89,61 @@ func gatedKick(t testing.TB, path string, bound time.Duration, kick func()) []si
 	return nil
 }
 
-// awaitReconnects waits up to bound for s's output after its first seen bytes to log n
-// reconnects, one for each connection a kick dropped, and answers whether it did.
-func awaitReconnects(s *started, seen, n int, bound time.Duration) bool {
-	return testwait.Holds(bound, 100*time.Millisecond, func() bool {
-		return strings.Count(s.Output.String()[seen:], "envoy nats reconnected") >= n
+// awaitReconnects waits up to bound for s's output after its first seen bytes to log a reconnect of
+// each connection a kick dropped, kicked by name, and answers the names it logged none of.
+func awaitReconnects(s *started, seen int, kicked []string, bound time.Duration) []string {
+	var missing []string
+	testwait.Holds(bound, 100*time.Millisecond, func() bool {
+		missing = unreconnected(kicked, s.Output.String()[seen:])
+		return len(missing) == 0
 	})
+	return missing
+}
+
+func unreconnected(kicked []string, output string) []string {
+	logged := map[string]int{}
+	for line := range strings.Lines(output) {
+		if name, ok := reconnectedName(line); ok {
+			logged[name]++
+		}
+	}
+	var missing []string
+	for _, name := range kicked {
+		if logged[name] == 0 {
+			missing = append(missing, name)
+			continue
+		}
+		logged[name]--
+	}
+	return missing
+}
+
+func reconnectedName(line string) (string, bool) {
+	const message = "envoy nats reconnected"
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "{") {
+		var entry struct{ Msg, Name string }
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.Msg != message {
+			return "", false
+		}
+		return entry.Name, true
+	}
+	_, attrs, found := strings.Cut(line, message)
+	if !found {
+		return "", false
+	}
+	_, value, found := strings.Cut(" "+attrs, " name=")
+	if !found {
+		return "", false
+	}
+	if !strings.HasPrefix(value, `"`) {
+		name, _, _ := strings.Cut(value, " ")
+		return name, true
+	}
+	quoted, err := strconv.QuotedPrefix(value)
+	if err != nil {
+		return "", false
+	}
+	name, err := strconv.Unquote(quoted)
+	return name, err == nil
 }

@@ -323,10 +323,10 @@ func (c *cluster) connections(t testing.TB, since time.Time) []connection {
 
 // kick drops each open connection whose user is user on each member, as a broken link drops it,
 // through the system account's kick request ($SYS.REQ.SERVER.<id>.KICK): the client reconnects.
-// It answers how many it dropped.
-func (c *cluster) kick(t testing.TB, account, user string) int {
+// It answers the name of each connection it dropped.
+func (c *cluster) kick(t testing.TB, account, user string) []string {
 	t.Helper()
-	kicked := 0
+	var kicked []string
 	for i := range c.Monitors {
 		var varz struct {
 			ID string `json:"server_id"`
@@ -340,28 +340,28 @@ func (c *cluster) kick(t testing.TB, account, user string) int {
 		if err := c.Monitor(i, "/connz?auth=true&acc="+url.QueryEscape(account)+"&limit=100000", &page); err != nil {
 			t.Fatalf("read n%d's /connz of %s: %v", i+1, account, err)
 		}
-		var cids []uint64
+		var conns []connection
 		for _, conn := range page.Connections {
 			if conn.User == user {
-				cids = append(cids, conn.CID)
+				conns = append(conns, conn)
 			}
 		}
-		if len(cids) == 0 {
+		if len(conns) == 0 {
 			continue
 		}
 		sys, err := testnats.ConnectSeed(t, c.URLs[i], c.sysSeed, nats.Name("storeaudit system"))
 		if err != nil {
 			t.Fatalf("connect to n%d as the system user: %v", i+1, err)
 		}
-		for _, cid := range cids {
-			body, _ := json.Marshal(map[string]uint64{"cid": cid})
+		for _, conn := range conns {
+			body, _ := json.Marshal(map[string]uint64{"cid": conn.CID})
 			msg, err := sys.Request(fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", varz.ID), body, 5*time.Second)
 			if err != nil {
 				sys.Close()
-				t.Fatalf("kick connection %d on n%d: %v", cid, i+1, err)
+				t.Fatalf("kick connection %d on n%d: %v", conn.CID, i+1, err)
 			}
-			t.Logf("$ kick %s's connection %d on n%d: %s", user, cid, i+1, msg.Data)
-			kicked++
+			t.Logf("$ kick %s's connection %d (%q) on n%d: %s", user, conn.CID, conn.Name, i+1, msg.Data)
+			kicked = append(kicked, conn.Name)
 		}
 		sys.Close()
 	}
@@ -554,19 +554,42 @@ func (c *cluster) listen(t testing.TB, acc *runAccount) *listening {
 	return l
 }
 
-// streamsOf is each stream of acc with its configuration, as its admin reads them. A stream just
-// made or given more copies has no leader for a moment, and a cluster's stream list names it
-// missing then, so the list is read again until it names none.
-func (c *cluster) streamsOf(t testing.TB, acc *runAccount) map[string]nats.StreamConfig {
+func (c *cluster) typedStreamsOf(t testing.TB, acc *runAccount) map[string]nats.StreamConfig {
+	t.Helper()
+	streams := map[string]nats.StreamConfig{}
+	for name, raw := range c.streamsOf(t, acc) {
+		var cfg nats.StreamConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatalf("read %s's configuration: %v: %s", name, err, raw)
+		}
+		streams[name] = cfg
+	}
+	return streams
+}
+
+// streamsOf is each stream of acc with its configuration as the server answers it, each key whole,
+// as its admin reads them: nats.go's StreamConfig drops each key it does not know, such as
+// allow_atomic and allow_batched. A stream just made or given more copies has no leader for a
+// moment, and a cluster's stream list names it missing then, so the list is read again until it
+// names none.
+func (c *cluster) streamsOf(t testing.TB, acc *runAccount) map[string]json.RawMessage {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
-	var streams map[string]nats.StreamConfig
+	var streams map[string]json.RawMessage
 	testwait.Until(t, "a stream list of "+acc.name+" that names no stream missing", func() ([]string, bool) {
-		infos, missing := listAll[nats.StreamInfo](t, conn, "$JS.API.STREAM.LIST", 30*time.Second)
-		streams = map[string]nats.StreamConfig{}
+		infos, missing := listAll[struct {
+			Config json.RawMessage `json:"config"`
+		}](t, conn, "$JS.API.STREAM.LIST", 30*time.Second)
+		streams = map[string]json.RawMessage{}
 		for _, info := range infos {
-			streams[info.Config.Name] = info.Config
+			var named struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(info.Config, &named); err != nil {
+				t.Fatalf("read a stream's name: %v: %s", err, info.Config)
+			}
+			streams[named.Name] = info.Config
 		}
 		return missing, len(missing) == 0
 	})

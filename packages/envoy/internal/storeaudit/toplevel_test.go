@@ -208,6 +208,14 @@ func TestTheControlsSeeEachGatedWriteInTheWebhookListenerUnderTheReleasesGrantSt
 	theControlsSeeEachGatedWrite(t, storesites.WebhookListener, grantRelease, storeaudit)
 }
 
+func TestTheControlsSeeEachGatedWriteInTheWebhookListenerUnderTheReducedGrantUntagged(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.WebhookListener, grantLessAbsent, untagged)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheWebhookListenerUnderTheReducedGrantStoreaudit(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.WebhookListener, grantLessAbsent, storeaudit)
+}
+
 func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatchUnderTheReleasesGrantUntagged(t *testing.T) {
 	theControlsSeeEachGatedWrite(t, storesites.DispatchListener, grantRelease, untagged)
 }
@@ -216,12 +224,28 @@ func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatchUnderTheReleases
 	theControlsSeeEachGatedWrite(t, storesites.DispatchListener, grantRelease, storeaudit)
 }
 
+func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatchUnderTheReducedGrantUntagged(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.DispatchListener, grantLessAbsent, untagged)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatchUnderTheReducedGrantStoreaudit(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.DispatchListener, grantLessAbsent, storeaudit)
+}
+
 func TestTheControlsSeeEachGatedWriteInDispatchUnderTheReleasesGrantUntagged(t *testing.T) {
 	theControlsSeeEachGatedWrite(t, storesites.Dispatch, grantRelease, untagged)
 }
 
 func TestTheControlsSeeEachGatedWriteInDispatchUnderTheReleasesGrantStoreaudit(t *testing.T) {
 	theControlsSeeEachGatedWrite(t, storesites.Dispatch, grantRelease, storeaudit)
+}
+
+func TestTheControlsSeeEachGatedWriteInDispatchUnderTheReducedGrantUntagged(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.Dispatch, grantLessAbsent, untagged)
+}
+
+func TestTheControlsSeeEachGatedWriteInDispatchUnderTheReducedGrantStoreaudit(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.Dispatch, grantLessAbsent, storeaudit)
 }
 
 func TestTheControlsSeeEachGatedWriteInTheReachBackJobUnderTheReleasesGrantUntagged(t *testing.T) {

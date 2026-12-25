@@ -10,9 +10,10 @@ import (
 )
 
 // parseIngress reads one line of a member's protocol trace at offset in its output: a client's PUB
-// or HPUB of a $JS.API.STREAM. subject. A line of a route, gateway or leaf link, or of a client the
-// server runs itself, is no client's. A client's line it cannot read is an error, so that no request
-// drops out of the audit unread.
+// or HPUB of a $JS.API.STREAM. subject, with the time the member traced it, which nats-server's log
+// writes in its local time to the microsecond. A line of a route, gateway or leaf link, or of a
+// client the server runs itself, is no client's. A client's line it cannot read is an error, so
+// that no request drops out of the audit unread.
 func parseIngress(member string, offset int, line string) (streamObservation, bool, error) {
 	var observation streamObservation
 	prefix, operation, incoming := strings.Cut(line, " - <<- [")
@@ -81,8 +82,16 @@ func parseIngress(member string, offset int, line string) (streamObservation, bo
 	if !strings.HasPrefix(fields[1], "$JS.API.STREAM.") {
 		return observation, false, nil
 	}
-	return streamObservation{member: member, client: client, cid: cid, subject: fields[1], source: fmt.Sprintf("%s:%d", member, offset)}, true, nil
+	head, _, _ := strings.Cut(prefix, " [TRC] ")
+	_, stamp, stamped := strings.Cut(head, "] ")
+	at, err := time.ParseInLocation(traceTime, stamp, time.Local)
+	if !stamped || err != nil {
+		return bad()
+	}
+	return streamObservation{member: member, client: client, cid: cid, subject: fields[1], source: fmt.Sprintf("%s:%d", member, offset), at: at}, true, nil
 }
+
+const traceTime = "2006/01/02 15:04:05.000000"
 
 // memberPorts names each member by its client port, the remote port of a recorded socket.
 func (c *cluster) memberPorts(t testing.TB) map[string]string {
