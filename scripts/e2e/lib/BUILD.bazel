@@ -76,6 +76,22 @@ tool_harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "daemon_go_job_script_test",
+    size = "small",
+    src = "daemon-go-job-script.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-run.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
 harness_test(
     name = "go_caches_test",
     size = "small",

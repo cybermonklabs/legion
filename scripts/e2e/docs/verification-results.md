@@ -181,6 +181,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `k-attribution-what-decides-a-pull-request-issue` — five pull requests of one parent and its child: one on `legion/<child>` whose title and body name the parent first and the child second, one whose branch names no issue and whose body names one, one on `legion/<child>` whose URL a person linked to a third issue, one whose branch names no issue, whose title names one issue and whose URL a person linked to another, and two rows the driver stores credited to the parent under attribution rule 1, one open and one merged, which only the reconcile can re-judge
 
   the branch deciding the first, the body the second, and the person's link the third and the fourth, each row naming the source that decided it (`branch`, `title_body`, `external_link`).
+  Every row, the two the reconcile re-judges included, holds the attribution rule the live intake stamped on the first pull request's row, which must be a rule newer than 1: the case reads the rule from that judgement and names no rule number of its own.
   The child's result stands at its pull request's head, while the parent's check takes none of it and its result at that commit reads at another commit.
   The reconcile moves both stored rows from the parent to the child, the merged one included, and each move appends one `issue.pull_request_attribution_changed` on the parent and one on the child, naming the issue the pull request left, the issue it reached and the source.
   The controls are in the case:
@@ -235,15 +236,30 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST /api/v1/issues/{key}/results`, the same run fails at `the-results-route-is-served` and stops there:
+Built from this checkout with `POST /api/v1/issues/{key}/results` taken out, the same run passes its setup, fails at `the-results-route-is-served` and stops there.
+The control deletes the route's declaration, `packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go`, and that route's `dispatch_result` row in `packages/envoy/internal/dispatch/api/going_catalogue.go`, without which the server refuses to start.
+A commit older than the record route is no control of this driver: its setup writes each project's default repository (`PUT /api/v1/projects/{key}/default-repository`), which such a server answers 404, so the run stops before its first case.
 
 ```sh
-mkdir -p "$TMPDIR/base-src"
-git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
-DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/verification-results.sh
+git -C <checkout> worktree add --detach "$TMPDIR/control-src" HEAD
+git -C "$TMPDIR/control-src" rm -q 'packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go'
+# In "$TMPDIR/control-src/packages/envoy/internal/dispatch/api/going_catalogue.go", delete the
+# dispatch_result row {Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/results", …}.
+go -C "$TMPDIR/control-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-control" ./cmd/dispatch
+DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-control" bash scripts/e2e/verification-results.sh
 # → FAIL the-results-route-is-served: the record route answers 404 NOT_FOUND, no other case run,
 #   exit 1
+```
+
+In the builds Job ([`daemon-go-job.sh`](daemon-go-job.md#script-steps)) the same two deletions are a patch of the tested tree, and the script builds the server from that tree:
+
+```sh
+git -C "$TMPDIR/control-src" diff HEAD >"$TMPDIR/no-results-route.patch"
+git -C <checkout> worktree remove --force "$TMPDIR/control-src"
+scripts/e2e/daemon-go-job.sh --ref <commit> --patch "$TMPDIR/no-results-route.patch" --no-nats \
+  --step 'script:scripts/e2e/verification-results.sh' --out <dir>
+# → FAIL script:scripts/e2e/verification-results.sh exit 1, …;
+#   <dir>/step-1.log holds FAIL the-results-route-is-served: the record route answers 404 NOT_FOUND
 ```
 
 The three cases of a bare `-` take their negative controls from `VERIFICATION_RESULTS_E2E_DISPATCH_CLI`, so the checkout does not change.
@@ -320,10 +336,11 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
   bash scripts/e2e/verification-results.sh
 ```
 
-- `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
-  Two prose edits have distinct source delivery IDs and timestamps.
+- `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its body, under a title that names no issue.
+  Two prose edits, each under another title that names no issue, have distinct source delivery IDs and timestamps.
   Every edit checks the stored owner, unchanged move payloads and where the result stands (`standingProof`, below).
   A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.
+  A second pull request, `#202`, whose title names B alone above the body trailer `Dispatch: A`, belongs to B: a title that names exactly one issue outranks the body's trailer.
 
 - `k-attribution-move-explains-text` starts each trigger with A owning a fixed real PR head and a standing result.
   Only its body trailer changes to `Dispatch: B`.
@@ -352,7 +369,7 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
   P0, its standing result, and every sweep link and its own canonical PR must stay.
   The case prints the mapped metadata, six input lists, complete stored head/delivery rows, event payloads, canonical issue PRs and result answers.
   Failures accumulate across both shapes, so a merge-base run reports both wrong owners, their incorrect events and lost P0 selection instead of stopping at the first mismatch.
-  None of these three cases gates its owner/event assertions on an attribution-rule version; `k-attribution-what-decides-a-pull-request-issue` is the case that asserts the stored rule version.
+  None of these three cases gates its owner/event assertions on an attribution-rule version; `k-attribution-what-decides-a-pull-request-issue` is the case that asserts the stored rule, against the rule the server's own judgement stamps.
 
 ### Canonical writer and trigger inventory
 

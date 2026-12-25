@@ -251,6 +251,105 @@ daemon_go_selected_runs() {
   ' <<<"$1"
 }
 
+daemon_go_script_toolchain() {
+  local dir=$1 dockerfile=packages/daemon/docker/worker.Dockerfile go_version go_sha256 bun_version bun_sha256
+  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile") || return 1
+  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile") || return 1
+  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 the script steps read: [$go_version] [$go_sha256]" >&2
+    return 1
+  fi
+  bun_version=$(tr -d '[:space:]' < .bun-version) || return 1
+  mkdir -p "$dir/bin" || return 1
+  if ! { curl -fsSL --retry 3 -o "$dir/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz" &&
+    echo "$go_sha256  $dir/go.tgz" | sha256sum -c - >&2 &&
+    tar -C "$dir" -xzf "$dir/go.tgz" && rm -f "$dir/go.tgz"; }; then
+    echo "could not install Go $go_version, the release $dockerfile pins with sha256 $go_sha256" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # The nested shell expands $0, $1, $2 and its own variables.
+  bun_sha256=$(bash -c '
+    set -euo pipefail
+    dir=$1 version=$2
+    . "$0"
+    row=$(ci_tools_field bun-linux-x64 version)
+    [ "$row" = "$version" ] ||
+      { echo "the bun-linux-x64 row of .github/ci-tools.yaml pins Bun [$row], not $version, the release .bun-version names" >&2; exit 1; }
+    curl -fsSL --retry 3 -o "$dir/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-linux-x64.zip"
+    unzip -q -o "$dir/bun.zip" -d "$dir"
+    ci_tools_verify bun-linux-x64 "$dir/bun-linux-x64/bun" "$(ci_tools_source_name bun-linux-x64 primary)" >&2
+    mv "$dir/bun-linux-x64/bun" "$dir/bin/bun"
+    ln -sf bun "$dir/bin/bunx"
+    rm -rf "$dir/bun.zip" "$dir/bun-linux-x64"
+    ci_tools_digest bun-linux-x64
+  ' .github/scripts/ci-tools.sh "$dir" "$bun_version") ||
+    { echo "could not install Bun $bun_version, the release .bun-version pins" >&2; return 1; }
+  jq -cn --arg go "$go_version" --arg go_sha256 "$go_sha256" --arg bun "$bun_version" --arg bun_sha256 "$bun_sha256" \
+    '{go:$go, go_sha256:$go_sha256, bun:$bun, bun_sha256:$bun_sha256}'
+}
+
+daemon_go_build_dispatch() {
+  local name=$1 commit=$2 origin=$3 dir=$4 tree bin sha
+  tree=$dir/$name/src bin=$dir/bin/$name
+  mkdir -p "$dir/bin" && git init -q "$tree" && git -C "$tree" remote add origin "$origin" || return 1
+  if ! git -C "$tree" fetch -q --depth 1 origin "$commit"; then
+    echo "--build-dispatch $name: commit $commit could not be fetched from $origin" >&2
+    return 1
+  fi
+  git -C "$tree" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD || return 1
+  [ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] || {
+    echo "--build-dispatch $name: the fetch of $commit checked out $(git -C "$tree" rev-parse HEAD)" >&2
+    return 1
+  }
+  if ! GOTOOLCHAIN=auto go -C "$tree/packages/envoy" build -tags testhooks -o "$bin" ./cmd/dispatch >&2; then
+    echo "--build-dispatch $name: envoy-dispatch did not build from commit $commit" >&2
+    return 1
+  fi
+  sha=$(sha256sum "$bin") || return 1
+  printf '%s\n' "${sha%% *}"
+}
+
+daemon_go_script_step() {
+  local n=$1 step=$2 dsn=$3 scratch=$4 out=$5 path=$6 script tool database database_server step_tmp result=PASS
+  local logged=$out/step-$n.log errors=$out/step-$n.stderr.log evidence=$out/artifacts/step-$n
+  local -a tools=() missing=() statuses=()
+  shift 6
+  if ! { : >"$logged" && : >"$errors"; }; then
+    echo "step $n: could not write its logs" >&2
+    return 3
+  fi
+  script=$(jq -er '.script' <<<"$step") || return 3
+  mapfile -t tools < <(jq -r '.tools[]' <<<"$step")
+  for tool in "${tools[@]}"; do
+    PATH=$path command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    printf 'step %s: %s needs %s, which the Job does not have; the Job installs no tool its tree does not pin\n' \
+      "$n" "$script" "${missing[*]}" | tee -a "$logged"
+    status=127
+  else
+    database=script_step_$n database_server=${dsn%%\?*}
+    psql "$dsn" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database" 2>>"$errors" ||
+      { echo "step $n: could not create its database $database" >&2; cat "$errors" >&2; return 3; }
+    step_tmp=$scratch/script-tmp/step-$n
+    mkdir -p "$step_tmp" || return 3
+    set +e
+    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+      -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
+      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
+      bash "$script" </dev/null 2>&1 | tee -a "$logged"
+    statuses=("${PIPESTATUS[@]}")
+    set -e
+    [ "${statuses[1]}" -eq 0 ] || { echo "step $n could not write its log: $logged" >&2; return 3; }
+    status=${statuses[0]}
+    if ! { mkdir -p "$evidence" && tar -C "$step_tmp" -czf "$evidence/evidence.tgz" . 2>>"$errors"; }; then
+      echo "step $n: its evidence directory $step_tmp could not be archived" | tee -a "$errors" >&2
+    fi
+  fi
+  [ "$status" -eq 0 ] || result=FAIL
+  printf '%s\t%s\t%s\t%s\n' "$n" "$script" "$result" script >"$out/step-$n.verdict"
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
@@ -320,7 +419,7 @@ daemon_go_main() {
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
     if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
-      jq -e 'any(.steps[]; .dir != "packages/daemon")' "$config" >/dev/null; then
+      jq -e 'any(.steps[]; .dir != null and .dir != "packages/daemon")' "$config" >/dev/null; then
       local release
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
@@ -340,8 +439,38 @@ daemon_go_main() {
   : >"$database_checks"
   : >"$actual_ci_only"
   daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || true
+  local script_path=$PATH script_toolchain=null built_dispatch='[]' build_name build_commit build_sha origin
+  local -a dispatch_env=()
+  if jq -e 'any(.steps[]; .script != null)' "$config" >/dev/null; then
+    script_toolchain=$(daemon_go_script_toolchain "$scratch/script-tools") ||
+      { echo 'could not install the Go and Bun the tested tree pins for its script steps' >&2; return 3; }
+    script_path="$scratch/script-tools/bin:$scratch/script-tools/go/bin:$PATH"
+    echo "script steps: Go $(jq -r .go <<<"$script_toolchain") and Bun $(jq -r .bun <<<"$script_toolchain"), as the tested tree pins them"
+    PATH=$script_path GOTOOLCHAIN=local bun install --frozen-lockfile ||
+      { echo 'bun install --frozen-lockfile failed in the tested tree' >&2; return 3; }
+    origin=$(git remote get-url origin) || return 3
+    while IFS=$'\t' read -r build_name build_commit; do
+      [ -n "$build_name" ] || continue
+      build_sha=$(PATH=$script_path daemon_go_build_dispatch "$build_name" "$build_commit" "$origin" "$scratch/build-dispatch") ||
+        return 3
+      dispatch_env+=("$build_name=$scratch/build-dispatch/bin/$build_name")
+      built_dispatch=$(jq -c --arg name "$build_name" --arg commit "$build_commit" --arg sha256 "$build_sha" \
+        '. + [{name:$name, commit:$commit, sha256:$sha256}]' <<<"$built_dispatch")
+      echo "--build-dispatch $build_name: envoy-dispatch built from $build_commit, sha256 $build_sha"
+    done < <(jq -r '(.build_dispatch // [])[] | [.name, .commit] | @tsv' "$config")
+  fi
   while IFS= read -r step; do
     n=$((n + 1))
+    if jq -e '.script != null' <<<"$step" >/dev/null; then
+      daemon_go_script_step "$n" "$step" "$dsn" "$scratch" "$out" "$script_path" "${dispatch_env[@]}" || return 3
+      echo null >>"$database_checks"
+      printf '%s\n' "$step" >>"$actual_steps"
+      step_codes+=("$status")
+      gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
+      gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
+      verdict_rows+=("$(<"$out/step-$n.verdict")")
+      continue
+    fi
     dir=$(jq -r '.dir' <<<"$step")
     runfiles=()
     if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
@@ -464,13 +593,14 @@ daemon_go_main() {
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
-    --arg fixture_notice "$fixture_notice" \
+    --arg fixture_notice "$fixture_notice" --argjson built "$built_dispatch" --argjson toolchain "$script_toolchain" \
     --slurpfile checks "$database_checks" \
     --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" \
     --slurpfile ci_only "$actual_ci_only" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
-      .database_skip_checks = $checks |
+      .database_skip_checks = $checks | .build_dispatch = $built |
+      (if $toolchain == null then . else .script_toolchain = $toolchain end) |
       .ci_only = [$ci_only | to_entries[] | .key as $index | .value | to_entries[] | .key as $test | .value[] |
         {step:($index + 1), test:$test, package, targets}] |
       (if $fixture_notice == "" then . else .fixture_notice = $fixture_notice end) |
