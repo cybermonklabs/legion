@@ -3032,7 +3032,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const follow = (topic: string): boolean => followNew(topic).length > 0;
   const dropFollow = (subject: string): boolean => {
     parentFollowSince.delete(subject);
-    for (const pending of pendingFollows) pending.subjects.delete(subject);
     return followed.delete(subject);
   };
   const owe = (owner: string, subjects: readonly string[]): void => {
@@ -3173,15 +3172,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const followedSubjects = (): string[] => {
     if (sessionID === "") return [];
-    return replayFollowedSubjects(
-      legacyAgentSubject(sessionID),
-      followed,
-      (subject) =>
-        registrationState.isRoleBound(subject) ||
-        [...pendingFollows].some(
-          (pending) => pending.subjects.has(subject) || pending.claimed.has(subject)
-        )
-    );
+    const roleOnly = roleOnlyIn(sessionID);
+    const openingHere = roleTopicFollows.role()?.sessionID === sessionID;
+    const noticesHere =
+      registrationState.holdSessionID() === sessionID
+        ? registrationState.pluginRoleSubjects()
+        : undefined;
+    return replayFollowedSubjects(legacyAgentSubject(sessionID), followed, (subject) => {
+      const unowned = roleOnly(subject);
+      if (
+        registrationState.isRoleBound(subject) &&
+        (unowned ||
+          noticesHere?.includes(subject) ||
+          (openingHere && roleTopicFollows.roleOnly(subject)))
+      ) {
+        return true;
+      }
+      for (const pending of pendingFollows) {
+        if (
+          (pending.owner === sessionID || unowned) &&
+          (pending.subjects.has(subject) || pending.claimed.has(subject))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
   };
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
@@ -5439,7 +5455,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const preservesOpening =
         !holder.known &&
         registry.known &&
-        left?.openedRole === wanted &&
+        left?.openedRole !== undefined &&
+        listenerRoleKey(left.openedRole) === listenerRoleKey(wanted) &&
         expandSubscriptionTopics(roleTopics.topicsFor(wanted)).every(
           (subject) => left.local.has(subject) && registered.includes(subject)
         );

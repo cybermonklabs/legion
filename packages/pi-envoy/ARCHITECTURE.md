@@ -26,6 +26,11 @@ claude-envoy is the same design for Claude Code.
   Only what something other than the left session holds may cross a switch: the agent subject of each session this process knows, and a held role's subjects until that hold ends.
   The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it.
+  Persistence classifies a topic for the session whose record it writes, so another session's role opening or pending follow cannot erase that session's recorded or accepted ownership.
+  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending and accepted rights, while forgetting an agent subject cancels every session's rights to that subject.
+  Acceptance uses the subjects the registration carried, so one session's live removal cannot cancel another caller's accepted follow.
+  On a return with an unknown role holder, a saved opening may resume only for the same listener role identity, with every configured subject present in both that session's saved local follows and its known listener row.
+  Restoring that opening grants no independent ownership of its subjects.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

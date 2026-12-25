@@ -206,6 +206,27 @@ describe("createRoleTopicFollows", () => {
     expect(open.close()).toEqual(row.closed);
   });
 
+  test.each([
+    { label: "the next session owns the topic", owner: "ses_b", closed: [] },
+    { label: "only the previous session owns the topic", owner: "ses_a", closed: [ALERTS] },
+  ])("an opening uses the named session's independent ownership: %p", (row) => {
+    const followed = new Set<string>();
+    const open = createRoleTopicFollows({
+      roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
+      follow: (topic) => {
+        if (followed.has(topic)) return [];
+        followed.add(topic);
+        return [topic];
+      },
+      owns: (session, subject) => session === row.owner && subject === ALERTS,
+    });
+    open.open("ops-owner", "ses_a");
+    open.close();
+    followed.clear();
+    open.open("ops-owner", "ses_b");
+    expect(open.close()).toEqual(row.closed);
+  });
+
   test("remembers the role it opened for, until the role's end", () => {
     const open = follows();
     expect(open.role()).toBeUndefined();
