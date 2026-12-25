@@ -318,7 +318,11 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 // as its own would keep the term from settling, and pod-x would deliver the newer message first,
 // the dead pod's one ack wait later.
 func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel. Each pod's lease reads a clock held still, so no late renewal on a loaded
+	// runner lapses a term: a lapse of pod-x's term while it waits the binding out resumes it as
+	// a term that must settle, and pod-y then takes a record that tells it to receive beside the
+	// binding. pod-x's clock moves only where the row needs time to pass, for pod-x to find
+	// pod-y's record expired.
 	const machineID = "box-gave-up"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
@@ -335,6 +339,8 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 	timing.alarmAfter = 2 * time.Second
 	handle, received := recordingHandler()
 	x := newReceiverRigAs(t, xLink.relayed, granted.URL(), seed, machineID, "pod-x", handle, timing, testLeaseTiming())
+	xLeaseClock := clocktest.New(time.Now())
+	x.lease.now = xLeaseClock.Now
 	x.lease.Start(context.Background(), nil)
 	x.receiver.Start(nil)
 	x.awaitState(t, receiveAwaitingBinding, 10*time.Second)
@@ -349,6 +355,7 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 		<-release
 	}, testReceiveTiming(), testLeaseTiming())
 	t.Cleanup(func() { close(release) })
+	y.lease.now = clocktest.New(time.Now()).Now
 	y.lease.Start(context.Background(), nil)
 	y.receiver.Start(nil)
 	waitFor(t, "pod-y to read pod-x's lease", func() bool { return y.lease.Status().ActiveInstance == "pod-x" })
@@ -385,7 +392,16 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 	})
 	publishDurable(t, admin, "newer")
 
-	waitFor(t, "pod-x to take pod-y's expired lease", x.lease.Holding)
+	// pod-y's connections are cut, so its record stays at its last revision. pod-x's lease clock
+	// moves a standby poll at each look until pod-x finds that record expired, and stops once
+	// pod-x holds the lease.
+	waitFor(t, "pod-x to take pod-y's expired lease", func() bool {
+		if x.lease.Holding() {
+			return true
+		}
+		xLeaseClock.Advance(testLeaseTiming().standbyPoll)
+		return false
+	})
 	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
 		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling", status)
 	}
