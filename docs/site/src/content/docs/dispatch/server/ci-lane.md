@@ -189,6 +189,20 @@ When the copies are to carry every delivery again:
    Each such head stays not whole on its own: a head with older facts stays held (`head_before_activation`) until a full run covers it, and so does a head whose status list a run stopped at 10 pages, a head of a repository a run could not read, and a head whose read a run began and stopped before it covered the head.
    Run the backfill again for those until it reads them whole.
 
+## Rolling Dispatch back or forward
+
+Before you roll Dispatch back to the release before this one:
+
+1. Let any running `envoy-dispatch ci-backfill` Job end, then wait until the CI intake has applied every answer it published: the intake's `dispatch-ci-notifications` consumer of the notification stream has no message pending.
+   A cover still queued could otherwise be applied by the other build, which records covers its own way.
+
+2. Suspend the CI lane (`ci-lane suspend --generation <N> --id <id>`).
+   The release before ignores a hold written after a cover, so it must serve no CI from a record this release's holds and covers describe.
+
+After the rollback, record a fresh activation (`ci-lane activate`), run the release before's full backfill for it, and only then run its `ci-lane serve`.
+
+Before you roll forward to this release, do the same first step: let any running backfill end and the CI intake apply its answers, since a queued cover could be applied by the other build.
+
 ## An outage nobody planned
 
 No existing alert detects copies that are off.
