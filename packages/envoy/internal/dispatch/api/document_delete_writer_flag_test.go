@@ -91,7 +91,7 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 			checkDocumentFlagAnswer(t, "delete the primary document", protected, http.StatusConflict, code)
 			_, protectedText := refusalOf(t, protected)
 			checkDocumentFlagInRefusal(t, "delete the primary document", protectedText, "")
-			_, restriction, _ := strings.Cut(protectedText, "): ")
+			_, restriction, _ := strings.Cut(protectedText, ": ")
 			if !strings.Contains(restriction, reason) {
 				t.Errorf("delete the primary document: error = %q, want the primary-document reason %q", protectedText, reason)
 			}

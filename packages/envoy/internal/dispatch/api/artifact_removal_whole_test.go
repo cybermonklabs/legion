@@ -55,7 +55,7 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.St
 		if response.Code != status || gotCode != code {
 			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s", what, version, response.Code, response.Body.String(), status, code)
 		}
-		_, restriction, _ := strings.Cut(gotText, "): ")
+		_, restriction, _ := strings.Cut(gotText, ": ")
 		if !strings.Contains(gotText, document.Name) || (reason != "" && !strings.Contains(restriction, reason)) {
 			t.Errorf("remove %s at /api/%s: error = %q, want document %q and reason %q", what, version, gotText, document.Name, reason)
 		}
