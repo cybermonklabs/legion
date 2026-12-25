@@ -105,6 +105,12 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 	if err != nil {
 		return 0, err
 	}
+	refusal := func(err error) error {
+		if revision != 0 {
+			return err
+		}
+		return s.budgetWriteRefusal(subject, err)
+	}
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
 		s.hooks.bucketWrites(ctx, subject)
 		if kind == kindBudgetCharge {
@@ -118,7 +124,7 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		if err := s.hooks.conditional(attempt, writeKindAt(revision, kindBudgetFirst, kind), subject, expected); err != nil {
-			return 0, s.budgetWriteRefusal(subject, err)
+			return 0, refusal(err)
 		}
 		if err := attempt.Err(); err != nil {
 			return 0, err
@@ -128,7 +134,7 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 			Data:    body,
 			Header:  map[string][]string{messageTTLHeader: {(contextBudgetTTL / time.Duration(s.budgetSpeed())).String()}},
 		}, "", expected, sent)
-		return revision, s.budgetWriteRefusal(subject, err)
+		return revision, refusal(err)
 	}
 	if revision == 0 {
 		return s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindBudgetFirst, write)
