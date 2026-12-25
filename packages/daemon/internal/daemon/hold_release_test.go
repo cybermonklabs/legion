@@ -1530,3 +1530,144 @@ func bootReadmitsCaughtUpRoot(t *testing.T, tail string, changeBeforeGrant bool)
 		t.Fatalf("after the backlog drained, slots = %v, want only the returned root", slots)
 	}
 }
+func TestHeldReleaseUsesExactReceiptsWhenTheAppliedMirrorIsMissing(t *testing.T) {
+	t.Parallel()
+	runCase := func(t *testing.T, useEarlierPosition bool) {
+		ctx := t.Context()
+		const project = "CAPTURE"
+		const recorded, unreceipted, backlog = "CAPTURE-1", "CAPTURE-2", "CAPTURE-3"
+		roots := []struct{ key, rank, status string }{{recorded, "A", "todo"}, {unreceipted, "B", "todo"}, {backlog, "C", "backlog"}}
+		pool := isolatedOutboxPool(t)
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		feed := openHoldReleaseDispatch(t, pool, log)
+		feed.board.listing()
+		ids := make(map[string]string, len(roots))
+		for _, root := range roots {
+			feed.board.show(root.key, root.status)
+			feed.board.sequence(root.key, root.rank, 2)
+			creation, id := feed.board.storeNext(map[string]any{
+				"issue_key": root.key, "project": project, "seq": 1, "type": "issue.created", "notify": true,
+				"actor": map[string]string{"kind": "user", "id": "operator"},
+				"payload": map[string]any{"key": root.key, "status": root.status, "rank": root.rank, "title": root.key,
+					"labels": []string{dispatch.LegionLabel}, "last_seq": 1, "resolved_repo": liveRepo},
+			})
+			comment, _ := feed.board.storeNext(map[string]any{
+				"issue_key": root.key, "project": project, "seq": 2, "type": "comment.created", "notify": true,
+				"actor":   map[string]string{"kind": "user", "id": "operator"},
+				"payload": map[string]string{"id": root.key + "-comment", "body": "An ordinary comment."},
+			})
+			feed.board.logEvents(root.key, creation, comment)
+			ids[root.key] = id
+			if root.key != unreceipted {
+				publishEnvelopeOn(t, feed.js, "notifications.dispatch.issue."+project+"."+root.key+".issue.created", "dispatch", id, string(creation))
+			}
+		}
+
+		records := record.NewStore()
+		engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+		admission := admit.New(records, engine, 2, project, log)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			for _, root := range roots[:2] {
+				if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
+					Key: root.key, Tree: root.key, Project: project, Title: root.key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
+					Phase: phase.Admitted, Generation: 1, Status: root.status, DispatchStatus: root.status, Rank: root.rank, HandedOver: true, LastDispatchSeq: 1,
+				}); err != nil {
+					return err
+				}
+				if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+					Key: root.key, Project: project, Seq: 1, Status: record.Carry(root.status),
+					Rank: record.Carry(root.rank), Labels: record.Carry([]string{dispatch.LegionLabel}),
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed the legacy workflow rows and unapplied mirrors: %v", err)
+		}
+
+		target, err := feed.consumers.DispatchTarget(ctx)
+		if err != nil || target <= 0 {
+			t.Fatalf("read the shared boot target: %d (%v)", target, err)
+		}
+		before, err := feed.consumers.DispatchPosition(ctx)
+		if err != nil || before.Idle || before.AckFloorStream >= target {
+			t.Fatalf("position before delivery = %+v (%v), want busy below target %d", before, err, target)
+		}
+		listing, err := feed.client.ListIssues(ctx, project, []string{"todo", "backlog"})
+		if err != nil || len(listing) != len(roots) {
+			t.Fatalf("boot listing = %+v (%v), want %d roots", listing, err, len(roots))
+		}
+		reconcileAdmission(t, pool, admission, listing, target, before)
+		w := &workflowRuntime{
+			pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
+			dispatchProject: project, bootID: "legacy-mirror", log: log, consumers: feed.consumers, dispatch: feed.client,
+		}
+		run, cancel := context.WithCancel(ctx)
+		consumed := make(chan error, 1)
+		go func() { consumed <- feed.consumers.Run(run, w.handlers...) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := testwait.Receive(t, "the Dispatch consumer to return", consumed); err != nil {
+				t.Errorf("consume the creations: %v", err)
+			}
+		})
+		var reached intake.DispatchConsumerPosition
+		testwait.Eventually(t, "the real acknowledgement floor to reach the target", func() bool {
+			position, err := feed.consumers.DispatchPosition(ctx)
+			if err != nil {
+				t.Fatalf("read the Dispatch position: %v", err)
+			}
+			reached = position
+			return position.AckFloorStream >= target
+		})
+		applied, err := intake.Applied(ctx, pool, "dispatch", []string{ids[recorded], ids[unreceipted], ids[backlog]})
+		if err != nil || !applied[ids[recorded]] || applied[ids[unreceipted]] || !applied[ids[backlog]] {
+			t.Fatalf("applied creation receipts = %v (%v), want only %s and %s", applied, err, ids[recorded], ids[backlog])
+		}
+		for _, root := range roots {
+			if !admission.HoldsIssue(root.key) {
+				t.Fatalf("%s is not held before the release check", root.key)
+			}
+		}
+		for _, root := range roots[:2] {
+			var workflowSeq, mirrorSeq int64
+			if err := pool.QueryRow(ctx, `select i.last_dispatch_seq, d.applied_seq from issues i join dispatch_issues d on d.key = i.key
+				where i.key = $1`, root.key).Scan(&workflowSeq, &mirrorSeq); err != nil || workflowSeq != 1 || mirrorSeq != 0 {
+				t.Fatalf("%s has workflow revision %d and applied mirror revision %d (%v), want 1 and 0", root.key, workflowSeq, mirrorSeq, err)
+			}
+		}
+		var backlogRecorded, givenUp bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1) or exists(select 1 from dispatch_issues where key = $1),
+			exists(select 1 from intake_failures where project = $2 and given_up_at is not null)`, backlog, project).Scan(&backlogRecorded, &givenUp); err != nil || backlogRecorded || givenUp {
+			t.Fatalf("backlog row exists = %t, terminal give-up exists = %t (%v), want neither", backlogRecorded, givenUp, err)
+		}
+		drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
+		if slots := slotHolders(t, pool); len(slots) != 0 {
+			t.Fatalf("slots before the release check = %v, want none", slots)
+		}
+
+		position := reached
+		if useEarlierPosition {
+			position = before
+		}
+		if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+			t.Fatalf("check held roots at sampled floor %d (target %d): %v", position.AckFloorStream, target, err)
+		}
+		var held []string
+		for _, root := range roots {
+			if admission.HoldsIssue(root.key) {
+				held = append(held, root.key)
+			}
+		}
+		if !slices.Equal(held, []string{unreceipted}) {
+			t.Errorf("held at sampled floor %d (target %d) = %v, want only %s without its creation receipt", position.AckFloorStream, target, held, unreceipted)
+		}
+		drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
+		if slots := slotHolders(t, pool); !slices.Equal(slots, []string{recorded}) {
+			t.Errorf("slots after release = %v, want only the recorded todo root %s", slots, recorded)
+		}
+	}
+	t.Run("at_the_floor", func(t *testing.T) { runCase(t, false) })
+	t.Run("below_the_floor", func(t *testing.T) { runCase(t, true) })
+}
