@@ -39,10 +39,10 @@ type checkStatePullRequest struct {
 }
 
 type checkStateCI struct {
-	ci        *model.CheckCI
-	result    *displaymodel.CheckResult
-	fallback  bool
-	failedJob *cichecks.Run
+	ci         *model.CheckCI
+	result     *displaymodel.CheckResult
+	fallback   bool
+	failedJobs cichecks.FailedRuns
 }
 
 func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {
@@ -106,7 +106,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	slices.Sort(names)
 	names = slices.Compact(names)
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
-	var failures map[string]*cichecks.Run
+	var failures map[string]cichecks.FailedRuns
 	if current && slices.ContainsFunc(recorded.Runs, func(run cievidence.CheckRun) bool {
 		return string(run.Status) == ciRunCompleted && run.Conclusion.Class() == cievidence.ClassFail
 	}) {
@@ -143,7 +143,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 			}
 			answer = checkStateCI{ci: ci, result: result}
 		}
-		answer.failedJob = failures[p.name]
+		answer.failedJobs = failures[p.name]
 		answers[p.check.BlockID] = answer
 	}
 	return answers, bridgeErr
@@ -219,10 +219,18 @@ func settledCIAnswer(check displaymodel.CheckBlock, name string, at delivery.New
 			"This ci-ok run proves no check.", words)}
 	}
 	ci, result := ciAnswerOf(check, name, at, run, false, words)
+	return checkStateOfLegacyRun(ci, result, run)
+}
+
+func checkStateOfLegacyRun(ci *model.CheckCI, result *displaymodel.CheckResult, run *ciRun) checkStateCI {
 	if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 		ci.Case = ciCaseFailure
 	}
-	return checkStateCI{ci: ci, result: result}
+	answer := checkStateCI{ci: ci, result: result}
+	if ci.State == model.CIStateFail && run.id > 0 && cievidence.Conclusion(ci.Case).Class() == cievidence.ClassFail {
+		answer.failedJobs = cichecks.FailedRuns{IDs: []int64{run.id}, Conclusion: ci.Case}
+	}
+	return answer
 }
 
 func recordedStart(started string, observed time.Time) time.Time {

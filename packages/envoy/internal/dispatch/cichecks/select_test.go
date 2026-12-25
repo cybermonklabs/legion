@@ -1209,25 +1209,24 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 		rollup := ran(10, "ci", 100, "failure", 0)
 		const checks = "checks:\n  unit: [ci]\n"
 		missing := openHead(t, checks, suites, rollup)
+		mixed := openHead(t, "checks:\n  unit: [ci, go / unit, go / race]\n", suites, rollup,
+			ran(12, "go / unit", 100, "success", 0), ran(13, "go / race", 100, "failure", 0))
 		passing := openHead(t, checks, suites, rollup, ran(12, "unit", 100, "success", 0))
 		unread := missing
 		unread.Unread = func(name string, _ int64) (string, bool) { return "no answer", name == "unit" }
 		for _, row := range []struct {
 			name string
 			head Head
-			id   int64
+			ids  []int64
 		}{
-			{"missing own run", missing, 10},
-			{"passing own run", passing, 0},
-			{"unread own run", unread, 0},
+			{"missing own run", missing, []int64{10}},
+			{"passing own run", passing, nil},
+			{"unread own run", unread, nil},
+			{"mapped passing and failing runs", mixed, []int64{10, 13}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				var id int64
-				if run := SelectFailures(row.head, []string{"unit"})["unit"]; run != nil {
-					id = run.ID
-				}
-				if id != row.id {
-					t.Errorf("failure notice names run %d, want %d", id, row.id)
+				if got := SelectFailures(row.head, []string{"unit"})["unit"].IDs; !slices.Equal(got, row.ids) {
+					t.Errorf("failure notice names runs %v, want %v", got, row.ids)
 				}
 			})
 		}

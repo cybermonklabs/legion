@@ -418,7 +418,12 @@ shown it. The stream keeps it, so a reader that follows each issue's priority, s
 daemon, reads it there.
 
 Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+`before_merge` checks at a head changes or the failed CI runs to report change. The optional
+`failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
+results that determine the check's standing. The daemon uses the failed run IDs, not the results,
+to avoid sending the same failure to the same worker twice for one task and head.
+
+A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not

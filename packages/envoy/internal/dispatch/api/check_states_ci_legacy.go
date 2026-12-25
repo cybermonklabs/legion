@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -106,10 +105,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 				read.completedAt = observed
 			}
 			ci, result := ciAnswerOf(check, name, at, read, false, lineWords{})
-			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-				ci.Case = ciCaseFailure
-			}
-			answers[check.BlockID] = checkStateCI{ci: ci, result: result}
+			answers[check.BlockID] = checkStateOfLegacyRun(ci, result, read)
 		}
 	}
 	if errors.Is(err, cistore.ErrRecordOverflowed) {

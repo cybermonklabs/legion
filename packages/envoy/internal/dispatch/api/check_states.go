@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -493,6 +492,7 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	failedCIRunIDs               []int64
 }
 
 type checkStatesComputed struct {
@@ -661,14 +661,11 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	if ci != nil {
 		at.ciCase = ci.Case
 	}
-	if run := read.failedJob; run != nil {
-		at.ciCase = run.Conclusion
+	if len(read.failedJobs.IDs) > 0 {
+		at.failedCIRunIDs = read.failedJobs.IDs
+		at.ciCase = read.failedJobs.Conclusion
 		if !cicase.Ended(at.ciCase) {
 			at.ciCase = ciCaseFailure
-		}
-		result := ciResultIDPrefix + strconv.FormatInt(run.ID, 10)
-		if !slices.Contains(at.results, result) {
-			at.results = append(at.results, result)
 		}
 	}
 	return at
@@ -883,11 +880,12 @@ type checkSetKey struct {
 }
 
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	ciCase   string
-	eventSeq int64
+	state          string
+	reason         string
+	roles          []string
+	ciCase         string
+	failedCIRunIDs []int64
+	eventSeq       int64
 }
 
 type publishedCheckSet struct {
@@ -898,7 +896,7 @@ type publishedCheckSet struct {
 
 func (p publishedCheckState) sameState(state checkStateAt) bool {
 	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+		sameStringSet(p.roles, state.roles) && slices.Equal(p.failedCIRunIDs, state.failedCIRunIDs)
 }
 
 func noResultYet(state checkStateAt) bool {
@@ -981,7 +979,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: !madeReady && (backlog || nothingYet || addedYes),
+				FailedCIRunIDs: state.failedCIRunIDs,
+				Quiet:          !madeReady && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1090,8 +1089,11 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
-		from check_states where issue_key = $1`, issue)
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
+			e.payload->'failed_ci_run_ids'
+		from check_states s
+		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
+		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
@@ -1099,7 +1101,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq, &row.failedCIRunIDs); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}

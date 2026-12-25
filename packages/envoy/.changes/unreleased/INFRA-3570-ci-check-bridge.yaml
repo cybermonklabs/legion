@@ -5,3 +5,4 @@ body: |-
   A counted run supersedes the agent's result. Its verdict survives expiration of a former head's listener record.
   Plans, steps and role-holder bindings refresh the published check state and merge readiness when they change who can attest. A failing job can reach the implementer before the suite settles, including a whole-suite job reached through the check's map. That notice does not make the job proof for the check.
   If two checks report the same failed run, Dispatch keeps both events. The daemon notifies each implementer once per task, head and run.
+  The check state event gives the daemon failed run IDs apart from the results that count. A passing job in a map cannot trigger a second failure notice.

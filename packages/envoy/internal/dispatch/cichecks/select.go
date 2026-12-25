@@ -101,40 +101,48 @@ func Select(head Head, names []string) map[string]Answer {
 	return answers
 }
 
-func SelectFailures(head Head, names []string) map[string]*Run {
+type FailedRuns struct {
+	IDs        []int64
+	Conclusion string
+}
+
+// SelectFailures finds jobs to report, not jobs that prove a check.
+func SelectFailures(head Head, names []string) map[string]FailedRuns {
 	s := newSelection(head)
-	var failures map[string]*Run
+	var failures map[string]FailedRuns
 	for _, name := range names {
 		own := s.choose(name)
-		run := failedRun(own.answer)
+		var failed FailedRuns
+		failed.add(own.answer)
 		if !own.held {
 			for _, mapped := range head.Map.Checks[name] {
-				if run = failedRun(s.choose(mapped).answer); run != nil {
-					break
-				}
+				failed.add(s.choose(mapped).answer)
 			}
 		}
-		if run != nil {
+		if len(failed.IDs) != 0 {
+			slices.Sort(failed.IDs)
+			failed.IDs = slices.Compact(failed.IDs)
 			if failures == nil {
-				failures = make(map[string]*Run)
+				failures = make(map[string]FailedRuns)
 			}
-			failures[name] = run
+			failures[name] = failed
 		}
 	}
 	return failures
 }
 
-func failedRun(answer Answer) *Run {
+func (f *FailedRuns) add(answer Answer) {
 	if answer.Case != "" {
-		return nil
+		return
 	}
-	for i := range answer.Runs {
-		run := &answer.Runs[i]
-		if completed(*run) && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail {
-			return run
+	for _, run := range answer.Runs {
+		if run.ID > 0 && completed(run) && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail {
+			f.IDs = append(f.IDs, run.ID)
+			if f.Conclusion == "" {
+				f.Conclusion = run.Conclusion
+			}
 		}
 	}
-	return nil
 }
 
 func newSelection(head Head) selection {

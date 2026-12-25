@@ -785,7 +785,7 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 		for _, check := range checks {
 			failed := eventsOfCheck(events, check, ciLaneFedHead)
 			if len(failed) != 1 || failed[0].Payload.CICase != ciCaseFailure ||
-				!slices.Contains(failed[0].Payload.Results, fmt.Sprintf("ci-run:%d", ciLaneFedRunID)) ||
+				!slices.Equal(failed[0].Payload.FailedCIRunIDs, []int64{ciLaneFedRunID}) ||
 				failed[0].Payload.Reason == model.PassSubjectReasonFail {
 				t.Errorf("the failed rollup published %v for %s; want one failure with its run ID, without deciding the individual check", eventLines(failed), check)
 			}
@@ -801,6 +801,65 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 		for _, check := range checks {
 			if repeated := eventsOfCheck(events, check, ciLaneFedHead); len(repeated) != 0 {
 				t.Errorf("the repeated rollup failure published %v for %s, want no new event", eventLines(repeated), check)
+			}
+		}
+	})
+	t.Run("a distinct failed run publishes even when standing is unchanged", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+		for _, id := range []int64{901, 903} {
+			rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, id, "completed", "failure", ciRunCompletedAt)
+			events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+			if len(events) != 1 || events[0].state() != model.PassStandsNo ||
+				!slices.Equal(events[0].Payload.FailedCIRunIDs, []int64{id}) {
+				t.Errorf("failure of run %d at the same head published %v", id, eventLines(events))
+			}
+		}
+	})
+	t.Run("a passing mapped job is not evidence for the failure notice", func(t *testing.T) {
+		t.Parallel()
+		const passingName = "go / unit"
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="ci"`, "Run the suite.")+
+			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="unit"`, "Run the individual check."))
+		writeHead(t, rig.database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", rig.issue)
+		storeCIChecksMap(t, rig.database, ciLaneFedRepo, ciMapCommit, nil, nil, map[string][]string{"unit": {"ci", passingName}})
+		lane := newCILaneFedRig(t, rig.database.Pool)
+		rollup := ciLaneFedFailedRun()
+		rollup["check_run"].(map[string]any)["name"] = "ci"
+		passed := ciLaneFedFailedRun()
+		passedRun := passed["check_run"].(map[string]any)
+		passedRun["id"], passedRun["name"], passedRun["conclusion"] = ciLaneFedRunID+1, passingName, "success"
+		suite := ciLaneFedSuite()
+		suite["check_suite"].(map[string]any)["latest_check_runs_count"] = 2
+		lane.deliver("check_run", rollup)
+		lane.deliver("check_run", passed)
+		lane.deliver("check_suite", suite)
+		lane.deliver("workflow_run", ciLaneFedWorkflowRun())
+		lane.settle("the failed rollup and passing individual job")
+		events := settleOwed(t, rig)
+		for _, check := range []string{"k3", "k4"} {
+			got := eventsOfCheck(events, check, ciLaneFedHead)
+			if len(got) != 1 || got[0].Payload.CICase != ciCaseFailure {
+				t.Fatalf("check %s: want one failure event, got %v", check, eventLines(got))
+			}
+			payload := got[0].Payload
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notice struct {
+				RunIDs []int64 `json:"failed_ci_run_ids"`
+			}
+			if err := json.Unmarshal(encoded, &notice); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(notice.RunIDs, []int64{ciLaneFedRunID}) {
+				t.Errorf("check %s: notice named run IDs %v, want only %d; results=%v", check, notice.RunIDs, ciLaneFedRunID, payload.Results)
+			}
+			if check == "k4" && (*payload.State != model.PassStandsYes ||
+				!slices.Equal(payload.Results, []string{fmt.Sprintf("ci-run:%d", ciLaneFedRunID+1)})) {
+				t.Errorf("the mapped check must count only the individual pass; got state=%s results=%v", *payload.State, payload.Results)
 			}
 		}
 	})

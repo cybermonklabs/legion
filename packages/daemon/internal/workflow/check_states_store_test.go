@@ -130,6 +130,7 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 	applyRefusingNothing(t, pool, engine, event)
 	event.Check, event.CICase, event.Reason, event.Head = "k1", "failure", "fail", "former-head"
 	event.Results = []string{"ci-run:7"}
+	event.FailedCIRunIDs = []int64{7}
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	if messages := roleMessagesOf(t, pool, issue); len(messages) != 0 {
@@ -150,7 +151,8 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
 		t.Fatalf("a second event for the same failure sent %+v, want only the first message", again)
 	}
-	event.Check, event.State, event.Reason = "k2", "unknown", "read_failed"
+	event.Check, event.State, event.Reason = "k2", "yes", ""
+	event.Results = []string{"ci-run:12"}
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	held, _ := heldStates(t, pool, issue, headOne, "")
@@ -158,16 +160,17 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 		t.Errorf("the direct and mapped checks must both hold the failure: %+v", held.States)
 	}
 	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
-		t.Errorf("the same run under the mapped check sent %+v, want just the direct check's notice", again)
+		t.Errorf("the same failed run with a different passing proof sent %+v, want just the direct check's notice", again)
 	}
 	event.Check = "k1"
-	event.Results = []string{"ci-run:7+9"}
+	event.Results = nil
+	event.FailedCIRunIDs = []int64{7, 9}
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	if distinct := roleMessagesOf(t, pool, issue); len(distinct) != 2 || !strings.Contains(distinct[1].Body, `"k1"`) {
 		t.Errorf("a different run under the same check sent %+v, want two notices in total", distinct)
 	}
-	event.Check, event.Results = "k2", []string{"ci-run:9"}
+	event.Check, event.FailedCIRunIDs = "k2", []int64{9}
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	if again := roleMessagesOf(t, pool, issue); len(again) != 2 {
