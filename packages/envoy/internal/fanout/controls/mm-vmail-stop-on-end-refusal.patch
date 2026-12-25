@@ -1,0 +1,20 @@
+Control mm-vmail-stop-on-end-refusal of marks-v-mail (9): a partition that stops when the store
+refuses an end's write for room, so it copies nothing more while the end waits.
+It must fail TestARefusedEndWriteIsRetriedInTheBackground's row "the owner that refused it" and
+TestAFullMarksBucketStopsNoPartition, then TestMarksVMail9:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^(TestARefusedEndWriteIsRetriedInTheBackground|TestAFullMarksBucketStopsNoPartition)$/^the_owner_that_refused_it$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_ends.go
++++ b/packages/envoy/internal/fanout/scan/marks_ends.go
+@@ -467,7 +467,10 @@
+ 			case out.refused, out.lost:
+ 				continue
+ 			case out.full:
+-				p.log.Warn("an end's write was refused for room; its copy stays ended and the end waits in the retry list", "session", sid)
++				// Control mm-vmail-stop-on-end-refusal: the partition stops at an end's write the
++				// store refuses for room.
++				p.log.Warn("an end's write was refused for room; the partition stops", "session", sid)
++				p.Close()
+ 				return endRetry
+ 			case !out.stored:
+ 				return endRetry

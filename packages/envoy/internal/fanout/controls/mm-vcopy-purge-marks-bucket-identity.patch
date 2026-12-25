@@ -1,0 +1,45 @@
+Control mm-vcopy-purge-marks-bucket-identity of marks-v-copy (beyond the Verification's): partition 0
+removes an unreadable identity record of envoy_session_marks, its fanout-identity, once it has stood
+UnreadablePurgeAfter, as it does envoy_fanout's, so the stack's record of envoy_fanout's identity is
+lost and the next reconcile reads it missing as a change.
+It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "fanout-identity unreadable until a repair":
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAnUnreadableIdentityHoldsTheReconcile$/fanout-identity_unreadable_until_a_repair$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -1306,10 +1306,14 @@
+ func (l *marksLoop) purgeUnreadable(ctx context.Context, r zeroRead, family markFamily) {
+ 	keepWake := l.objectNone() || family == familyUnknown
+ 	now := l.p.clock.Now()
+-	for _, key := range []string{native.MarksIdentityKey, native.EndsIdentityKey, native.WakeKeyKey} {
++	for _, key := range []string{native.MarksIdentityKey, native.EndsIdentityKey, native.WakeKeyKey, native.FanoutIdentityKey} {
+ 		unreadable := r.wake.state == wakeUnreadable
+ 		if key != native.WakeKeyKey {
+-			k, err := l.readFanoutKey(ctx, key)
++			read := l.readFanoutKey
++			if key == native.FanoutIdentityKey {
++				read = l.readMarksKey
++			}
++			k, err := read(ctx, key)
+ 			if err != nil {
+ 				continue
+ 			}
+@@ -1333,6 +1337,18 @@
+ 		if !unreadable || now.Before(since.Add(l.purgeAfter())) || (key == native.WakeKeyKey && keepWake) {
+ 			continue
+ 		}
++		if key == native.FanoutIdentityKey {
++			k, err := l.readMarksKey(ctx, key)
++			if err != nil || !k.found {
++				continue
++			}
++			purge := bus.SubjectWrite{Subject: marksKeySubject(key), Header: map[string][]string{"KV-Operation": {"PURGE"}, "Nats-Rollup": {"sub"}}}
++			if _, err := l.p.cfg.Pinned.Client().PublishIfLastSubjectSequence(ctx, marksKVStream, purge, "", k.revision); err != nil {
++				continue
++			}
++			l.p.log.Warn("partition 0 purged a key that stayed unreadable", "key", key, "since", since)
++			continue
++		}
+ 		if _, err := l.p.owner.PurgeUnreadableKey(ctx, key); err != nil {
+ 			l.p.log.Warn("partition 0 could not purge an unreadable key; it purges it again", "key", key, "error", err)
+ 			continue

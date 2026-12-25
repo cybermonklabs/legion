@@ -1,0 +1,18 @@
+Control mm-vcopy-cr55-apply-before-wake-key of marks-v-copy (CR55): a partition whose setting is on applies a mark before partition 0 has created wake-key.
+It must fail TestRefusedOffComesAheadOfEveryHold:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestRefusedOffComesAheadOfEveryHold$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -331,6 +331,11 @@
+ 	if err != nil {
+ 		return Held{}
+ 	}
++	if w.state == wakeAbsent {
++		if state, err := l.objectState(ctx); err == nil && state == marksobject.Present {
++			return On{}
++		}
++	}
+ 	if l.ownWake(w) {
+ 		if _, err := l.markStore(ctx); err != nil {
+ 			return Held{}

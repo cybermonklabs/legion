@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -65,19 +66,32 @@ func turnUntil[T any](t *testing.T, p *scan.Partition, what string, read func() 
 // absence bounds retires the unmarked session's context, owes no marked context a retirement and
 // leaves the pending view pending; no lapse comes before the put expires, then exactly one lapse
 // wake carrying the put's revision, and no wake of that session again within the re-wake interval.
+// A fifth session's retire, its mark's record write held and its context retired at an owner's
+// request, is not done before the rebuild nor after it, the session still pending on that write,
+// and once the write lands retire ends the mark (m) and is done.
 func TestAnInPlaceRecoveryKeepsTheMarkedSessions(t *testing.T) {
 	t.Parallel()
 	w := startMarksWorld(t, fanouttest.Options{PresenceAge: recoveryPresenceAge})
 	lapsing, absent := w.sessionIn(t, "ses_recovered_lapse", 0), w.sessionIn(t, "ses_recovered_absent", 0)
 	pending, unmarked := w.sessionIn(t, "ses_recovered_pending", 0), w.sessionIn(t, "ses_recovered_unmarked", 0)
-	for _, sid := range []string{lapsing, absent, pending, unmarked} {
-		w.owned(t, sid, ctxN(1), 1)
+	retiring := w.sessionIn(t, "ses_recovered_retire", 0)
+	contexts := map[string]*fanouttest.HeadContext{}
+	for _, sid := range []string{lapsing, absent, pending, unmarked, retiring} {
+		contexts[sid] = w.owned(t, sid, ctxN(1), 1)
 	}
 	var wakes wakeLog
-	cfg := w.marksConfig("fanout-a", marksOn())
+	hooks := fanouttest.NewMarkHooks()
+	marksCfg := marksOn()
+	marksCfg.StoreHooks = hooks.Hooks()
+	cfg := w.marksConfig("fanout-a", marksCfg)
 	cfg.MarksHooks.MarkWakeDecided = wakes.take
+	var owner *scan.Partition
+	cfg.RetireEnd = func(ctx context.Context, sid string) (bool, error) { return owner.RetireEnd(ctx, sid) }
 	p, conn, proxy := w.recoveringOwner(t, cfg)
+	owner = p
 	awaitGate(t, p)
+	held := hooks.HoldRecordWrite(retiring)
+	w.mark(t, retiring, 1, 1)
 	ids := map[string]string{}
 	for _, sid := range []string{lapsing, absent} {
 		ids[sid], _ = w.mark(t, sid, 1, 1)
@@ -111,6 +125,33 @@ func TestAnInPlaceRecoveryKeepsTheMarkedSessions(t *testing.T) {
 		return got, ok
 	}
 	turnUntil(t, p, "the written-back view of "+pending+" to stand pending", writtenBack)
+	retire := func(what string) bool {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
+		defer cancel()
+		done, err := p.Retire(ctx, retiring)
+		if err != nil {
+			t.Fatalf("%s: the retire step of %s: %v", what, retiring, err)
+		}
+		return done
+	}
+	turnUntil(t, p, "the record write of "+retiring+"'s mark to be held", func() (bool, bool) {
+		select {
+		case <-held.Held():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	copyMailboxThrough(t, p, w.retireByRequest(t, contexts[retiring]))
+	if st := p.State().Contexts[protocol.ContextKey{Session: retiring, Context: contexts[retiring].Ctx}]; st.Status != listenerwire.FanoutContextStatusRetired {
+		t.Fatalf("once the owner took %s's retirement its heads view holds %+v, want retired", retiring, st)
+	}
+	for range 3 {
+		if retire("before the rebuild") {
+			t.Fatalf("retire of %s while its mark's write is held answered done before the rebuild", retiring)
+		}
+	}
 
 	check := func(now time.Time) {
 		t.Helper()
@@ -160,6 +201,20 @@ func TestAnInPlaceRecoveryKeepsTheMarkedSessions(t *testing.T) {
 	if p.Term() != term {
 		t.Fatalf("the restore moved the owner's term from %d to %d, want a recovery in place", term, p.Term())
 	}
+	for range 3 {
+		if retire("after the rebuild") {
+			t.Fatalf("retire of %s while its mark's write is held answered done after the rebuild", retiring)
+		}
+	}
+	if _, own := p.MarkPending(retiring).(marks.PendingOwnPut); !own {
+		t.Fatalf("after the rebuild MarkPending(%s) answers %T, want PendingOwnPut", retiring, p.MarkPending(retiring))
+	}
+	held.Release()
+	turnUntil(t, p, "retire of "+retiring+" to answer done once its mark's write lands", func() (bool, bool) {
+		done := retire("once the mark's write lands")
+		return done, done
+	})
+	w.requireEndedM(t, "once the mark's write lands", retiring, 1, 1)
 	copyMailboxThrough(t, p, w.directMail(t, lapsing))
 
 	lapses := func() []protocol.MarkWake {

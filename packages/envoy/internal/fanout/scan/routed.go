@@ -148,6 +148,7 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
@@ -223,6 +224,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		return errNotStarted
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	p.marks.loadViews(ctx)
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
@@ -230,5 +232,6 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	}
 	p.presenceAt = p.presence.Applied()
 	p.readAges(ctx)
-	return p.dispatchAbsence(ctx, owed)
+	p.noteCopyAges()
+	return p.dispatchAbsence(ctx, now, owed)
 }

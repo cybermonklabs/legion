@@ -628,7 +628,8 @@ func sessionsOf(t *testing.T, partition uint32, n int) []string {
 // into two pages, and sees every key: the reconcile's mark.* and held.* of envoy_session_marks and
 // end.* of envoy_session_ends through ListMarks; the partition's own markcopy.* and markheld.* of
 // envoy_fanout through ListOwn, which keeps only the partition's own sessions' keys beside other
-// partitions' (CR34); and partition 0's markcopy.* across every partition through AnyFanoutKey.
+// partitions' (CR34); partition 0's markcopy.* across every partition through AnyFanoutKey; and the
+// partition's own answered.* of envoy_fanout, an owner's and an operator's, through ListOwnAnswered.
 func TestEveryMarkListingPages(t *testing.T) {
 	r := startMarks(t)
 	ctx := testnats.Context(t)
@@ -711,6 +712,30 @@ func TestEveryMarkListingPages(t *testing.T) {
 		}
 		if any, err := r.marks.AnyFanoutKey(ctx, native.AnsweredKeyPrefix); err != nil || any {
 			t.Fatalf("AnyFanoutKey of answered. answered %t, %v; want no key", any, err)
+		}
+	})
+	t.Run("the partition's own answered.* through ListOwnAnswered", func(t *testing.T) {
+		var answeredSeq uint64
+		var expect []string
+		for _, sid := range slices.Concat(own, other) {
+			for _, key := range []string{native.AnsweredKeyPrefix + nativeaccounts.RigOwner + "." + sid, native.AnsweredKeyPrefix + nativeaccounts.RigOwner + "." + sid + native.EndOperatorSuffix} {
+				answeredSeq = r.put(t, stateStream, stateSubject(key), []byte("{}"))
+				if slices.Contains(own, sid) {
+					expect = append(expect, stateSubject(key))
+				}
+			}
+		}
+		slices.Sort(expect)
+		before := splits[stateStream].Load()
+		listing, err := r.marks.ListOwnAnswered(ctx, answeredSeq)
+		if err != nil {
+			t.Fatalf("the listing: %v", err)
+		}
+		if splits[stateStream].Load() == before {
+			t.Fatalf("the listing read no page the proxy split")
+		}
+		if got := slices.Sorted(maps.Keys(listing.Subjects)); !slices.Equal(got, expect) {
+			t.Fatalf("the listing holds %v, want the partition's own answered keys %v alone", got, expect)
 		}
 	})
 }

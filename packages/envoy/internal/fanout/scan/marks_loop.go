@@ -104,6 +104,22 @@ type MarksLoopConfig struct {
 	// RewakeInterval is the core's re-wake interval (protocol.Config.RewakeInterval), zero for the
 	// spec's.
 	RewakeInterval time.Duration
+	// EndKeyKeep, EndedStreamAge and TombstoneKeep are the ends step's keeps: an end key's after
+	// its answer and an (a) or (b) record's after the write that ended it, a (c) or (m) record's
+	// after its end's write, and a tombstone's after its record's deletion; each zero for its
+	// default (DefaultEndKeyKeep, DefaultEndedStreamAge, DefaultTombstoneKeep).
+	EndKeyKeep, EndedStreamAge, TombstoneKeep time.Duration
+	// EndReaderHooks are the end reader's test seams (store.EndReaderHooks).
+	EndReaderHooks store.EndReaderHooks
+	// MarksOnObject reads the stack's marks-on object, ENVOY_MARKS_ON_OBJECT's
+	// (marksobject.New): nil is a failed read, as an empty setting is.
+	MarksOnObject MarksObject
+	// UnreadablePurgeAfter is how long partition 0 holds an unreadable identity record of
+	// envoy_fanout or wake-key before it purges it, RestoredRecordWindow the restored-record window
+	// and RepairReportPoll partition 0's poll of the partitions' repair counts; each zero for its
+	// default (DefaultUnreadablePurgeAfter, topology.RestoredRecordWindow,
+	// topology.RepairReportPoll).
+	UnreadablePurgeAfter, RestoredRecordWindow, RepairReportPoll time.Duration
 }
 
 // MarkStore is the marks store adapter as the mark step reads and writes through it (store.Marks):
@@ -116,6 +132,22 @@ type MarkStore interface {
 	EndKey(ctx context.Context, owner, sid string) (store.EndKeyRead, error)
 	ReadFanoutKey(ctx context.Context, key string) (store.FanoutKey, error)
 	Identity() store.MarksIdentity
+	Opened() store.MarksIdentity
+	EndBlock(ctx context.Context, seq uint64) ([]byte, error)
+	ReadEndKeyAt(ctx context.Context, key string, seq uint64, streamID string) (store.EndKeyAt, error)
+	DeleteEndKeyAt(ctx context.Context, d store.EndKeyDelete) error
+	ListOwnAnswered(ctx context.Context, minSeq uint64) (bus.SubjectListing, error)
+	ReadMarksKey(ctx context.Context, key string) (store.FanoutKey, error)
+	RecordStoredAt(ctx context.Context, seq uint64) (time.Time, error)
+	Delete(ctx context.Context, owner *store.Owner, d store.MarkDelete) error
+	ReadEndKey(ctx context.Context, key string) store.EndKeyRead
+	ListMarks(ctx context.Context, bucket, prefix string) (bus.SubjectListing, error)
+	ListOwn(ctx context.Context, prefix string, minSeq uint64) (bus.SubjectListing, error)
+	PutFence(ctx context.Context) (uint64, error)
+	ReadRecordsUpTo(ctx context.Context, sids []string, upTo uint64) (map[string]store.Record, error)
+	CreateHeld(ctx context.Context, sid string) (uint64, error)
+	DeleteHeld(ctx context.Context, sid string, seq uint64) error
+	DeleteRecordAt(ctx context.Context, sid string, seq uint64) error
 }
 
 // GateAnswer is what MarksGate.MarksOn answers: exactly one of On, Off and Held.
@@ -128,8 +160,9 @@ type On struct{}
 type Off struct{ Reason string }
 
 // Held is a mark that waits under a hold and gets no answer until it ends: the owner's retry of the
-// same N decides it then.
-type Held struct{}
+// same N decides it then. Full is a hold of the reconcile's gate whose last put was refused for room,
+// under which a mark is refused full.
+type Held struct{ Full bool }
 
 func (On) isGateAnswer()   {}
 func (Off) isGateAnswer()  {}
@@ -144,28 +177,28 @@ const (
 )
 
 // MarksGate answers whether a mark may apply: the setting is on, the start guard has had a valid
-// reply to its probe, both mark stores exist and wake-key reads. Off answers the setting, the guard
-// and, only before the mark stores exist, their absence; every other case where the mark state
-// cannot be read answers Held.
+// reply to its probe, wake-key reads as fan-out's own, the mark stores open and the reconcile's gate
+// is open (marks_restore.go: marks-reconciled names both stores' current identities and the
+// generation reconcile-gen holds). Off answers the setting, the guard and, only in the branch before
+// the buckets exist, their absence; every other case where the mark state cannot be read answers
+// Held, a shut gate whose last put was refused for room Held{Full: true}.
 type MarksGate struct {
 	loop *marksLoop
 }
 
 // MarksOn answers the gate now; it reads the mark stores and wake-key past the setting and the
-// guard.
+// guard, and waits for the reconcile's first read of the identities.
 func (g MarksGate) MarksOn(ctx context.Context) GateAnswer {
 	if off, refused := g.loop.offBeforeState(""); refused {
 		return off
 	}
-	s, err := g.loop.markStore(ctx)
-	switch {
-	case errors.Is(err, bus.ErrNoStream):
-		return Off{Reason: offNoBuckets}
-	case err != nil:
-		return Held{}
+	answer := g.loop.markState(ctx)
+	g.loop.noteMarkState(answer)
+	if answer != (On{}) {
+		return answer
 	}
-	if _, err := g.loop.wakeKey(ctx, s); err != nil {
-		return Held{}
+	if g.loop.gateHeld(ctx) {
+		return Held{Full: g.loop.restore.full.Load()}
 	}
 	return On{}
 }
@@ -199,6 +232,14 @@ type viewChange struct {
 	end     bool
 	// released is a release read's result (Partition.readReleased).
 	released *releaseRead
+	// heads asks for the session's contexts in the heads view, and retire queues an end's
+	// retirement request that failed, for the next check of absence (marks_ends.go).
+	heads  *headsRequest
+	retire *protocol.Write
+	// restore is a change of the reconcile (marks_restore.go).
+	restore *restoreChange
+	// endCWait is whether the session's end (c) waits on an authority read (marks_frontier.go).
+	endCWait *bool
 }
 
 // storedCopy is a copy the partition stored since its activation: its source and its mailbox
@@ -252,6 +293,19 @@ type marksLoop struct {
 	loaded     bool
 	ageRead    bool
 	ageReading atomic.Bool
+	// ends is the ends step's state (marks_ends.go).
+	ends endsState
+	// ages is the core's last reading of the marked sessions' copy ages (marks_stats.go).
+	ages copyAgesReading
+	// zero is partition 0's tasks' state and every partition's repair report (marks_zero.go).
+	zero zeroState
+	// restore is the reconcile's state and reconcileHolds its holds (marks_restore.go).
+	restore        reconcileState
+	reconcileHolds map[ReconcileHold]bool
+	// retires are retire's ends (m) by session, each started by RetireEnd (marks_moveback.go).
+	retires map[string]*retireJob
+	// frontier is the partition's ends frontier (marks_frontier.go).
+	frontier frontierState
 }
 
 // newMarksLoop is p's marks loop of cfg, nil for a partition with no marks configuration, which
@@ -385,11 +439,15 @@ func (l *marksLoop) post(changes ...viewChange) {
 }
 
 // MarkPending is session sid's pending view's write as the partition last set it, NotPending where
-// none holds it: safe from any goroutine.
+// none holds it, and ReconcileUnsettled where the reconcile has not settled the session: safe from
+// any goroutine.
 func (p *Partition) MarkPending(sid string) marks.Pending {
 	l := p.marks
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.unsettledLocked(sid) {
+		return marks.ReconcileUnsettled{}
+	}
 	if v, ok := l.views[sid].(protocol.PendingView); ok {
 		return v.Kind
 	}
@@ -428,17 +486,28 @@ func (p *Partition) serveMarks() {
 				p.log.Error("a mark's outcome names a view the core refuses; the session keeps its view", "session", c.sid, "error", err)
 			} else {
 				l.setView(c.sid, c.view)
+				l.viewSettled(c.sid)
 			}
 		case c.waiting != nil:
 			p.core.OldestWaiting(c.key, c.waiting)
 		case c.released != nil:
 			p.grantRelease(c)
+		case c.heads != nil:
+			c.heads.answer(p.core.State())
+		case c.retire != nil:
+			p.retirements = append(p.retirements, *c.retire)
+		}
+		if c.restore != nil {
+			seam = append(seam, p.serveRestore(c.sid, c.restore)...)
 		}
 		if c.pending != nil {
 			seam = append(seam, PendingCall{Sid: c.sid, Pos: *c.pending})
 		}
 		if c.end {
 			seam = append(seam, PendingCall{Sid: c.sid, End: true})
+		}
+		if c.endCWait != nil {
+			l.serveEndCWait(c.sid, *c.endCWait)
 		}
 	}
 	waits := l.waits[:0]
@@ -466,6 +535,7 @@ func (p *Partition) serveMarks() {
 
 // setView keeps v as sid's view; l.mu is held.
 func (l *marksLoop) setView(sid string, v protocol.MarkView) {
+	l.noteView(sid, v)
 	if v == nil {
 		delete(l.views, sid)
 		return
@@ -564,7 +634,9 @@ func (l *marksLoop) loadViews(ctx context.Context) {
 
 // readViews reads the view of each of the partition's sessions whose copy envoy_fanout holds, at
 // its leader on the partition's connection, so it reads no mark store whatever the setting: a
-// record's copy is its record's view, and a tombstone none.
+// record's copy is its record's view, a copy that holds pending a written-back pending view
+// (copyView), and a tombstone none. A copy that is listed and cannot be read, or does not decode,
+// is left to the reconcile, which holds its session.
 func (l *marksLoop) readViews(ctx context.Context) (map[string]protocol.MarkView, error) {
 	p := l.p
 	prefix := "$KV." + topology.FanoutStateBucket + "." + native.MarkCopyKeyPrefix
@@ -579,7 +651,10 @@ func (l *marksLoop) readViews(ctx context.Context) (map[string]protocol.MarkView
 			continue
 		}
 		msg, found, err := store.ReadLast(ctx, p.client, p.log, p.cfg.Unreadable, fanoutStateStream, subject, native.MarkCopyKeyPrefix+sid)
-		if err != nil {
+		switch {
+		case errors.Is(err, store.ErrKeyUnavailable):
+			continue
+		case err != nil:
 			return nil, err
 		}
 		if !found || nats.Header(msg.Header).Get(kvOperationHeader) != "" {
@@ -587,9 +662,10 @@ func (l *marksLoop) readViews(ctx context.Context) (map[string]protocol.MarkView
 		}
 		c, err := native.DecodeMarkCopy(msg.Data)
 		if err != nil {
-			return nil, fmt.Errorf("scan: %s%s: %w", native.MarkCopyKeyPrefix, sid, err)
+			p.log.Warn("a marked session's copy does not decode; the reconcile settles it", "session", sid, "error", err)
+			continue
 		}
-		if v := recordView(c.Record); v != nil {
+		if v := copyView(c); v != nil {
 			views[sid] = v
 		}
 	}

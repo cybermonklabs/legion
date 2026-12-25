@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
@@ -12,8 +13,8 @@ import (
 
 // The absence check's results, by kind (Partition.CheckAbsence): a retirement request keeps its
 // retry path with the guard of its origin, a release read reads its context's authority at the
-// leader and hands the release back through the views hand-off, and a marked session's wake goes to
-// the marked-wake dispatch.
+// leader and hands the release back through the views hand-off, and a marked session's wake, a
+// re-wake or a lapse wake decided at now, goes on its owner's lane (storeMarkWakes).
 
 // dispatchAbsence acts on owed, the writes the core's tick owed, with the retirement requests the
 // owner could not store before. A request of origin absence goes only while the core holds its
@@ -21,10 +22,10 @@ import (
 // (protocol.Partition.AbsenceRetirementOwed): one no longer owed leaves the queue, and the core
 // owes it again only if it becomes owed. A request of an end (b) or a move back needs the context's
 // current revision alone, so catch-up can retire a wire-registered head that carries a loss mark.
-func (p *Partition) dispatchAbsence(ctx context.Context, owed []protocol.Write) error {
+func (p *Partition) dispatchAbsence(ctx context.Context, now time.Time, owed []protocol.Write) error {
 	queued := p.retirements
 	p.retirements = nil
-	var fresh []protocol.Write
+	var fresh, wakes []protocol.Write
 	for _, w := range owed {
 		switch w.Kind {
 		case protocol.WriteRetirement:
@@ -35,7 +36,11 @@ func (p *Partition) dispatchAbsence(ctx context.Context, owed []protocol.Write) 
 			if decided := p.cfg.MarksHooks.MarkWakeDecided; decided != nil {
 				decided(w)
 			}
+			wakes = append(wakes, w)
 		}
+	}
+	if !p.marks.wakesHeld() {
+		p.storeMarkWakes(now, wakes)
 	}
 	for i, w := range append(queued, fresh...) {
 		key := protocol.ContextKey{Session: w.Session, Context: w.Context}
@@ -52,7 +57,7 @@ func (p *Partition) dispatchAbsence(ctx context.Context, owed []protocol.Write) 
 			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
 				continue
 			}
-			if _, pending := p.pending[w.Session]; pending {
+			if _, pending := p.pending[w.Session]; pending || p.marks.absenceHeld(w.Session) {
 				p.retirements = append(p.retirements, w)
 				continue
 			}

@@ -4,15 +4,13 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/marks_absence.go
 +++ b/packages/envoy/internal/fanout/scan/marks_absence.go
-@@ -52,10 +52,7 @@
+@@ -57,7 +57,8 @@
  			if i < len(queued) && !p.core.AbsenceRetirementOwed(key, w.Revision) {
  				continue
  			}
--			if _, pending := p.pending[w.Session]; pending {
--				p.retirements = append(p.retirements, w)
--				continue
--			}
+-			if _, pending := p.pending[w.Session]; pending || p.marks.absenceHeld(w.Session) {
 +			// Control pending-absence-retires: an absence retirement publishes while the session is pending.
- 		}
- 		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {
- 			if stop := p.stopped(ctx); stop != nil {
++			if p.marks.absenceHeld(w.Session) {
+ 				p.retirements = append(p.retirements, w)
+ 				continue
+ 			}

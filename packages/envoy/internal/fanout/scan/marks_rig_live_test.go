@@ -1,9 +1,9 @@
 //go:build natslive
 
-// The helpers the mark step's tests share: a world with the mark stores, wake-key and both
-// ends-identity records planted as mm-restore will create them, the owner's connection as the
-// rig's owner account, its marks and the answers fan-out stores on its lane, and the records,
-// copies and mailboxes a test reads at their leaders.
+// The helpers the mark step's tests share: a world with the mark stores, wake-key, both
+// ends-identity records and the reconciled identity records planted as partition 0 creates them,
+// the owner's connection as the rig's owner account, its marks and the answers fan-out stores on
+// its lane, and the records, copies and mailboxes a test reads at their leaders.
 
 package scan_test
 
@@ -27,8 +27,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// marksWorld is a one-partition world with the mark stores, wake-key and both ends-identity records
-// naming envoy_session_ends' identity, and the owner's connection.
+// marksWorld is a one-partition world with the mark stores, wake-key, both ends-identity records
+// naming envoy_session_ends' identity, the stores' identity records and marks-reconciled naming the
+// current identities (a plain start), and the owner's connection.
 type marksWorld struct {
 	*world
 	owner jetstream.JetStream
@@ -57,6 +58,7 @@ func startMarksWorldWith(t *testing.T, options fanouttest.Options, wake bool) *m
 	}
 	w.put(t, native.FanoutBucket, native.EndsIdentityKey, record)
 	w.put(t, native.MarksBucket, native.EndsIdentityKey, record)
+	w.plantReconciled(t)
 	w.owner = jetStream(t, w.rig.Connect(t, 1, w.rig.Owner))
 	return w
 }

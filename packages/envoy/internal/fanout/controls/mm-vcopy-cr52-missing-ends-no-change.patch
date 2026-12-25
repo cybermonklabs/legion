@@ -1,0 +1,17 @@
+Control mm-vcopy-cr52-missing-ends-no-change of copy-rules CR52: partition 0's ends rule reads a
+missing ends-identity record as no change, so with both records missing no restore wake of
+envoy_session_ends is stored.
+It must fail TestAMissingIdentityRecordCountsAsAChange, its row "both ends-identity records missing":
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAMissingIdentityRecordCountsAsAChange$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -1223,7 +1223,7 @@
+ 		fanoutID, fanoutReads := identityOf(inFanout)
+ 		marksID, marksReads := identityOf(inMarks)
+ 		same := func(id string, reads bool) bool { return reads && id == r.ends }
+-		missing := func(k keyRead) bool { return !k.found && !k.unreadable }
++		missing := func(k keyRead) bool { return false }
+ 		changed := (fanoutReads && fanoutID != r.ends) || (marksReads && marksID != r.ends) ||
+ 			(missing(inFanout) && (missing(inMarks) || (marksReads && marksID != r.ends))) ||
+ 			(missing(inMarks) && (missing(inFanout) || (fanoutReads && fanoutID != r.ends)))

@@ -12,8 +12,9 @@ import "github.com/sjawhar/envoy/listenerwire"
 // validation record of its pass subject), the mark's writes (the copy markcopy.<sid>, the record
 // mark.<sid>, held.<sid>, markheld.<sid>, an answered.* key, fanout-fence, reconcile-gen, wake-key,
 // marks-identity, fanout-identity, the ends-identity of each of envoy_session_marks and envoy_fanout,
-// marks-reconciled, marks-repair.<partition> and marks-repair), and the repair copy a takeover stores
-// in ENVOY_NOTIFICATIONS. Each inventory of write kinds walks it and fails for a kind it has no row
+// marks-reconciled, marks-repair.<partition> and marks-repair), the marked wakes on an owner's lane
+// (a copy wake, a re-wake and a lapse wake), and the repair copy a takeover stores in
+// ENVOY_NOTIFICATIONS. Each inventory of write kinds walks it and fails for a kind it has no row
 // for: the id form and condition of each, and its admission class. The repair copy is last: its row
 // takes partition 0 over.
 func WriteKinds() []string {
@@ -27,6 +28,7 @@ func WriteKinds() []string {
 		"witness record", "control-fence record", "pass copy", "control validation record",
 		"mark copy", "mark record", "held key", "markheld key", "answered key", "fanout-fence", "reconcile-gen", "wake-key", "marks-identity", "fanout-identity",
 		"ends-identity of envoy_session_marks", "ends-identity of envoy_fanout", "marks-reconciled", "marks-repair of a partition", "marks-repair",
+		"copy wake", "re-wake", "lapse wake",
 		"repair copy")
 }
 

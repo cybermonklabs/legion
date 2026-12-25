@@ -865,6 +865,9 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	context1 := w.headsOf(t, sid, ctxN(1))
 	context1.Register(alpha)
 	w.awaitItems(t, "the registration", sid, ctxN(1), registration)
+	// The batch bound counts every source above the checkpoint, so the sources before the mark are
+	// committed first, or a lagging checkpoint lets the bound pass the mark.
+	w.awaitCheckpoint(t, 0, w.lastSeq(t))
 	requests := func() int { return len(w.requestsOf(t, sid)) }
 
 	mark := w.lastSeq(t) + 1

@@ -153,7 +153,9 @@ func (a *absenceWorld) partReads(t *testing.T, i int) *testnats.RecordedAnswers 
 // passed since the later of the end's application and its last presence, and none before, so a
 // later presence restarts the clock; a context whose read fails, and contexts of the standing
 // binding, of generation 0 and of a lower binding with no matching retained end (b), stay held past
-// three bounds.
+// three bounds. A release confirmed before its bound whose retained (b) a new end then removes is
+// cancelled and stays held, and a read made under the old record that answers after the new end
+// releases nothing.
 func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing.T) {
 	t.Parallel()
 	const late = 48 * time.Hour
@@ -277,6 +279,132 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing
 		a.advance(time.Hour, 20*time.Minute)
 		if got := a.retirementsOf(t, a.sid); len(got) != 0 {
 			t.Fatalf("the owner requested %v past three bounds, want the standing binding's, generation 0's and the lower binding's contexts held", got)
+		}
+	})
+	t.Run("a release a new end removes", func(t *testing.T) {
+		t.Parallel()
+		a := startAbsence(t, "ses_release_removed", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+			return w.standingOf(3, w.endB(1, now.Add(late)))
+		}, 1, 3)
+		second := a.heads.ContextOf(a.sid, authorityOf(t, ctxN(2), nativeaccounts.RigOwner, 1))
+		second.Register()
+		a.awaitRegistered(t, second)
+		first, err := native.ContextAuthorityKey(a.sid, second.Ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lateRead := a.proxy.Withhold("$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream, `"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+first+`"`)
+		t.Cleanup(lateRead.Release)
+		reads := a.partReads(t, 0)
+		a.advance(protocol.AbsenceLimit+time.Hour, 12*time.Hour)
+		testwait.Until(t, "the first context's release read answered and the second's held", func() (int, bool) {
+			a.advance(20*time.Minute, 20*time.Minute)
+			n := len(reads.Answers())
+			select {
+			case <-lateRead.Held():
+				return n, n > 0
+			default:
+				return n, false
+			}
+		})
+		a.advance(time.Hour, 20*time.Minute)
+		a.putOwnerEnd(t, a.sid, native.MarkEndCaseB, 2, 1)
+		testwait.Until(t, "the record standing with the third binding's end (b) in place of the first's", func() (native.MarkRecord, bool) {
+			a.advance(time.Minute, time.Minute)
+			rec, _, ok := a.record(t, a.sid)
+			return rec, ok && rec.Ended == nil && rec.BindingGeneration == 3 && len(rec.PriorEnds) == 1 && rec.PriorEnds[0].BindingGeneration == 2
+		})
+		lateRead.Release()
+		a.advance(late+3*protocol.AbsenceLimit, 12*time.Hour)
+		a.advance(time.Hour, 20*time.Minute)
+		if got := a.retirementsOf(t, a.sid); len(got) != 0 {
+			t.Fatalf("the owner requested %v past three bounds, want the released context and the one whose read answered late held", got)
+		}
+	})
+}
+
+// fullAnswer is a stream's refusal of a publish for room, as a full ENVOY_NOTIFICATIONS answers a
+// retirement request.
+var fullAnswer = testnats.Answer{Data: []byte(`{"error":{"code":503,"err_code":10077,"description":"maximum bytes exceeded"}}`)}
+
+// refuseRetirements has proxy answer each retirement request of partition 0 as a full stream
+// refuses it, until the returned release, and records each request the owner sends. The proxy
+// replaces the stream's answer, so the stream keeps each request it answers refused: what the owner
+// does once room frees is what it sends after the release.
+func refuseRetirements(t *testing.T, proxy *testnats.Proxy) (refused *testnats.ReplacedAnswers, sent *testnats.RecordedPublishes) {
+	t.Helper()
+	subject := native.RetirementRequestSubject(0)
+	refused = proxy.StaleAnswers(subject, "", testnats.UntilReleased, fullAnswer)
+	t.Cleanup(refused.Release)
+	return refused, proxy.RecordPublishes(subject)
+}
+
+// A refused retirement request is checked again before each retry: an absence request is sent again
+// only while the core still owes it, and an end (b)'s by the context's head revision alone. Beside a
+// standing mark, a released context's absence request refused as a full stream refuses it, then an
+// end (b) of the same owner for a third binding, older than the standing mark's, replaces the end
+// key, so the first binding's retained (b) entry goes and the record stays standing: once room frees
+// no retirement request is sent and the context stays held past three bounds. An end (b)'s request
+// refused, the session marked anew and room freed: that request is sent again.
+func TestARefusedAbsenceRetirementIsCheckedAgainBeforeItsRetry(t *testing.T) {
+	t.Parallel()
+	t.Run("an absence request whose release a new end removed", func(t *testing.T) {
+		t.Parallel()
+		a := startAbsence(t, "ses_absence_refused", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+			return w.standingOf(3, w.endB(1, now))
+		}, 1, 3)
+		refused, sent := refuseRetirements(t, a.proxy)
+		a.advance(protocol.AbsenceLimit+time.Hour, 12*time.Hour)
+		testwait.Until(t, "the released context's retirement request refused", func() (int, bool) {
+			a.advance(time.Hour, time.Hour)
+			n := refused.Requests()
+			return n, n > 0
+		})
+		a.putOwnerEnd(t, a.sid, native.MarkEndCaseB, 2, 1)
+		testwait.Until(t, "the record standing with the third binding's end (b) in place of the first's", func() (native.MarkRecord, bool) {
+			a.advance(time.Minute, time.Minute)
+			rec, _, ok := a.record(t, a.sid)
+			return rec, ok && rec.Ended == nil && rec.BindingGeneration == 3 && len(rec.PriorEnds) == 1 && rec.PriorEnds[0].BindingGeneration == 2
+		})
+		refused.Release()
+		freed := len(sent.Publishes())
+		a.advance(3*protocol.AbsenceLimit, 12*time.Hour)
+		a.advance(time.Hour, 20*time.Minute)
+		if n := len(sent.Publishes()) - freed; n != 0 {
+			t.Fatalf("once room freed the owner sent %d retirement requests, want none: the core no longer owes the context's", n)
+		}
+	})
+	t.Run("an end (b)'s request, the session marked anew", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_endb_refused", 0)
+		c := w.owned(t, sid, ctxN(1), 1)
+		p, proxy := w.startVia(t, w.marksConfig("fanout-a", marksOn()), nil)
+		awaitGate(t, p)
+		if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the mark is answered %+v, want applied", answer)
+		}
+		refused, sent := refuseRetirements(t, proxy)
+		w.putOwnerEnd(t, sid, native.MarkEndCaseB, 1, 1)
+		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseB, 1) {
+			t.Fatalf("the end (b) is answered %+v, want ended (b) at N 1", answer)
+		}
+		testwait.Until(t, "the end (b)'s retirement request refused", func() (int, bool) {
+			n := refused.Requests()
+			return n, n > 0
+		})
+		if answer := w.markAnswered(t, sid, 1, 2); answer.Applied == nil {
+			t.Fatalf("the mark anew at N 2 is answered %+v, want applied", answer)
+		}
+		refused.Release()
+		freed := len(sent.Publishes())
+		testwait.Until(t, "the end (b)'s request sent again once room frees", func() (int, bool) {
+			n := len(sent.Publishes()) - freed
+			return n, n > 0
+		})
+		revs := w.retirementsOf(t, sid)[c.Ctx]
+		if want := w.headRevision(t, sid, c.Ctx); len(revs) == 0 || revs[len(revs)-1] != want {
+			t.Errorf("the end (b)'s requests name the revisions %v, want the last naming %d", revs, want)
 		}
 	})
 }

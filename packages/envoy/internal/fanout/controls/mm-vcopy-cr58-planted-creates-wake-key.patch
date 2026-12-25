@@ -1,0 +1,15 @@
+Control mm-vcopy-cr58-planted-creates-wake-key of marks-v-copy (CR58): wake-key created from a copy planted under none.
+It must fail TestAPlantedKeyIsNeverTakenAsAMark:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -471,7 +471,7 @@
+ 	if err != nil || w.state != wakeAbsent {
+ 		return w, err
+ 	}
+-	if state, err := l.objectState(ctx); err != nil || state != marksobject.Present {
++	if state, err := l.objectState(ctx); err != nil || state == marksobject.Absent {
+ 		return w, nil
+ 	}
+ 	if !l.cfg.Setting {

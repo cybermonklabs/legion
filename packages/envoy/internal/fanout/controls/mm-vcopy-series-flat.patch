@@ -1,0 +1,15 @@
+Control mm-vcopy-series-flat of marks-v-copy (4): a restored-untouched series that never falls when an owner touches a restored record.
+It must fail TestRestoredUntouchedCountsUntilAnOwnerTouchesIt:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestRestoredUntouchedCountsUntilAnOwnerTouchesIt$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -1525,7 +1525,7 @@
+ 		return
+ 	}
+ 	now := l.p.clock.Now()
+-	if flagged != nil && !exact && now.Before(readAt.Add(flaggedEvery)) {
++	if flagged != nil && !exact {
+ 		return
+ 	}
+ 	sids := slices.Collect(maps.Keys(flagged))

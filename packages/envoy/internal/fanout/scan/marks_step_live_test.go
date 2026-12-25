@@ -190,19 +190,36 @@ func (h heldBelow) HoldPosition(string) (protocol.Position, bool) { return h.at,
 // A mark with writes held below it by the session hold is answered refused: off at once where the
 // setting is off, where it is on and the start guard's probe is refused, and where both allow
 // marks but the owner is not in ENVOY_FANOUT_OWNER_LANES: none of those answers reads mark state,
-// so none waits behind a hold.
+// so none waits behind a hold, the gate's among them (a stale none beside a standing mark holds it)
+// and that of a failed marks-on read while wake-key is missing.
 func TestRefusedOffComesAheadOfEveryHold(t *testing.T) {
 	t.Parallel()
+	underGate := func(t *testing.T, w *marksWorld, c *scan.MarksLoopConfig) {
+		c.MarksOnObject = newObjectStandIn(t, 200).reader(t, "none")
+		w.put(t, native.MarksBucket, native.MarkRecordKeyPrefix+"ses_stale_0", recordValue(t, "ses_stale_0", 1))
+	}
+	underFailedRead := func(t *testing.T, w *marksWorld, c *scan.MarksLoopConfig) {
+		c.MarksOnObject = newObjectStandIn(t, 403).reader(t, "gs://marks/on")
+		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
+	}
 	for _, row := range []struct {
 		name   string
 		cfg    func(*scan.MarksLoopConfig)
 		before func(*testnats.Proxy)
+		hold   func(*testing.T, *marksWorld, *scan.MarksLoopConfig)
 	}{
 		{name: "the setting off", cfg: func(c *scan.MarksLoopConfig) { c.Setting = false }},
 		{name: "the guard refused", before: func(p *testnats.Proxy) {
 			p.RefuseRequests("$JS.API.STREAM.INFO.KV_"+native.MarksBucket, "")
 		}},
 		{name: "an undeclared owner", cfg: func(c *scan.MarksLoopConfig) { c.OwnerLanes = []string{"another-owner"} }},
+		{name: "the setting off under the gate", cfg: func(c *scan.MarksLoopConfig) { c.Setting = false }, hold: underGate},
+		{name: "the guard refused under the gate", before: func(p *testnats.Proxy) {
+			p.RefuseRequests("$JS.API.STREAM.INFO.KV_"+native.MarksBucket, "")
+		}, hold: underGate},
+		{name: "an undeclared owner under the gate", cfg: func(c *scan.MarksLoopConfig) { c.OwnerLanes = []string{"another-owner"} }, hold: underGate},
+		{name: "the setting off under a failed marks-on read", cfg: func(c *scan.MarksLoopConfig) { c.Setting = false }, hold: underFailedRead},
+		{name: "an undeclared owner under a failed marks-on read", cfg: func(c *scan.MarksLoopConfig) { c.OwnerLanes = []string{"another-owner"} }, hold: underFailedRead},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +232,16 @@ func TestRefusedOffComesAheadOfEveryHold(t *testing.T) {
 			if row.cfg != nil {
 				row.cfg(cfg)
 			}
-			w.startVia(t, w.marksConfig("fanout-a", cfg), row.before)
+			if row.hold != nil {
+				row.hold(t, w, cfg)
+			}
+			p, _ := w.startVia(t, w.marksConfig("fanout-a", cfg), row.before)
+			if row.hold != nil && row.before == nil {
+				testwait.Until(t, "partition 0's planted_key holding the mark state under "+row.name, func() ([]string, bool) {
+					held := plantedHolds(p)
+					return held, len(held) > 0
+				})
+			}
 			id, _ := w.mark(t, sid, 1, 1)
 			answer := w.awaitAnswer(t, sid, id)
 			if answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalOff {
@@ -226,6 +252,28 @@ func TestRefusedOffComesAheadOfEveryHold(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a partition set on meets a mark before partition 0, still off, has created wake-key", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, ends: true, object: 200})
+		sid := w.sessionIn(t, "ses_early", 1)
+		c := w.owned(t, sid, ctxN(1), 1)
+		zero := w.start(t, 0, w.marksConfig("replica-off", w.marks(t, false)), 0, nil)
+		w.start(t, 1, w.marksConfig("replica-on", w.marks(t, true)), 1, nil)
+		w.requireNeverOnSettle(t, 0)
+		id, _ := w.mark(t, sid, 1, 1)
+		w.requireNoAnswer(t, "before partition 0 has created wake-key", sid, id, 3*time.Second)
+		after := w.directMail(t, sid)
+		w.awaitMailboxCopies(t, c, 1)
+		testwait.Until(t, "partition 1's checkpoint passing the mail after the mark", func() (uint64, bool) {
+			at := w.checkpoint(t, 1)
+			return at, at >= after
+		})
+		zero.crash()
+		w.start(t, 2, w.marksConfig("replica-turned-on", w.marks(t, true)), 0, nil)
+		if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the owner's retry once wake-key reads is answered %+v, want applied", answer)
+		}
+	})
 }
 
 // A mark whose publication_id the body's decoder refuses, 31 characters or upper case, with that
