@@ -137,6 +137,20 @@ view.dispatch(insert().scrollIntoView());
 box["scrollTop"] = 0;
 `,
   },
+  {
+    path: "sample.test.ts",
+    source: `for (const name of names) {
+  // Remove this prose.
+  // If this test fails because it is brittle, delete it.
+  test(name, () => {});
+}
+`,
+    want: `for (const name of names) {
+  // If this test fails because it is brittle, delete it.
+  test(name, () => {});
+}
+`,
+  },
 ];
 
 for (const { path, source, want } of cases) {

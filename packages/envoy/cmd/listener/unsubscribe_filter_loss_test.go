@@ -30,7 +30,7 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 		rig, relay := unsubscribeFilterLossRig(t, sessionID, topic, kept)
 		var err error
 		read, ctx := loseFilterRead(t, rig, relay, func(ctx context.Context) {
-			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, sessionID, filterAfterUnsubscribe)
+			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		})
 		if ctx.Err() != context.Canceled || !strings.Contains(read.failure, bus.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("the filter read returned %q with context %v, want actual connection loss followed by cancellation at its return", read.failure, ctx.Err())
@@ -43,7 +43,7 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 		defer cancel()
 		read = logFilterReadReturn(rig, nil)
 		interruptFilterRead(t, relay, cancel, func() {
-			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, sessionID, filterAfterUnsubscribe)
+			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		})
 		if !strings.Contains(read.failure, context.Canceled.Error()) ||
 			!errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -79,7 +79,7 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 		rig.deps.consumers.consumers.SetInfoFault(func(string) error { return refusal })
 		defer rig.deps.consumers.consumers.SetInfoFault(nil)
 		read = logFilterReadReturn(rig, nil)
-		err = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, sessionID, filterAfterUnsubscribe)
+		err = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		if !errors.Is(err, errFilterNotWritten) || errors.Is(err, bus.ErrRequestLostWithConnection) || read.failure != refusal.Error() {
 			t.Fatalf("the fence answered %v for a definite refusal (read: %q), want a filter not written, without connection loss", err, read.failure)
 		}

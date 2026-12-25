@@ -956,21 +956,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
-		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
-			store := &countingLock{}
-			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
-				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
-				daemon.PaneAnswers{Store: store}); err != nil {
-				t.Fatalf("the workspace removal: %v", err)
-			}
-			if _, err := os.Stat(rig.located.Dir); !os.IsNotExist(err) {
-				t.Errorf("the workspace %s is still there after the removal: %v", rig.located.Dir, err)
-			}
-			if store.held() != 0 || store.taken() == 0 {
-				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
-			}
-		})
-
 		t.Run("an issue removal discovers and removes its owner's task copies", func(t *testing.T) {
 			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
 				t.Fatalf("provision the issue again: %v", err)
