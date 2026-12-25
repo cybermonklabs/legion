@@ -35,9 +35,21 @@ else
   echo "row328: ${TEST_TARGET:-?} at $(date -u +%T), no load"
 fi
 export ROW328_LOAD_PGIDS="${pgids[*]}"
+workspace=$TEST_SRCDIR/gazelle_workspace
+start=$(date +%s.%N)
 python3 "$src/bazel/sh/row328-sample.py" "$src/bazel/sh/test_path_ci" "$@"
 status=$?
-workspace=$TEST_SRCDIR/gazelle_workspace
+end=$(date +%s.%N)
+# Under relatime an access updates an inode's atime, through ext4's journal, only while that atime
+# is not after its mtime, as on an inode made just now; an atime inside the run window is one such
+# update that the test's own reads made.
+in_window() { awk -v s="$start" -v e="$end" '$2 >= s && $2 <= e { n[$1]++ } END { for (k in n) printf "%s %d; ", k, n[k] }'; }
+echo "row328: inodes whose atime the run updated: below gazelle_workspace (l link, d directory):" \
+  "$(find "$workspace" -printf '%y %A@\n' | in_window) the files the links reach: $(find -L "$workspace" -type f -printf 'f %A@\n' | in_window)"
+sample=$(find "$workspace" -type l -name '*.go' -print -quit)
+echo "row328: a link's chain: $sample -> $(readlink "$sample") -> $(readlink "$(readlink "$sample")" 2> /dev/null || echo none)"
+echo "row328: the workspace's mount: $(findmnt -no FSTYPE,OPTIONS -T "$workspace");" \
+  "the files' mount: $(findmnt -no FSTYPE,OPTIONS -T "$(readlink -f "$sample")")"
 echo "row328: gazelle_workspace: $(find "$workspace" -type l | wc -l) links," \
   "$(find "$workspace" -type d | wc -l) directories, $(find -L "$workspace" -type f | wc -l) files followed," \
   "$(find -L "$workspace" -type f -name '*.go' | wc -l) of them .go, $(du -sLb "$workspace" | cut -f1) bytes followed;" \
