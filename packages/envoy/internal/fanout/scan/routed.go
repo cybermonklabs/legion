@@ -149,6 +149,7 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
@@ -215,10 +216,11 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // its reader read and has the core weigh each context's absence (store.PresenceReader.CheckAbsence),
 // gives the core its marked contexts' handled positions and oldest waiting copies (readAges), and
 // acts on what the core owes by kind (dispatchAbsence): it requests the retirement of each context
-// absent for protocol.AbsenceLimit, naming the revision of the head the core applied for it
-// (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits one while
-// the head key still holds that revision. The owner's retirement requests whose answer did not
-// come, and those stored whose retirement has not landed, it resolves at most hourly
+// absent for the core's bound (Config.AbsenceBound, protocol.AbsenceLimit by default), naming the
+// revision of the head the core applied for it (store.Owner.RequestRetirement). Fan-out writes no
+// retirement commit: catch-up commits one while the head key still holds that revision. The owner's
+// retirement requests whose answer did not come, and those stored whose retirement has not landed,
+// it resolves at most hourly
 // (store.Owner.ResolveRetirements), and requests again each the resolution answers. A request the
 // owner could not store, a full stream's refusal among the causes, is requested again at the next
 // check. Each is requested again only while the core still owes it (dispatchAbsence), and an
@@ -230,6 +232,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		return errNotStarted
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	p.marks.loadViews(ctx)
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
@@ -237,6 +240,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	}
 	p.presenceAt = p.presence.Applied()
 	p.readAges(ctx)
+	p.noteCopyAges()
 	again, err := p.owner.ResolveRetirements(ctx, now)
 	if err != nil {
 		if stop := p.stopped(ctx); stop != nil {
@@ -244,5 +248,5 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		}
 		p.log.Warn("the owner could not resolve its kept retirement requests; it resolves them again at its next check", "error", err)
 	}
-	return p.dispatchAbsence(ctx, owed, again)
+	return p.dispatchAbsence(ctx, now, owed, again)
 }

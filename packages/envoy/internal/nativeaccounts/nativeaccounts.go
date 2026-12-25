@@ -66,8 +66,17 @@ const (
 	OwnerAccount = "OWNER_THEOREM_SESSION"
 )
 
-// RigOwner is the owner token of the rig's one owner, which OwnerAccount holds.
+// RigOwner is the owner token of the rig's default owner, which OwnerAccount holds.
 const RigOwner = "theorem-session"
+
+// OwnerAccountOf is the account that holds owner's owner: OwnerAccount for RigOwner, and, for each
+// other owner of a rig (Layout.Owners), an account of its own named after its token.
+func OwnerAccountOf(owner string) string {
+	if owner == RigOwner {
+		return OwnerAccount
+	}
+	return "OWNER_" + strings.ToUpper(strings.ReplaceAll(owner, "-", "_"))
+}
 
 // OwnerLaneDurable is the durable on ENVOY_NOTIFICATIONS through which owner reads its lane,
 // native.OwnerWakePrefix and owner, which provisioning makes and the owner never creates.
@@ -292,13 +301,14 @@ const jetStreamInfo = jetStreamAPI + "INFO"
 //     catch-up's answering identity sits (CatchupAccount), catch-up's session verbs, with its
 //     response threshold, and the live frames that identity sends, delivered (CopiedLayout's
 //     "Role/catch-up RPC" and "Native live delivery" rows);
-//   - the mark's other writers' (markCrossings);
+//   - the mark's other writers' (markCrossings), RigOwner's and those of owners, the rig's owners
+//     beyond it (Layout.Owners), each into its own account;
 //   - and, where placement puts envoy_context_records outside ENVOY_NOTIFICATIONS' account, the
 //     Case crossings of the bucket's source (contextSource).
 //
 // Every publish and request whose answer comes back crosses as a service import; no stream export
 // carries a write into a store account.
-func Crossings(fanoutAccount string, durables []string, partitions uint32, placement Placement) []Crossing {
+func Crossings(fanoutAccount string, durables []string, partitions uint32, placement Placement, owners ...string) []Crossing {
 	crossings := fanoutCrossings(fanoutAccount, durables, partitions, placement)
 	crossings = append(crossings,
 		Crossing{Into: fanoutAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
@@ -325,7 +335,7 @@ func Crossings(fanoutAccount string, durables []string, partitions uint32, place
 		Crossing{Into: SessionAccount, From: ServingAccount, Subject: catchupSessionRequests, Served: true, ResponseThreshold: CatchupResponseThreshold},
 		Crossing{Into: SessionAccount, From: ServingAccount, Subject: catchupLiveFrames, Delivered: true, Served: true},
 	)
-	crossings = append(crossings, markCrossings(fanoutAccount, placement)...)
+	crossings = append(crossings, markCrossings(fanoutAccount, placement, owners)...)
 	return append(crossings, contextSource(placement)...)
 }
 
@@ -343,33 +353,40 @@ const (
 //
 //   - into RoleAccount, its stores on every owner lane and its reads of envoy_session_marks at the
 //     stream's leader;
-//   - into OwnerAccount, RigOwner's marks and end keys, each by its owner's subjects alone, the
-//     information and the pulls of its lane durable (OwnerLaneDurable), whose batches stream back,
-//     with their acknowledgements in both of nats-server's forms, and jetStreamInfo;
+//   - into each owner's account (OwnerAccountOf), RigOwner's and each of owners', that owner's marks
+//     and end keys, each by its owner's subjects alone, the information and the pulls of its lane
+//     durable (OwnerLaneDurable), whose batches stream back, with their acknowledgements in both of
+//     nats-server's forms, and jetStreamInfo;
 //   - into EndToolAccount, the operator's end keys, its one import;
 //   - into ClientsAccount, the move back from fanoutAccount, Served and Shared so fan-out reads who
 //     sent each request, and every owner's marks and end keys and the operator's, so a forged mark
 //     or end of a CLIENTS client is stored and only fan-out's reader rules judge it, unlike the
 //     spec's Decision 3.
-func markCrossings(fanoutAccount string, placement Placement) []Crossing {
+func markCrossings(fanoutAccount string, placement Placement, owners []string) []Crossing {
 	notifications, ends := placement.Of(bus.Stream), placement.Of(endsStream)
-	durable := bus.Stream + "." + OwnerLaneDurable(RigOwner)
 	crossings := []Crossing{
 		{Into: RoleAccount, From: notifications, Subject: ownerLanes},
 		{Into: RoleAccount, From: placement.Of(marksStream), Subject: jetStreamAPI + "STREAM.MSG.GET." + marksStream},
-		{Into: OwnerAccount, From: notifications, Subject: native.MarkOwnerPrefix + RigOwner + ".*"},
-		{Into: OwnerAccount, From: ends, Subject: "$KV." + native.EndsBucket + "." + native.EndKeyPrefix + RigOwner + ".*"},
-		{Into: OwnerAccount, From: notifications, Subject: jetStreamAPI + "CONSUMER.INFO." + durable},
-		{Into: OwnerAccount, From: notifications, Subject: jetStreamAPI + "CONSUMER.MSG.NEXT." + durable, Answers: Streamed},
-		{Into: OwnerAccount, From: notifications, Subject: "$JS.ACK." + durable + ".>"},
-		{Into: OwnerAccount, From: notifications, Subject: "$JS.ACK.*.*." + durable + ".>"},
-		{Into: OwnerAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
-		{Into: EndToolAccount, From: ends, Subject: operatorEndKeys},
-		{Into: ClientsAccount, From: fanoutAccount, Subject: listenerwire.MoveBackSubject, Served: true, Shared: true},
-		{Into: ClientsAccount, From: notifications, Subject: markSubjects},
-		{Into: ClientsAccount, From: ends, Subject: ownerEndKeys},
-		{Into: ClientsAccount, From: ends, Subject: operatorEndKeys},
 	}
+	for _, owner := range append([]string{RigOwner}, owners...) {
+		into, durable := OwnerAccountOf(owner), bus.Stream+"."+OwnerLaneDurable(owner)
+		crossings = append(crossings,
+			Crossing{Into: into, From: notifications, Subject: native.MarkOwnerPrefix + owner + ".*"},
+			Crossing{Into: into, From: ends, Subject: "$KV." + native.EndsBucket + "." + native.EndKeyPrefix + owner + ".*"},
+			Crossing{Into: into, From: notifications, Subject: jetStreamAPI + "CONSUMER.INFO." + durable},
+			Crossing{Into: into, From: notifications, Subject: jetStreamAPI + "CONSUMER.MSG.NEXT." + durable, Answers: Streamed},
+			Crossing{Into: into, From: notifications, Subject: "$JS.ACK." + durable + ".>"},
+			Crossing{Into: into, From: notifications, Subject: "$JS.ACK.*.*." + durable + ".>"},
+			Crossing{Into: into, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
+		)
+	}
+	crossings = append(crossings,
+		Crossing{Into: EndToolAccount, From: ends, Subject: operatorEndKeys},
+		Crossing{Into: ClientsAccount, From: fanoutAccount, Subject: listenerwire.MoveBackSubject, Served: true, Shared: true},
+		Crossing{Into: ClientsAccount, From: notifications, Subject: markSubjects},
+		Crossing{Into: ClientsAccount, From: ends, Subject: ownerEndKeys},
+		Crossing{Into: ClientsAccount, From: ends, Subject: operatorEndKeys},
+	)
 	for i := range crossings {
 		crossings[i].Addition = true
 	}
@@ -600,11 +617,15 @@ func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []str
 // which the exporter's users answer on.
 const serviceImportReplies = "_R_.>"
 
-// OwnerGrant is the owner stand-in's grant: it publishes each subject of its crossings
-// (markCrossings), RigOwner's marks and end keys and its lane durable's pulls and
-// acknowledgements, and takes their answers on nats.go's own inbox.
-func OwnerGrant() (publish, subscribe []string) {
-	return subjects(Crossings(FanoutAccount, nil, 0, nil), OwnerAccount), []string{jetStreamInboxes}
+// OwnerGrant is the grant of owner's stand-in, RigOwner or one of a layout's Owners: it publishes
+// each subject of its crossings (markCrossings), owner's marks and end keys and its lane durable's
+// pulls and acknowledgements, and takes their answers on nats.go's own inbox.
+func OwnerGrant(owner string) (publish, subscribe []string) {
+	var others []string
+	if owner != RigOwner {
+		others = []string{owner}
+	}
+	return subjects(Crossings(FanoutAccount, nil, 0, nil, others...), OwnerAccountOf(owner)), []string{jetStreamInboxes}
 }
 
 // EndToolGrant is the operator stand-in's grant: it puts operators' end keys, and takes their
@@ -671,6 +692,9 @@ type Layout struct {
 	Sessions []Session
 	// Owner is the owner stand-in of RigOwner, in OwnerAccount, held to OwnerGrant, or "" for none.
 	Owner string
+	// Owners are the stand-ins of the rig's owners beyond RigOwner, each in its own account
+	// (OwnerAccountOf), held to OwnerGrant of its token.
+	Owners []Owner
 	// EndTool is the operator stand-in, in EndToolAccount, held to EndToolGrant, or "" for none.
 	EndTool string
 	// Callout is the auth callout, nil for none, which admits each of its users: into ClientsAccount,
@@ -690,6 +714,11 @@ type Callout struct {
 // Session is a session user of SessionAccount: its session id and public nkey.
 type Session struct {
 	ID, NKey string
+}
+
+// Owner is an owner stand-in of a layout beyond RigOwner's: its owner token and public nkey.
+type Owner struct {
+	Token, NKey string
 }
 
 // account is one account of a rendered layout.
@@ -749,6 +778,14 @@ func Accounts(layout Layout) (string, error) {
 	for _, name := range []string{RoleAccount, ServingAccount, SessionAccount, OwnerAccount, EndToolAccount, ClientsAccount} {
 		add(name, false)
 	}
+	var owners []string
+	for _, o := range layout.Owners {
+		if _, err := native.MarkSubject(o.Token, "ses_owner"); err != nil || accounts[OwnerAccountOf(o.Token)] != nil {
+			return "", fmt.Errorf("nativeaccounts: %q is no owner token of a further owner of the layout", o.Token)
+		}
+		add(OwnerAccountOf(o.Token), false)
+		owners = append(owners, o.Token)
+	}
 	fanout, ok := accounts[layout.FanoutAccount]
 	switch {
 	case !ok:
@@ -781,8 +818,12 @@ func Accounts(layout Layout) (string, error) {
 		place(SessionAccount, session.NKey, publish, subscribe)
 	}
 	if layout.Owner != "" {
-		publish, subscribe := OwnerGrant()
+		publish, subscribe := OwnerGrant(RigOwner)
 		place(OwnerAccount, layout.Owner, publish, subscribe)
+	}
+	for _, o := range layout.Owners {
+		publish, subscribe := OwnerGrant(o.Token)
+		place(OwnerAccountOf(o.Token), o.NKey, publish, subscribe)
 	}
 	if layout.EndTool != "" {
 		publish, subscribe := EndToolGrant()
@@ -795,7 +836,7 @@ func Accounts(layout Layout) (string, error) {
 		return "", fmt.Errorf("nativeaccounts: fan-out's account %s holds another identity; fan-out's users sit there alone", fanout.name)
 	}
 
-	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement)); err != nil {
+	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement, owners...)); err != nil {
 		return "", err
 	}
 	var block strings.Builder

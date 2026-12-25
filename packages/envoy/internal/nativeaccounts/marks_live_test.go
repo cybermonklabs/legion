@@ -240,3 +240,74 @@ func TestTheOwnerAndTheOperatorReachOnlyTheirOwnMarkSubjects(t *testing.T) {
 		t.Fatalf("the owner stand-in connects into %s, want %s, an account of its own", got, nativeaccounts.OwnerAccount)
 	}
 }
+
+// A second owner of the rig, beside nativeaccounts.RigOwner, sits in an account of its own
+// (nativeaccounts.OwnerAccountOf): it stores a mark on its own mark subject and puts its own end
+// key, and reads its own lane through its own durable by pull; it may not publish RigOwner's mark,
+// put RigOwner's end key, pull RigOwner's lane durable or store on its own lane, and RigOwner may
+// not publish its mark.
+func TestASecondOwnerReachesOnlyItsOwnMarkSubjectsAndLane(t *testing.T) {
+	t.Parallel()
+	const sid, second = "ses_second_owner", "second-owner"
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: 1, Owners: []string{second}})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{Marks: true, Partitions: 1, Owners: []string{second}})
+	ctx := testnats.Context(t)
+	lane := native.OwnerWakePrefix + second
+
+	owner := rig.Connect(t, 1, rig.Owners[second])
+	if got, want := testnats.ConnAccount(t, owner), nativeaccounts.OwnerAccountOf(second); got != want || got == nativeaccounts.OwnerAccount {
+		t.Fatalf("the second owner connects into %s, want %s, an account of its own beside %s", got, want, nativeaccounts.OwnerAccount)
+	}
+	mark, err := native.MarkSubject(second, sid)
+	if err != nil {
+		t.Fatalf("the second owner's mark subject: %v", err)
+	}
+	if ack := stored(t, owner, mark, msgID(strings.Repeat("e", 32)), []byte("{}")); ack.Stream != bus.Stream {
+		t.Fatalf("the second owner's mark was stored in %s, want %s", ack.Stream, bus.Stream)
+	}
+	stored(t, owner, "$KV."+native.EndsBucket+"."+native.EndKeyPrefix+second+"."+sid, msgID(strings.Repeat("f", 32)), []byte("{}"))
+
+	conn, _ := rig.ConnectFanout(t, 1)
+	answer := stored(t, conn, lane, msgID(native.FanoutMsgIDPrefix+"second-owner-test"), []byte("{}"))
+	js, err := jetstream.New(owner)
+	if err != nil {
+		t.Fatalf("open the second owner's JetStream: %v", err)
+	}
+	consumer, err := js.Consumer(ctx, bus.Stream, nativeaccounts.OwnerLaneDurable(second))
+	if err != nil {
+		t.Fatalf("read the second owner's lane durable as that owner: %v", err)
+	}
+	batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatalf("pull the second owner's lane as that owner: %v", err)
+	}
+	var taken []uint64
+	for msg := range batch.Messages() {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatalf("the lane message's metadata: %v", err)
+		}
+		taken = append(taken, meta.Sequence.Stream)
+		if err := msg.DoubleAck(ctx); err != nil {
+			t.Fatalf("acknowledge the lane message as the second owner: %v", err)
+		}
+	}
+	if batch.Error() != nil || !slices.Equal(taken, []uint64{answer.Sequence}) {
+		t.Fatalf("the second owner's lane delivered %v, %v; want the answer at %d", taken, batch.Error(), answer.Sequence)
+	}
+
+	rigMark, err := native.MarkSubject(nativeaccounts.RigOwner, sid)
+	if err != nil {
+		t.Fatalf("the rig owner's mark subject: %v", err)
+	}
+	for _, subject := range []string{
+		rigMark,
+		"$KV." + native.EndsBucket + "." + native.EndKeyPrefix + nativeaccounts.RigOwner + "." + sid,
+		"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + nativeaccounts.OwnerLaneDurable(nativeaccounts.RigOwner),
+		lane,
+	} {
+		refused(t, rig.Connect(t, 1, rig.Owners[second]), subject)
+	}
+	refused(t, rig.Connect(t, 1, rig.Owner), mark)
+}

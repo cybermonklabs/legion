@@ -21,7 +21,9 @@ import (
 // A takeover of a partition whose marked session's saved absence is past the bound owes that
 // session's context no retirement at any tick before the new owner has loaded its marked views
 // from their copies, with the setting on and with it off; once the views load, the standing mark
-// keeps the context from retiring.
+// keeps the context from retiring. Only the views' load is refused, on the storage connection; the
+// start's reconcile, on the pinned connection, is held before it reads the session, since its
+// settle would set the view on the core and hide a core that counts ticks before the views load.
 func TestATakeoverLoadsTheViewsBeforeAnyTickCounts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -58,6 +60,12 @@ func TestATakeoverLoadsTheViewsBeforeAnyTickCounts(t *testing.T) {
 			fakeB := clocktest.New(time.Now())
 			cfgB := w.marksConfig("fanout-b", marks)
 			cfgB.Clock, cfgB.CheckpointEvery = fakeB, 100*time.Millisecond
+			settle := newSeamHold(t)
+			cfgB.MarksHooks.BeforeReconcileSession = func(s string) {
+				if s == sid {
+					settle.wait()
+				}
+			}
 			var refused *testnats.ReplacedAnswers
 			w.startVia(t, cfgB, func(p *testnats.Proxy) {
 				refused = p.RefuseRequests("$JS.API.STREAM.INFO.KV_"+topology.FanoutStateBucket, native.MarkCopyKeyPrefix)
@@ -75,6 +83,7 @@ func TestATakeoverLoadsTheViewsBeforeAnyTickCounts(t *testing.T) {
 				t.Fatalf("before its views loaded the new owner requested %d retirements of the marked context, want none", n)
 			}
 			refused.Release()
+			settle.Release()
 			for range 10 {
 				fakeB.Advance(time.Minute)
 				time.Sleep(150 * time.Millisecond)

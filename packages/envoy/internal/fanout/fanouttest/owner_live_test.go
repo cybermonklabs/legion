@@ -413,3 +413,29 @@ func TestAnEndKeyRefusedFullIsPutAgain(t *testing.T) {
 		t.Fatalf("the end key carries the headers %v, want a fresh 32-hex Nats-Msg-Id alone", msg.Header)
 	}
 }
+
+// A stopped owner reads its lane no more: a wake stored after its stop waits in its durable, and
+// the next owner of its token, started later, reads that wake and not the one the first owner took.
+func TestAStoppedOwnersLaneWaitsForTheNextOwner(t *testing.T) {
+	t.Parallel()
+	const sid = "ses_stopped_owner"
+	w := startOwnerWorld(t, fanouttest.Options{}, fanouttest.OwnerOptions{})
+	wake := func(at time.Time) uint64 {
+		t.Helper()
+		return w.store(t, native.LaneMessage{MarkedMail: &native.MarkedMail{Session: sid, OldestWaitingAt: at}}, native.LaneKindMarkedMail, sid, at.String())
+	}
+	first := wake(time.Now().UTC().Truncate(time.Millisecond))
+	w.owner.AwaitRead(t, first)
+	w.owner.Stop()
+	second := wake(time.Now().UTC().Truncate(time.Millisecond).Add(time.Second))
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		if got := w.owner.Wakes(sid); got != 1 {
+			t.Fatalf("the stopped owner read %d wakes of %s, want the one stored before its stop", got, sid)
+		}
+	}
+	next := fanouttest.NewOwner(t, w.rig, 1, fanouttest.OwnerOptions{})
+	next.AwaitRead(t, second)
+	if got := next.Wakes(sid); got != 1 {
+		t.Fatalf("the next owner read %d wakes of %s, want the one stored after the first owner's stop", got, sid)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -71,11 +72,12 @@ func (j *markJob) echo() native.MarkEcho {
 }
 
 // stepMark is the mark step of w, the WriteMark the core decided for src; before is the session's
-// pending view as it stood before the core took src. An own put in flight answers nothing until
-// its outcome: the core kept the view, and the owner's retry decides the mark.
+// pending view as it stood before the core took src. A mark decided while this process's own put is
+// in flight waits for that put's outcome (stepDeferred): the core kept the view.
 func (p *Partition) stepMark(src protocol.Source, before marks.Pending, w protocol.Write) {
 	l := p.marks
 	if _, own := before.(marks.PendingOwnPut); own {
+		l.deferred[w.Session] = append(l.deferred[w.Session], deferredMark{src: src, w: w})
 		return
 	}
 	sid := w.Session
@@ -114,19 +116,63 @@ func (p *Partition) stepMark(src protocol.Source, before marks.Pending, w protoc
 	}
 	job.mark = mark
 	job.candidates = candidates(p.core.State(), sid)
-	view := protocol.PendingView{Kind: marks.PendingOwnPut{}, Owner: owner, P: src.Position()}
-	switch v := prior.(type) {
-	case protocol.SettledView:
-		view.Prior = v
-	case protocol.PendingView:
-		view.Prior = v.Prior
-	}
+	view := ownPutView(prior, owner, src.Position())
 	l.mu.Lock()
 	l.setView(sid, view)
 	l.jobs[sid] = job
 	l.mu.Unlock()
 	l.pending.SetPending(sid, src.Position())
 	p.runs.Go(func() { l.run(p.running, job) })
+}
+
+// deferredMark is a mark the core decided while its session's view waited on this process's own
+// put: its source and the WriteMark the core decided for it.
+type deferredMark struct {
+	src protocol.Source
+	w   protocol.Write
+}
+
+// stepDeferred takes the oldest mark of each session that waited on its own put once that put's
+// outcome has set the session's view, so the mark is decided from the record the outcome leaves:
+// the core's view becomes this process's put of that mark, as the core sets it for a mark it
+// decides, and the mark step takes it from the view the outcome left. It runs on the partition's
+// goroutine after the views hand-off has made the outcomes' EndPending calls, with no commit
+// between, so short of part (2)'s batch bound the mark's SetPending holds the checkpoint below its
+// source.
+func (p *Partition) stepDeferred() {
+	l := p.marks
+	for _, sid := range slices.Sorted(maps.Keys(l.deferred)) {
+		before := p.core.MarkPending(sid)
+		if _, own := before.(marks.PendingOwnPut); own {
+			continue
+		}
+		next := l.deferred[sid]
+		d := next[0]
+		if len(next) == 1 {
+			delete(l.deferred, sid)
+		} else {
+			l.deferred[sid] = next[1:]
+		}
+		if owner, _, err := native.ParseMarkSubject(d.src.Subject); err == nil {
+			if err := p.core.SetMarked(sid, ownPutView(l.view(sid), owner, d.src.Position())); err != nil {
+				p.log.Error("a mark that waited on its session's own put names a view the core refuses; it is settled with no answer", "session", sid, "seq", d.src.Seq, "error", err)
+				continue
+			}
+		}
+		p.stepMark(d.src, before, d.w)
+	}
+}
+
+// ownPutView is the pending view of this process's own put of owner's mark at pos, over prior.
+func ownPutView(prior protocol.MarkView, owner string, pos protocol.Position) protocol.PendingView {
+	view := protocol.PendingView{Kind: marks.PendingOwnPut{}, Owner: owner, P: pos}
+	switch v := prior.(type) {
+	case protocol.SettledView:
+		view.Prior = v
+	case protocol.PendingView:
+		view.Prior = v.Prior
+	}
+	return view
 }
 
 // setMarkedBack sets sid's view on the core back to v, the view before the core decided a mark it
@@ -202,6 +248,14 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
 	case Held:
 		p.log.Info("a mark waits under a hold of the mark state; the owner's retry decides it", "session", job.sid, "seq", job.src.Seq, "gate", g)
 		l.setBack(job)
+		if g.Full {
+			l.answer(ctx, job, l.answerKey(ctx), native.MarkAnswer{Refused: &native.MarkRefused{Reason: native.MarkRefusalFull}})
+		}
+		return
+	}
+	if l.sessionHeld(job.sid) {
+		p.log.Info("a mark of a session the reconcile holds waits; the owner's retry decides it", "session", job.sid, "seq", job.src.Seq)
+		l.setBack(job)
 		return
 	}
 	s, err := l.markStore(ctx)
@@ -245,7 +299,8 @@ type markRead struct {
 }
 
 // readMark reads sid's record and copy. A record or copy that does not decode is an error: an
-// undecodable key applies nothing.
+// undecodable key applies nothing, and a record that does not decode holds its session
+// (holdUndecodable).
 func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (markRead, error) {
 	var read markRead
 	var err error
@@ -258,6 +313,7 @@ func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (mark
 	if read.copy.Found {
 		c, err := native.DecodeMarkCopy(read.copy.Value)
 		if err != nil {
+			l.holdUndecodable(ctx, s, sid)
 			return markRead{}, err
 		}
 		read.decoded = &c
@@ -267,6 +323,7 @@ func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (mark
 	case read.record.Found:
 		rec, err := native.DecodeMarkRecord(read.record.Value)
 		if err != nil {
+			l.holdUndecodable(ctx, s, sid)
 			return markRead{}, err
 		}
 		read.cur = marks.Record{MarkRecord: rec}
@@ -484,6 +541,7 @@ func markWrite(sid string, read markRead, rec native.MarkRecord, create bool) (s
 // the copy is written back and the mark answered refused: full; otherwise as put says.
 func (l *marksLoop) writeMark(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, rec native.MarkRecord, create bool) bool {
 	p := l.p
+	rec = l.dropGoneEntries(ctx, s, job.sid, rec)
 	w, err := markWrite(job.sid, read, rec, create)
 	if err != nil {
 		p.log.Error("a mark's record or copy does not encode; it is settled with no answer", "session", job.sid, "error", err)
@@ -546,6 +604,7 @@ func (l *marksLoop) writeBack(ctx context.Context, s MarkStore, job *markJob, re
 // is stored on the owner's lane and then the mark's.
 func (l *marksLoop) writeEnd(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, rec native.MarkRecord, revision uint64, end native.EndAnswer, mark native.MarkAnswer) bool {
 	p := l.p
+	rec = l.dropGoneEntries(ctx, s, job.sid, rec)
 	copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
 	var record []byte
 	if err == nil {
@@ -578,7 +637,7 @@ func (l *marksLoop) writeEnd(ctx context.Context, s MarkStore, key []byte, job *
 // end is applied to the record the leader read shows (endOverLanded) and written at its revision.
 func (l *marksLoop) writePendingEnd(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, d marks.WritePendingEnd) bool {
 	p := l.p
-	rec := d.Write
+	rec := l.dropGoneEntries(ctx, s, job.sid, d.Write)
 	copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
 	var record []byte
 	if err == nil {
@@ -694,8 +753,11 @@ func (l *marksLoop) reanswer(ctx context.Context, s MarkStore, key []byte, job *
 }
 
 // answerApplied answers job's mark applied, once the partition lets it go (awaitAnswerable), with
-// each registered context's last copy below P and handled position; part (2)'s batch bound settles
-// it with no answer, and a mailbox read that fails sends none, for the owner's retry to decide.
+// the last copy below P and the handled position of each context registered below P: each the heads
+// view held registered when the mark was decided, and each it holds registered once the answer may
+// go whose mailbox holds a message below P, as a registration below P that the session hold held at
+// the decision does once drained. Part (2)'s batch bound settles it with no answer, and a read of
+// the heads view or a mailbox that fails sends none, for the owner's retry to decide.
 func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte) {
 	p := l.p
 	if job.bound.Load() {
@@ -704,21 +766,41 @@ func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte)
 	if err := l.awaitAnswerable(ctx, job.sid, job.src.Position()); err != nil || job.bound.Load() {
 		return
 	}
-	applied := &native.MarkApplied{P: job.src.Seq}
+	now, err := l.sessionContexts(ctx, job.sid)
+	if err != nil {
+		p.log.Warn("the owner could not read the session's contexts once a mark's answer could go; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "error", err)
+		return
+	}
+	decided := map[protocol.ContextKey]bool{}
+	var keys []protocol.ContextKey
 	for _, c := range job.candidates {
-		if c.status != listenerwire.FanoutContextStatusRegistered {
-			continue
+		if c.status == listenerwire.FanoutContextStatusRegistered {
+			decided[c.key] = true
+			keys = append(keys, c.key)
 		}
-		last, err := l.lastBelow(ctx, c.key, job.src.Position())
+	}
+	for _, c := range now {
+		if c.status == listenerwire.FanoutContextStatusRegistered && !decided[c.key] {
+			keys = append(keys, c.key)
+		}
+	}
+	applied := &native.MarkApplied{P: job.src.Seq}
+	for _, k := range keys {
+		last, err := l.lastBelow(ctx, k, job.src.Position())
 		if err != nil {
-			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", c.key.Context, "error", err)
+			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", k.Context, "error", err)
 			return
 		}
+		// A registration that takes effect stores its marker at its own source, so a context
+		// registered since the decision with nothing below P in its mailbox was registered above P.
+		if last == 0 && !decided[k] {
+			continue
+		}
 		var handled uint64
-		if h, ok := p.positions.Handled(c.key.Session, c.key.Context); ok && h.MailboxStreamID == job.mailboxes {
+		if h, ok := p.positions.Handled(k.Session, k.Context); ok && h.MailboxStreamID == job.mailboxes {
 			handled = h.MailboxSeq
 		}
-		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: c.key.Context, LastBelowP: last, Handled: handled})
+		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: k.Context, LastBelowP: last, Handled: handled})
 	}
 	slices.SortFunc(applied.Contexts, func(a, b native.MarkAppliedContext) int {
 		switch {

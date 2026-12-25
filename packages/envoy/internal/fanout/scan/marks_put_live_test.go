@@ -357,9 +357,12 @@ func TestATimedOutPutIsSettledOnlyByItsAnswer(t *testing.T) {
 	pendingMark := writtenBack(w.notifications, 1)
 	scripts.set(pendingEnd, &putScript{write: copyOnly(unknown, func(ctx context.Context) error { return w.putRecord(ctx, pendingEnd, deposedCreate(pendingMark)) })})
 
-	cfg := w.marksConfig("fanout-a", marksOn())
+	loop := marksOn()
+	release := holdEndReader(loop)
+	cfg := w.marksConfig("fanout-a", loop)
 	cfg.Clock, cfg.CheckpointEvery, cfg.MarksHooks = fake, 100*time.Millisecond, scripts.hooks()
 	a := w.activate(t, 0, cfg, 0)
+	t.Cleanup(release)
 	awaitGate(t, a.Partition)
 	for _, c := range registered {
 		w.awaitRegistered(t, c)
@@ -642,12 +645,21 @@ func (s *boundingSeam) of(p *scan.Partition) {
 	s.p = p
 }
 
-// A marks store that answers every write held back or unknown stops no partition: with part
-// (2)'s batch bound reached at once, each mark settles with no answer, its session stays pending,
-// and the partition goes on copying every session's mail, the marked ones' among them, and
-// checkpoints past it.
+// A marks store that answers every write held back or unknown stops no partition: once part (2)'s
+// batch bound is reached, each mark settles with no answer, its session stays pending, and the
+// partition goes on copying every session's mail, the marked ones' among them, and checkpoints past
+// it. One row plays part (2) at once (a seam that reaches the bound at each SetPending); the other
+// binds the partition's own part (2) as the service does (MarksLoopConfig.Bind and
+// Config.BatchBoundReached), whose real checkpoint passes the marks at its batch bound.
 func TestAnUnavailableMarksStoreStopsNoPartition(t *testing.T) {
 	t.Parallel()
+	t.Run("part (2) played at once", func(t *testing.T) { unavailableMarksStore(t, false) })
+	t.Run("part (2) bound as the service binds it", func(t *testing.T) { unavailableMarksStore(t, true) })
+}
+
+// unavailableMarksStore is a row of TestAnUnavailableMarksStoreStopsNoPartition, its part (2) the
+// partition's own where bound.
+func unavailableMarksStore(t *testing.T, bound bool) {
 	w := startMarksWorld(t, fanouttest.Options{})
 	scripts := newPutScripts()
 	heldBack, unknown, other := w.sessionIn(t, "ses_held_back", 0), w.sessionIn(t, "ses_unknown", 0), w.sessionIn(t, "ses_other", 0)
@@ -661,8 +673,13 @@ func TestAnUnavailableMarksStoreStopsNoPartition(t *testing.T) {
 	scripts.set(unknown, &putScript{write: nothingWritten(lost), every: lost})
 	seam := &boundingSeam{}
 	cfg := marksOn()
-	cfg.Pending = seam
-	config := w.marksConfig("fanout-a", cfg)
+	var config scan.Config
+	if bound {
+		config = w.boundConfig("fanout-a", cfg, 3)
+	} else {
+		cfg.Pending = seam
+		config = w.marksConfig("fanout-a", cfg)
+	}
 	config.MarksHooks = scripts.hooks()
 	p := w.startMarked(t, config)
 	seam.of(p)
@@ -703,7 +720,7 @@ func TestAnUnavailableMarksStoreStopsNoPartition(t *testing.T) {
 		{Sid: heldBack, Pos: protocol.Position{StreamID: p.Identity(), Seq: positions[heldBack]}},
 		{Sid: unknown, Pos: protocol.Position{StreamID: p.Identity(), Seq: positions[unknown]}},
 	}
-	if calls := seam.Calls(); !slices.Equal(calls, want) {
+	if calls := seam.Calls(); !bound && !slices.Equal(calls, want) {
 		t.Errorf("the seam took %+v, want SetPending of each marked session and no EndPending: %+v", calls, want)
 	}
 	if err := p.Err(); err != nil {
