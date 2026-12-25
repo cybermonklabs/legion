@@ -85,7 +85,7 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
         case "landed":
           return { ...done, pressed: undefined, refused: false };
         case "failed":
-          return { ...done, pressed: undefined, refused: true };
+          return { ...done, pressed: undefined, refused: false };
         case "skipped":
           return {
             ...done,
