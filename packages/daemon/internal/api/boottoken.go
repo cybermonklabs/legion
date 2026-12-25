@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -71,7 +72,7 @@ func (s recordingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	if err := s.Store.PutClaim(ctx, c); err != nil {
 		return err
 	}
-	s.written(c)
+	pg.AfterCommit(ctx, func() { s.written(c) })
 	return nil
 }
 
@@ -79,7 +80,7 @@ func (s recordingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
 		return err
 	}
-	s.written(c)
+	pg.AfterCommit(ctx, func() { s.written(c) })
 	return nil
 }
 
@@ -87,7 +88,7 @@ func (s recordingStore) RetireDelivery(ctx context.Context, c supervise.Claim, d
 	if err := s.Store.RetireDelivery(ctx, c, deliveryID); err != nil {
 		return err
 	}
-	s.written(c)
+	pg.AfterCommit(ctx, func() { s.written(c) })
 	return nil
 }
 

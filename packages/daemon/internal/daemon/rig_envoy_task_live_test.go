@@ -1,14 +1,22 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
+	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +30,324 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestDeferredTurnOutcomeWaitsForCommit(t *testing.T) {
+	t.Parallel()
+	const task = "publish a different task while the host reports the previous turn"
+	releasePublish := make(chan struct{})
+	published := make(chan outcomePublication, 1)
+	rig := newIdleWakeRigWith(t, idleRigOptions{BeforeBoot: func(r *idleWakeRig) {
+		r.cfg.WorkerRPCTimeout = 30 * time.Second
+		r.cfg.EnvoyURL = holdOutcomePublication(t, r.listener.url, task, published, releasePublish)
+	}}, nil, "deferred-outcome")
+	letPublishReturn := sync.OnceFunc(func() { close(releasePublish) })
+	defer letPublishReturn()
+
+	issue := rig.issues[0]
+	token := rig.token(issue)
+	rig.awaitStartTask(issue)
+	previous := rig.agents.prompts(issue.key, string(issue.role))[0]
+	if previous.Delivery == "" || previous.ID == "" {
+		t.Fatalf("previous task has no delivery or Envoy event: %+v", previous)
+	}
+	observer := outcomeObserver(t, rig)
+	idleRigEventually(t, "the previous task to retire", func() bool {
+		var pending bool
+		err := observer.QueryRow(t.Context(), `select exists (
+			select from pending_task_deliveries where claim_token = $1)`, string(token)).Scan(&pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !pending
+	})
+	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{WithholdsDone: true})
+	rig.deliver(issue, task)
+	publication := testwait.Receive(t, "the real listener's held publish result", published)
+	agent := rig.agents.role(issue.key, string(issue.role))
+	if publication.status != http.StatusOK || publication.event == "" || publication.holder != agent.Session ||
+		publication.token != string(token) || publication.generation == 0 || publication.delivery == "" ||
+		publication.delivery == previous.Delivery || publication.event == previous.ID {
+		t.Fatalf("held result = %+v; want a new delivery and event for %s in the same session as the previous task", publication, token)
+	}
+
+	request := claim.TurnOutcomeRequest{
+		AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: agent.Session, Secret: agent.Secret},
+		Generation:  publication.generation, Sequence: 1, Outcome: claim.TurnRefused,
+		HTTPStatus: http.StatusTooManyRequests, Unprompted: true, Carried: previous.ID,
+	}
+	const lock = int32(77101)
+	unlock := holdOutcomeCommit(t, observer, lock, fmt.Sprintf(`
+		create constraint trigger outcome_commit after insert or update on pending_task_deliveries
+		deferrable initially deferred for each row
+		when (new.claim_token = %s and new.delivery_id = %s and new.event_id = %s)
+		execute function test_outcome_commit()`, outcomeLiteral(string(token)), outcomeLiteral(publication.delivery), outcomeLiteral(publication.event)))
+	defer unlock()
+
+	answer := postOutcome(t, rig, request)
+	awaitDeferredOutcome(t, answer)
+	letPublishReturn()
+	waitForOutcomeCommit(t, observer, lock)
+	if got := readOutcomeReceipts(t, observer, request); len(got) != 0 {
+		t.Fatalf("receipt committed while the resolving delivery write was held: %+v", got)
+	}
+
+	select {
+	case got := <-answer:
+		receipts := readOutcomeReceipts(t, observer, request)
+		t.Fatalf("turn-outcome returned HTTP %d %s (error %v) while PostgreSQL held the resolving write; independent receipt query found %d rows",
+			got.status, got.body, got.err, len(receipts))
+	case <-time.After(500 * time.Millisecond):
+	}
+	unlock()
+	wantOutcomeAnswer(t, testwait.Receive(t, "the report after the commit", answer), 1, false)
+	wantOutcomeReceipt(t, observer, request, 1, false)
+	var delivery, event string
+	var retries int
+	var confirmed, ran bool
+	err := observer.QueryRow(t.Context(), `select delivery_id, event_id, provider_error_retries, confirmed_at is not null, carried_ran
+		from pending_task_deliveries where claim_token = $1`, string(token)).Scan(&delivery, &event, &retries, &confirmed, &ran)
+	if err != nil || delivery != publication.delivery || event != publication.event || retries != 0 || confirmed || ran {
+		t.Fatalf("the unrelated refusal changed the published task: delivery=%q event=%q retries=%d confirmed=%t ran=%t error=%v",
+			delivery, event, retries, confirmed, ran, err)
+	}
+	proof := &envoyRelaunchProof{t: t, ctx: t.Context(), rig: rig, token: token}
+	if copies := proof.storedOn(idleRigAgentSubjectPrefix+agent.Session, delivery); len(copies) != 1 || copies[0].envelope.EventID != event {
+		t.Fatalf("the listener holds %s for the published task; want only %s", envoyRelaunchEvents(copies), event)
+	}
+	assertOutcomeReplayAfterRestart(t, rig, observer, request)
+}
+
+type outcomePublication struct {
+	status     int
+	token      string
+	delivery   string
+	event      string
+	holder     string
+	generation uint64
+}
+
+func holdOutcomePublication(t *testing.T, listenerURL, task string, entered chan<- outcomePublication, release <-chan struct{}) string {
+	t.Helper()
+	target, err := url.Parse(listenerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var held atomic.Bool
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var send listenerwire.PublishRequest
+		var payload struct {
+			Task       string `json:"task"`
+			Claim      string `json:"claim"`
+			Delivery   string `json:"delivery_id"`
+			Generation uint64 `json:"generation"`
+		}
+		if json.Unmarshal(body, &send) != nil || send.Payload == nil ||
+			json.Unmarshal([]byte(*send.Payload), &payload) != nil || !strings.Contains(payload.Task, task) ||
+			!held.CompareAndSwap(false, true) {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		result := httptest.NewRecorder()
+		proxy.ServeHTTP(result, r)
+		var recv struct {
+			Event  string `json:"event_id"`
+			Holder string `json:"holder"`
+		}
+		_ = json.Unmarshal(result.Body.Bytes(), &recv)
+		entered <- outcomePublication{status: result.Code, token: payload.Claim, delivery: payload.Delivery,
+			event: recv.Event, holder: recv.Holder, generation: payload.Generation}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		case <-stop:
+			return
+		}
+		for key, values := range result.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(result.Code)
+		_, _ = w.Write(result.Body.Bytes())
+	}))
+	t.Cleanup(func() {
+		close(stop)
+		server.Close()
+	})
+	return server.URL
+}
+
+func awaitDeferredOutcome(t *testing.T, answer <-chan outcomeHTTPAnswer) {
+	t.Helper()
+	idleRigEventually(t, "the authenticated outcome handler to wait for the publish result", func() bool {
+		select {
+		case got := <-answer:
+			t.Fatalf("turn-outcome returned HTTP %d %s (error %v) while the listener's publish result was held", got.status, got.body, got.err)
+		default:
+		}
+		var stacks bytes.Buffer
+		if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+			t.Fatal(err)
+		}
+		for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+			_, frames, _ := strings.Cut(stack, "\n")
+			if strings.HasPrefix(frames, "github.com/sjawhar/legion/daemon/internal/supervise.(*Machine).HandleTurnOutcome(") &&
+				strings.Contains(stack, "[select]") && strings.Contains(frames, "/internal/api.(*server).turnOutcome(") {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func outcomeObserver(t *testing.T, rig *idleWakeRig) *pgx.Conn {
+	t.Helper()
+	return databaseSession(t, rig.cfg.PostgresDSN, "turn-outcome-observer")
+}
+
+func outcomeLiteral(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
+}
+
+func holdOutcomeCommit(t *testing.T, observer *pgx.Conn, lock int32, trigger string) func() {
+	t.Helper()
+	function := fmt.Sprintf(`create function test_outcome_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(%d, 1);
+			return null;
+		end;
+		$$`, lock)
+	if _, err := observer.Exec(t.Context(), function); err != nil {
+		t.Fatalf("create PostgreSQL commit gate: %v", err)
+	}
+	if _, err := observer.Exec(t.Context(), trigger); err != nil {
+		t.Fatalf("install deferred PostgreSQL trigger: %v", err)
+	}
+	return lockOutcomeCommit(t, observer, lock)
+}
+
+func lockOutcomeCommit(t *testing.T, observer *pgx.Conn, lock int32) func() {
+	t.Helper()
+	if _, err := observer.Exec(t.Context(), "select pg_advisory_lock($1, 1)", lock); err != nil {
+		t.Fatalf("hold the commit gate: %v", err)
+	}
+	return sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var released bool
+		if err := observer.QueryRow(ctx, "select pg_advisory_unlock($1, 1)", lock).Scan(&released); err != nil || !released {
+			t.Errorf("release the PostgreSQL commit gate: unlocked=%t error=%v", released, err)
+		}
+	})
+}
+
+func waitForOutcomeCommit(t *testing.T, observer *pgx.Conn, lock int32) {
+	t.Helper()
+	var pid int32
+	idleRigEventually(t, "the resolving transaction to reach the deferred PostgreSQL trigger", func() bool {
+		err := observer.QueryRow(t.Context(), `select coalesce(min(pid), 0) from pg_locks
+			where locktype = 'advisory' and classid = $1::integer::oid and objid = 1 and objsubid = 2
+			  and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`, lock).Scan(&pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid != 0
+	})
+	t.Logf("PostgreSQL backend %d reached the deferred trigger and is waiting on advisory lock (%d, 1)", pid, lock)
+}
+
+type outcomeHTTPAnswer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+func postOutcome(t *testing.T, rig *idleWakeRig, report claim.TurnOutcomeRequest) <-chan outcomeHTTPAnswer {
+	t.Helper()
+	body, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.api.base+"/legion/v1/claims/turn-outcome", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	reply := make(chan outcomeHTTPAnswer, 1)
+	go func() {
+		response, err := rig.api.client.Do(req)
+		if err != nil {
+			reply <- outcomeHTTPAnswer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		reply <- outcomeHTTPAnswer{status: response.StatusCode, body: body, err: err}
+	}()
+	return reply
+}
+
+type outcomeResult struct {
+	RefusedRun *int  `json:"refusedRun"`
+	Failed     *bool `json:"failed"`
+}
+
+func wantOutcomeAnswer(t *testing.T, answer outcomeHTTPAnswer, refusedRun int, failed bool) {
+	t.Helper()
+	var result outcomeResult
+	if answer.err != nil || answer.status != http.StatusOK || json.Unmarshal(answer.body, &result) != nil ||
+		result.RefusedRun == nil || *result.RefusedRun != refusedRun || result.Failed == nil || *result.Failed != failed {
+		t.Fatalf("turn-outcome answered HTTP %d %s (error %v); want explicit refusedRun=%d failed=%t",
+			answer.status, answer.body, answer.err, refusedRun, failed)
+	}
+}
+
+func readOutcomeReceipts(t *testing.T, observer *pgx.Conn, report claim.TurnOutcomeRequest) [][]byte {
+	t.Helper()
+	rows, err := observer.Query(t.Context(), `select receipt from claims
+		cross join lateral jsonb_array_elements(turn_outcomes) as outcomes(receipt)
+		where token = $1 and (receipt->>'generation')::bigint = $2 and (receipt->>'sequence')::bigint = $3`,
+		string(report.ClaimToken), int64(report.Generation), int64(report.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return values
+}
+
+func wantOutcomeReceipt(t *testing.T, observer *pgx.Conn, report claim.TurnOutcomeRequest, refusedRun int, failed bool) {
+	t.Helper()
+	receipts := readOutcomeReceipts(t, observer, report)
+	if len(receipts) != 1 {
+		t.Fatalf("claims.turn_outcomes has %d receipts for (%s, %d, %d); want one",
+			len(receipts), report.ClaimToken, report.Generation, report.Sequence)
+	}
+	var receipt struct {
+		outcomeResult
+		Carried string `json:"carried"`
+		Refused *bool  `json:"refused"`
+	}
+	if err := json.Unmarshal(receipts[0], &receipt); err != nil || receipt.Carried != report.Carried ||
+		receipt.Refused == nil || *receipt.Refused != (report.Outcome == claim.TurnRefused) ||
+		receipt.RefusedRun == nil || *receipt.RefusedRun != refusedRun || receipt.Failed == nil || *receipt.Failed != failed {
+		t.Fatalf("stored receipt %s (decode error %v); want carried=%q refused=%t refusedRun=%d failed=%t",
+			receipts[0], err, report.Carried, report.Outcome == claim.TurnRefused, refusedRun, failed)
+	}
+}
 
 const envoyRelaunchUnwritten = "resumed-card-unwritten"
 

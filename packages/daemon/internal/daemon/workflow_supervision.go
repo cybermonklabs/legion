@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -96,6 +97,14 @@ func (w *workflowRuntime) reofferCompletedTask(ctx context.Context, c supervise.
 	id := fmt.Sprintf("reoffer:%s:%d:%d", c.Token, c.Generation, c.WorkRevision)
 	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, id, fact, w.handlers...)
 	return err
+}
+
+func commitTurnOutcome(ctx context.Context, pool store.TxPool, reoffer bool, write func(context.Context) error) error {
+	apply := func(ctx context.Context, _ pgx.Tx) error { return write(ctx) }
+	if reoffer {
+		return store.TransactScoped(ctx, pool, "record a turn outcome and re-offer the task", treelock.Exclusive(), apply)
+	}
+	return store.Transact(ctx, pool, apply)
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {

@@ -127,11 +127,18 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 }
 
 func (m *Machine) confirmAsked(ctx context.Context) error {
+	if len(m.taskRefusals) != 0 {
+		return m.commitTurnOutcomes(ctx, false, m.recordConfirmedAsk)
+	}
+	return m.recordConfirmedAsk(ctx)
+}
+
+func (m *Machine) recordConfirmedAsk(ctx context.Context) error {
 	p := m.claim.Pending
 	if applied, err := m.applyTaskRefusal(ctx, p, p.ID, ""); applied {
 		return err
 	}
-	m.forgetTaskRefusals()
+	m.discardTaskRefusals(ctx, nil)
 	news := m.asked.news
 	m.asked = askedTask{}
 	m.askConfirmed = p.ID
@@ -240,7 +247,7 @@ func (m *Machine) restoreRetiredTask(ctx context.Context, cause string) error {
 	if m.owedWrite != nil && m.owedWrite.retire == d.ID {
 		m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
 	}
-	m.arm(TimerPromptRetry, promptRetryDelay(d.ProviderErrorRetries), d.ID)
+	afterTurnCommit(ctx, func() { m.arm(TimerPromptRetry, promptRetryDelay(d.ProviderErrorRetries), d.ID) })
 	return nil
 }
 

@@ -428,7 +428,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return err
 	}
 	if old := m.claim.Pending; old != nil && old.ID != d.ID {
-		m.forgetTaskRefusals()
+		m.cancelTaskRefusals()
 	}
 	if m.retiredTask != nil && m.retiredTask.delivery.ID != d.ID {
 		m.retiredTask = nil
@@ -1047,7 +1047,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
 	m.claim, m.unsaved = retired, false
-	m.forgetTaskRefusals()
+	m.cancelTaskRefusals()
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}

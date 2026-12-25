@@ -1199,7 +1199,16 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		})
 	}
 	p.LastSendError = m.logFarSideError(ctx, level, message, r.Err, "delivery", r.DeliveryID)
-	if err := m.putPending(ctx); err != nil {
+	write := m.putPending
+	if definite && p.EventID == "" && p.EarlierEventID == "" && m.asked.delivery == "" && len(m.taskRefusals) != 0 {
+		write = func(ctx context.Context) error {
+			return m.commitTurnOutcomes(ctx, false, func(ctx context.Context) error {
+				m.discardTaskRefusals(ctx, nil)
+				return m.putPending(ctx)
+			})
+		}
+	}
+	if err := write(ctx); err != nil {
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", err)
 	}
@@ -1209,9 +1218,6 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		m.armPublishRetry(p.ID)
 	default:
 		m.resetPublishRetry()
-	}
-	if definite && p.EventID == "" && p.EarlierEventID == "" && m.asked.delivery == "" {
-		m.forgetTaskRefusals()
 	}
 	if holderRefused && r.send != nil {
 		if errors.Is(r.Err, notify.ErrNoHolder) && r.send.holderEpoch >= m.holderEpoch {

@@ -211,6 +211,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),
 		CurrentRoleGrant:        roleGrantLookup(cfg.EnvoyURL, p.listener),
 		ReofferCompletedTask:    p.reofferCompletedTask,
+		CommitTurnOutcome: func(ctx context.Context, reoffer bool, write func(context.Context) error) error {
+			return commitTurnOutcome(ctx, st.Pool(), reoffer, write)
+		},
 		Clock:                   p.clock,
 		Log:                     log,
 		ClaimWriteRefused:       p.claimWriteRefused,

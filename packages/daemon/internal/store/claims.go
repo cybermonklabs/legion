@@ -348,8 +348,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		locator = encoded
 	}
 	outcomes := []byte("[]")
-	if len(c.TurnOutcomes) > 0 {
-		encoded, err := json.Marshal(c.TurnOutcomes)
+	if turns := c.PersistedTurnOutcomes(); len(turns) > 0 {
+		encoded, err := json.Marshal(turns)
 		if err != nil {
 			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its turn outcomes: %w", c.Token, err)
 		}
@@ -1462,6 +1462,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if len(c.TurnOutcomes) == 0 {
 			c.TurnOutcomes = nil
 		}
+		c.RestoreTurnReceipts()
 	}
 	if abandoned != nil {
 		if err := json.Unmarshal(abandoned, &c.Abandoned); err != nil {

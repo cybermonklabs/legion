@@ -3,6 +3,8 @@ package supervise
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -14,8 +16,9 @@ type TurnOutcome struct {
 	Sequence   uint64 `json:"sequence"`
 	Refused    bool   `json:"refused"`
 	Message    string `json:"message,omitempty"`
-	Carried    string `json:"carried,omitempty"`
-	RefusedRun int    `json:"refusedRun,omitempty"`
+	Carried    string `json:"carried"`
+	RefusedRun int    `json:"refusedRun"`
+	Failed     *bool  `json:"failed,omitempty"`
 }
 
 type taskRefusal struct {
@@ -26,21 +29,81 @@ type taskRefusal struct {
 	err      error
 }
 
-func (m *Machine) forgetTaskRefusals() {
-	for _, refusal := range m.taskRefusals {
-		m.finishUnusedTaskRefusal(refusal)
-	}
-	m.taskRefusals = nil
+var ErrTurnOutcomeUncommitted = errors.New("the turn report was not confirmed committed")
+
+type turnCommitKey struct{}
+
+type turnCommit struct {
+	finished []*taskRefusal
+	after    []func()
+	unused   bool
+	done     bool
 }
 
-func (m *Machine) finishUnusedTaskRefusal(refusal *taskRefusal) {
-	r := refusal.report
-	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
-	if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, outcome, compareTurnOutcomes); !recorded {
-		m.recordTurnOutcome(outcome)
+func afterTurnCommit(ctx context.Context, action func()) {
+	if commit, _ := ctx.Value(turnCommitKey{}).(*turnCommit); commit != nil && !commit.done {
+		commit.after = append(commit.after, action)
+		return
 	}
-	refusal.answer.RefusedRun = m.claim.refusalAnswerCount(r)
-	close(refusal.done)
+	action()
+}
+
+func (m *Machine) commitTurnOutcomes(ctx context.Context, reoffer bool, write func(context.Context) error) error {
+	if commit, _ := ctx.Value(turnCommitKey{}).(*turnCommit); commit != nil && !commit.done {
+		return write(ctx)
+	}
+	commit := &turnCommit{}
+	before := copyClaim(m.claim)
+	owed, until := m.owedWrite, m.writesWaitUntil
+	apply := func(ctx context.Context) error {
+		ctx = context.WithValue(ctx, turnCommitKey{}, commit)
+		if err := write(ctx); err != nil {
+			return err
+		}
+		if commit.unused {
+			return m.persist(ctx)
+		}
+		return nil
+	}
+	var err error
+	if m.deps.CommitTurnOutcome == nil {
+		err = apply(ctx)
+	} else {
+		writing, cancel := m.bounded(ctx)
+		err = m.deps.CommitTurnOutcome(writing, reoffer, apply)
+		cancel()
+	}
+	commit.done = true
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrTurnOutcomeUncommitted, err)
+		m.claim.TurnOutcomes, m.claim.TurnReceipts = before.TurnOutcomes, before.TurnReceipts
+		m.claim.ProviderErrorRun = before.ProviderErrorRun
+		m.owedWrite = owed
+		if m.deps.CommitTurnOutcome != nil {
+			m.giveBackHeld()
+			if m.refusal == nil {
+				m.reread(context.WithoutCancel(ctx), "turn outcome")
+				m.writesWaitUntil = until
+			}
+		}
+	} else {
+		for _, action := range commit.after {
+			action()
+		}
+	}
+	for _, refusal := range commit.finished {
+		refusal.err = err
+		close(refusal.done)
+	}
+	return err
+}
+
+func (m *Machine) cancelTaskRefusals() {
+	for _, refusal := range m.taskRefusals {
+		refusal.err = ErrTurnOutcomeUncommitted
+		close(refusal.done)
+	}
+	m.taskRefusals = nil
 }
 
 func (m *Machine) keepTaskRefusal(r RequestTurnOutcome) bool {
@@ -53,17 +116,14 @@ func (m *Machine) keepTaskRefusal(r RequestTurnOutcome) bool {
 		return false
 	}
 	if m.taskRefusals == nil {
-		m.taskRefusals = make(map[string]*taskRefusal)
+		m.taskRefusals = make(map[uint64]*taskRefusal)
 	}
-	refusal := m.taskRefusals[r.Carried]
-	if refusal == nil || refusal.delivery != p.ID {
-		if refusal != nil {
-			m.finishUnusedTaskRefusal(refusal)
-		}
+	refusal := m.taskRefusals[r.Sequence]
+	if refusal == nil {
 		report := r
 		report.waiting = nil
 		refusal = &taskRefusal{delivery: p.ID, report: report, done: make(chan struct{})}
-		m.taskRefusals[r.Carried] = refusal
+		m.taskRefusals[r.Sequence] = refusal
 	}
 	if r.waiting != nil {
 		*r.waiting = refusal
@@ -76,7 +136,8 @@ func (m *Machine) keepTaskRefusal(r RequestTurnOutcome) bool {
 
 func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventID string) (bool, error) {
 	var matched *taskRefusal
-	for carried, refusal := range m.taskRefusals {
+	for _, refusal := range m.taskRefusals {
+		carried := refusal.report.Carried
 		if refusal.delivery == p.ID && (carried == key || carried == eventID) && !m.cleanTaskTurnAfter(*p, refusal.report) &&
 			(matched == nil || refusal.report.Sequence < matched.report.Sequence) {
 			matched = refusal
@@ -85,24 +146,40 @@ func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventI
 	if matched == nil {
 		return false, nil
 	}
-	delete(m.taskRefusals, matched.report.Carried)
-	m.asked = askedTask{}
-	r := matched.report
-	m.recordTurnOutcome(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: true, Message: r.Message, Carried: r.Carried})
-	matched.err = m.applyUnpromptedTurnOutcome(ctx, r, askBackPending)
-	matched.answer = TurnOutcomeAnswer{RefusedRun: m.claim.refusalAnswerCount(r), Failed: m.turnOutcomeFailed}
-	m.turnOutcomeFailed = false
-	close(matched.done)
-	m.forgetTaskRefusals()
-	return true, matched.err
+	err := m.commitTurnOutcomes(ctx, false, func(ctx context.Context) error {
+		r := matched.report
+		delete(m.taskRefusals, r.Sequence)
+		m.asked = askedTask{}
+		m.stageTurnOutcome(r, true, true)
+		m.completeTaskRefusal(ctx, matched)
+		if err := m.applyUnpromptedTurnOutcome(ctx, r, askBackPending); err != nil {
+			return err
+		}
+		m.discardTaskRefusals(ctx, nil)
+		return nil
+	})
+	return true, err
 }
 
-func (m *Machine) discardUnmatchedTaskRefusals(p *Delivery) {
-	for carried, refusal := range m.taskRefusals {
-		if refusal.delivery != p.ID || !carriesTask(*p, carried) {
-			m.finishUnusedTaskRefusal(refusal)
-			delete(m.taskRefusals, carried)
+func (m *Machine) completeTaskRefusal(ctx context.Context, refusal *taskRefusal) {
+	commit := ctx.Value(turnCommitKey{}).(*turnCommit)
+	refusal.answer, _ = m.claim.CommittedTurnAnswer(refusal.report.Generation, refusal.report.Sequence)
+	commit.finished = append(commit.finished, refusal)
+}
+
+func (m *Machine) discardTaskRefusals(ctx context.Context, p *Delivery) {
+	var unused []*taskRefusal
+	for sequence, refusal := range m.taskRefusals {
+		if p == nil || refusal.delivery != p.ID || !carriesTask(*p, refusal.report.Carried) {
+			unused = append(unused, refusal)
+			delete(m.taskRefusals, sequence)
 		}
+	}
+	slices.SortFunc(unused, func(a, b *taskRefusal) int { return cmp.Compare(a.report.Sequence, b.report.Sequence) })
+	for _, refusal := range unused {
+		m.stageTurnOutcome(refusal.report, false, false)
+		m.completeTaskRefusal(ctx, refusal)
+		ctx.Value(turnCommitKey{}).(*turnCommit).unused = true
 	}
 }
 
@@ -113,12 +190,60 @@ func compareTurnOutcomes(a, b TurnOutcome) int {
 	return cmp.Compare(a.Sequence, b.Sequence)
 }
 
+func (c Claim) CommittedTurnAnswer(generation, sequence uint64) (TurnOutcomeAnswer, bool) {
+	if generation != c.Generation {
+		return TurnOutcomeAnswer{}, false
+	}
+	i, found := slices.BinarySearchFunc(c.TurnReceipts, TurnOutcome{Generation: generation, Sequence: sequence}, compareTurnOutcomes)
+	if !found || c.TurnReceipts[i].Failed == nil {
+		return TurnOutcomeAnswer{}, false
+	}
+	receipt := c.TurnReceipts[i]
+	return TurnOutcomeAnswer{RefusedRun: receipt.RefusedRun, Failed: *receipt.Failed}, true
+}
+
+func (c *Claim) RestoreTurnReceipts() {
+	c.TurnReceipts = nil
+	for _, outcome := range c.TurnOutcomes {
+		if outcome.Generation == c.Generation && outcome.Failed != nil {
+			c.TurnReceipts = append(c.TurnReceipts, outcome)
+		}
+	}
+}
+
+func (c Claim) PersistedTurnOutcomes() []TurnOutcome {
+	records := slices.Clone(c.TurnReceipts)
+	for _, outcome := range c.TurnOutcomes {
+		if i, found := slices.BinarySearchFunc(records, outcome, compareTurnOutcomes); !found {
+			outcome.Failed = nil
+			records = slices.Insert(records, i, outcome)
+		}
+	}
+	return records
+}
+
+func (m *Machine) stageTurnOutcome(r RequestTurnOutcome, judge, judgeOutsideWindow bool) bool {
+	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
+	outcome.Message = redact.Runes(storetext.FarSideText(outcome.Message), maxRefusalMessage)
+	kept := m.recordTurnOutcome(outcome)
+	if r.Generation == m.claim.Generation {
+		failed := judge && (kept || judgeOutsideWindow) && r.Refused && r.Unprompted &&
+			classifyProviderError(r.HTTPStatus, r.Code).fails != ""
+		outcome.Failed = &failed
+		outcome.RefusedRun = m.claim.RefusedRun()
+		i, found := slices.BinarySearchFunc(m.claim.TurnReceipts, outcome, compareTurnOutcomes)
+		if !found {
+			m.claim.TurnReceipts = slices.Insert(m.claim.TurnReceipts, i, outcome)
+		}
+	}
+	return kept
+}
+
 const maxRefusalMessage = 500
 
 func (m *Machine) turnOutcomeWindow() int { return m.deps.Limits.LaunchFailures }
 
 func (m *Machine) recordTurnOutcome(o TurnOutcome) bool {
-	o.Message = redact.Runes(storetext.FarSideText(o.Message), maxRefusalMessage)
 	at, found := slices.BinarySearchFunc(m.claim.TurnOutcomes, o, compareTurnOutcomes)
 	kept := !found
 	if found {
@@ -168,8 +293,7 @@ func (c Claim) LastRefusal() string {
 
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
-	m.turnOutcomeFailed = false
-	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
+	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence}
 	if r.Refused && r.Unprompted && r.Carried != "" {
 		if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, o, compareTurnOutcomes); recorded {
 			return nil
@@ -178,49 +302,36 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	if m.keepTaskRefusal(r) {
 		return nil
 	}
-	if r.Refused && r.Unprompted && m.askTakeBack(r) == askBackRetired {
-		previous, run := slices.Clone(m.claim.TurnOutcomes), m.claim.ProviderErrorRun
-		retired := m.retiredTask
-		m.recordTurnOutcome(o)
-		err := m.applyUnpromptedTurnOutcome(ctx, r, askBackRetired)
-		if err != nil && m.retiredTask == retired {
-			m.claim.TurnOutcomes, m.claim.ProviderErrorRun = previous, run
-		}
-		return err
-	}
 	restarted := r.Refused && r.Unprompted && r.Carried != "" && r.Generation == m.claim.Generation &&
 		m.retiredTask == nil && m.claim.Pending == nil && m.lastSend == nil
-	var previous []TurnOutcome
-	if restarted {
-		previous = slices.Clone(m.claim.TurnOutcomes)
-	}
-	kept := m.recordTurnOutcome(o)
-	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
-		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
-		"refusedRun", m.claim.RefusedRun())
-	switch {
-	case !kept || r.Generation != m.claim.Generation:
-	case !r.Refused:
-		if m.newestTurnOutcome(o) {
-			m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
-				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
-		}
-	case r.Unprompted:
-		if restarted {
+	reoffer := restarted && m.claim.CompletedPhaseOwns(r.Carried) && m.deps.ReofferCompletedTask != nil
+	return m.commitTurnOutcomes(ctx, reoffer, func(ctx context.Context) error {
+		back := m.askTakeBack(r)
+		kept := m.stageTurnOutcome(r, true, back == askBackRetired)
+		m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
+			"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
+			"refusedRun", m.claim.RefusedRun())
+		switch {
+		case (!kept && back != askBackRetired) || r.Generation != m.claim.Generation:
+		case !r.Refused:
+			if m.newestTurnOutcome(o) {
+				m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
+					"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
+			}
+		case r.Unprompted:
 			switch {
-			case m.claim.CompletedPhaseOwns(r.Carried) && m.deps.ReofferCompletedTask != nil:
+			case reoffer:
 				if err := m.deps.ReofferCompletedTask(ctx, m.claim, r.Carried); err != nil {
-					m.claim.TurnOutcomes = previous
 					return err
 				}
-			default:
+			case restarted:
 				m.log.Error("supervise: cannot reconstruct the retired task refused after daemon restart",
 					"claim", m.claim.Token, "key", r.Carried)
 			}
+			return m.applyUnpromptedTurnOutcome(ctx, r, back)
 		}
-		return m.unpromptedTurnEnded(ctx, r)
-	}
-	return m.persist(ctx)
+		return m.persist(ctx)
+	})
 }
 
 func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {

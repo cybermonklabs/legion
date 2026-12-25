@@ -202,8 +202,9 @@ func (m *Machine) readRestoredTask(p *Delivery) bool {
 		return generation == m.claim.Generation && (carried == taskKey(*p) || carried == p.EventID) &&
 			!m.cleanTaskTurnAfter(*p, RequestTurnOutcome{Generation: generation, Sequence: sequence})
 	}
-	for carried, refusal := range m.taskRefusals {
-		if refusal.delivery == p.ID && matches(carried, refusal.report.Generation, refusal.report.Sequence) {
+	for _, refusal := range m.taskRefusals {
+		report := refusal.report
+		if refusal.delivery == p.ID && matches(report.Carried, report.Generation, report.Sequence) {
 			return true
 		}
 	}
@@ -329,6 +330,15 @@ func publishRetryDue(m *Machine, ctx context.Context, _ Event) error {
 
 func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 	pub := ev.(TaskPublished)
+	if len(m.taskRefusals) != 0 {
+		return m.commitTurnOutcomes(ctx, false, func(ctx context.Context) error {
+			return m.recordPublishedTask(ctx, pub)
+		})
+	}
+	return m.recordPublishedTask(ctx, pub)
+}
+
+func (m *Machine) recordPublishedTask(ctx context.Context, pub TaskPublished) error {
 	m.resetPublishRetry()
 	p := m.claim.Pending
 	if pub.Key != taskKey(*p) {
@@ -358,7 +368,7 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 			pub.send.duplicateKey = pub.Key
 		}
 	}
-	m.discardUnmatchedTaskRefusals(p)
+	m.discardTaskRefusals(ctx, p)
 	m.log.Info("supervise: the task was published to the claim's role", "delivery", p.ID, "key", pub.Key,
 		"eventID", p.EventID, "holder", pub.Stored.Holder, "repeat", pub.Stored.Duplicate)
 	recorded, err := m.recordSessionAgent(ctx, p)
@@ -398,6 +408,15 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	ctx = context.WithoutCancel(ctx)
+	if len(m.taskRefusals) != 0 {
+		return m.commitTurnOutcomes(ctx, false, func(ctx context.Context) error {
+			return m.recordTakenTask(ctx, card)
+		})
+	}
+	return m.recordTakenTask(ctx, card)
+}
+
+func (m *Machine) recordTakenTask(ctx context.Context, card seenCard) error {
 	p := m.claim.Pending
 	if send := m.send; send != nil && send.id == p.ID && p.cardNamesIt(card.eventID) {
 		send.superseded = true
@@ -420,7 +439,7 @@ func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	if applied, err := m.applyTaskRefusal(ctx, p, taskKey(*p), card.eventID); applied {
 		return err
 	}
-	m.forgetTaskRefusals()
+	m.discardTaskRefusals(ctx, nil)
 	confirm := func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }
 	switch {
 	case card.result != taskTurnOpen:

@@ -156,6 +156,7 @@ type Claim struct {
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
+	TurnReceipts                 []TurnOutcome `json:"-"`
 	LastDeathCause               string
 	LastDeathAt                  time.Time
 	LastStartFailure             string
@@ -526,6 +527,7 @@ type Deps struct {
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
 	CurrentRoleGrant        func(ctx context.Context, role string) (holder string, epoch uint64, err error)
 	ReofferCompletedTask    func(context.Context, Claim, string) error
+	CommitTurnOutcome       func(context.Context, bool, func(context.Context) error) error
 	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	ClaimWriteRefused       func(WriteRefusal)
@@ -641,7 +643,7 @@ type Machine struct {
 	runStopReason         string
 	runEnded              bool
 	recoverable           string
-	taskRefusals          map[string]*taskRefusal
+	taskRefusals          map[uint64]*taskRefusal
 	asked                 askedTask
 	askConfirmed          string
 	retiredTask           *taskRetirement
@@ -669,7 +671,6 @@ type Machine struct {
 	completedTask         string
 	workAdvance           WorkAdvance
 	carryPending          bool
-	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
 	restoredTurn          bool
 	unansweredAsks        int
@@ -777,7 +778,10 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 }
 
 func (m *Machine) build(c Claim) {
-	m.forgetTaskRefusals()
+	m.cancelTaskRefusals()
+	if extra := len(c.TurnOutcomes) - m.turnOutcomeWindow(); extra > 0 {
+		c.TurnOutcomes = c.TurnOutcomes[extra:]
+	}
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -836,8 +840,11 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 			published := m.Published()
 			c = &published
 		}
-		answer = TurnOutcomeAnswer{RefusedRun: c.refusalAnswerCount(r), Failed: m.turnOutcomeFailed}
-		m.turnOutcomeFailed = false
+		var committed bool
+		answer, committed = c.CommittedTurnAnswer(r.Generation, r.Sequence)
+		if !committed {
+			answer.RefusedRun = c.refusalAnswerCount(r)
+		}
 	}, nil, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
@@ -984,6 +991,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}()
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if report, ok := ev.(RequestTurnOutcome); ok {
+		if _, committed := m.claim.CommittedTurnAnswer(report.Generation, report.Sequence); committed {
+			return nil
+		}
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
@@ -1588,7 +1600,8 @@ func (m *Machine) durableWrite(ctx context.Context, state ClaimState, write func
 		m.oweDurableState(state)
 		return err
 	}
-	m.report(copyClaim(m.claim), state)
+	c := copyClaim(m.claim)
+	afterTurnCommit(ctx, func() { m.report(c, state) })
 	return nil
 }
 
@@ -2105,6 +2118,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.TurnReceipts = nil
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -2925,6 +2939,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.Session, c.SessionFile = "", ""
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
+	c.TurnReceipts = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{}
 }
@@ -3354,7 +3369,7 @@ func (m *Machine) disarmAll() {
 }
 
 func (m *Machine) forgetSend() {
-	m.forgetTaskRefusals()
+	m.cancelTaskRefusals()
 	m.send, m.holderEpoch, m.restoredTurn = nil, 0, false
 	m.asked, m.askConfirmed, m.retiredTask = askedTask{}, "", nil
 	m.unknownPublishKey = ""
@@ -3420,12 +3435,12 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	c := m.stored()
 	if len(m.owedStops()) > 0 {
 		err := m.putStops(ctx, c)
-		m.publishAnswered(err)
+		m.publishAnswered(ctx, err)
 		m.recorded(ctx, err)
 		return err
 	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
-	m.publishAnswered(err)
+	m.publishAnswered(ctx, err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
@@ -3435,9 +3450,9 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	return err
 }
 
-func (m *Machine) publishAnswered(err error) {
+func (m *Machine) publishAnswered(ctx context.Context, err error) {
 	if err == nil || writeFailureOf(err) != WriteRefused {
-		m.publish()
+		afterTurnCommit(ctx, m.publish)
 	}
 }
 
@@ -3486,7 +3501,7 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	if len(m.owedStops()) > 0 {
 		c.Pending = &pending
 		err := m.putStops(ctx, c)
-		m.publishAnswered(err)
+		m.publishAnswered(ctx, err)
 		if err == nil {
 			m.wroteCarried()
 		}
@@ -3494,7 +3509,7 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 		return err
 	}
 	err := m.putClaimAndDelivery(ctx, c, pending)
-	m.publishAnswered(err)
+	m.publishAnswered(ctx, err)
 	if err == nil {
 		m.wroteCarried()
 		m.settleOwedWrite(ctx, "PutClaimAndDelivery")
@@ -3813,6 +3828,7 @@ func copyClaim(c Claim) Claim {
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.Readmissions = maps.Clone(c.Readmissions)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
+	c.TurnReceipts = slices.Clone(c.TurnReceipts)
 	c.EndedWork = c.EndedWork.clone()
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)
 	return c

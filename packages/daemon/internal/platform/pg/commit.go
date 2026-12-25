@@ -155,6 +155,14 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
+func AfterCommit(ctx context.Context, fn func()) {
+	if CommitScoped(ctx) {
+		OnCommit(ctx, fn)
+		return
+	}
+	fn()
+}
+
 func OnCommitFirst(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitFirst")
 	scope.first = append(scope.first, fn)

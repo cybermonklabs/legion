@@ -179,7 +179,7 @@ func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.owedWrite != nil {
 		m.owedWrite.stops = []PauseStop{stop}
 	}
-	m.publishAnswered(written)
+	m.publishAnswered(ctx, written)
 	m.recorded(ctx, written)
 	if err == nil && carried {
 		m.wroteCarried()

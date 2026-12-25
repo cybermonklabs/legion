@@ -162,8 +162,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
-	m.act(ctx, after)
-	m.makeOwedReports(reports)
+	afterTurnCommit(ctx, func() {
+		m.act(ctx, after)
+		m.makeOwedReports(reports)
+	})
 }
 
 func (m *Machine) makeOwedReports(reports []owedReport) {

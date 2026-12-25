@@ -345,7 +345,6 @@ var rebuildFields = map[string]string{
 	"turnOutcomeDecided":    "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
-	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"answer":                "kept: what this daemon observed of the agent",
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",

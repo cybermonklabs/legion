@@ -356,6 +356,11 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 			s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
 			return
 		}
+		if errors.Is(err, supervise.ErrTurnOutcomeUncommitted) {
+			s.logRequestFailure(r, err, "api: the turn outcome could not be confirmed committed", "claim", token)
+			s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "turn report uncommitted"})
+			return
+		}
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
 			s.refuseRetiredReport(w, r)
@@ -364,6 +369,10 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.writeTurnOutcome(w, r, answer)
+}
+
+func (s *server) writeTurnOutcome(w http.ResponseWriter, r *http.Request, answer supervise.TurnOutcomeAnswer) {
 	s.writeAnswer(w, r, AnswerTurnOutcome, http.StatusOK, claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
 }
 
@@ -371,16 +380,16 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
+			return s.claimByBootToken(w, r, caller, req.Generation, req.Sequence, bootTurnOutcome)
 		case claim.AgentCaller:
-			return s.turnOutcomeBySecret(w, r, caller)
+			return s.turnOutcomeBySecret(w, r, caller, req.Generation, req.Sequence)
 		}
 	}
 	s.refuse(w, r, http.StatusBadRequest, "a turn outcome names its caller with claimToken, sessionId and secret, or with bootToken; give one")
 	return "", nil, false
 }
 
-func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
+func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation, sequence uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
@@ -397,6 +406,12 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name, false)
 		if !read {
 			return "", nil, false
+		}
+		if found && c.State != supervise.StateRetired && sequence != 0 && generation == launch.Generation {
+			if answer, ok := c.CommittedTurnAnswer(generation, sequence); ok {
+				s.writeTurnOutcome(w, r, answer)
+				return "", nil, false
+			}
 		}
 		if found && c.State == supervise.StateRetired {
 			if generation != launch.Generation {
@@ -432,7 +447,7 @@ func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, n
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
-func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
+func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller, generation, sequence uint64) (claim.Token, *supervise.Machine, bool) {
 	if !s.requireFields(w, r,
 		field{"claimToken", string(caller.ClaimToken)}, field{"sessionId", caller.SessionID}, field{"secret", caller.Secret},
 	) {
@@ -440,7 +455,16 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	}
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
+		s.answerTerminalReport(w, r, caller.ClaimToken, caller.Secret, func(c supervise.Claim) bool {
+			if !c.HoldsSession(caller.SessionID) {
+				return false
+			}
+			answer, found := c.CommittedTurnAnswer(generation, sequence)
+			if found {
+				s.writeTurnOutcome(w, r, answer)
+			}
+			return found
+		})
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {

@@ -23,10 +23,6 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
-func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
-	return m.applyUnpromptedTurnOutcome(ctx, r, m.askTakeBack(r))
-}
-
 func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnOutcome, back askBack) error {
 	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	turn := providerErrorTurn{
@@ -44,7 +40,6 @@ func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnO
 		}
 	}
 	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
-	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
 	}
@@ -121,7 +116,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 		return err
 	}
 	after := promptRetryDelay(p.ProviderErrorRetries)
-	m.arm(TimerPromptRetry, after, p.ID)
+	afterTurnCommit(ctx, func() { m.arm(TimerPromptRetry, after, p.ID) })
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
 	return err
