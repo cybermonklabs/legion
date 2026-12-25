@@ -634,20 +634,39 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	for _, version := range []string{"2.98.0", "2.104.0"} {
 		help := savedGhHelpOf(t, version)
 		for _, tc := range []struct {
-			argv, command []string
+			argv, command, rewritten []string
 		}{
-			{[]string{"pr", "list", "--help"}, []string{"pr", "list"}},
-			{[]string{"-R", "acme/widgets", "pr", "list", "--help"}, []string{"pr", "list"}},
-			{[]string{"pr", "view", "1", "-h"}, []string{"pr", "view"}},
-			{[]string{}, nil},
-			{[]string{"--version"}, nil},
-			{[]string{"-h"}, nil},
-			{[]string{"pr"}, nil},
-			{[]string{"help", "pr"}, nil},
+			{argv: []string{"pr", "list", "--help"}, command: []string{"pr", "list"}},
+			{argv: []string{"-R", "acme/widgets", "pr", "list", "--help"}, command: []string{"pr", "list"}},
+			{argv: []string{"pr", "view", "1", "-h"}, command: []string{"pr", "view"}},
+			{argv: []string{}},
+			{argv: []string{"--version"}},
+			{argv: []string{"-h"}},
+			{argv: []string{"pr"}},
+			{argv: []string{"help"}, rewritten: []string{"--help"}},
+			{argv: []string{"help", "pr"}, rewritten: []string{"pr", "--help"}},
+			{argv: []string{"help", "pr", "view"}, rewritten: []string{"pr", "view", "--help"}},
+			{argv: []string{"help", "pr", "view", "1"}, rewritten: []string{"pr", "view", "--help"}},
+			{argv: []string{"help", "environment"}, rewritten: []string{"environment", "--help"}},
+			{argv: []string{"-R", "acme/widgets", "help"}, rewritten: []string{"--help"}},
+			{argv: []string{"--help=false", "help", "pr"}, rewritten: []string{"pr", "--help"}},
 		} {
 			target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
-				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
+			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true, RewrittenArgs: tc.rewritten}); err != nil || !reflect.DeepEqual(target, want) {
+				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q, run as %q", version, tc.argv, target, err, tc.command, tc.rewritten)
+			}
+		}
+	}
+}
+
+func TestTheCommandsThatSetAGhAliasAreRefused(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, argv := range [][]string{{"alias", "set", "pv", "pr view"}, {"alias", "import", "aliases.yml"}} {
+			want := "`gh " + strings.Join(argv[:2], " ") + "` sets a gh alias"
+			if target, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run the gh command the alias would stand for") {
+				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want a refusal containing %q that names the command to run", version, argv, target, err, want)
 			}
 		}
 	}
@@ -755,19 +774,20 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 				return nil, nil
 			}
 			for _, tc := range []struct {
-				argv, command []string
+				argv, command, rewritten []string
 			}{
-				{[]string{"codespace", "ports", "--help"}, ports},
-				{[]string{"-R", "acme/w", "codespace", "ports", "--help"}, ports},
-				{[]string{"codespace", "ports", "-c", "my-codespace", "-h"}, ports},
-				{[]string{"codespace", "ports", "visibility", "--help"}, []string{"codespace", "ports", "visibility"}},
-				{[]string{"help", "codespace", "ports"}, nil},
-				{[]string{"codespace"}, nil},
-				{[]string{"extension"}, nil},
+				{argv: []string{"codespace", "ports", "--help"}, command: ports},
+				{argv: []string{"-R", "acme/w", "codespace", "ports", "--help"}, command: ports},
+				{argv: []string{"codespace", "ports", "-c", "my-codespace", "-h"}, command: ports},
+				{argv: []string{"codespace", "ports", "visibility", "--help"}, command: []string{"codespace", "ports", "visibility"}},
+				{argv: []string{"help", "codespace", "ports"}, rewritten: []string{"codespace", "ports", "--help"}},
+				{argv: []string{"help", "codespace", "ports", "8080"}, rewritten: []string{"codespace", "ports", "--help"}},
+				{argv: []string{"codespace"}},
+				{argv: []string{"extension"}},
 			} {
 				target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
-					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
+				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true, RewrittenArgs: tc.rewritten}); err != nil || !reflect.DeepEqual(target, want) {
+					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q, run as %q", version, tc.argv, target, err, tc.command, tc.rewritten)
 				}
 			}
 		})

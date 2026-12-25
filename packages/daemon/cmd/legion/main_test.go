@@ -88,6 +88,9 @@ func TestMain(m *testing.M) {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
 		}
+		if after := os.Getenv(testConfigChangeEnv); after != "" {
+			ghReadConfig = ghConfigChangedAfter(after)
+		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
 			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
 		}

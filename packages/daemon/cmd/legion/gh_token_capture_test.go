@@ -164,8 +164,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 
 	ran := filepath.Join(home, "ran")
 	config := filepath.Join(ghconfig.Dir(root, "acme"), ghconfig.ConfigFile)
-	aliases := ghconfig.Config + "aliases:\n    co: pr checkout\n    pv: pr view -R sjawhar/legion\n    pr pv2: pr view -R sjawhar/legion\n    shx: " + strconv.Quote("!touch "+shellprefix.Literal(ran+"-shx")) + "\n"
-	if err := os.WriteFile(config, []byte(aliases), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte(ghconfig.Config+"aliases:\n    co: pr checkout\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	extension := filepath.Join(home, ".data", "gh", "extensions", "gh-hello")
@@ -222,10 +221,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{nil, []string{"--help", "pr", "view", "1", "-R", "sjawhar/legion", "--help=false", "--json", "title"}, "sjawhar", ""},
 		{nil, []string{"secret", "set", "TOKEN", "--org", "sjawhar", "--repos", "legion", "--body", "dummy", "-R", "sjawhar/legion"}, "sjawhar", ""},
 		{nil, []string{"browse", "-c", "-R", "sjawhar/legion", "--no-browser"}, "sjawhar", ""},
-		{nil, []string{"pv", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"pr", "pv2", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"shx"}, "", "a gh shell alias can run another program"},
+		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", `"co" is a gh alias`},
 		{nil, []string{"hello", "-R", "sjawhar/legion"}, "", `"hello" is a gh extension`},
 		{nil, []string{"copilot"}, "", "`gh copilot` runs another program"},
 		{nil, []string{"search", "issues", "(repo:sjawhar/legion)"}, "", "is a search qualifier this cannot read for certain"},
@@ -233,13 +229,12 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{[]string{"GH_HOST=ghe.example.com"}, []string{"api", "repos/sjawhar/legion"}, "", "GH_HOST names another host than github.com"},
 		{[]string{"LEGION_GH_PATH=" + drift}, []string{"pr", "view", "--json", "title", "https://github.com/sjawhar/legion/pull/1"}, "", "<URL>"},
 		{nil, []string{"help", "hello"}, "", `"hello" is a gh extension`},
-		{nil, []string{"help", "pr", "pv2"}, "", `"pv2" is a gh alias`},
 		{nil, []string{"help", "co"}, "", `"co" is a gh alias`},
 		{nil, []string{"issue", "edit", "1", "2", "--title", "capture", "-R", "sjawhar/legion"}, "sjawhar", ""},
 		{nil, []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/sjawhar/legion/issues/2", "--title", "capture"}, "sjawhar", ""},
 		{nil, []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/acme/widgets/issues/2", "--title", "capture"}, "", "more than one owner"},
 		{nil, []string{"--version", "hello"}, "", `"--version" comes before the command's name`},
-		{nil, []string{"--version", "shx"}, "", `"--version" comes before the command's name`},
+		{nil, []string{"--version", "co"}, "", `"--version" comes before the command's name`},
 		{nil, []string{"-R", "sjawhar/legion", "--version", "hello"}, "", `"--version" comes before the command's name`},
 		{nil, []string{"extension", "exec", "hello"}, "", "`gh extension exec` runs another program"},
 		{[]string{"CI=1"}, []string{"stack"}, "", "the command's first word is no command gh's own help lists"},
@@ -396,9 +391,15 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{"a hosts block", func() error {
 			return os.WriteFile(acmeConfig, append(slices.Clone(keptConfig), "hosts:\n    github.com:\n        editor: vi\n"...), 0o600)
 		}, "holds a hosts block"},
-		{"an alias named help", func() error {
-			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    help: api repos/sjawhar/legion\n"), 0o600)
-		}, "names an alias `help`"},
+		{"an alias of a read", func() error {
+			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    pv: pr view -R sjawhar/legion\n"), 0o600)
+		}, "sets a gh alias"},
+		{"an alias under gh pr", func() error {
+			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    pr pv2: pr view -R sjawhar/legion\n"), 0o600)
+		}, "sets a gh alias"},
+		{"a shell alias named api", func() error {
+			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    \"'api extra'\": "+strconv.Quote("!touch "+shellprefix.Literal(ran+"-shx"))+"\n"), 0o600)
+		}, "sets a gh alias"},
 		{"a named pipe", func() error {
 			if err := os.Remove(acmeConfig); err != nil {
 				return err
