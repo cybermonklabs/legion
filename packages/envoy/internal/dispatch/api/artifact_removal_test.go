@@ -594,7 +594,8 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 
 func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	flag := documentDeleteOn(t)
+	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: flag})
 	createReferenceAPIProject(t, handler, "OWED")
 	for _, role := range []string{"decisions role", "slug alone"} {
 		t.Run(role, func(t *testing.T) {
@@ -602,14 +603,36 @@ func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 			document := seedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 			if role == "slug alone" {
 				seedExec(t, database, "a decisions document from before roles", `update artifacts set role = null where id = $1`, document)
+				writeFlagForDocumentTest(t, flag, "off")
+				for _, version := range []string{"v1", "v2"} {
+					path := "/api/" + version + "/artifacts/" + document
+					deleted := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+					label := "delete decisions document with the flag off at " + path
+					expectRefusal(t, label, deleted, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED", "decisions step")
+					_, text := refusalOf(t, deleted)
+					checkDocumentFlagInRefusal(t, label, text, "")
+
+					restored := dispatchRequest(t, handler, http.MethodPost, path+"/restores", nil, "alice")
+					expectRefusal(t, "restore decisions document with the flag off at "+path, restored, http.StatusConflict, "RESTORE_NOT_AVAILABLE")
+					_, text = refusalOf(t, restored)
+					checkDocumentFlagInRefusal(t, "restore decisions document at "+path, text, "OWED")
+				}
+				writeFlagForDocumentTest(t, flag, "on")
 			}
 			for _, version := range []string{"v1", "v2"} {
 				response := dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+document, nil, "alice")
-				expectRefusal(t, "delete decisions document", response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE")
+				expectRefusal(t, "delete decisions document with the flag on at /api/"+version, response, http.StatusConflict, "ARTIFACT_NOT_DELETABLE")
 			}
 			requireLive(t, database, document)
 			if events := documentMarkEvents(t, database, "artifact.removed", document); len(events) != 0 {
 				t.Fatalf("refused delete appended %+v", events)
+			}
+			if role == "slug alone" {
+				restoredDocument(t, handler, document)
+				requireNoDeletionRow(t, database, document)
+				if events := documentMarkEvents(t, database, "artifact.restored", document); len(events) != 0 {
+					t.Fatalf("restore of a live decisions document appended %+v", events)
+				}
 			}
 			retireTestDocument(t, database, document)
 			removedDocument(t, handler, document)
