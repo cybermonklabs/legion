@@ -3298,9 +3298,9 @@ func intentNamesSQL(kinds, post, attempt string) string {
 //
 // An intent this is true of still makes its event one with intents, and its target still decides
 // the event's copies: the publisher adds no relay destination for it (internal/dispatch/outbox,
-// selectEventDestinations), and a copy bound for the session its attempt is for reads that attempt
-// as the mention that reached the session (LaterReleaseSendsAloneSQL). So no copy of the event
-// waits on that release's attempt, and none is kept as a fallback copy.
+// selectEventDestinations), and leaves a copy bound for its attempt's addressee to that release
+// (LaterReleaseSendsAloneSQL). No copy waits on that attempt or is kept as a fallback copy, and
+// an owed delivery supplies no historical delivered key.
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
 			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))
@@ -3323,15 +3323,20 @@ func LaterReleaseMessageAttemptSQL(row string) string {
 }
 
 // LaterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
-// later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), or one
-// that a comment intent and a message or broadcast intent both name (intentNamesSQL), whose two
-// intents this build leaves to that release (LaterReleaseIntentSQL). This build sends no copy of
-// the post to the session such an attempt is bound for and waits on none: the outbox reads the
-// attempt as a mention that reached that session (mentionDeliveryQuery, settleAbandoned and
-// decidePostIntentCopy in internal/dispatch/outbox), and that release delivers the post when it
-// relays the attempt. A sent or failed attempt decides a copy as any other attempt does.
+// later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), except
+// a mirror of a message attempt this build owns, or an attempt that both kinds of intent name.
+// A message attempt with no comment intent stays this build's before and after adoption. For an
+// attempt that release 1 alone owes, this build sends no copy to its addressee and waits on none;
+// it records no historical delivery or dedupe key for that pending attempt.
+// An unpinned role attempt decides only its resolved holder's copy, or its own unclaimed role's
+// keep. Actual sent and failed attempts keep their rules.
 func LaterReleaseSendsAloneSQL(row string) string {
-	return `(` + row + `.state = 'pending' and (` + LaterReleasePostSQL(row+`.comment_id`) + `
+	return `(` + row + `.state = 'pending' and ((` + LaterReleasePostSQL(row+`.comment_id`) + `
+		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `
+			and exists (select 1 from messages base_message
+				join message_deliveries base_attempt on base_attempt.message_id = base_message.id
+				where base_message.id = ` + row + `.comment_id and base_message.target = ` + row + `.target
+				  and base_attempt.attempt = ` + row + `.attempt)))
 		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `
 			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `)))`
 }

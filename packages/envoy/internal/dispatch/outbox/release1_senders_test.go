@@ -407,7 +407,13 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			laterOwnedIssue, expiry.waits, laterRole, roleExpiries.last)
 	}
 
-	driven.awaitPassEnd(t, 0, "the outbox's first intent pass")
+	testwait.Eventually(t, "the outbox's first intent pass to end", func() bool {
+		ended, passes := driven.passesSince(0)
+		return ended || passes >= laterPassChain
+	})
+	if ended, passes := driven.passesSince(0); !ended {
+		t.Fatalf("the outbox's first intent pass ran %d passes and read when it is next due after none", passes)
+	}
 	for _, name := range slices.Sorted(maps.Keys(behind)) {
 		intent := behind[name]
 		if passes, now := relays.passesOf(intent.ID), intentByID(t, db, intent.ID); !slices.Equal(passes, []int{1}) ||

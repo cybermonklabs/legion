@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,7 +54,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
 		})
 	}
-	if response := messageReply(other); !refusedReply(response) {
+	if response := messageReply(other); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
 		t.Errorf("another session's message reply to the later release's attempt: status=%d body=%s, want 403 REPLY_FORBIDDEN",
 			response.Code, response.Body.String())
 	}
@@ -76,7 +75,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
 		})
 	}
-	if response := commentReply(other); !refusedReply(response) {
+	if response := commentReply(other); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
 		t.Errorf("another session's comment reply to the later release's mirror: status=%d body=%s, want 403 REPLY_FORBIDDEN",
 			response.Code, response.Body.String())
 	}
@@ -91,10 +90,6 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 				session, state, replyID, addressee, reply.ID)
 		}
 	}
-}
-
-func refusedReply(response *httptest.ResponseRecorder) bool {
-	return response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), `"code":"REPLY_FORBIDDEN"`)
 }
 
 func (rig sweepRig) unpinnedCarriedDirectPost(session, body string) string {

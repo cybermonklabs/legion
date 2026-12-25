@@ -50,11 +50,19 @@ body: |-
   the rule is neither claimed nor sent. The outbox's publisher relays none of those intents, and
   sends no copy of a post to a session whose attempt of it only the later build will send: that
   build delivers the post when it relays the attempt, and no copy waits on it or is kept as a
-  fallback copy. The outbox's pass over
-  ended role copies records the end of such a post's copy, which that build reads, and keeps that
-  record past its retention, but takes no lock and settles none of the post's attempts. An intent
-  no relay tried within a day of its commit is now tried until 72 hours after the earlier of its
-  commit and its attempt's creation, rather than failed at 24 hours. An intent first tried within
+  fallback copy. An attempt of a role naming no session decides only the copy for its resolved
+  holder; other sessions still get their copies. Where that role has no holder, its own route copy
+  is not kept beside the later build's pending delivery. Leaving a copy to that build records no
+  historical delivery or mention key. A failed role-holder read retries the copy; a mirrored
+  message attempt that no comment intent names stays this build's to send or adopt. Retry routes
+  and the addressee's reply, accept and error callbacks keep their existing rules, including the
+  live-role-holder rule. A pending attempt naming no session can take its addressee from either
+  side's intent.
+  The outbox's pass over ended role copies records the end of such a post's copy, which that
+  build reads, and keeps that record past its retention, but takes no lock and settles none of
+  the post's attempts. An intent no relay tried within a day of its commit is now tried until
+  72 hours after the earlier of its commit and its attempt's creation, rather than failed at
+  24 hours. An intent first tried within
   its first day keeps its 24-hour bound, and past its bound every intent is failed with no further
   send, also where the message relay's fallback for a session it cannot find renewed its claim
   across that bound.

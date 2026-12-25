@@ -1522,6 +1522,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 				return d, err
 			}
+			if d.mentions.unpinned != nil && d.mentions.unpinned.laterReleaseError != nil {
+				return d, d.mentions.unpinned.laterReleaseError
+			}
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.

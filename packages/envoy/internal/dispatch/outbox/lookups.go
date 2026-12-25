@@ -564,39 +564,12 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 	return loadKeyedSessions(ctx, db, "load document session authors", documentSessionAuthorsQuery, ids)
 }
 
-// mentionDeliveryQuery groups every comment's mention attempts by the session each counts under
-// (model.MentionSessionSQL) and by its target, and reports of each group the mode the comment
-// recorded on that mention, whether the listener took an attempt (sent, or queued for a session
-// that is not running, which reaches it when it runs again: model.DeliveryTakenStatesSQL) or only
-// the later release will send it (model.LaterReleaseSendsAloneSQL), whether one is past
-// the lease a send is waited out for (model.MentionResumedSQL), is live (model.MentionLiveSQL), is
-// abandoned (model.MentionAbandonedSQL), whether any attempt of it failed or is abandoned
-// (mentionDeliveries.fallbackKeys; that flag and the sent one together say whether the group has
-// settled at all, which is what mentionDeliveries.settledKeys holds a key for), whether an
-// attempt of it still owed a send was created more than the bound a role route's forward waits
-// an unnamed mention out for ago (unnamedForwardBound, unpinnedRoleMentions.record), and whether
-// one of them is an attempt only the later release sends. Those last two are read of every
-// group and carried by the unpinned ones alone: the attempts of a session the reading can name
-// decide their copies by their state, the state of one past this bound is mentionResending
-// whichever side of it the attempt is, and the state of one only the later release sends is
-// mentionSent, which a group naming no session holds for its role's holder alone
-// (resolveUnpinnedRoleMentions). What mode those
-// attempts went in does not matter: every attempt of one mention sends under the mention's own
-// key (model.CommentMentionIdempotencyKey),
-// so the mode comes from comment_mentions - one row per (comment, target), which is what makes
-// min() of it that row's mode - and never from the attempts themselves. Every attempt is opened
-// under that row (claimCommentDeliveryAttempt in internal/dispatch/api), so the mention's mode
-// is there for every attempt a comment's own write recorded; the join is an outer one all the
-// same, and an attempt with no mention row beside it is read under its own mode. What this
-// reading decides is what the outbox holds back while a send is live, and an attempt dropped
-// from it is a send the outbox publishes a copy beside, which is the one outcome every rule
-// here exists to stop.
 var mentionDeliveryQuery = `
 	select d.comment_id::text,
 	       ` + model.MentionSessionSQL("d") + `,
 	       d.target,
 	       coalesce(min(m.delivery), min(d.delivery)),
-	       bool_or(d.state in ` + model.DeliveryTakenStatesSQL + ` or later.alone),
+	       bool_or(d.state in ` + model.DeliveryTakenStatesSQL + `),
 	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") + `),
 	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionLiveSQL("d") + `),
 	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `),
@@ -694,14 +667,8 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 			&pastForwardBound, &laterAlone},
 		func() error {
 			deliveries := of(commentID)
-			state := mentionStateOf(sent, resending, sending, abandoned)
-			if sessionID == nil && (state == mentionSending || state == mentionResending || laterAlone && state == mentionSent) {
-				// An attempt of this target names no session and its send is still coming:
-				// only the role's holder says whose copies it decides, the mention's own
-				// idempotency key says what any copy of this comment it may yet be pinned to
-				// goes under, and the attempt's age says whether a role route's forward waits
-				// that send out or is held as a row instead (unpinnedRoleMentions,
-				// unpinnedRoleMentions.keyFor, unnamedForwardBound).
+			state := mentionStateOf(sent, resending, sending, abandoned, laterAlone)
+			if sessionID == nil && (state == mentionSending || state == mentionResending || state == mentionLaterRelease) {
 				deliveries.unpinned.record(commentID, target, mode, state, pastForwardBound)
 			}
 			if sessionID != nil {

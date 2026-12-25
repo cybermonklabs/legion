@@ -177,7 +177,7 @@ func (d mentionDeliveries) of(kind mentionKind) (mentionHolds, map[string]string
 }
 
 func (d mentionDeliveries) holds() mentionHolds {
-	return mentionHolds{outcomes: d.sessions, unpinned: d.unpinned, delivered: d.deliveredMentions}
+	return mentionHolds{outcomes: d.sessions, targets: d.targets, unpinned: d.unpinned, delivered: d.deliveredMentions}
 }
 
 // anyLive reports whether an attempt of any of the comment's mentions is still live
@@ -326,10 +326,11 @@ func (k mentionKind) fallbackColumn() string {
 type mentionState int
 
 const (
+	mentionLaterRelease mentionState = iota
 	// mentionSent: the listener took an attempt - handed it to the running session, or queued
 	// it for one that is not running, which reads it when it runs again
 	// (model.DeliveryTakenStatesSQL) - so the mention delivered the comment.
-	mentionSent mentionState = iota
+	mentionSent
 	// mentionResending: an attempt past the lease the outbox waits a send out for
 	// (model.MentionResumedSQL): the delivery sweep's to resend, or a queued send's to make, or
 	// one a later attempt overtook, which its sender sends when its lane reaches it, or settles
@@ -370,10 +371,10 @@ func mentionDecidesTheCopy(state mentionState) bool {
 	return state != mentionFailed
 }
 
-// mentionStateOf is the state of a key whose attempts hold a sent one, one being resent, one
-// being sent and an abandoned one, as each is true.
-func mentionStateOf(sent, resending, sending, abandoned bool) mentionState {
+func mentionStateOf(sent, resending, sending, abandoned, laterRelease bool) mentionState {
 	switch {
+	case laterRelease:
+		return mentionLaterRelease
 	case sent:
 		return mentionSent
 	case resending:
@@ -456,8 +457,9 @@ func (o mentionOutcomes) state(key string) mentionState {
 // the owner's later events can reach that holder before it: that is what the bound gives up for
 // it (holdsTheForwardAsARow, unnamedForwardBound, copyHolder).
 type unpinnedRoleMentions struct {
-	roles   map[string]unpinnedRole
-	holders map[string]mentionState
+	roles             map[string]unpinnedRole
+	holders           map[string]mentionState
+	laterReleaseError error
 	// unnamedLive is that an attempt whose role this reading could name no holder for is live,
 	// unnamedResending that one is past the lease, and unnamedWithinBound that one of either
 	// is within unnamedForwardBound of its creation, which is the wait a role route's forward
@@ -513,11 +515,11 @@ func (u *unpinnedRoleMentions) record(commentID, target, mode string, state ment
 		u.roles[parsed.ID] = current
 		return
 	}
-	u.roles[parsed.ID] = unpinnedRole{
-		state:          state,
-		idempotencyKey: model.CommentMentionIdempotencyKey(commentID, target, mode),
-		pastBound:      pastBound,
+	key := ""
+	if state != mentionLaterRelease {
+		key = model.CommentMentionIdempotencyKey(commentID, target, mode)
 	}
+	u.roles[parsed.ID] = unpinnedRole{state: state, idempotencyKey: key, pastBound: pastBound}
 }
 
 // state is what the attempts of the comment that name no session yet say about the copies bound
@@ -630,13 +632,23 @@ func (u *unpinnedRoleMentions) owedPastTheForwardsBound() bool {
 // within the bound such a wait runs to, a row of the role's topic taking the copy over past it
 // (mentionHolds.waitsForAnUnnamedMention, unnamedForwardBound, holdsTheForwardAsARow).
 func (u *unpinnedRoleMentions) keyFor(sessionID string) string {
-	if u == nil || len(u.roles) != 1 || sessionID == "" {
+	if u == nil || sessionID == "" {
 		return ""
 	}
+	key := ""
 	for _, role := range u.roles {
-		return contracts.AgentSendDedupeKey(sessionID, role.idempotencyKey)
+		if role.idempotencyKey == "" {
+			continue
+		}
+		if key != "" {
+			return ""
+		}
+		key = role.idempotencyKey
 	}
-	return ""
+	if key == "" {
+		return ""
+	}
+	return contracts.AgentSendDedupeKey(sessionID, key)
 }
 
 // mentionHolds is the one question both roads that hold a copy of a new comment back for a
@@ -673,6 +685,7 @@ func (u *unpinnedRoleMentions) keyFor(sessionID string) string {
 // and never by a settled one (mentionDeliveries.targetFallbackKeys).
 type mentionHolds struct {
 	outcomes  mentionOutcomes
+	targets   mentionOutcomes
 	unpinned  *unpinnedRoleMentions
 	delivered map[string]struct{}
 }
@@ -919,7 +932,7 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyGoes
 	}
 	switch state {
-	case mentionSent:
+	case mentionSent, mentionLaterRelease:
 		return copyLeftToTheMention
 	case mentionSending:
 		d.mentionPending = true
@@ -1118,21 +1131,22 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 			}
 			receipts = append(receipts, appended)
 		}
-		var sent, resending, pending bool
+		var sent, resending, pending, laterRelease bool
 		if err := tx.QueryRow(ctx, `
-		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+` or later.alone), false),
+		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+`), false),
 		       coalesce(bool_or(state = 'pending' and not later.alone and `+model.MentionResumedSQL("comment_deliveries")+`), false),
-		       coalesce(bool_or(state = 'pending' and not later.alone), false)
+		       coalesce(bool_or(state = 'pending' and not later.alone), false),
+		       coalesce(bool_or(later.alone), false)
 		from comment_deliveries
 		cross join lateral (select `+model.LaterReleaseSendsAloneSQL("comment_deliveries")+` as alone) later
 		where comment_id = $1 and `+kind.attemptKey()+` = $2
-	`, commentID, key).Scan(&sent, &resending, &pending); err != nil {
+	`, commentID, key).Scan(&sent, &resending, &pending, &laterRelease); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		state = mentionStateOf(sent, resending, pending, false)
+		state = mentionStateOf(sent, resending, pending, false, laterRelease)
 		return nil
 	}); err != nil {
 		return 0, err
@@ -1600,6 +1614,9 @@ func decideFallbackCopy(
 	// reads it for its own events (resolveUnpinnedRoleMentions): this row's destination is one
 	// of those copies when the key it names is such a holder.
 	resolveUnpinnedRoleMentions(ctx, deps, deliveries)
+	if deliveries.unpinned != nil && deliveries.unpinned.laterReleaseError != nil {
+		return 0, fallbackSend{}, deliveries.unpinned.laterReleaseError
+	}
 	holds, keys := deliveries.of(held.kind)
 	state := holds.state(held.key)
 	if state == mentionAbandoned {
@@ -1611,6 +1628,10 @@ func decideFallbackCopy(
 	switch state {
 	case mentionSent:
 		return fallbackSettles, fallbackSend{}, nil
+	case mentionLaterRelease:
+		if !strings.HasPrefix(held.destination, contracts.RoleTopicPrefix) {
+			return fallbackSettles, fallbackSend{}, nil
+		}
 	case mentionResending, mentionSending:
 		return fallbackWaits, fallbackSend{}, nil
 	}
@@ -1634,6 +1655,9 @@ func decideFallbackCopy(
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
+		if deliveries.holds().leftToLaterRelease(forward) {
+			return fallbackSettles, fallbackSend{}, nil
+		}
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if deliveries.liveFor(forward.holder) {
