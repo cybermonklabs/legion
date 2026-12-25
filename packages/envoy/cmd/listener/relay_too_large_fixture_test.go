@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var update = flag.Bool("update", false, "write the fixture of the test -run names from this tree instead of comparing with it: packages/contracts/fixtures/relay-too-large-notice.json or packages/contracts/fixtures/relayed-per-session-form-frames.json")
+var update = flag.Bool("update", false, "write the fixture of the test -run names from this tree instead of comparing with it: packages/contracts/fixtures/relay-too-large-notice.json, packages/contracts/fixtures/relayed-per-session-form-frames.json or testdata/delivery-transcript.golden")
 
 const tooLargeNoticeFixture = "../../../contracts/fixtures/relay-too-large-notice.json"
 
