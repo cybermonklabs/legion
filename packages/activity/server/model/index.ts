@@ -94,11 +94,17 @@ export interface Generation {
 export interface RefreshOptions {
   /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
   surfaceBudgetMs?: number;
+  /** Called with each stage's name as the refresh starts it. Each name is in
+   * `refreshOperations`; a refresh can skip a stage, read coverage early or late, and read
+   * recovery proofs twice, so the calls do not always follow the list's order. */
+  onOperation?: (operation: string) => void;
 }
 export interface ReadModel {
   db: Database;
   current(): Generation | null;
   failure(): string | null;
+  /** The median time of the recent refreshes, from cut to publication, or null before the first. */
+  usualRefreshMs(): number | null;
   hasTimelineIndexes(generation: string): boolean;
   /** The packed activity points of `generation` when loaded; reads fall back to SQLite. */
   activityPointsFor(generation: string): ActivityPointCache | undefined;
@@ -120,17 +126,50 @@ export interface Model extends ReadModel {
     sources: Sources,
     range: TimeRange,
     signal: AbortSignal,
-    steps?: readonly RefreshStep[],
+    /** The surfaces' refresh steps, or the function that builds them from the writer's settings:
+     * the refresh calls it after it validates the cut, so a bad setting fails the refresh and is
+     * recorded as one. */
+    steps?: readonly RefreshStep[] | (() => readonly RefreshStep[]),
     options?: RefreshOptions
   ): Promise<Generation>;
 }
 
 type ObservedCut = ReadCut & { observedAt: number };
 
+/** The stages of a refresh, in the order a refresh with recovery proofs starts them. */
+export const refreshOperations: readonly string[] = [
+  "validating the refresh cut",
+  "preparing the read model",
+  "reading issues",
+  "reading memberships",
+  "reading experiment memberships",
+  "reading classifier revisions",
+  "reading session changes",
+  // A refresh that reads recovery proofs reads coverage here; one that does not reads it after
+  // the stage marks. The warming words show the furthest step, so the step never goes back.
+  "reading coverage",
+  "reading recoverable classifier proofs",
+  "reading markers",
+  "reading stage marks",
+  "reading activity",
+  "reading transcript spans",
+  "reading classifier intervals",
+  "certifying measured sessions",
+  "recovering classifier intervals",
+  "preparing surface data",
+  "publishing the generation",
+];
+
+/** How many recent refreshes give the usual refresh time. */
+const recentRefreshes = 9;
+
 const refreshFailure = "The activity data refresh failed.";
 const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
 
 function readModel(db: Database, preload = false): ReadModel {
+  const refreshTimes = db.query<{ took: number }, []>(
+    "SELECT took_ms AS took FROM refresh_times ORDER BY took_ms"
+  );
   const read = db.query<
     Generation,
     []
@@ -174,6 +213,14 @@ function readModel(db: Database, preload = false): ReadModel {
     current: () => read.get(),
     failure: () => failure.get()?.refreshError ?? null,
     hasTimelineIndexes: (generation) => prepared.get()?.id === generation,
+    usualRefreshMs() {
+      const times = refreshTimes.all().map(({ took }) => took);
+      const middle = Math.floor(times.length / 2);
+      if (times.length === 0) return null;
+      return times.length % 2 === 1
+        ? (times[middle] ?? null)
+        : ((times[middle - 1] ?? 0) + (times[middle] ?? 0)) / 2;
+    },
     // A read never loads points itself, so no request waits for the load; reads before the
     // worker has a generation's points, or of an older generation, read SQLite.
     activityPointsFor: (generation) => (loaded?.id === generation ? loaded.points : undefined),
@@ -289,6 +336,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const names = Object.keys(tables) as (keyof typeof tables)[];
   const reader = readModel(db);
   const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
+  // The time of each publish's refresh, from its cut; only the most recent `recentRefreshes` stay.
+  const recordRefreshTime = db.query("INSERT INTO refresh_times (took_ms) VALUES (?)");
+  const keepRecentRefreshTimes = db.query(
+    "DELETE FROM refresh_times WHERE id NOT IN (SELECT id FROM refresh_times ORDER BY id DESC LIMIT ?)"
+  );
   const incrementalReady = db.query<{ ready: number }, []>(
     `SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id
       AND session_spans_generation_id = id AND membership_claims_generation_id = id AS ready
@@ -561,6 +613,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
+    recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
+    keepRecentRefreshTimes.run(recentRefreshes);
     return {
       id,
       from: cut.from,
@@ -581,13 +635,24 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       { from, to, observedAt = Date.now() },
       signal,
       steps = [],
-      { surfaceBudgetMs = surfaceStepBudgetMs } = {}
+      { surfaceBudgetMs = surfaceStepBudgetMs, onOperation } = {}
     ) {
+      // A progress report only informs the service; a report that fails must not stop the refresh.
+      let reportFailed = false;
+      const stage = (name: string) => {
+        try {
+          onOperation?.(name);
+        } catch (cause) {
+          if (!reportFailed) console.warn("Activity could not report the refresh stage.", cause);
+          reportFailed = true;
+        }
+        return name;
+      };
       if (refreshing) throw new Error("A refresh is already in progress.");
       refreshing = true;
       publishMs = null;
       let previous: Generation | null = null;
-      let operation = "validating the refresh cut";
+      let operation = stage("validating the refresh cut");
       try {
         previous = reader.current();
         if (![from, to, observedAt].every(Number.isSafeInteger) || from >= to || to > observedAt)
@@ -596,7 +661,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
         const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
-        operation = "preparing the read model";
+        operation = "reading the surface settings";
+        const surfaceSteps = typeof steps === "function" ? steps() : steps;
+        operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
         db.run("DELETE FROM stage_changed_work");
@@ -606,7 +673,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         let sessionCut = cut;
-        operation = "reading issues";
+        operation = stage("reading issues");
         let unknownSnapshots = 0;
         for await (const row of sources.issues(cut, signal)) {
           signal.throwIfAborted();
@@ -614,7 +681,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           if (row.ancestors === null) unknownSnapshots++;
           else for (const key of row.ancestors) ancestor.run(key, row.key);
         }
-        operation = "reading memberships";
+        operation = stage("reading memberships");
         for await (const row of sources.memberships(cut, signal)) {
           signal.throwIfAborted();
           membership.run(
@@ -631,7 +698,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
         }
         if (sources.experiments) {
-          operation = "reading experiment memberships";
+          operation = stage("reading experiment memberships");
           for await (const row of sources.experiments(cut, signal)) {
             signal.throwIfAborted();
             putExperiment.run(
@@ -667,7 +734,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
-          operation = "reading classifier revisions";
+          operation = stage("reading classifier revisions");
           for await (const row of sources.intervalRevisions(cut, signal)) {
             signal.throwIfAborted();
             revision.run(
@@ -705,7 +772,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? { ...cut, previousTo: previous.to }
             : null;
         if (delta && sources.changedSessions) {
-          operation = "reading session changes";
+          operation = stage("reading session changes");
           for await (const row of sources.changedSessions(delta, signal)) {
             signal.throwIfAborted();
             changed.run(row.host, row.sessionId);
@@ -806,7 +873,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
           const proofs = new Map<string, RecoverableWorkProof>();
           if (readProofs && sessions.length > 0) {
-            operation = "reading recoverable classifier proofs";
+            operation = stage("reading recoverable classifier proofs");
             for await (const proof of readRecovery(sessions, readProofs, "proofs")) {
               signal.throwIfAborted();
               const key = `${proof.host}\u0000${proof.sessionId}`;
@@ -867,7 +934,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           return true;
         };
         const readCoverage = async () => {
-          operation = "reading coverage";
+          operation = stage("reading coverage");
           for (const row of await sources.coverage(cut, signal)) {
             const completeThrough =
               row.completeThrough ?? (row.state === "complete" ? row.through : null);
@@ -941,7 +1008,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
-        operation = "reading markers";
+        operation = stage("reading markers");
         for await (const row of sources.markers(sessionCut, signal)) {
           signal.throwIfAborted();
           marker.run(
@@ -961,7 +1028,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // Every other read keeps the rule that a failure keeps the last whole generation.
         const stageGaps = new Map<string, { since: number; cause: string }>();
         if (sources.stageMarkers) {
-          operation = "reading stage marks";
+          operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
           for (const { issue_key: key } of memberIssueKeys.all()) {
             const separator = key.lastIndexOf("-");
@@ -1050,7 +1117,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           if (first < last) extents.set(key, [host, sessionId, first, last]);
         };
         if (sessionCut.sessions?.length !== 0) {
-          operation = "reading activity";
+          operation = stage("reading activity");
           for await (const row of sources.activity(sessionCut, signal)) {
             signal.throwIfAborted();
             activity.run(row.host, row.sessionId, row.at, row.count);
@@ -1061,7 +1128,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (spanCut.sessions?.length !== 0) {
           const observe = createSpanStager(db);
           if (sources.transcriptSpans) {
-            operation = "reading transcript spans";
+            operation = stage("reading transcript spans");
             for await (const row of sources.transcriptSpans(spanCut, signal)) {
               signal.throwIfAborted();
               const key = `${row.host}\u0000${row.sessionId}`;
@@ -1083,7 +1150,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               }
             : sessionCut;
         if (intervalCut.sessions?.length !== 0) {
-          operation = "reading classifier intervals";
+          operation = stage("reading classifier intervals");
           const seen = new Set<string>();
           for await (const group of sources.intervals(intervalCut, signal)) {
             signal.throwIfAborted();
@@ -1104,7 +1171,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             rememberExtent(key, group.host, group.sessionId, group.intervals);
           }
         }
-        operation = "certifying measured sessions";
+        operation = stage("certifying measured sessions");
         certifySessions.run(delta === null ? 0 : 1);
         if (sources.recoverableWork) {
           if (readProofs) {
@@ -1119,7 +1186,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                   revision: proof.revision,
                 });
           }
-          operation = "recovering classifier intervals";
+          operation = stage("recovering classifier intervals");
           const sessions = readProofs
             ? recoveryKeys
             : recoverableSessions
@@ -1236,10 +1303,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             return undefined;
           });
         // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
-        operation = "preparing surface data";
-        const surfaces = await prepareSurfaces(db, steps, cut, signal, surfaceBudgetMs);
+        operation = stage("preparing surface data");
+        const surfaces = await prepareSurfaces(db, surfaceSteps, cut, signal, surfaceBudgetMs);
         signal.throwIfAborted();
-        operation = "publishing the generation";
+        operation = stage("publishing the generation");
         const started = performance.now();
         let published: Generation;
         try {
@@ -1266,14 +1333,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
         return published;
       } catch (error) {
-        writeFailure.run(refreshFailure, previous?.id ?? null);
+        // A stop that interrupts the refresh is no failure: the next writer refreshes again.
+        if (signal.aborted) throw error;
         const code =
           error instanceof SQLiteError &&
           typeof error.code === "string" &&
           /^SQLITE_[A-Z0-9_]+$/.test(error.code)
             ? ` (${error.code})`
             : "";
-        throw new Error(`Activity refresh failed while ${operation}${code}.`);
+        const reason = `Activity refresh failed while ${operation}${code}.`;
+        // Receipts show fixed words for any recorded failure; the service shows this reason until
+        // the first generation, also before the writer's own report reaches it.
+        writeFailure.run(reason, previous?.id ?? null);
+        throw new Error(reason);
       } finally {
         refreshing = false;
       }

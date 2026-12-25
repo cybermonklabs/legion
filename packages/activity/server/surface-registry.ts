@@ -39,8 +39,13 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
       const model = openModel(path, migrations);
       return {
         ...model,
-        refresh(sources: Sources, range: TimeRange, signal: AbortSignal) {
-          return model.refresh(sources, range, signal, refreshSteps());
+        refresh(
+          sources: Sources,
+          range: TimeRange,
+          signal: AbortSignal,
+          onOperation?: (operation: string) => void
+        ) {
+          return model.refresh(sources, range, signal, refreshSteps, { onOperation });
         },
       };
     },

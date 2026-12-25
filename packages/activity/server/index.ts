@@ -4,6 +4,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import guide from "./agent-guide.md" with { type: "text" };
 import { serveAssets } from "./assets";
+import {
+  firstGenerationGate,
+  firstGenerationWatch,
+  readFirstGeneration,
+  type WriterMessage,
+} from "./first-generation";
+import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
@@ -27,7 +34,7 @@ const config = z.object({
   ACTIVITY_REVISION: z.string().min(1).optional(),
   ACTIVITY_DISPATCH_URL: z.url({ protocol: /^https?$/ }).optional(),
   ACTIVITY_REFRESH_HOURS: positiveInteger.default(192),
-  ACTIVITY_REFRESH_SECONDS: positiveInteger.default(300),
+  ACTIVITY_REFRESH_SECONDS: refreshSecondsSetting,
   ACTIVITY_REFRESH_TO: z.iso.datetime().optional(),
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
@@ -53,6 +60,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
   }
   registry.openWriter(dbPath).close();
+  // Until the first generation is published, health and data reads say how its build goes: the
+  // writer's last stage, or the refresh that failed and when the next try runs.
+  const firstGeneration = firstGenerationWatch();
 
   const lifetime = new AbortController();
   const children = new Set<SurfaceChild>();
@@ -137,7 +147,11 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (reads === undefined || lifetime.signal.aborted) return;
     const pool = reads;
     server.reload({
-      fetch: createHandler([main, pool], { ...handlerOptions, health: pool.health }),
+      fetch: firstGenerationGate(
+        createHandler([main, pool], { ...handlerOptions, health: pool.health }),
+        firstGeneration,
+        () => readFirstGeneration(dbPath)
+      ),
     });
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
     // loop.
@@ -151,8 +165,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
             env,
             stdio: ["ignore", "inherit", "inherit"],
             // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
-            ipc: () => undefined,
+            ipc: (message) => firstGeneration.observe(message),
           }),
+        onStop: (reason, nextAt) =>
+          firstGeneration.observe({ kind: "refresh-failed", reason, nextAt }),
       },
       lifetime.signal
     );
@@ -243,6 +259,13 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let waitMs = sameWindow ? Math.max(0, saved.publishedAt + refreshMs - Date.now()) : 0;
+  // The service shows the first build's stage, or its failure and the next try, until a
+  // generation serves. A report that cannot be sent is dropped: a closed channel stops the writer.
+  const report = (message: WriterMessage) => {
+    try {
+      process.send?.(message);
+    } catch {}
+  };
   try {
     while (!lifetime.signal.aborted) {
       if (waitMs > 0) {
@@ -253,7 +276,8 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
         const generation = await model.refresh(
           sources,
           { from: to - retainedMs, to },
-          lifetime.signal
+          lifetime.signal,
+          (operation) => report({ kind: "refresh-operation", operation })
         );
         console.info(
           "Activity published generation",
@@ -262,7 +286,12 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
           model.lastPublishMs()
         );
       } catch (cause) {
-        if (!lifetime.signal.aborted) console.error("Activity refresh failed", cause);
+        if (!lifetime.signal.aborted) {
+          console.error("Activity refresh failed", cause);
+          // The model's refresh names only its stage and an SQLite code, never source data.
+          const reason = cause instanceof Error ? cause.message : "The refresh failed.";
+          report({ kind: "refresh-failed", reason, nextAt: Date.now() + refreshMs });
+        }
       }
       waitMs = refreshMs;
     }

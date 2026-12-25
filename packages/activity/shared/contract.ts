@@ -35,6 +35,14 @@ export const receiptSchema = selectionSchema.safeExtend({
   // How the response counts each session's work, as plain text for a person to read.
   workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
+  // The exclusive end of the generation's read window. A rolling
+  // refresh moves it to the refresh's start; a fixed replay keeps it, also days before
+  // `publishedAt`. It is not `window.to` (the selection's end), and a source's coverage can end
+  // earlier.
+  dataThrough: timestampSchema.optional(),
+  // How old the data may get in normal running, in seconds after the data's end: `dataThrough`,
+  // or `surfaceData.dataFrom` when a surface page shows data older than the generation.
+  ageLimitSeconds: z.number().int().positive().optional(),
   // A surface page's own data, when it is not from this generation or is still loading earlier
   // days: `dataFrom` and `reason` say from when and why (`dataFrom` is null when the surface has
   // no data yet); `completeFrom` is the UTC day from which the data is complete.

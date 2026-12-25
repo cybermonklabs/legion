@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
+import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
+import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
 import { belongingPeriods } from "./model/session-spans";
@@ -309,8 +311,12 @@ function resolveSelection(
   expectedGeneration?: string
 ): SelectionRead {
   const generation = model.current();
-  if (!generation)
-    throw new HttpError(503, "model_unavailable", model.failure() ?? "No refresh has finished.");
+  if (!generation) {
+    // A recorded failure stays visible; only a model that has not failed is still building.
+    const failure = model.failure();
+    if (failure !== null) throw new HttpError(503, "model_unavailable", failure);
+    throw new HttpError(503, "model_building", firstDataSetWords, firstDataSetRetrySeconds);
+  }
   if (expectedGeneration !== undefined && expectedGeneration !== generation.id)
     throw staleGeneration();
   const rolling = "hours" in window;
@@ -363,6 +369,11 @@ function resolveSelection(
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,
+      dataThrough: iso(generation.to),
+      // A read model a writer from before the refresh times filled uses its generation's own time.
+      ageLimitSeconds: ageLimitSeconds(
+        model.usualRefreshMs() ?? generation.publishedAt - generation.observedAt
+      ),
       coverage,
     },
     observedAt: generation.observedAt,

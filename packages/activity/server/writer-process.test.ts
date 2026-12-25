@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -64,4 +64,49 @@ test("an unexpected writer exit keeps the saved generation, reports failure, and
     reader.close();
   }
   expect(starts).toBe(2);
+});
+
+test("a writer that exits 0, as it does after a stop request, records no failure; a killed one does", async () => {
+  const cases = [
+    { command: "process.exit(0)", recorded: false },
+    { command: "process.kill(process.pid, 'SIGKILL')", recorded: true },
+  ];
+  for (const { command, recorded } of cases) {
+    const path = join(await temp(), "model.sqlite");
+    openModel(path).close();
+    const lifetime = new AbortController();
+    const stops: string[] = [];
+    let starts = 0;
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await superviseWriter(
+        {
+          database: path,
+          retryMs: 0,
+          spawn() {
+            starts++;
+            // The service's stop arrives after the supervisor handled the first exit.
+            if (starts === 2) lifetime.abort();
+            return Bun.spawn({
+              cmd: [process.execPath, "-e", starts === 1 ? command : "await Bun.stdin.text()"],
+              stdin: "pipe",
+              stdout: "ignore",
+              stderr: "ignore",
+            });
+          },
+          onStop: (reason) => stops.push(reason),
+        },
+        lifetime.signal
+      );
+    } finally {
+      errors.mockRestore();
+    }
+    const reader = openReadModel(path, { preload: false });
+    try {
+      expect([command, reader.failure() !== null]).toEqual([command, recorded]);
+    } finally {
+      reader.close();
+    }
+    expect([command, stops.length]).toEqual([command, recorded ? 1 : 0]);
+  }
 });

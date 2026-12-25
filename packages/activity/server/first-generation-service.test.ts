@@ -1,0 +1,107 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { errorSchema } from "../shared/contract";
+import { start } from "./index";
+import { refreshOperations } from "./model";
+import { serviceEntry, serviceSettings } from "./service.fixture";
+
+// One real service, with its read workers and writer, on an empty read model. Its store holds the
+// writer's first query until `failFirst`, then refuses it, so the first refresh fails; the next
+// try's queries wait for `answerRest`, then get no rows, so the first generation publishes. The
+// rows below follow that one read model in order.
+const caller = { "Tailscale-User-Login": "operator@example.com" };
+const failFirst = Promise.withResolvers<void>();
+const answerRest = Promise.withResolvers<void>();
+let queries = 0;
+const store = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch() {
+    queries++;
+    if (queries === 1) {
+      await failFirst.promise;
+      // A 400 is no restart of the store's door, so the writer does not retry the query.
+      return new Response("refused", { status: 400 });
+    }
+    await answerRest.promise;
+    return new Response("");
+  },
+});
+let service: { url: URL; stop(): Promise<void> } | undefined;
+
+// Hooks run in the order they are added: the service stops before its directory goes, and the
+// directory exists before the service starts. It holds the read model for all the rows below.
+afterAll(async () => {
+  failFirst.resolve();
+  answerRest.resolve();
+  await service?.stop();
+  await store.stop(true);
+});
+const directory = temporaryDirectory("activity-first-generation-service");
+beforeAll(async () => {
+  const settings = await serviceSettings(directory, store.url);
+  // The next try starts 1 s after the failed one.
+  const started = await start({ ...settings, ACTIVITY_REFRESH_SECONDS: "1" }, await serviceEntry());
+  service = { url: started.server.url, stop: started.stop };
+  await started.ready;
+});
+
+async function get(path: string) {
+  if (!service) throw new Error("The service did not start.");
+  const response = await fetch(new URL(path, service.url), { headers: caller });
+  return { status: response.status, body: (await response.json()) as unknown };
+}
+const health = () => get("/healthz");
+const read = () => get("/api/timeline/summary?hours=24");
+const detail = (body: unknown) => String((body as { detail?: unknown } | null)?.detail);
+const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
+const error = (body: unknown) => errorSchema.safeParse(body).data?.error;
+
+test("while the first refresh runs, health and data reads say warming with the writer's stage", async () => {
+  const step = `Step ${refreshOperations.indexOf("reading issues") + 1} of ${refreshOperations.length}: reading issues.`;
+  const warming = await until("health to name the writer's stage", async () => {
+    const answer = await health();
+    return detail(answer.body).includes(step) && answer;
+  });
+  expect([warming.status, state(warming.body)]).toEqual([503, "warming"]);
+  expect(detail(warming.body)).toStartWith("Activity is preparing its first data set. ");
+  const data = await read();
+  expect([data.status, error(data.body)]).toEqual([
+    503,
+    { code: "warming", message: detail(warming.body) },
+  ]);
+});
+
+test("once the first refresh fails, health and data reads say so, with the reason and the next try", async () => {
+  failFirst.resolve();
+  const reason =
+    "Activity could not prepare its first data set. Activity refresh failed while reading issues.";
+  // The read model records the reason before the writer's report of the next try arrives, so the
+  // words gain the next try a moment later. The next try starts 1 s after the failure, so they
+  // name its time or say that it runs.
+  const words =
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
+  const failed = await until(
+    "health to say the refresh failed and when it runs again",
+    async () => {
+      const answer = await health();
+      return state(answer.body) === "unavailable" && words.test(detail(answer.body)) && answer;
+    }
+  );
+  expect(failed.status).toBe(503);
+  const data = await read();
+  expect(data.status).toBe(503);
+  expect(error(data.body)?.code).toBe("model_unavailable");
+  expect(error(data.body)?.message).toStartWith(reason);
+});
+
+test("once the first generation is published, health says ready and data reads answer", async () => {
+  answerRest.resolve();
+  const ready = await until("the first generation", async () => {
+    const answer = await health();
+    return answer.status === 200 && answer;
+  });
+  expect(ready.body).toEqual({ state: "ready" });
+  expect((await read()).status).toBe(200);
+});
