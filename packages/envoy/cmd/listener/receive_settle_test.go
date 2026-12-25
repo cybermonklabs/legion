@@ -414,7 +414,9 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 // it holds the handed-back messages until the message the binding had comes back, and delivers
 // all three in the order they were published.
 func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: pod-b's test lease lapses if one renewal is 300 ms late. pod-c's lease reads a
+	// held clock: it waits under its term for the older message's ack wait, and a lapse would
+	// restart its hold.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -450,7 +452,7 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 	})
 
 	handle, received := recordingHandler()
-	next := startReceiverRig(t, uri, machineID, "pod-c", handle, testReceiveTiming(), testLeaseTiming())
+	next := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-c", handle, testReceiveTiming(), testLeaseTiming())
 	waitFor(t, "pod-c to take the released lease", next.lease.Holding)
 	if status := next.lease.Status(); status.How != leaseTakenReleased || !status.Settle {
 		t.Fatalf("pod-c's lease = %+v, want taken from a released record, settling", status)
@@ -472,7 +474,9 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 // turn, for the 7 s cap, and delivers that message before the newer one the stopped pod handed
 // back.
 func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: pod-b's test lease lapses if one renewal is 300 ms late. pod-c's lease reads a
+	// held clock: it waits under its term for the older message's ack wait, and a lapse would
+	// restart its hold.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-ack-wait-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -510,7 +514,7 @@ func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
 	})
 
 	handle, received := recordingHandler()
-	next := startReceiverRig(t, uri, machineID, "pod-c", handle, testReceiveTiming(), testLeaseTiming())
+	next := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-c", handle, testReceiveTiming(), testLeaseTiming())
 	if must := next.logRecord(t, settleHoldLine, 5*time.Second); must["cap"] != (consumerAckWait + settleMargin).String() {
 		t.Fatalf("pod-c's settle hold = %v, want the %s cap", must, consumerAckWait+settleMargin)
 	}

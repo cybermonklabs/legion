@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -496,7 +497,9 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 // reaches its session before a newer one. A release that cleared unsettled would have the next
 // holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
 func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: pod-a's test lease lapses if one renewal is 300 ms late. pod-b's lease reads a
+	// held clock: it waits under its term for the older message's ack wait, and a lapse would
+	// restart its hold.
 	for _, row := range []struct {
 		name, machineID string
 		giveUp          bool
@@ -538,6 +541,7 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 
 			handle, received := recordingHandler()
 			next := newReceiverRig(t, granted, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+			next.lease.now = clocktest.New(time.Now()).Now
 			next.lease.Start(context.Background(), nil)
 			waitFor(t, "pod-b to take the released record", next.lease.Holding)
 			if status := next.lease.Status(); !status.Settle {

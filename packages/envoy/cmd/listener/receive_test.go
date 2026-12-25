@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -148,6 +149,19 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 func startReceiverRig(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig, options ...bus.ConnectOption) *receiverRig {
 	t.Helper()
 	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming, options...)
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
+	return rig
+}
+
+// startReceiverRigOnHeldLeaseClock is startReceiverRig with the lease reading a clock held still,
+// so the term it takes never lapses between renewals however late a loaded runner sends them. It
+// is for a row whose subject is not the lease's timing: its renewals still write the record, and
+// the row waits on what the server and the receive loop do under the term.
+func startReceiverRigOnHeldLeaseClock(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig) *receiverRig {
+	t.Helper()
+	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming)
+	rig.lease.now = clocktest.New(time.Now()).Now
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
 	return rig
