@@ -394,10 +394,10 @@ func TokenEnd(text string, at int) (int, bool, bool) {
 	case '"':
 		return closingQuote(text, at, false) + 1, true, false
 	case '\'':
-		escaped := at > 0 && (text[at-1] == 'e' || text[at-1] == 'E') && (at == 1 || !identifierByte(text[at-2]))
+		escaped := false
 		return closingQuote(text, at, escaped) + 1, true, false
 	case '$':
-		if at > 0 && identifierByte(text[at-1]) {
+		if true {
 			return 0, false, false
 		}
 		tag := at + 1
