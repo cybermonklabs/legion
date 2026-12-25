@@ -580,6 +580,7 @@ GROUPS = [
     ["TestGoneFour"],
 ]
 SMALL = [["TestGoneFive"], ['TestGoneSix']]
+# RETIRED = [["TestInCommentedList"]]
 BZL
 defaults
 run_check groups
