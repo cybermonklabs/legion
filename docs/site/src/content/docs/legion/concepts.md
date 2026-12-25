@@ -1377,6 +1377,9 @@ A requirement observed as not met is a `fail`.
 A check closed as not run is no pass, so the issue stays open, and its owning architect is told
 once.
 After that, each result recorded for a check without a pass opens one more look.
+While the controller has paused verification with `backlog` or `icebox`, no look starts.
+A last look that ends during the pause leaves the check open rather than closing it as not run.
+`todo` then starts the look the pause held back, woken by a result recorded during the pause if one came.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 

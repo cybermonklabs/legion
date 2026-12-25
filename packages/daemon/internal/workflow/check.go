@@ -624,7 +624,7 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 	return e.judgeCheckIssue(ctx, tx, check.Issue)
 }
 
-func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck) string {
+func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck, parked bool) string {
 	said := deathReason(fact, false)
 	if said == "" {
 		said = fmt.Sprintf("the %s's claim failed before it reported the look", check.Role)
@@ -641,10 +641,15 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 	}
 	var next string
 	switch {
+	case parked && check.Last:
+		next = "the issue is parked, so the check's last look retries the claim when the issue resumes, " + how
 	case check.WakeAt != nil:
 		next = fmt.Sprintf("look %d retries the claim at %s %s", check.Looks+1, check.WakeAt.UTC().Format(time.RFC3339), how)
 	default:
 		next = fmt.Sprintf("the check's last look retries the claim at its bound, %s, %s", check.BoundAt.UTC().Format(time.RFC3339), how)
+	}
+	if parked && !check.Last {
+		next += "; while the issue is parked no look starts, and the next one waits for its resume"
 	}
 	return fmt.Sprintf("%s; %s (failed looks in a row: %d)", said, next, check.FailedLooks)
 }
@@ -868,10 +873,21 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 			return intake.Result{}, err
 		}
 		if first {
+			issue, err := e.store.Issue(ctx, tx, check.Issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			parked := issue != nil && record.VerificationParked(*issue)
 			next := "The check closes as not run."
-			if !check.Last {
+			switch {
+			case parked && check.Last:
+				next = "The issue is parked, so the check stays open, and its last look starts again when the issue resumes."
+			case !check.Last:
 				next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
 					check.Role, check.BoundAt.UTC().Format(time.RFC3339))
+			}
+			if parked && !check.Last {
+				next += " While the issue is parked no look starts, and the next one waits for its resume."
 			}
 			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
 				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
