@@ -488,6 +488,16 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
+    const previous =
+      spec.takesPlaceOf === undefined ? undefined : this.#entries.get(spec.takesPlaceOf);
+    const carried =
+      previous?.write.status === "refused" &&
+      previous.write.key === key &&
+      previous.write.login === login &&
+      previous.write.kind === spec.kind.name &&
+      previous.write.sent
+        ? previous.request
+        : null;
     const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
@@ -511,7 +521,7 @@ export class Writes {
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
       replaces,
-      request: request ?? null,
+      request: carried ?? request ?? null,
       stop: new AbortController(),
       takenUpFrom: undefined,
       turn: undefined,
@@ -519,7 +529,7 @@ export class Writes {
       write: {
         detail: spec.detail,
         id: this.#nextId(),
-        issue: spec.issue ?? issueOfPath(request?.path),
+        issue: spec.issue ?? issueOfPath((carried ?? request)?.path),
         joined: this.#nextJoin(),
         key,
         keyed: spec.keyed ?? goesUnderKey(request === undefined ? spec.method : request.method),
@@ -532,7 +542,7 @@ export class Writes {
         pressedKey: key,
         resumed: false,
         retried: false,
-        sent: false,
+        sent: carried !== null,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "queued",
         subject: spec.subject,

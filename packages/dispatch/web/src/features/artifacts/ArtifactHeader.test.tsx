@@ -21,12 +21,12 @@ import type { Artifact } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { listed } from "../refs/agent-name-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, WriteConfirmationRequiredError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { normalizeSavedDocumentDelete } from "./document-delete-kind";
-import { DocumentDeleteUnconfirmed } from "./document-delete-write";
+import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
 
 afterEach(cleanup);
 
@@ -473,23 +473,39 @@ test.each([
   }
 });
 
-test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt", async (how) => {
+const detachedCases = [
+  "list refused",
+  "stopped",
+  "late unmount",
+  "retry refused",
+  "canceled retry",
+] as const;
+test.each(detachedCases)("a detached Delete keeps the %s outcome", async (how) => {
   const user = userEvent.setup();
   const client = signedInClient();
   const writes = writesOf(client);
   const reply = Promise.withResolvers<Response>();
   const readingList = Promise.withResolvers<void>();
   const outcome = Promise.withResolvers<string>();
+  const retryCheck = Promise.withResolvers<AbortSignal | null | undefined>();
+  const retryAnswer = Promise.withResolvers<Response>();
   const requests: string[] = [];
   const textPath = `/api/v1/artifacts/${notes.id}/text`;
   const deletePath = `/api/v1/artifacts/${notes.id}`;
   const issue = notes.issue_key;
   if (issue === null) throw new Error("The fixture must belong to an issue.");
   const listPath = `/api/v1/issues/${issue}/artifacts?include_deleted=true`;
+  let retrying = false;
+  let holdRetryCheck = false;
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = `${init?.method ?? "GET"} ${input}`;
     requests.push(request);
     if (request === `GET ${textPath}`) {
+      if (retrying) return Response.json({ document_delete: true, delete_count: 0 });
+      if (holdRetryCheck) {
+        retryCheck.resolve(init?.signal);
+        return retryAnswer.promise;
+      }
       return requests.includes(`DELETE ${deletePath}`)
         ? Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 })
         : Response.json({ document_delete: false, delete_count: 0 });
@@ -505,6 +521,7 @@ test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt",
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
   const view = renderHeader(false, notes, documentToolbar(notes.id, false), false, client);
+  let indicator: ReturnType<typeof render> | undefined;
   const unlisten = writes.onOutcome((result) => outcome.resolve(result.kind));
   const listRefusal = "List access was refused.";
   const refusedList = () => Response.json({ error: listRefusal }, { status: 403 });
@@ -521,19 +538,57 @@ test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt",
     expect(await Promise.race([readingList.promise, outcome.promise])).toBeUndefined();
     const key = writes.rows()[0]?.key ?? "";
     expect(keptWriteOf(key)).toMatchObject({ sent: true, state: { status: "sending" } });
-    view.unmount();
-    expect(dialog).not.toBeInTheDocument();
+    if (how !== "late unmount" && how !== "canceled retry") {
+      view.unmount();
+      expect(dialog).not.toBeInTheDocument();
+    }
     if (fakeTime) {
       await tick(SEND_DEADLINE_MS);
       act(() => expect(writes.stop(writes.rows()[0]?.id ?? 0)).toBe(true));
     }
+    indicator = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
 
     await act(async () => {
       reply.resolve(refusedList());
       expect(await outcome.promise).toBe("refused");
     });
-    expect(writes.rows()).toMatchObject([{ key, sent: true, status: "refused" }]);
+    if (how === "late unmount" || how === "canceled retry") {
+      expect((await within(dialog).findByRole("alert")).textContent).toContain(listRefusal);
+      expect(writes.rows()).toMatchObject([{ key, sent: true, status: "refused", claimed: true }]);
+      expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+      if (how === "canceled retry") {
+        holdRetryCheck = true;
+        await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+        const signal = await retryCheck.promise;
+        expect(signal?.aborted).toBe(false);
+        await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        expect(signal?.aborted).toBe(true);
+        await act(async () =>
+          retryAnswer.resolve(Response.json({ document_delete: false, delete_count: 0 }))
+        );
+        await waitFor(() => expect(writes.rows()).toMatchObject([{ key, status: "refused" }]));
+        holdRetryCheck = false;
+      }
+      view.unmount();
+    }
+    const pending = screen.getByTestId("pending-writes");
+    expect(pending).toHaveTextContent(notes.name);
+    if (how === "retry refused" || how === "canceled retry") {
+      retrying = true;
+      await user.click(within(pending).getByRole("button", { name: "Retry" }));
+      await waitFor(() => {
+        const write = writes.rows()[0];
+        expect(write?.status === "refused" && write.refusal).toBeInstanceOf(DeleteModeRefused);
+      });
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    }
+    expect(writes.rows()).toMatchObject([{ key, sent: true, status: "refused", claimed: false }]);
     const saved = keptWriteOf(key);
+    indicator.unmount();
     writes.clear();
 
     const next = signedInClient();
@@ -548,18 +603,28 @@ test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt",
       act(() => reloaded.resume("alice", normalizeSavedDocumentDelete));
       const pending = screen.getByTestId("pending-writes");
       expect(pending).toHaveTextContent(notes.name);
-      if (how === "list refused") {
+      if (how === "list refused" || how === "late unmount") {
         expect(pending).toHaveTextContent(listRefusal);
         expect(pending).toHaveTextContent(issue);
       }
       expect(reloaded.rows()).toMatchObject([{ key, sent: true, status: "refused" }]);
-      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      if (retrying) {
+        const write = reloaded.rows()[0];
+        expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
+          WriteConfirmationRequiredError
+        );
+        expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      }
       expect(requests).toEqual([
         `GET ${textPath}`,
         `GET ${textPath}`,
         `DELETE ${deletePath}`,
         `GET ${textPath}`,
         `GET ${listPath}`,
+        ...(how === "canceled retry" ? [`GET ${textPath}`] : []),
+        ...(retrying ? [`GET ${textPath}`] : []),
       ]);
     } finally {
       reopened.unmount();
@@ -568,7 +633,9 @@ test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt",
   } finally {
     unlisten();
     view.unmount();
+    indicator?.unmount();
     reply.resolve(refusedList());
+    retryAnswer.resolve(refusedList());
     writes.clear();
     fetch.mockRestore();
     if (fakeTime) realClock();
@@ -767,7 +834,8 @@ test.each([
       );
     }
     if (needsConfirmation) {
-      expect(await screen.findByText(/open the document and confirm delete again/i)).toBeVisible();
+      const write = writes.rows()[0];
+      expect(write?.status === "refused" && write.refusal).toBeInstanceOf(DeleteModeRefused);
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
       const saved = keptWriteOf(key);
@@ -783,11 +851,13 @@ test.each([
       );
       try {
         act(() => reloaded.resume("alice", normalizeSavedDocumentDelete));
-        const refusal = await screen.findByText(/open the document and confirm delete again/i);
-        expect(refusal).toBeVisible();
+        expect(screen.getByTestId("pending-writes")).toBeVisible();
         expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
         const write = reloaded.rows()[0];
         expect(write).toMatchObject({ status: "refused" });
+        expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
+          WriteConfirmationRequiredError
+        );
         if (write === undefined) throw new Error("The refused delete did not reload");
         act(() => reloaded.retry(write.id));
         expect(reloaded.rows()[0]).toMatchObject({ status: "refused" });

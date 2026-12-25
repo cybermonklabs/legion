@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { SendStoppedError, writeUnderKey } from "../writes/keyed-write";
 import {
@@ -36,6 +37,7 @@ const projectArtifact: Artifact = {
 
 const missingTextBody =
   "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+const missingDeleteBody = "artifact not found";
 
 function missingText() {
   return Response.json(
@@ -207,6 +209,7 @@ const readbackCases: {
   readonly label: string;
   readonly owner?: DocumentDeleteDecision["owner"];
   readonly list?: { readonly url: string; readonly answer: () => Response };
+  readonly answer?: () => Response;
   readonly done: boolean;
   readonly refusal?: string;
 }[] = [
@@ -260,6 +263,12 @@ const readbackCases: {
     done: false,
   },
   { label: "the owner is unknown", done: false },
+  {
+    label: "the follow-up text read finds a live document",
+    owner: issueOwner,
+    answer: () => Response.json({ ...text, document_delete: true }),
+    done: false,
+  },
 ];
 
 test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => {
@@ -267,8 +276,8 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
   const attempt = { attempted: false };
   const answers = [
     () => Response.json({ ...text, document_delete: true }),
-    () => new Response("Not found", { status: 404 }),
-    missingText,
+    () => Response.json({ code: "ARTIFACT_NOT_FOUND", error: missingDeleteBody }, { status: 404 }),
+    row.answer ?? missingText,
     row.list?.answer,
   ];
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -297,6 +306,7 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
     } else {
       expect(error).toBeInstanceOf(DocumentDeleteUnconfirmed);
       expect(error).toHaveProperty("message", expect.not.stringContaining(missingTextBody));
+      expect(error).toHaveProperty("message", expect.not.stringContaining(missingDeleteBody));
       if (row.owner !== undefined) {
         expect(error).toHaveProperty("message", expect.stringContaining(row.owner.key));
       }
@@ -312,6 +322,25 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
     ]);
   } finally {
     fetch.mockRestore();
+  }
+});
+
+test("an unavailable check after a sent Delete still names the owner's list", async () => {
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(undefined);
+  const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+  try {
+    const result = await deleteConfirmedDocument(
+      { id: "notes", recoverable: true, owner: issueOwner },
+      { key: "delete-notes" },
+      { attempted: true }
+    ).catch((cause: unknown) => cause);
+    expect(result).toBeInstanceOf(DocumentDeleteUnconfirmed);
+    expect(result).toHaveProperty("message", expect.stringContaining(issueOwner.key));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    remove.mockRestore();
   }
 });
 
@@ -342,7 +371,8 @@ test.each(["Stop trying", "Cancel"])(
       const result = deleteConfirmedDocument(
         { id: "notes", recoverable: true, owner: issueOwner },
         { key: "delete-notes", ...(action === "Stop trying" ? { stopSignal: abort.signal } : {}) },
-        { attempted: false, ...(action === "Cancel" ? { cancelled: abort.signal } : {}) }
+        { attempted: false },
+        action === "Cancel" ? { cancelled: abort.signal } : undefined
       ).catch((cause: unknown) => cause);
       const signal = await Promise.race([requested.promise, result]);
       expect(signal).toBeInstanceOf(AbortSignal);

@@ -11,7 +11,6 @@ import {
 import {
   SendInterruptedError,
   SendStoppedError,
-  stoppedErrorFor,
   WriteConfirmationRequiredError,
   WriteUnconfirmedError,
 } from "../writes/keyed-write";
@@ -29,7 +28,11 @@ export interface DocumentDeleteDecision {
 
 export interface DocumentDeleteAttempt {
   attempted: boolean;
+}
+
+interface DocumentDeleteCheck {
   readonly cancelled?: AbortSignal;
+  readonly beforeSend?: () => void;
 }
 
 class DeleteAlreadyFinished extends Error {}
@@ -85,10 +88,23 @@ export async function deleteConfirmedDocument(
   decision: DocumentDeleteDecision,
   bounds: WriteBounds,
   attempt: DocumentDeleteAttempt,
-  beforeSend?: () => void
+  check?: DocumentDeleteCheck
 ): Promise<void> {
-  const { cancelled } = attempt;
+  const { cancelled, beforeSend } = check ?? {};
   const { id, recoverable } = decision;
+  const owner = decision.owner?.key.trim() ? decision.owner : undefined;
+  const unconfirmed = (cause?: unknown, listError?: unknown) => {
+    const refusal = refusalMessage(listError);
+    const detail = refusal === undefined ? "" : ` ${refusal}`;
+    return new DocumentDeleteUnconfirmed(
+      `Could not confirm the document was deleted.${detail} ${whereToCheck(owner)}`,
+      cause
+    );
+  };
+  const cannotCheck = (cause?: unknown) =>
+    attempt.attempted
+      ? unconfirmed(cause)
+      : new DocumentDeleteUnconfirmed(apiErrorMessage(cause, DELETE_MODE_UNAVAILABLE), cause);
   const stop = bounds.stopSignal;
   const presendSignal =
     cancelled === undefined || stop === undefined
@@ -96,10 +112,10 @@ export async function deleteConfirmedDocument(
       : AbortSignal.any([cancelled, stop]);
   const ensureStillTrying = (signal?: AbortSignal) => {
     if (stop?.aborted === true) {
-      throw attempt.attempted ? stoppedErrorFor("DELETE") : new SendInterruptedError();
+      throw attempt.attempted ? unconfirmed() : new SendInterruptedError();
     }
     if (cancelled?.aborted === true || signal?.aborted === true) {
-      throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
+      throw cannotCheck();
     }
   };
   const finishedByRead = async (
@@ -113,7 +129,6 @@ export async function deleteConfirmedDocument(
     if (!isDocumentRemoved(error)) return false;
 
     // The text route also returns 404 when it hides a document.
-    const owner = decision.owner?.key.trim() ? decision.owner : undefined;
     let listError: unknown;
     if (owner !== undefined) {
       const options = { signal, cache: "no-store", trees: false } as const;
@@ -139,12 +154,7 @@ export async function deleteConfirmedDocument(
       ensureStillTrying(signal);
       if (listOmitsArtifact(rows, id)) return true;
     }
-    const refusal = refusalMessage(deleteError) ?? refusalMessage(listError);
-    const detail = refusal === undefined ? "" : ` ${refusal}`;
-    throw new DocumentDeleteUnconfirmed(
-      `Could not confirm the document was deleted.${detail} ${whereToCheck(owner)}`,
-      deleteError ?? error
-    );
+    throw unconfirmed(deleteError ?? error, listError);
   };
   const checkMode = async (deadline?: AbortSignal) => {
     const signal =
@@ -158,10 +168,10 @@ export async function deleteConfirmedDocument(
     } catch (error) {
       if (await finishedByRead(error, signal)) return false;
       ensureStillTrying(signal);
-      throw new DocumentDeleteUnconfirmed(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE));
+      throw cannotCheck(error);
     }
     ensureStillTrying(signal);
-    if (mode === undefined) throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
+    if (mode === undefined) throw cannotCheck();
     if (decision.deleteCount !== undefined && mode.deleteCount !== decision.deleteCount) {
       if (attempt.attempted && mode.deleteCount > decision.deleteCount) return false;
       throw new DeleteModeRefused("The document's delete count changed.", mode.recoverable);
@@ -199,7 +209,7 @@ export async function deleteConfirmedDocument(
       if (error.cause instanceof SendStoppedError || error.cause instanceof DeleteModeRefused) {
         throw error.cause;
       }
-      throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
+      throw unconfirmed(error);
     }
     if (error instanceof ApiError && error.status === 404) {
       ensureStillTrying();
@@ -211,10 +221,7 @@ export async function deleteConfirmedDocument(
         if (finished) return;
       }
       ensureStillTrying();
-      throw new DocumentDeleteUnconfirmed(
-        apiErrorMessage(error, "Could not confirm the document was deleted."),
-        error
-      );
+      throw unconfirmed(error);
     }
     throw error;
   }

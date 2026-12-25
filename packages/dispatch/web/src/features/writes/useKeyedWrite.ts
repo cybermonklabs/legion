@@ -51,7 +51,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
 > & {
   readonly label: (variables: TVariables) => string;
   readonly made?: string | ((variables: TVariables) => string | undefined);
-  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean | "claim");
   readonly file?: (variables: TVariables) => File | undefined;
   readonly endsWithSession?: boolean;
   readonly issue?: string;
@@ -337,6 +337,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     mutationFn: (press) => {
       const { key, variables } = press;
       setUnanswered(undefined);
+      const replaced = writes
+        .picked({ pressedKey: key })
+        .find((row) => row.key === key && isStoppedRow(row));
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
         endsWithSession,
@@ -352,19 +355,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        ...(replaced === undefined ? {} : { takesPlaceOf: replaced.id }),
         subject: subject?.(variables),
       } as const;
-      const replaceStoppedRow = () => {
-        const stopped = writes
-          .picked({ pressedKey: key })
-          .find((row) => isStoppedRow(row) && !row.claimed);
-        if (stopped !== undefined) writes.supersede(stopped.id);
-      };
       let started: Promise<TData | null>;
       if (request !== undefined) {
         const builtRequest = request(variables);
         const builtTarget = target(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           request: builtRequest,
@@ -373,7 +370,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         });
       } else {
         const builtMethod = methodOf(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           method: builtMethod,
