@@ -87,7 +87,7 @@ func copySizesOf(item contracts.Envelope, msgID string, keep Keep) (copySizes, b
 
 func (c *Client) measureCopy(item contracts.Envelope, msgID string, keep Keep) (copySizes, error) {
 	sizes, ok := copySizesOf(item, msgID, keep)
-	if !ok || c == nil {
+	if !ok {
 		return sizes, nil
 	}
 	return sizes, sizes.past(c.payloadLimit())

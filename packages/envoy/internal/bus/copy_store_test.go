@@ -108,6 +108,29 @@ func TestAStoredCopyIsMeasuredWithEveryHeaderItsStoreWrites(t *testing.T) {
 	}
 }
 
+func TestACopyAtTheMaxIsStoredWholeAtTheSizeItWasMeasuredAt(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithName(t.Name()), WithMaxPayloadCap(copyStoreCap))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const subject, msgID = "notifications.agent.ses_copy_store_real", "copy-store-real-id"
+	keep := ForwardKeep(contracts.RoleTopicPrefix+"copy-store", Keep{For: time.Hour, Key: "copy-store-key"})
+	item := copyOfSize(t, copyStoreCap, msgID, keep)
+	ack, err := client.StoreCopy(t.Context(), subject, item, msgID, keep, client.PublishStoredAckKeptFor)
+	if err != nil || ack.Duplicate {
+		t.Fatalf("the copy at the max answered %+v, %v; want it stored", ack, err)
+	}
+	stored, err := client.JS().GetMsg(Stream, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := MessageBytes(&nats.Msg{Header: stored.Header, Data: stored.Data}); got != copyStoreCap {
+		t.Fatalf("the stream holds the copy in %d bytes with its headers %v, want the %d it was measured at", got, stored.Header, copyStoreCap)
+	}
+}
+
 func TestAStoredCopyRefusedByItsPublishLimitIsTheCopysOwnRefusal(t *testing.T) {
 	t.Parallel()
 	client := copyStoreClient(t)

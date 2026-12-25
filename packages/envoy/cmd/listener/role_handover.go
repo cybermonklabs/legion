@@ -272,7 +272,7 @@ func messageToSession(frame roleFrame, subject, session string) bool {
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) (bool, error) {
 	item := frame.envelope()
 	if item.EventID == "" {
 		item.EventID = handedOverEventID(previous, message.Sequence)
@@ -285,13 +285,14 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return cfg.client.StoreCopy(ctx, handed.Topic, handed, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}), cfg.keepPublish)
 	})
 	direct := endingCopy{target: copyTarget{session: previous}, id: takenIdentity(message.Sequence, msgID, message.Keep), item: item}
-	if ended, endErr := endCopyTooLarge(ctx, cfg, direct, err); ended {
+	ended, endErr := endCopyTooLarge(ctx, cfg, direct, err)
+	if ended {
 		err = endErr
 	}
 	if err != nil {
-		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
+		return false, fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
-	return nil
+	return !ended, nil
 }
 
 func handedOverMsgID(successor, eventID string) string {

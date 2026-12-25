@@ -77,15 +77,14 @@ const (
 	deadLetterExpired        deadLetterReason = "expired"
 	deadLetterDeliveryMode   deadLetterReason = "delivery_mode"
 	deadLetterKeyConflict    deadLetterReason = "key_conflict"
-	deadLetterTooLarge       deadLetterReason = "too_large"
-	deadLetterOriginTooLarge deadLetterReason = "origin_too_large"
+	deadLetterTooLarge       deadLetterReason = bus.KeptCopyReasonTooLarge
+	deadLetterOriginTooLarge deadLetterReason = bus.KeptCopyReasonOriginTooLarge
 )
 
 const unconfirmedClaimSuffix = "_unconfirmed"
 
 const (
 	roleKeptDroppedLine       = "listener dropped a kept role message older than the keep window"
-	roleKeptEndedLine         = "listener ended a kept role message it cannot forward"
 	roleDeadLetterStoredLine  = "listener stored a dead letter for a kept role message"
 	roleDeadLetterRefusedLine = "listener could not send a kept role message's dead letter"
 	roleExpiryNoticeLine      = "listener told Dispatch a kept role message ended"
@@ -575,26 +574,29 @@ type keptRoleCopy struct {
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
 
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
-	kept, err := keepRoleCopy(cfg, role, item, keep)
-	if err != nil {
-		logRoleKeepFailed(cfg, role, item, err)
-		return keptRoleCopy{}, err
-	}
-	return kept, nil
-}
-
-func keepRoleCopy(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
 	return storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
 }
 
 func logRoleKeepFailed(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, err error) {
+	if errors.Is(err, errRoleNotKeepable) || errors.Is(err, errEdgeKeepsNothing) {
+		return
+	}
 	cfg.logger.Error(roleKeepFailedLine,
 		slog.String("role", role),
 		slog.String("event_id", item.EventID),
 		slog.String("error", err.Error()))
 }
+
+type keepAttempt struct {
+	msgID string
+	err   error
+}
+
+func (e *keepAttempt) Error() string { return e.err.Error() }
+
+func (e *keepAttempt) Unwrap() error { return e.err }
 
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
@@ -618,7 +620,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			continue
 		}
 		if err != nil {
-			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
+			return fail(&keepAttempt{msgID: msgID, err: fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)})
 		}
 		if !ack.Duplicate {
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
@@ -727,20 +729,18 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
 func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
-	if keepsNothing(cfg, role) != nil {
-		return false
-	}
 	keep := bus.ForwardKeep(origin, bus.Keep{})
-	kept, err := keepRoleCopy(cfg, role, item, keep)
-	if err != nil {
-		lane := endingCopy{target: copyTarget{role: role}, id: unstoredIdentity(bus.KeptMsgID(bus.MsgIDKey(item).String(), role), keep), item: item}
-		if endLaneCopyTooLarge(cfg, lane, err) {
-			return true
-		}
+	kept, err := keepForNextHolder(cfg, role, item, keep)
+	var attempt *keepAttempt
+	switch {
+	case errors.Is(err, errRoleNotKeepable) || errors.Is(err, errEdgeKeepsNothing):
+		return false
+	case errors.As(err, &attempt) && endLaneCopyTooLarge(cfg, endingCopy{target: copyTarget{role: role}, id: unstoredIdentity(attempt.msgID, keep), item: item}, err):
+		return true
+	case err != nil:
 		logRoleKeepFailed(cfg, role, item, err)
 		return false
 	}
-	startHandover(cfg, role, runKeptRoleDrain)
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		metricStatus: roleKeptDeliveryStatus,
 		log: func(logger *logging.Logger) {
@@ -1054,7 +1054,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil {
 			return err
 		}
-		standing, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
+		late := lateFrameEnding(role, frame, stored)
+		standing, err := lateFrameWithdrawn(ctx, cfg, late, stored.Time, role)
 		if err != nil || standing == frameStands {
 			return err
 		}
@@ -1062,16 +1063,13 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if standing == frameWithdrawn {
 			replay := frame
 			replay.HolderEpoch = forward.HolderEpoch
-			replayKeep := bus.ForwardKeep(stored.Keep.Origin, stored.Keep)
-			ack, err := forwardCopy(ctx, cfg, subject, replay, msgID, replayKeep)
-			ended, endErr := endCopyTooLarge(ctx, cfg, lateFrameEnding(role, frame, stored), err)
+			ack, err := forwardCopy(ctx, cfg, subject, replay, msgID, bus.ForwardKeep(stored.Keep.Origin, stored.Keep))
 			switch {
-			case endErr != nil:
-				return endErr
-			case !ended && (err != nil || !ack.Duplicate):
+			case endSupersededCopy(cfg, late, err):
+			case err != nil || !ack.Duplicate:
 				return err
-			case !ended:
-				forward, keep, seq = replay, replayKeep, ack.Sequence
+			default:
+				seq = ack.Sequence
 				continue
 			}
 		}
@@ -1222,7 +1220,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
 		age := at.Sub(keptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
-		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, unaccountedKeptCopy(kind, claim.forwardUnconfirmed(), deadLetterExpired))
+		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, unaccountedKeptCopy(kind, claim.forwardUnconfirmed()))
 		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
 	}
 	if holder == "" {
@@ -1233,7 +1231,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	case forwardAllowed:
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
-		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, unaccountedKeptCopy(kind, claim.forwardUnconfirmed(), deadLetterDeliveryMode))
+		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, unaccountedKeptCopy(kind, claim.forwardUnconfirmed()))
 		judged := endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
 		judged.publishes = true
 		return judged
@@ -1259,7 +1257,7 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 	return func() {
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
 		cfg.outcomes.expired(expiryKeptHour, 1)
-		untold.count(cfg)
+		untold.count(cfg, deadLetterExpired)
 		attrs := append([]slog.Attr{
 			slog.String("role", role),
 			slog.String("source_session", item.SourceSession),
@@ -1274,20 +1272,13 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 	}
 }
 
-const (
-	untoldNoSender         = "no_sender"
-	untoldDispatchNoNotice = "dispatch_no_notice"
-	untoldEndUnsent        = "end_unsent"
-)
-
 type keptCopyUntold struct {
 	untold, forwarded bool
 	kind              string
-	reason            deadLetterReason
 }
 
-func unaccountedKeptCopy(kind bus.KeptCopyKind, forwarded bool, reason deadLetterReason) keptCopyUntold {
-	return keptCopyUntold{untold: kind == bus.KeptCopyUnanswered, forwarded: forwarded, kind: untoldNoSender, reason: reason}
+func unaccountedKeptCopy(kind bus.KeptCopyKind, forwarded bool) keptCopyUntold {
+	return keptCopyUntold{untold: kind == bus.KeptCopyUnanswered, forwarded: forwarded, kind: bus.KeptCopyUntoldNoSender}
 }
 
 func (u keptCopyUntold) level(otherwise slog.Level) slog.Level {
@@ -1301,16 +1292,16 @@ func (u keptCopyUntold) attrs() []slog.Attr {
 	if !u.untold {
 		return nil
 	}
-	attrs := []slog.Attr{slog.String("kind", u.kind)}
+	attrs := []slog.Attr{slog.String(bus.KeptCopyUntoldKey, u.kind)}
 	if u.forwarded {
 		attrs = append(attrs, slog.Bool("forward_unconfirmed", true))
 	}
 	return attrs
 }
 
-func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig) {
+func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig, reason deadLetterReason) {
 	if u.untold {
-		cfg.roleKeptExpiredUnaccounted.Inc([2]string{"reason", string(u.reason)}, [2]string{"kind", u.kind})
+		cfg.roleKeptExpiredUnaccounted.Inc([2]string{"reason", string(reason)}, [2]string{"kind", u.kind})
 	}
 }
 
@@ -1707,6 +1698,6 @@ func keptRoleRefusalReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 		untold.level(slog.LevelWarn), append(attrs, untold.attrs()...)...)
 	return func() {
 		applyDeliveryOutcome(cfg, reported, outcome)
-		untold.count(cfg)
+		untold.count(cfg, deadLetterDeliveryMode)
 	}
 }

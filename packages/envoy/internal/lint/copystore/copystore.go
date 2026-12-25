@@ -1,10 +1,10 @@
 // Package copystore holds the listener's copy paths to one store call and one end: inside the
 // functions of cmd/listener that store an already-accepted message again (CopyPaths), no code
-// publishes through the listener's store fields or the bus methods behind them, or calls
-// forwardAndWait, other than by passing a field to bus.Client.StoreCopy or StartCopy, and no code
+// publishes through the listener's store fields, the bus methods behind them or NATS itself, or
+// calls forwardAndWait, other than by passing a field to bus.Client.StoreCopy or StartCopy, and no code
 // but the one end (Ends) reads a size refusal. Outside those functions, and outside cmd/listener,
-// it reports nothing, so the routes' own bound and main's other size checks stay. It fails where a
-// listed function is no longer declared, so a rename cannot drop a path from the list.
+// it reports nothing, so a route's admission still reads a size refusal of its own. It fails where
+// a listed function is no longer declared, so a rename cannot drop a path from the list.
 package copystore
 
 import (
@@ -23,17 +23,18 @@ import (
 const (
 	listener = report.ModulePath + "/cmd/listener"
 	busPath  = report.ModulePath + "/internal/bus"
+	natsPath = "github.com/nats-io/nats.go"
 )
 
-// CopyPaths are the functions of cmd/listener on the copy paths of rows 6 to 10 and 13 to 15 of
-// the delivery-path inventory, the keep helpers the role lane shares with the routes, and the one
-// end, each named as a function or as Receiver.method.
+// CopyPaths are the functions of cmd/listener that store an accepted message again (the takeover
+// pass, the relay, the hand-over, the role lane's forward, keep and late frame), the keep helpers
+// the role lane shares with the routes, and the one end, each named as a function or as
+// Receiver.method.
 var CopyPaths = []string{
 	"runTakeoverPass",
 	"sessionRelays.takeOverFrame",
 	"relayCopyFrame",
 	"keepTakenCopy",
-	"keepTakenRoleFrame",
 	"storeTakenCopy",
 	"handOverDirectFrame",
 	"roleForwarder.publish",
@@ -42,7 +43,6 @@ var CopyPaths = []string{
 	"refreshStaleRoleForward",
 	"keepRoleLaneMessage",
 	"keepRoleMessage",
-	"keepRoleCopy",
 	"storeKeptRoleCopy",
 	"roleSend.answeredLateForward",
 	"roleSend.standing",
@@ -53,6 +53,7 @@ var CopyPaths = []string{
 	"endingCopy.tooLarge",
 	"endCopyTooLarge",
 	"endLaneCopyTooLarge",
+	"endSupersededCopy",
 	"endUnkeptCopy",
 	"keptCopyEnding",
 	"keptEndVerdict",
@@ -64,6 +65,7 @@ var Ends = []string{
 	"endingCopy.tooLarge",
 	"endCopyTooLarge",
 	"endLaneCopyTooLarge",
+	"endSupersededCopy",
 	"endUnkeptCopy",
 	"keptCopyEnding",
 	"keptEndVerdict",
@@ -71,11 +73,11 @@ var Ends = []string{
 
 var Analyzer = &analysis.Analyzer{
 	Name: "copystore",
-	Doc:  "reports, inside the listener's copy paths, a read of a size refusal outside the one end, a publish through the listener's store fields or the bus methods behind them, and a call of forwardAndWait",
+	Doc:  "reports, inside the listener's copy paths, a read of a size refusal outside the one end, a publish through the listener's store fields, the bus methods behind them or a raw NATS publish, and a call of forwardAndWait",
 	Run:  run,
 }
 
-var storeMethods = []string{"PublishStoredAckKeptFor", "StartRequestStoredWithin", "PublishStoredAs"}
+var storeMethods = []string{"PublishStoredAckKeptFor", "StartRequestStoredWithin", "PublishStoredAs", "PublishStoredAck", "PublishAckWithinKeptFor"}
 
 var storeFieldTypes = []string{"keptRolePublish", "roleForwardStart"}
 
@@ -174,6 +176,8 @@ func storesDirectly(pass *analysis.Pass, call *ast.CallExpr) string {
 		return "bus.Client." + fn.Name()
 	case fn.Pkg() == pass.Pkg && fn.Name() == "forwardAndWait":
 		return "forwardAndWait"
+	case strings.HasPrefix(fn.Pkg().Path(), natsPath) && strings.HasPrefix(fn.Name(), "Publish"):
+		return "a raw NATS publish (" + fn.Name() + ")"
 	}
 	return ""
 }

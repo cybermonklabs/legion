@@ -147,7 +147,7 @@ func forgedOriginThreeToken(t *testing.T) {
 	item.Source = "envoy"
 	storeAsPublisher(t, rig.harness.client, rig.url, item, originForged)
 	handOverAfterCrash(t, rig, old, role, previous, successor, item.EventID)
-	requireEachOrigin(t, rig.harness.client, "the successor's copy of a message Dispatch's grant stored on "+stored, contracts.LegacyAgentSubject(successor), item.EventID, originForged)
+	requireEachOrigin(t, rig.harness.client, "the successor's copy of an Envoy message a listener's grant stored on "+stored, contracts.LegacyAgentSubject(successor), item.EventID, originForged)
 }
 
 func forgedOriginProjectForm(t *testing.T) {

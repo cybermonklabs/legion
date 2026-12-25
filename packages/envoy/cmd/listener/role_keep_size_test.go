@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -16,10 +15,9 @@ import (
 )
 
 const (
-	copyEndCap         = 8 << 10
-	copyEndUnaccounted = "test_role_kept_expired_unaccounted"
-	copyEndSender      = "ses_copy_end_sender"
-	copyEndHolder      = "ses_copy_end_holder"
+	copyEndCap    = 8 << 10
+	copyEndSender = "ses_copy_end_sender"
+	copyEndHolder = "ses_copy_end_holder"
 )
 
 var copyEndLive = session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}
@@ -35,9 +33,7 @@ func newCopyEndRig(t *testing.T) *copyEndRig {
 	t.Helper()
 	url := testnats.URL(t)
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(copyEndCap)))
-	cfg := harness.config
-	cfg.roleKeptExpiredUnaccounted = harness.metrics.NewCounter(copyEndUnaccounted, "test")
-	return &copyEndRig{harness: harness, cfg: wireTestRoleForwarder(t, cfg), writer: setupPublishTestClientOn(t, url), url: url}
+	return &copyEndRig{harness: harness, cfg: wireTestRoleForwarder(t, harness.config), writer: setupPublishTestClientOn(t, url), url: url}
 }
 
 func (r *copyEndRig) count(t *testing.T, series string) int64 {
@@ -136,12 +132,37 @@ func (r *copyEndRig) requireDeadLetter(t *testing.T, what string, sender string,
 	}
 }
 
+func (r *copyEndRig) requireEnd(t *testing.T, what string, sender string, input contracts.Envelope, in copyEndInput) {
+	t.Helper()
+	if in.reason != "" {
+		r.requireDeadLetter(t, what, sender, input, in.reason)
+		return
+	}
+	if letters := sentTo(t, r.harness.client, sender); len(letters) != 0 {
+		t.Fatalf("%s: the sender of a copy at the max got %+v, want nothing", what, letters)
+	}
+}
+
+func (r *copyEndRig) requireSuperseded(t *testing.T, what string, sender string, input contracts.Envelope, reason string) {
+	t.Helper()
+	if letters := sentTo(t, r.harness.client, sender); len(letters) != 0 {
+		t.Fatalf("%s: the sender's subject holds %+v, want no dead letter while the holder gets the message", what, letters)
+	}
+	series := `test_role_kept_copy_superseded{reason="` + reason + `"}`
+	if got := r.count(t, series); got != 1 {
+		t.Fatalf("%s: %s counts %d, want 1; metrics:\n%s", what, series, got, metricsBody(t, r.harness))
+	}
+	lines := linesIn(r.harness.logs.String(), roleKeptCopySupersededLine, map[string]any{"level": "WARN", "event_id": input.EventID, "source_session": sender, "reason": reason})
+	if len(lines) != 1 {
+		t.Fatalf("%s: the log holds %d WARN lines of the superseded copy under reason %s, want 1:\n%s", what, len(lines), reason, r.harness.logs.String())
+	}
+}
+
 func requireNoHolderNotice(t *testing.T, client *bus.Client, what, subject string) {
 	t.Helper()
 	for _, stored := range storedEnvelopes(t, client, subject) {
-		var payload relayTooLargePayload
-		if stored.item.Source == "envoy" && json.Unmarshal([]byte(stored.item.Payload), &payload) == nil && payload.Reason != "" {
-			t.Fatalf("%s: %s holds Envoy's notice %+v in place of a copy, want none", what, subject, stored.item)
+		if stored.item.Source == "envoy" {
+			t.Fatalf("%s: %s holds Envoy's message %+v, want none", what, subject, stored.item)
 		}
 	}
 }

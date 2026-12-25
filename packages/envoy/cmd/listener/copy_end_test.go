@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,9 +115,20 @@ func copyEndTakenRow(held, handover bool) func(t *testing.T, in copyEndInput) {
 	return func(t *testing.T, in copyEndInput) {
 		taken := newCopyEndTaken(t, in, listenerCopy("copy-end-taken", copyEndSender, "the input"), held, handover)
 		taken.pass(t)
-		taken.requireNextKeptAlone(t)
-		taken.rig.requireDeadLetter(t, "the takeover copy", copyEndSender, taken.input, in.reason)
+		requireLanded(t, "the takeover copy", in, taken.input, taken.nextEvent, storedEnvelopes(t, taken.rig.harness.client, bus.KeptRoleSubject(taken.role)))
+		taken.rig.requireEnd(t, "the takeover copy", copyEndSender, taken.input, in)
 		requireNoHolderNotice(t, taken.rig.harness.client, "the takeover copy", contracts.LegacyAgentSubject(copyEndHolder))
+	}
+}
+
+func requireLanded(t *testing.T, what string, in copyEndInput, input contracts.Envelope, next string, landed []storedEnvelope) {
+	t.Helper()
+	want := []string{next}
+	if in.reason == "" {
+		want = []string{input.EventID, next}
+	}
+	if events := eventsOf(landed); !slices.Equal(events, want) || (in.reason == "" && landed[0].item.Payload != input.Payload) {
+		t.Fatalf("%s: %v landed, want %v, a copy at the max whole", what, events, want)
 	}
 }
 
@@ -154,15 +166,29 @@ func copyEndRelayRow(t *testing.T, in copyEndInput) {
 		acker := &countingAcker{}
 		msg := bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data, StreamSeq: at, Delivered: 1, StoredAt: raw.Time, SessionAcker: acker}
 		if result := relays.takeOverFrame(ctx, copyEndPrevious, msg, nil); !result.handled || !result.ended || acker.acks.Load() != 1 {
-			t.Fatalf("the relay's take-over of the frame at %d = %+v with %d acks, want it ended and acknowledged once", at, result, acker.acks.Load())
+			t.Fatalf("the relay's take-over of the frame at %d = %+v with %d acks, want it handled and acknowledged once", at, result, acker.acks.Load())
 		}
 	}
 	awaitKeptHandoversIdle(t, &rig.cfg, role)
-	if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 1 || kept[0].item.EventID != next.EventID {
-		t.Fatalf("the kept lane holds %v, want the next frame's copy alone", eventsOf(kept))
+	if lines := linesIn(rig.harness.logs.String(), relayCopyLine, map[string]any{"stream_seq": float64(seq)}); (len(lines) == 1) != (in.reason == "") {
+		t.Fatalf("the relay logged %v for the input's frame, want its copy line only where the copy stored", lines)
 	}
-	rig.requireDeadLetter(t, "the relay's role copy", copyEndSender, input, in.reason)
+	requireLanded(t, "the relay's role copy", in, input, next.EventID, storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)))
+	rig.requireEnd(t, "the relay's role copy", copyEndSender, input, in)
 	requireNoHolderNotice(t, rig.harness.client, "the relay's role copy", contracts.LegacyAgentSubject(copyEndHolder))
+}
+
+func copyEndHandedBytes(t *testing.T, successor string, seq uint64, withOrigin bool) func(contracts.Envelope) int {
+	return func(item contracts.Envelope) int {
+		handed := item
+		handed.Topic = contracts.LegacyAgentSubject(successor)
+		handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
+		header := natsgo.Header{natsgo.MsgIdHdr: {handedOverMsgID(successor, item.EventID)}}
+		if withOrigin {
+			originHeader(header, contracts.LegacyAgentSubject(copyEndPrevious))
+		}
+		return copyEndBytes(header, marshalListenerEnvelope(t, handed))
+	}
 }
 
 func copyEndDirect(t *testing.T, in copyEndInput, input contracts.Envelope, successor string) (*copyEndRig, contracts.Envelope, contracts.Envelope) {
@@ -178,20 +204,8 @@ func copyEndDirect(t *testing.T, in copyEndInput, input contracts.Envelope, succ
 	}
 	agent := contracts.LegacyAgentSubject(copyEndPrevious)
 	seq := rig.nextSeq(t)
-	handedBytes := func(withOrigin bool) func(contracts.Envelope) int {
-		return func(item contracts.Envelope) int {
-			handed := item
-			handed.Topic = contracts.LegacyAgentSubject(successor)
-			handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
-			header := natsgo.Header{natsgo.MsgIdHdr: {handedOverMsgID(successor, item.EventID)}}
-			if withOrigin {
-				originHeader(header, agent)
-			}
-			return copyEndBytes(header, marshalListenerEnvelope(t, handed))
-		}
-	}
 	input.Topic = agent
-	input = in.size(t, input, handedBytes(true), handedBytes(false))
+	input = in.size(t, input, copyEndHandedBytes(t, successor, seq, true), copyEndHandedBytes(t, successor, seq, false))
 	if got := rig.store(t, agent, input, "", bus.Keep{}); got != seq {
 		t.Fatalf("the input landed at %d, want %d", got, seq)
 	}
@@ -208,11 +222,15 @@ func copyEndDirect(t *testing.T, in copyEndInput, input contracts.Envelope, succ
 	}
 	result, err := runTakeoverPass(ctx, cfg, records[0])
 	if err != nil || result.record.Record.Next != after+1 {
-		t.Fatalf("the hand-over pass = %+v, %v; want the input ended and the pass past the next message at %d", result.record.Record, err, after)
+		t.Fatalf("the hand-over pass = %+v, %v; want the pass past the next message at %d", result.record.Record, err, after)
 	}
-	handed := storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(successor))
-	if len(handed) != 1 || handed[0].item.EventID != next.EventID || handed[0].item.PayloadSummary != next.PayloadSummary {
-		t.Fatalf("the successor's subject holds %v, want the next direct message alone, whole", eventsOf(handed))
+	requireLanded(t, "the hand-over's direct copy", in, input, next.EventID, storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(successor)))
+	handedOver := float64(1)
+	if in.reason == "" {
+		handedOver = 2
+	}
+	if lines := linesIn(rig.harness.logs.String(), handoverPassLine, nil); len(lines) != 1 || lines[0]["handed_over"] != handedOver {
+		t.Fatalf("the hand-over pass logged %v, want one line that counts %v messages handed over", lines, handedOver)
 	}
 	return rig, input, next
 }
@@ -221,7 +239,7 @@ func copyEndDirectRow(t *testing.T, in copyEndInput) {
 	input := listenerTestEnvelope("", contracts.AgentSendDedupeKey(copyEndPrevious, id.New()))
 	input.SourceSession = copyEndSender
 	rig, input, _ := copyEndDirect(t, in, input, copyEndHolder)
-	rig.requireDeadLetter(t, "the hand-over's direct copy", copyEndSender, input, in.reason)
+	rig.requireEnd(t, "the hand-over's direct copy", copyEndSender, input, in)
 	requireNoHolderNotice(t, rig.harness.client, "the hand-over's direct copy", contracts.LegacyAgentSubject(copyEndHolder))
 }
 
@@ -258,14 +276,12 @@ func copyEndStaleRow(t *testing.T, in copyEndInput) {
 	if !forwarder.wait(testwait.Context(t)) {
 		t.Fatal("the refreshed forwards did not settle")
 	}
-	if sent := storedEnvelopes(t, rig.harness.client, agent); len(sent) != 1 || sent[0].item.EventID != next.EventID {
-		t.Fatalf("the holder's subject holds %v, want the next copy alone", eventsOf(sent))
-	}
-	rig.requireDeadLetter(t, "the stale forward's refresh", copyEndSender, input, in.reason)
+	requireLanded(t, "the stale forward's refresh", in, input, next.EventID, storedEnvelopes(t, rig.harness.client, agent))
+	rig.requireEnd(t, "the stale forward's refresh", copyEndSender, input, in)
 	requireNoHolderNotice(t, rig.harness.client, "the stale forward's refresh", agent)
 }
 
-func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope) (*copyEndRig, contracts.Envelope, contracts.Envelope, contracts.Envelope) {
+func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope, currentPast bool) (*copyEndRig, contracts.Envelope, contracts.Envelope, contracts.Envelope) {
 	t.Helper()
 	rig := newCopyEndRig(t)
 	ctx := testwait.Context(t)
@@ -295,6 +311,15 @@ func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope) (
 	}
 	current := input
 	current.Payload = ""
+	if currentPast {
+		at := time.Now().UnixMilli()
+		current = copyEndSized(t, current, copyEndCap, func(item contracts.Envelope) int {
+			forward := handed(item).forwarded()
+			forward.KeptAt = &at
+			header := natsgo.Header{natsgo.MsgIdHdr: {handed(item).msgID(agent)}, bus.KeptSinceHeader: {strconv.FormatInt(at, 10)}}
+			return copyEndBytes(originHeader(header, lane), marshalListenerEnvelope(t, forward))
+		})
+	}
 	rig.store(t, lane, current, bus.KeptMsgID(bus.MsgIDKey(current).String(), role), bus.Keep{})
 	next := listenerCopy(role, input.SourceSession, "the next copy")
 	next.Source = input.Source
@@ -315,13 +340,39 @@ func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope) (
 }
 
 func copyEndLateFrameRow(t *testing.T, in copyEndInput) {
-	rig, input, current, next := copyEndLateFrame(t, in, listenerCopy("copy-end-late", copyEndSender, "the input"))
+	rig, input, current, next := copyEndLateFrame(t, in, listenerCopy("copy-end-late", copyEndSender, "the input"), false)
 	agent := contracts.LegacyAgentSubject(copyEndHolder)
 	sent := storedEnvelopes(t, rig.harness.client, agent)
+	if in.reason == "" {
+		if len(sent) != 2 || sent[1].item.EventID != next.EventID {
+			t.Fatalf("the holder's subject holds %v, want the late frame, which stands, and the next copy", eventsOf(sent))
+		}
+		kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject("copy-end-late"))
+		if last := kept[len(kept)-1]; last.item.EventID != input.EventID || last.item.Payload != input.Payload {
+			t.Fatalf("the kept lane holds %v, want the late frame's takeover copy at the max last, whole", eventsOf(kept))
+		}
+		if got := rig.count(t, `test_role_kept_copy_superseded{reason="origin_too_large"}`) + rig.count(t, `test_role_kept_copy_superseded{reason="too_large"}`); got != 0 {
+			t.Fatalf("the late frame's takeover copy at the max counts %d under envoy_role_kept_copy_superseded_total, want none", got)
+		}
+		return
+	}
 	if events := eventsOf(sent); len(sent) != 3 || sent[1].item.EventID != current.EventID || sent[1].item.Payload != "" || sent[2].item.EventID != next.EventID {
 		t.Fatalf("the holder's subject holds %v, want the late frame, the current copy forwarded past it and the next copy", events)
 	}
-	rig.requireDeadLetter(t, "the late frame's takeover copy", copyEndSender, input, in.reason)
+	rig.requireSuperseded(t, "the late frame's takeover copy", copyEndSender, input, in.reason)
+	requireNoHolderNotice(t, rig.harness.client, "the late frame's takeover copy", agent)
+}
+
+func copyEndLateFrameCurrentPastRow(t *testing.T, in copyEndInput) {
+	rig, input, _, next := copyEndLateFrame(t, in, listenerCopy("copy-end-late-past", copyEndSender, "the input"), true)
+	agent := contracts.LegacyAgentSubject(copyEndHolder)
+	if sent := storedEnvelopes(t, rig.harness.client, agent); len(sent) != 2 || sent[1].item.EventID != next.EventID {
+		t.Fatalf("the holder's subject holds %v, want the late frame and the next copy", eventsOf(sent))
+	}
+	if got := rig.count(t, `test_role_kept_copy_superseded{reason="`+in.reason+`"}`); got != 1 {
+		t.Fatalf("the late frame's takeover copy counts %d under envoy_role_kept_copy_superseded_total, want 1", got)
+	}
+	rig.requireDeadLetter(t, "the current copy past the max under the late frame's key", copyEndSender, input, "origin_too_large")
 	requireNoHolderNotice(t, rig.harness.client, "the late frame's takeover copy", agent)
 }
 
@@ -386,42 +437,52 @@ func copyEndDrain(t *testing.T, in copyEndInput, input contracts.Envelope, lane 
 	rig := newCopyEndRig(t)
 	kept := newCopyEndLane(t, rig, in, input, lane, keep)
 	result, err := kept.walk(t, time.Now)
-	if err != nil || result.end != roleKeepLaneDrained || result.ended != 1 || result.forwarded != 1 {
-		t.Fatalf("the walk = %+v, %v; want the input ended and the next copy forwarded", result, err)
+	ended, forwarded := 1, 1
+	if in.reason == "" {
+		ended, forwarded = 0, 2
 	}
-	if sent := storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(copyEndHolder)); len(sent) != 1 || sent[0].item.EventID != kept.next.EventID {
-		t.Fatalf("the holder's subject holds %v, want the next copy alone", eventsOf(sent))
+	if err != nil || result.end != roleKeepLaneDrained || result.ended != ended || result.forwarded != forwarded {
+		t.Fatalf("the walk = %+v, %v; want %d ended and %d forwarded", result, err, ended, forwarded)
 	}
+	requireLanded(t, "the kept drain's forward", in, kept.input, kept.next.EventID, storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(copyEndHolder)))
 	return rig, kept.input, kept.next
 }
 
 func copyEndDrainRow(t *testing.T, in copyEndInput) {
 	const role = "copy-end-drain"
 	rig, input, _ := copyEndDrain(t, in, listenerCopy(role, copyEndSender, "the input"), bus.KeptRoleSubject(role), bus.Keep{})
-	rig.requireDeadLetter(t, "the kept drain's forward", copyEndSender, input, in.reason)
+	rig.requireEnd(t, "the kept drain's forward", copyEndSender, input, in)
 	requireNoHolderNotice(t, rig.harness.client, "the kept drain's forward", contracts.LegacyAgentSubject(copyEndHolder))
 }
 
 // TestEveryOtherCopyPathEndsACopyPastTheMaxThroughTheOneEnd holds the takeover pass, the relay, the
-// successor's hand-over, the stale forward's refresh, the forward retry's late frame and the kept
-// drain to the one end, in the band and past the max without the origin header, and each to store
-// no notice of Envoy's in the copy's place.
+// successor's hand-over, the stale forward's refresh and the kept drain to the one end, in the band
+// and past the max without the origin header, and each to store no message of Envoy's on the
+// holder's subject; a copy at exactly the max is stored whole on each. A late frame whose message
+// still reaches the holder through its current copy ends with no dead letter; where that current
+// copy is past the max too, its own end sends the one.
 func TestEveryOtherCopyPathEndsACopyPastTheMaxThroughTheOneEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		run  func(t *testing.T, in copyEndInput)
+		name     string
+		run      func(t *testing.T, in copyEndInput)
+		pastOnly bool
 	}{
-		{"the takeover pass's copy with a holder", copyEndTakenRow(true, false)},
-		{"the takeover pass's copy with no holder", copyEndTakenRow(false, false)},
-		{"the relay's role copy", copyEndRelayRow},
-		{"the successor hand-over's role copy", copyEndTakenRow(true, true)},
-		{"the successor hand-over's direct copy", copyEndDirectRow},
-		{"the stale forward's refresh", copyEndStaleRow},
-		{"the forward retry's late frame", copyEndLateFrameRow},
-		{"the kept drain's forward", copyEndDrainRow},
+		{name: "the takeover pass's copy with a holder", run: copyEndTakenRow(true, false)},
+		{name: "the takeover pass's copy with no holder", run: copyEndTakenRow(false, false)},
+		{name: "the relay's role copy", run: copyEndRelayRow},
+		{name: "the successor hand-over's role copy", run: copyEndTakenRow(true, true)},
+		{name: "the successor hand-over's direct copy", run: copyEndDirectRow},
+		{name: "the stale forward's refresh", run: copyEndStaleRow},
+		{name: "the forward retry's late frame", run: copyEndLateFrameRow},
+		{name: "the forward retry's late frame, its current copy past the max too", run: copyEndLateFrameCurrentPastRow, pastOnly: true},
+		{name: "the kept drain's forward", run: copyEndDrainRow},
 	} {
-		for _, in := range copyEndPastInputs {
+		inputs := copyEndInputs
+		if row.pastOnly {
+			inputs = copyEndPastInputs
+		}
+		for _, in := range inputs {
 			t.Run(row.name+"/"+in.name, func(t *testing.T) {
 				t.Parallel()
 				row.run(t, in)
@@ -432,7 +493,9 @@ func TestEveryOtherCopyPathEndsACopyPastTheMaxThroughTheOneEnd(t *testing.T) {
 
 // TestAHandOverPastTheMaxEvenWithoutTheOriginHeaderEndsAndTheCopiesBehindItArrive holds a successor
 // whose id is long, so it takes past the max a copy that fit on the replaced session's subject: the
-// hand-over ends that copy through the one end and goes on.
+// hand-over ends that copy through the one end and goes on. A takeover record, which names no
+// successor, moves no direct copy: one that a hand-over would take past the max stays where it is,
+// with no letter and no ERROR line, and the role copy behind it arrives.
 func TestAHandOverPastTheMaxEvenWithoutTheOriginHeaderEndsAndTheCopiesBehindItArrive(t *testing.T) {
 	t.Parallel()
 	past := copyEndInputs[2]
@@ -486,6 +549,47 @@ func TestAHandOverPastTheMaxEvenWithoutTheOriginHeaderEndsAndTheCopiesBehindItAr
 		taken.requireNextKeptAlone(t)
 		taken.rig.requireDeadLetter(t, "the takeover pass's role copy", copyEndSender, taken.input, "too_large")
 	})
+	t.Run("a direct copy under a takeover record", func(t *testing.T) {
+		t.Parallel()
+		rig := newCopyEndRig(t)
+		ctx := testwait.Context(t)
+		const role = "copy-end-taken-direct"
+		agent := contracts.LegacyAgentSubject(copyEndPrevious)
+		seq := rig.nextSeq(t)
+		input := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(copyEndPrevious, id.New()))
+		input.SourceSession = copyEndSender
+		input = past.size(t, input, copyEndHandedBytes(t, successor, seq, true), copyEndHandedBytes(t, successor, seq, false))
+		if got := rig.store(t, agent, input, "", bus.Keep{}); got != seq {
+			t.Fatalf("the input landed at %d, want %d", got, seq)
+		}
+		next := listenerCopy(role, copyEndSender, "the next role copy")
+		forward := roleForward{item: next, sessionID: copyEndPrevious, holderEpoch: 1}
+		after := rig.store(t, agent, forward.forwarded(), forward.msgID(agent), bus.Keep{})
+		record := bus.TakeoverRecord{Role: role, Previous: copyEndPrevious, ClaimedAt: rig.cfg.now().UnixMilli(), FloorMissed: true}
+		if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, copyEndPrevious, id.New()), record); err != nil {
+			t.Fatalf("write the takeover record: %v", err)
+		}
+		records, err := rig.harness.client.TakeoverRecords(ctx, role)
+		if err != nil || len(records) != 1 {
+			t.Fatalf("read the takeover record: %v, %v", records, err)
+		}
+		if result, err := runTakeoverPass(ctx, rig.cfg, records[0]); err != nil || result.record.Record.Next != after+1 {
+			t.Fatalf("the takeover pass = %+v, %v; want it past the role copy at %d", result.record.Record, err, after)
+		}
+		awaitKeptHandoversIdle(t, &rig.cfg, role)
+		if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 1 || kept[0].item.EventID != next.EventID {
+			t.Fatalf("the kept lane holds %v, want the role copy alone", eventsOf(kept))
+		}
+		if letters := sentTo(t, rig.harness.client, copyEndSender); len(letters) != 0 {
+			t.Fatalf("the sender's subject holds %+v, want nothing: the direct copy was not moved", letters)
+		}
+		if lines := linesIn(rig.harness.logs.String(), bus.KeptCopyEndedLine, map[string]any{"event_id": input.EventID}); len(lines) != 0 {
+			t.Fatalf("the direct copy's end was logged %v, want no end", lines)
+		}
+		if held := storedEnvelopes(t, rig.harness.client, agent); len(held) != 2 || held[0].item.EventID != input.EventID || held[0].item.Payload != input.Payload {
+			t.Fatalf("the replaced session's subject holds %v, want the direct copy where it was stored, whole", eventsOf(held))
+		}
+	})
 }
 
 func requireUnaccounted(t *testing.T, rig *copyEndRig, reason, kind string, input contracts.Envelope) {
@@ -494,7 +598,7 @@ func requireUnaccounted(t *testing.T, rig *copyEndRig, reason, kind string, inpu
 	if got := rig.count(t, series); got != 1 {
 		t.Fatalf("%s counts %d, want 1; metrics:\n%s", series, got, metricsBody(t, rig.harness))
 	}
-	lines := linesIn(rig.harness.logs.String(), roleKeptEndedLine, map[string]any{"level": "ERROR", "event_id": input.EventID, "reason": reason, "kind": kind})
+	lines := linesIn(rig.harness.logs.String(), bus.KeptCopyEndedLine, map[string]any{"level": "ERROR", "event_id": input.EventID, "reason": reason, "kind": kind})
 	if len(lines) != 1 {
 		t.Fatalf("the log holds %d ERROR lines of the end of %s under reason %s and kind %s, want 1:\n%s", len(lines), input.EventID, reason, kind, rig.harness.logs.String())
 	}

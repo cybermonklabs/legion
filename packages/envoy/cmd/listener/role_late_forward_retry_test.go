@@ -545,8 +545,8 @@ func TestAKeptCopyMeetingAFrameWhoseTakeoverCopyIsTooLargeIsForwardedPastItAndTh
 		}
 	}
 	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
-		if stored.item.Source == "envoy" && stored.item.SourceEventID == current.EventID {
-			t.Fatalf("the sender's subject holds a dead letter for the current copy, %+v, want none: it was forwarded", stored.item)
+		if stored.item.Source == "envoy" && strings.HasPrefix(stored.item.DedupeKey, deadLetterKeyPrefix) {
+			t.Fatalf("the sender's subject holds Envoy's letter %+v, want none: the message reached the holder through its current copy", stored.item)
 		}
 	}
 }
@@ -583,6 +583,11 @@ func TestARetryMeetingAFrameWhoseTakeoverCopyIsTooLargeIsForwardedPastItRatherTh
 	crashAwaitEvents(t, back, []string{first.EventID}, nil, a+", from the retry forwarded past the frame")
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n == 0 {
 		t.Fatalf("%s's subject holds no forward past the frame, want the retry's", a)
+	}
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
+		if stored.item.Source == "envoy" && strings.HasPrefix(stored.item.DedupeKey, deadLetterKeyPrefix) {
+			t.Fatalf("the sender's subject holds Envoy's letter %+v, want none: the retry forwarded the message past the frame", stored.item)
+		}
 	}
 }
 
