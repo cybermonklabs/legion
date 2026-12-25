@@ -14,11 +14,13 @@ import (
 func TestRoleClaimKeepsItsReadRevision(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		firstGet string
-		gets     int
+		firstGet    string
+		gets        int
+		conditional bool
 	}{
-		"a marker at the guard's first get":  {firstGet: claimToServer, gets: 1},
-		"a marker at the guard's second get": {firstGet: claimNoMessage, gets: 2},
+		"a marker at the guard's first get":                          {firstGet: claimToServer, gets: 1},
+		"a marker at the guard's second get":                         {firstGet: claimNoMessage, gets: 2},
+		"a claim conditional on no entry, a marker at the first get": {firstGet: claimToServer, gets: 1, conditional: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -29,7 +31,8 @@ func TestRoleClaimKeepsItsReadRevision(t *testing.T) {
 			fixture := &claimGuardFixture{conn: conn, stream: stream, subject: subject, answers: map[string][]string{
 				claimMessageGet: {tc.firstGet, claimToServer},
 			}}
-			reg := openRegistry(t, conn, withSubjectGuardRequests(fixture))
+			reg := openRegistry(t, conn)
+			reg.subjectGuard.Requests = fixture
 
 			var released uint64
 			releaseAfterTheRead := func(ctx context.Context, read RoleClaim) error {
@@ -59,17 +62,29 @@ func TestRoleClaimKeepsItsReadRevision(t *testing.T) {
 				return nil
 			}
 
-			_, _, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+			claim := RoleClaimRequest{
 				SessionID: claimant, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, Soft: true,
 				BeforeTry: releaseAfterTheRead,
-			})
+			}
+			if tc.conditional {
+				claim.IfClaimRevision = new(uint64)
+			}
+			_, _, err := reg.SetRoleWithPrevious(testwait.Context(t), claim)
 			if released == 0 {
 				t.Fatalf("the claim made no try, so no release landed after its read (answer: %v)", err)
 			}
 			if gets := fixture.askedFor(claimMessageGet); gets != tc.gets {
 				t.Fatalf("the guard read the subject's last message %d times, want %d", gets, tc.gets)
 			}
-			if !errors.Is(err, bus.ErrChangedSinceRead) || !bus.IsCASConflict(err) {
+			if tc.conditional {
+				var mismatch *ErrRoleClaimRevisionMismatch
+				if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
+					t.Fatalf("a claim conditional on no entry that met a newer claim's release answered %v, want a mismatch whose required and read revisions are both 0 and that names no holder", err)
+				}
+				if want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"; mismatch.Error() != want {
+					t.Fatalf("the refusal reads %q, want %q", mismatch.Error(), want)
+				}
+			} else if !errors.Is(err, bus.ErrChangedSinceRead) || !bus.IsCASConflict(err) {
 				t.Fatalf("a claim that read no entry and met a newer claim's release answered %v, want the claim changed since its read, as a conflict", err)
 			}
 			newest, err := reg.roles().ReadFromLeader(testwait.Context(t), role)

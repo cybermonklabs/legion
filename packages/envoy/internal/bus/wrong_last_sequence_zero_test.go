@@ -24,11 +24,8 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		if fixture.askedFor(writerMessageGet) == 0 {
 			t.Fatalf("the guard never read the marker the fixture holds, so the write was not made at its revision (answer: %v)", err)
 		}
-		if err == nil || errors.Is(err, ErrSubjectExists) {
-			t.Fatalf("the handover record the stream refused with wrong last sequence 0 answered %v, want unavailable: neither success nor another writer's record", err)
-		}
-		if !WrongLastSequenceAtZero(err) && !errors.Is(err, ErrUnreadableSubject) {
-			t.Fatalf("the handover record answered %v, want the stream's refusal naming sequence 0 or ErrUnreadableSubject", err)
+		if !errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrSubjectExists) || IsCASConflict(err) {
+			t.Fatalf("the handover record the stream refused with wrong last sequence 0 answered %v, want ErrUnreadableSubject: neither success nor another writer's record", err)
 		}
 		if stored := writerStoredOn(t, client, subject); stored != 0 {
 			t.Fatalf("the stream holds %d messages on %s, want none", stored, subject)

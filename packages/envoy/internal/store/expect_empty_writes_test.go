@@ -25,10 +25,6 @@ const (
 
 const claimNoMessage = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
 
-func withSubjectGuardRequests(requests roleGuardRequests) OpenOption {
-	return func(o *openOpts) { o.guardRequests = requests }
-}
-
 type claimGuardFixture struct {
 	stream, subject string
 
@@ -148,7 +144,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		t.Cleanup(cleanup)
 		registry := metrics.New()
-		reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+		reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		reg.subjectGuard.Requests = fixture
 		if count, exported := claimSeries(t, registry, stream, "role_claim"); !exported || count != 0 {
 			t.Fatalf("before any claim the series of the role claim's writer reads %d, exported %t; want it exported at 0", count, exported)
 		}

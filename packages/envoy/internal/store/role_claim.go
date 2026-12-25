@@ -255,25 +255,14 @@ func roleClaimStream(roles bus.KeyValue) string {
 	return "KV_" + roles.Bucket()
 }
 
-type roleGuardRequests interface {
-	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-}
+type roleStreamRequests struct{ registry *Registry }
 
-type leaderRequests struct{ conn *nats.Conn }
-
-func (l leaderRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return bus.RequestConfirmedOnConn(ctx, l.conn, subject, data)
-}
-
-func (r *Registry) subjectGuard(roles bus.KeyValue) bus.JetStreamAPI {
-	if r.subjectGuardRequests != nil {
-		return bus.JetStreamAPI{Requests: r.subjectGuardRequests, Unreadable: r.unreadableSubjects}
-	}
-	return bus.JetStreamAPI{Requests: leaderRequests{conn: roles.Conn()}, Unreadable: r.unreadableSubjects}
+func (r roleStreamRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return bus.RequestConfirmedOnConn(ctx, r.registry.roles().Conn(), subject, data)
 }
 
 func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte) (uint64, error) {
-	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard(roles), roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
+	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard, roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
 		return roles.UpdateWithin(ctx, role, data, 0)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
