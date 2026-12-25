@@ -54,7 +54,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	if write != record.CloseStatusWrite("done", "in_progress", "Closed by its architect before its first phase: the human decided no change is needed", 2) {
 		t.Fatalf("status write %+v; want the close of generation 2, done over in_progress with the architect's reason", write)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, "tree_close_due", 1)
 	var reasons []string
 	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'end_session'")
 	if err != nil {
@@ -65,7 +65,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	}
 
 	apply("done-event", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: "Root", Rank: "U"})
-	apply("linger", intake.LingerExpired{Issue: "LEGION-1", Generation: 2})
+	apply("linger", intake.TreeCloseDue{Issue: "LEGION-1", Generation: 2})
 	want := []string{
 		`msg="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
 		`msg="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
@@ -112,7 +112,7 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 	if write != record.CloseStatusWrite("done", "in_progress", "Closed by its architect before its first phase: the person answered: close this", 1) {
 		t.Fatalf("status write %+v; want the close of generation 1, done over in_progress with the architect's reason", write)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, "tree_close_due", 1)
 }
 
 func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
@@ -123,7 +123,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 		code  string
 	}{
 		{"a root in planning", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Planning, Status: "in_progress"}, "CLOSE_AFTER_PHASE_STARTED"},
-		{"a root already lingering", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "done", LingerUntil: new(time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC))}, "CLOSE_AFTER_PHASE_STARTED"},
+		{"a root already lingering", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "done", 9, 23, 1, 0, 0, 0, time.UTC))}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a root moved to backlog", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "backlog"}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a child", record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Parent: new("LEGION-1"), Phase: phase.Admitted, Status: "in_progress"}, "ROOT_REQUIRED"},
 	} {
@@ -139,7 +139,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
 			}
 			assertOutboxCount(t, pool, "dispatch_status", 0)
-			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, "tree_close_due", 0)
 		})
 	}
 }

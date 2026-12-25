@@ -25,7 +25,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
+			Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
 			t.Fatalf("seed root: %v", err)
 		}
 		if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -86,7 +86,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
+				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
 				t.Fatalf("seed root: %v", err)
 			}
 			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

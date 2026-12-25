@@ -88,7 +88,7 @@ func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays
 
 			during.close(t, pool, apply)
 
-			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+			apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 			assertHandedOver(t, pool, grandchild, root, 7)
 		})
@@ -103,7 +103,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	rootKey := root
 	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done",
-		DispatchStatus: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+		DispatchStatus: "done", Rank: "U"}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: parent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "a parent of its own", Phase: phase.Admitted, Generation: 4,
 		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
@@ -111,7 +111,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
-		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		intake.TreeCloseDue{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
 
@@ -144,7 +144,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 		Status: "done", Title: "root", Rank: "U"})
 	recordTheStatusAMoveShows(t, pool, root, "done")
 
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 	assertHandedOver(t, pool, member, root, 7)
 	if got := handoverFences(t, pool); len(got) != 1 || got[0] != member {
@@ -186,7 +186,7 @@ func TestLingerHandsOver(t *testing.T) {
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "done")
 		assertLingersToItsClose(t, pool, handsOverRoot)
 
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
 
 		for _, handed := range []string{handsOverMergeReady, handsOverWorking} {
 			assertHandedOver(t, pool, handed, handsOverRoot, handsOverGeneration)
@@ -238,7 +238,7 @@ func TestLingerHandsOver(t *testing.T) {
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
 
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
 
 		if got := handoverFences(t, pool); len(got) != 0 {
 			t.Fatalf("hand-over fences = %v, want none: a parked root hands over a member in merging only while its pull request is open", got)

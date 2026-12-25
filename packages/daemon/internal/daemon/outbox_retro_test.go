@@ -754,7 +754,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 		}
 	}
 
-	applyFact(t, r.pool, "outbox", "linger:LEGION-208:1", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine)
+	applyFact(t, r.pool, "outbox", "linger:LEGION-208:1", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine)
 	drain("the linger's end")
 	for range 10 {
 		var left int

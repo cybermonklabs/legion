@@ -117,7 +117,7 @@ func TestAMemberAStopLeftIsNotHandedOverAtADoneRootsLingerEnd(t *testing.T) {
 					rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
 				}
 			}
-			rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+			rig.apply("linger", intake.TreeCloseDue{Issue: stopRoot, Generation: 7})
 			rig.wantNoHandOver(stopGrandchild, "its parent's stop left it, and only its own todo runs it again")
 			rig.wantNoHandOver(stopChild, "the person's backlog of it holds")
 		})
@@ -126,7 +126,7 @@ func TestAMemberAStopLeftIsNotHandedOverAtADoneRootsLingerEnd(t *testing.T) {
 		t.Parallel()
 		rig := newStopRig(t, phase.Implementing, "in_progress", false)
 		rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
-		rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+		rig.apply("linger", intake.TreeCloseDue{Issue: stopRoot, Generation: 7})
 		if fences := handoverFences(t, rig.pool); !slices.Contains(fences, stopChild) {
 			t.Fatalf("the hand-over fences after the linger's end are %v, want %s, which a done close keeps running", fences, stopChild)
 		}
@@ -159,7 +159,7 @@ func TestAStopOfARootClosedDoneStopsTheMembersStillRunning(t *testing.T) {
 				t.Fatalf("the ends of %s after %s of the root = %+v, want its implementer's end with a cut turn and release", stopChild, stop,
 					superviseRowsOf(t, rig.pool, stopChild, "end_session"))
 			}
-			rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+			rig.apply("linger", intake.TreeCloseDue{Issue: stopRoot, Generation: 7})
 			rig.wantNoHandOver(stopChild, "the root's stop left it")
 		})
 	}

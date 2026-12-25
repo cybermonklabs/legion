@@ -1179,7 +1179,7 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 			})
 			markGivenEntry(t, pool, token, 2)
 			if expired {
-				applyFact(t, pool, admission, "mnw-linger-ended", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+				applyFact(t, pool, admission, "mnw-linger-ended", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 				var closes int
 				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 					and payload->>'op' = 'tree_close'`, mnwRoot).Scan(&closes); err != nil {
@@ -1669,7 +1669,7 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 		return count
 	}
 
-	applyFact(t, pool, admission, "mnw-old-linger", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
 		t.Fatalf("tree_close rows after the old linger's close = %d, want none", got)
 	}
@@ -1681,11 +1681,11 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	if again := issue(t, pool, mnwRoot); !again.TreeLeft() || again.TreeRun() != root.TreeRun() {
 		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.TreeLeft(), again.TreeRun(), root.TreeRun())
 	}
-	applyFact(t, pool, admission, "mnw-old-linger-again", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-linger-again", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
 		t.Fatalf("tree_close rows after the old linger's close in the later linger = %d, want none", got)
 	}
-	applyFact(t, pool, admission, "mnw-later-linger", intake.LingerExpired{Issue: mnwRoot, Generation: 2})
+	applyFact(t, pool, admission, "mnw-later-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 2})
 	if got := closes(); got == 0 {
 		t.Fatalf("tree_close rows after the later linger's own close = 0, want its close")
 	}

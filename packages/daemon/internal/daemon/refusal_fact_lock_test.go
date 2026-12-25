@@ -154,7 +154,7 @@ func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root,
 	lingered := time.Now().Add(-time.Hour)
 	ended := record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",
-		LastDispatchSeq: 1, LingerUntil: &lingered}
+		LastDispatchSeq: 1}
 	putOutboxIssue(t, pool, records, ended)
 	putOutboxIssue(t, pool, records, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &root, Project: "LEGION", Title: "member", Phase: phase.Testing, Generation: 1,

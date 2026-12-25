@@ -147,7 +147,7 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions = %+v, want one row of the check's run", got)
 			}
-			assertOutboxCount(t, rig.pool, "linger_close", 0)
+			assertOutboxCount(t, rig.pool, "tree_close_due", 0)
 		})
 	}
 }
@@ -163,7 +163,7 @@ func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("the root's issue suspensions = %+v, want the linger's and the check's", got)
 	}
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
+	assertOutboxCount(t, rig.pool, "tree_close_due", 1)
 }
 
 func TestACheckReportIsRefusedWhereNoLookIsOpenToIt(t *testing.T) {
@@ -610,7 +610,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
-	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
+	expiry := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
@@ -624,10 +624,10 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
 		t.Fatalf("tree_close rows = %v, want none while the check is open", got)
 	}
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
+	assertOutboxCount(t, rig.pool, "tree_close_due", 1)
 
 	rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Look: 1, Verdict: "pass"})
-	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "linger_close")
+	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "tree_close_due")
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
 	}
@@ -1035,7 +1035,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)

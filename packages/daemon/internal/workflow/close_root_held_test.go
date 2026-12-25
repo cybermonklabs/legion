@@ -92,7 +92,7 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 			if want := record.CloseStatusWrite(record.DoneStatus, "in_progress", "Closed by its architect before its work ran: the person answered: close it", 1); write != want {
 				t.Fatalf("the status write %+v, want %+v", write, want)
 			}
-			assertOutboxCount(t, pool, "linger_close", 1)
+			assertOutboxCount(t, pool, "tree_close_due", 1)
 		})
 	}
 }
@@ -142,7 +142,7 @@ func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.LingerUntil != nil {
 				t.Fatalf("%s after the refused close stands in %s, linger %v; want it still held", root.Key, got.Phase, got.LingerUntil)
 			}
-			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, "tree_close_due", 0)
 		})
 	}
 }

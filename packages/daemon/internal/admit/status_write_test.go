@@ -111,7 +111,7 @@ func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
 			taken: func(t *testing.T, pool *pgxpool.Pool) { assertWaiting(t, pool, nil) }},
 		{name: "a lingering root set back to todo", key: "LEGION-5", status: "todo",
 			issues: []record.Issue{
-				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1},
+				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", HandedOver: true, LastDispatchSeq: 1},
 			},
 			neverMerged: []string{"LEGION-5"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {

@@ -291,7 +291,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
 		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
 		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the lingering tree")
-		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
+		mustSpend(t, "the linger's expiry", apply("linger", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
 		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
 			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, so no merge of its tree's ends it", got, child.Key, linkedPR)
 		}
@@ -314,7 +314,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		if check := productionCheck(t, pool, child.Key); check != nil {
 			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want none while %s is in the workflow", child.Key, check, child.Key)
 		}
-		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
+		mustSpend(t, "the linger's expiry", apply("linger", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
 		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
 			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and it has no check to wait on", got, child.Key, linkedPR)
 		}

@@ -35,7 +35,7 @@ func parkRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
 func parkedDecisionNotices(t *testing.T, pool *pgxpool.Pool) []effect {

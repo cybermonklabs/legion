@@ -283,7 +283,7 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: &parent,
 		Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}, phase.Testing)

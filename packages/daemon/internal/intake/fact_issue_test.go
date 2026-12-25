@@ -45,7 +45,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"TaskConfirmed":             TaskConfirmed{Issue: issue},
 		"GateRequestFound":          GateRequestFound{Issue: issue},
 		"CatchUpApplied":            CatchUpApplied{Issue: issue},
-		"LingerExpired":             LingerExpired{Issue: issue},
+		"TreeCloseDue":              TreeCloseDue{Issue: issue},
 		"CheckReport":               CheckReport{Issue: issue},
 		"CheckWakeDue":              CheckWakeDue{Issue: issue},
 		"CheckLookEnded":            CheckLookEnded{Issue: issue},

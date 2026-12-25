@@ -132,8 +132,8 @@ func TestATreeCloseDueEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			}
 			parked := issueRecord(t, pool, root.Key)
 			engine.cfg.Clock = func() time.Time { return parked.LingerUntil.Add(time.Second) }
-			apply("expire-linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
-			apply("expire-linger-again", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
+			apply("expire-linger", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation})
+			apply("expire-linger-again", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation})
 			writes := stepWrites(t, pool, "LEGION-209")
 			wantWrites := 2
 			if tc.wantEnd {

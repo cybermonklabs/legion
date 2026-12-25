@@ -155,7 +155,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			until := fixedNow.Add(time.Hour)
 			putIssue(t, pool, record.Issue{Key: bootRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 			root := bootRoot
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: tc.labelled, LastSeq: 7},

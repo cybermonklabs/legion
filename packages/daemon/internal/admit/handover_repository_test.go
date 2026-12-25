@@ -26,7 +26,7 @@ func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 		for _, put := range []error{
 			seedPut(ctx, tx, records, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-				HandedOver: handed, LingerUntil: &until, LastDispatchSeq: 3}),
+				HandedOver: handed, LastDispatchSeq: 3}),
 			seedPut(ctx, tx, records, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedChild, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),

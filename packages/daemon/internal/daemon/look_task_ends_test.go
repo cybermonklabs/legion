@@ -210,8 +210,7 @@ func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.Product
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-		LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
 	check := record.ProductionCheck{
 		Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",

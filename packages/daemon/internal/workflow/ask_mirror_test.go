@@ -447,7 +447,7 @@ func parkedAskRoot() record.Issue {
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
+		HandedOver: true, LastDispatchSeq: 1}
 }
 
 func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDecision {

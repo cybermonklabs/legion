@@ -51,7 +51,7 @@ func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: handOverRaceRoot, Project: "LEGION", Title: handOverRaceRoot,
-			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}, phase.Done); err != nil {
+			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true}, phase.Done); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceChild, Repo: "acme/widgets", DefaultBranch: "main",

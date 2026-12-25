@@ -55,7 +55,7 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	if _, err := pool.Exec(t.Context(), "update issues set status = 'done', dispatch_status = 'done' where key = $1", root); err != nil {
 		t.Fatalf("record the status the person's close shows: %v", err)
 	}
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 	assertHandedOver(t, pool, grandchild, root, 7)
 }
@@ -98,7 +98,7 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 				t.Fatalf("record the status the person's close shows: %v", err)
 			}
 
-			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+			apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 			assertHandedOver(t, pool, child, root, 7)
 		})

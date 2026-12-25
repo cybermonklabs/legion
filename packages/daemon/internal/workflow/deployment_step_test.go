@@ -1519,7 +1519,7 @@ func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
 
-	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
+	applyRefusingNothing(t, pool, engine, intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation})
 
 	wantEachRole(t, superviseRequests(t, pool, "tree_close"), root.Key, "")
 }

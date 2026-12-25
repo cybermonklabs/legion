@@ -51,7 +51,7 @@ alter table outbox add constraint outbox_kind_check check (kind in (
 
 var mainsOutboxKinds = []string{
 	"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
-	"linger_close", "workspace_remove", "merge_queue_publish", "issue_branch", "issue_suspend",
+	"tree_close_due", "workspace_remove", "merge_queue_publish", "issue_branch", "issue_suspend",
 	"auto_merge_disable", "ready_merge", "check_wake", "check_look", "check_bound",
 	"phase_ended", "issue_bundle", "issue_release", "gated_steps_publish", "claim_release",
 	"hook_prompt", "design_gates_publish",

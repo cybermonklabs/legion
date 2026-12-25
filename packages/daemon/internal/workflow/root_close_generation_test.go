@@ -77,7 +77,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || lingers {
 		t.Fatalf("after the next change, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, not lingering", root, generation, treeGeneration, lingers)
 	}
-	apply("timer", "linger-4", intake.LingerExpired{Issue: root, Generation: 4})
+	apply("timer", "linger-4", intake.TreeCloseDue{Issue: root, Generation: 4})
 	closesNothing("after the expiry of the linger of generation 4 under the next change")
 
 	apply("api", "close-5", intake.CloseRoot{Issue: root, Reason: "the next change is made"})
@@ -92,14 +92,14 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	if err != nil || fmt.Sprint(lingerRows) != "[4 5]" {
 		t.Fatalf("the linger rows of %s name the generations %v, %v; want [4 5]", root, lingerRows, err)
 	}
-	apply("timer", "linger-4-again", intake.LingerExpired{Issue: root, Generation: 4})
-	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 4), intake.LingerExpired{Issue: root, Generation: 4})
+	apply("timer", "linger-4-again", intake.TreeCloseDue{Issue: root, Generation: 4})
+	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 4), intake.TreeCloseDue{Issue: root, Generation: 4})
 	closesNothing("after the expiry of the linger of generation 4 in the linger of generation 5")
 	if generation, _, lingers := generations(); generation != 5 || !lingers {
 		t.Fatalf("after the expiry of generation 4, %s stands at generation %d, lingering %t; want the linger of 5 standing", root, generation, lingers)
 	}
 
-	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 5), intake.LingerExpired{Issue: root, Generation: 5})
+	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 5), intake.TreeCloseDue{Issue: root, Generation: 5})
 	if treeCloses, removals := closes(); treeCloses != len(claim.Roles) || removals != 1 {
 		t.Fatalf("after the expiry of the linger of generation 5, %d tree closes and %d workspace removals are queued, want %d and 1",
 			treeCloses, removals, len(claim.Roles))

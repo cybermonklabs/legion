@@ -21,7 +21,7 @@ import (
 
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
-	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1}
+	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "tree_close_due": 1}
 	parkedChild := map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 1}
 	for _, tc := range []struct {
 		name     string

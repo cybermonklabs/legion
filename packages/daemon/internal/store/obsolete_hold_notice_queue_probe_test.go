@@ -43,7 +43,7 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 		{name: "basis-ended", kind: "notice", payload: `{"kind":"basis-ended","role":"architect","version":2,"ref":"dispatch://LEGION-208/spec","reason":"The step no longer waits on this approval request."}`},
 		{name: "phase-finished", kind: "notice", payload: `{"kind":"phase-finished","role":"tester","phase":"testing","reason":"Testing passed."}`},
 		{name: "same-entry start", kind: "supervise", payload: `{"op":"start","tree":"LEGION-208","role":"tester","claim":"legion-legion-legion-208-checks","task":"Test the revised behavior.","planTask":"verify","phase":"testing","generation":2,"entry":7,"resendEntry":true,"needsSlot":true}`},
-		{name: "linger close", kind: "linger_close", payload: `{"generation":2}`},
+		{name: "linger close", kind: "tree_close_due", payload: `{"generation":2}`},
 	}
 	queue := func(i int) {
 		t.Helper()

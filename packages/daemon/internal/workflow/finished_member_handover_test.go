@@ -34,7 +34,7 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 		Status: "done", Title: "root", Rank: "U"})
 	recordTheStatusAMoveShows(t, pool, root, "done")
 
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 	assertHandedOver(t, pool, revived, root, 7)
 	if got := handoverFences(t, pool); len(got) != 1 || got[0] != revived {

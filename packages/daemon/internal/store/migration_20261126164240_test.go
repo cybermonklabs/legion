@@ -196,8 +196,8 @@ func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *te
 	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "task": "a phase"}`)
 	queue("supervise", `{"op": "suspend", "tree": "LEGION-5101", "role": "implementer", "generation": 1}`)
 	queue("retro_bound", `{"generation": 2}`)
-	queue("linger_close", `{"generation": 1, "retrosEnded": "2026-11-26T10:00:00Z"}`)
-	queue("linger_close", `{"generation": 1}`)
+	queue("tree_close_due", `{"generation": 1, "retrosEnded": "2026-11-26T10:00:00Z"}`)
+	queue("tree_close_due", `{"generation": 1}`)
 
 	seed.exec(wayBackOf(t, runRetrosVersion, runRetrosRelease))
 

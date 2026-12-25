@@ -409,7 +409,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test", true)
+		return engine.stopTree(ctx, tx, root, "done", retroClosePlan{}, "a test", true)
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}
@@ -428,7 +428,7 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", TreeCloseEventID(root.Key, root.Generation),
-		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
+		intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
 	closes := superviseRowsOf(t, pool, member.Key, "tree_close")

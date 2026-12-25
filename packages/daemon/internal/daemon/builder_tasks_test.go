@@ -353,7 +353,7 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: builderLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
+		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	parent := root.Key
 	r.put(root, record.Issue{Key: builderMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,

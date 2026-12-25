@@ -47,7 +47,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			root := record.Issue{
 				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1,
-				Status: "done", Rank: "A", LingerUntil: &until, HandedOver: handed, LastDispatchSeq: 1,
+				Status: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 1,
 			}
 			putIssue(t, pool, root)
 			inTx(t, pool, func(tx pgx.Tx) {

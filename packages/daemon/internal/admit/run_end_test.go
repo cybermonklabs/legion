@@ -334,7 +334,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			closeFinishingTree(t, pool, admission, engine)
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
-			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
+			fact: intake.TreeCloseDue{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
 		"PullRequestMergeability": {{name: "a second conflict read confirms the head and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow}, keeps: awaiting,

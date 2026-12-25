@@ -326,7 +326,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	r.gate(mnwRoot)
 	gates := r.gates(mnwRoot)
 	rt.FailCleanupTree(errors.New("the runtime's release of the tree failed for now"))
-	r.apply("outbox", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+	r.apply("outbox", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	r.runAll()
 	if state := machine.Claim().State; state != supervise.StateQueued {
 		t.Fatalf("the architect after its tree's close = %s, want queued, its session ended", state)

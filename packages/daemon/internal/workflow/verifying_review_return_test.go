@@ -358,7 +358,7 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: tree, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: tree,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			member.Tree, member.Parent = tree, &tree
 			seedIssue(t, rig.pool, member)
 			rig.engine.cfg.ProductionCheckRole = ""

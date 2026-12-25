@@ -61,7 +61,7 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			parent := oldRoot
 			putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
-				Generation: 1, Status: "done", LingerUntil: &until})
+				Generation: 1, Status: "done"})
 			putIssue(t, pool, record.Issue{Key: root, Tree: oldRoot, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root", Phase: phase.Accepting,
 				Generation: 1, Status: "needs_review", Rank: "A", LastDispatchSeq: 1})

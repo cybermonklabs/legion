@@ -3,7 +3,6 @@ package record
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -70,9 +69,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	t.Parallel()
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
-	until := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
-	lingering := newsMember(newsRoot, phase.Merging)
-	lingering.LingerUntil = &until
+	lingering := newsMember(newsRoot, phase.Done)
 	heldImplementing := newsMember(sibling, phase.Held)
 	heldImplementing.Hold = &Hold{From: phase.Implementing}
 	heldFromMerging := newsMember(child, phase.Held)
@@ -218,7 +215,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Untold: map[string]UntoldReason{newsRoot: UntoldMerged, child: UntoldNotConcerned}},
 		},
 		{
-			name: "a lingering tree owes nothing, its architect included",
+			name: "a tree that left the workflow owes nothing, its architect included",
 			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
 				Members: []Issue{lingering, newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),

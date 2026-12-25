@@ -236,7 +236,7 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	linger := time.Now().Add(-time.Minute)
 	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
-		Generation: 1, Phase: phase.Done, Status: "done", LingerUntil: &linger})
+		Generation: 1, Phase: phase.Done, Status: "done"})
 	closed, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, testProject, oldTree, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve previous tree cleanup: reserved = %t, err = %v", reserved, err)

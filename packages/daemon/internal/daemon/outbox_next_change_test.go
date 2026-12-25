@@ -72,7 +72,7 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		parent := root
 		member.Tree, member.Parent = root, &parent
 		putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: root, Title: root, Phase: phase.Done, Generation: 3, Status: "done", LingerUntil: &until})
+			Project: "LEGION", Tree: root, Title: root, Phase: phase.Done, Generation: 3, Status: "done"})
 		fence = &record.Handover{Issue: key, Tree: root, Generation: 3}
 		payload = record.HandOverStatusWrite("todo", "in_progress", root, 3)
 		shown.Labels = []string{"repo:x"}

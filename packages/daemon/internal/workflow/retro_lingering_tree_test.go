@@ -39,7 +39,7 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 }
 
 func lingerEndComesDue(r *retroRig) error {
-	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", TreeCloseEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1},
 		r.engine, admissionStub{})
 	return err
 }

@@ -57,7 +57,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 		ctx, records := context.Background(), record.NewStore()
 		puts := []error{
 			seedPut(ctx, tx, records, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until,
+				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done",
 				ViewOf: carryAncestor}),
 			seedPut(ctx, tx, records, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryChild, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",

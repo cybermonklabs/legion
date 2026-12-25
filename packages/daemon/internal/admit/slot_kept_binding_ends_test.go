@@ -254,7 +254,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			signOffForKeptSlot(t, pool, admission, work)
 			runStart(t, pool, work)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
+			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
 			handover := status(work, "todo", 2)
 			handover.Parent, handover.DaemonActor = pathsRoot, true
 			pwApplied(t, pool, admission, "dispatch", "carry-orphan", handover)

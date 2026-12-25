@@ -30,9 +30,6 @@ func TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays(t *t
 			if cfg.ProductionCheckBound != tc.want {
 				t.Errorf("ProductionCheckBound = %s, want %s", cfg.ProductionCheckBound, tc.want)
 			}
-			if cfg.Linger != 72*time.Hour {
-				t.Errorf("Linger = %s, want its own default untouched by production_check_hours", cfg.Linger)
-			}
 		})
 	}
 }

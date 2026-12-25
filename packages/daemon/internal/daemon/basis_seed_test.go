@@ -1131,7 +1131,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 		{Key: parked, Tree: parked, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
 			Rank: "W", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		{Key: lingering, Tree: lingering, Project: "LEGION", Title: "lingering", Phase: phase.Done, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: "X", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
+			Rank: "X", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	} {
 		putOutboxIssue(t, rig.pool, rig.records, issue)
 		openTree(t, rig.pool, "LEGION", issue.Key)

@@ -159,8 +159,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
-		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
-		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
+		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true}, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

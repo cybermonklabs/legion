@@ -41,9 +41,11 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		}
 	}
 	records := record.NewStore()
+	lingerOf := map[string]*time.Time{}
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
+		lingerOf[key] = linger
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
-			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
+			DispatchStatus: status, Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets"}
 	}
 	parent := "LEGION-1"
@@ -69,7 +71,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)`,
 				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
-				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, lingerOf[issue.Key], issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}

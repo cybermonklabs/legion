@@ -47,7 +47,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		records := record.NewStore()
 		until := time.Now().Add(-time.Minute)
 		issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-			Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
+			Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 		putOutboxIssue(t, pool, records, issue)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, issue.Key, "checker")

@@ -382,7 +382,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
 			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
-			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
+			rcApply(r.t, r.pool, r.admission, "linger", intake.TreeCloseDue{Issue: ncwRoot, Generation: 1})
 			r.handOverWaits()
 			return r.lastRow()
 		}, move: func(r *ncwRig) {

@@ -294,7 +294,7 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 
 func (r *retroRig) expireLinger(t *testing.T) {
 	t.Helper()
-	r.apply("linger:LEGION-208:1", intake.LingerExpired{Issue: "LEGION-208", Generation: 1})
+	r.apply("linger:LEGION-208:1", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1})
 }
 
 func (r *retroRig) readmits(t *testing.T, key string) {
@@ -1508,7 +1508,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 
 	r.at(2 * time.Hour)
 	deadline := lastOutboxID(t, r.pool)
-	if err := apply(TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := apply(TreeCloseEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end with the root's retro open = %v, want it applied at its deadline", err)
 	}
 	if fences, writes := handoverFences(t, r.pool), rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), deadline); !slices.Equal(fences, []string{"LEGION-209"}) || len(writes) != 1 {
@@ -1540,7 +1540,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	if got := closes(reported); got["LEGION-208/architect"] != 0 || got["LEGION-208/workspace"] != 0 {
 		t.Fatalf("close rows of the root at its retro's end = %v, want none before the hour has passed", got)
 	}
-	fact := intake.LingerExpired{Issue: "LEGION-208", Generation: 1, RetrosEnded: queued.RetrosEnded}
+	fact := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1, RetrosEnded: queued.RetrosEnded}
 	id := TreeCloseAfterRetrosEventID("LEGION-208", 1, *queued.RetrosEnded)
 	if err := apply(id, fact); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the deferred close before its hour = %v, want a wait", err)
@@ -1643,7 +1643,7 @@ func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, ma
 	if err := json.Unmarshal(queued[0].payload, &payload); err != nil || payload.Generation != 1 || payload.RetrosEnded == nil || !payload.RetrosEnded.Equal(ended) {
 		t.Fatalf("the linger_close row = %s (%v), want generation 1 naming the retro's end %s", queued[0].payload, err, ended)
 	}
-	return ended, intake.LingerExpired{Issue: "LEGION-208", Generation: 1, RetrosEnded: payload.RetrosEnded}
+	return ended, intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1, RetrosEnded: payload.RetrosEnded}
 }
 
 func (h *hourAfterRetros) endedBy(t *testing.T, key string, run uint64, mark int64) {
@@ -1742,7 +1742,7 @@ func (h *hourAfterRetros) lingerEnds(t *testing.T) map[string]int {
 	}
 	h.clock.now = root.LingerUntil.Add(time.Minute)
 	mark := lastOutboxID(t, h.pool)
-	if err := h.fromOutbox(TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := h.fromOutbox(TreeCloseEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end = %v, want it applied", err)
 	}
 	return h.closesSince(t, mark)

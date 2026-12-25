@@ -377,7 +377,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		issue record.Issue
 	}{
 		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
-		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)

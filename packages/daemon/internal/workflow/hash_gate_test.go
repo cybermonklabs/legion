@@ -219,7 +219,7 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 	}
 	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
 	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
-		DispatchStatus: "backlog", Rank: "U", LingerUntil: &until}
+		DispatchStatus: "backlog", Rank: "U"}
 	var outcome record.RelayOutcome
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)

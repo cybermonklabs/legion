@@ -340,7 +340,7 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
-	if got := rig.rows(waitRoot, "linger_close"); got != 1 {
+	if got := rig.rows(waitRoot, "tree_close_due"); got != 1 {
 		t.Fatalf("linger_close rows = %d, want the root's tree lingering", got)
 	}
 }
@@ -627,7 +627,7 @@ func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 	rig := newWaitRig(t, "")
 	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")

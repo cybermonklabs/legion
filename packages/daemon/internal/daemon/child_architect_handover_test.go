@@ -37,7 +37,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	}
 
 	called := len(rig.rt.Calls())
-	rig.apply("linger-end", intake.LingerExpired{Issue: doorRoot, Generation: 1})
+	rig.apply("linger-end", intake.TreeCloseDue{Issue: doorRoot, Generation: 1})
 	rig.drain()
 	if !slices.ContainsFunc(rig.dispatch.handOvers, func(written string) bool { return strings.HasPrefix(written, doorChild+" todo") }) {
 		t.Fatalf("the linger's end wrote the hand-overs %v, want %s handed to Legion as todo", rig.dispatch.handOvers, doorChild)

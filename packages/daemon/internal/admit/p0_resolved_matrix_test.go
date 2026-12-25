@@ -256,7 +256,7 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 					until := fixedNow.Add(time.Hour)
 					putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 						Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
-						Rank: "Bz", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+						Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 					matrixMember(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", k.shape)
 				}},
 			} {

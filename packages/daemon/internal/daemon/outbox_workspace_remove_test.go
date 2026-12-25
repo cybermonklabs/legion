@@ -52,7 +52,7 @@ func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) 
 	t.Parallel()
 	until := time.Now().Add(-time.Minute)
 	done := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", Rank: "A", LingerUntil: &until}
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", Rank: "A"}
 	rig := newWorkspaceRemovalRig(t, done)
 	beside := filepath.Dir(rig.working.Dir)
 	for _, dir := range []string{"legion-208", "legion-208.b", "legion-208.c.2", "legion-208.c.2.removing", "legion-208.d.removing",

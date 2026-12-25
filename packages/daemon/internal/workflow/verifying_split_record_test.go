@@ -128,7 +128,7 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: treeRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: treeRoot,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			member.Tree, member.Parent = treeRoot, &treeRoot
 			seedIssue(t, rig.pool, member)
 			rig.engine.cfg.ProductionCheckRole = ""

@@ -335,7 +335,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("ApplyFact merged echo: %v", err)
 	}
 	assertPhase(t, pool, phase.Verifying)
-	assertOutboxCount(t, pool, "linger_close", 0)
+	assertOutboxCount(t, pool, "tree_close_due", 0)
 	assertOutboxCount(t, pool, "dispatch_status", 1)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
@@ -362,12 +362,12 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, "tree_close_due", 1)
 	assertOutboxCount(t, pool, "dispatch_status", 4)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-stale", intake.LingerExpired{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-stale", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact stale linger expiry: %v", err)
 	}
 	if stopped := superviseRequests(t, pool, "tree_close"); !sameCounts(stopped, everyClaim) {

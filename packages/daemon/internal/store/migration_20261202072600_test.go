@@ -23,7 +23,7 @@ func refusedBy(err error, code, constraint string) bool {
 
 var kindsBeforeTaskCopies = []string{
 	"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
-	"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",
+	"tree_close_due", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",
 	"check_look", "check_bound", "role_message", "phase_ended", "issue_bundle", "issue_release",
 	"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
 	"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",

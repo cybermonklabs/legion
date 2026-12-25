@@ -22,7 +22,7 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a parked root", Phase: phase.Done, Generation: 1,
-		Status: "in_progress", Rank: "A", HandedOver: true, LingerUntil: &until})
+		Status: "in_progress", Rank: "A", HandedOver: true})
 	putIssue(t, pool, record.Issue{Key: member, Tree: root, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a member mid-phase", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "A1"})

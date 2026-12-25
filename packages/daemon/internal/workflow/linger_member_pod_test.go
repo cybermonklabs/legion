@@ -49,7 +49,7 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 			rig := newWaitRig(t, claim.RoleTester)
 			until := rig.now.Add(30 * 24 * time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-				Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			rig.mergeChild()
 			checks := []dispatch.CheckBlock{noResult("c-after", waitChildMerge)}

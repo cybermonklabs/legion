@@ -443,7 +443,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
-			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
+			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true,
 			LastDispatchSeq: 1}, phase.Done)
 		return err
 	})
@@ -554,8 +554,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
-				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1}, phase.Done)
 			return err
 		})
 		r.seedGates(root, criteria, spec)

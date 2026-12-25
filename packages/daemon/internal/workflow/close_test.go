@@ -63,7 +63,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			if childPhase != phase.Done {
 				t.Fatalf("child phase = %s, want parked in done", childPhase)
 			}
-			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, "tree_close_due", 0)
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {
 				if stopped["LEGION-209/"+string(role)] != 1 || stopped["LEGION-208/"+string(role)] != 0 {
@@ -109,7 +109,7 @@ func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	if rootPhase != phase.Done || !lingering {
 		t.Fatalf("root in triage: phase=%s lingering=%t, want its tree lingering", rootPhase, lingering)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, "tree_close_due", 1)
 }
 
 func noticeKinds(t *testing.T, pool *pgxpool.Pool, issue string) []record.NoticeKind {
@@ -170,7 +170,7 @@ func issueSuspensions(t *testing.T, pool *pgxpool.Pool, issue string) []record.I
 func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 	t.Parallel()
 	until := time.Date(2026, 9, 23, 5, 0, 0, 0, time.UTC)
-	lingering := &record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Generation: 7, LingerUntil: &until}
+	lingering := &record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Generation: 7}
 	for _, tc := range []struct {
 		name      string
 		id        int64

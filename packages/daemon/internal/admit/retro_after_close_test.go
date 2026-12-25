@@ -222,7 +222,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}
 			now = closed.LingerUntil.Add(time.Minute)
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.TreeCloseEventID(root, 1), intake.LingerExpired{Issue: root, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.TreeCloseEventID(root, 1), intake.TreeCloseDue{Issue: root, Generation: 1},
 				engine, admission); err != nil {
 				t.Fatalf("the linger's end with the child's retro open: %v", err)
 			}

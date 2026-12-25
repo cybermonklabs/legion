@@ -75,9 +75,9 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	github := newTwoOwnersGitHub(t)
 	until := time.Now().Add(time.Hour)
 	widgets := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Widgets",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 	tools := record.Issue{Key: "LEGION-209", Repo: "zeta/tools", DefaultBranch: "release/v7.1", GitHubRepo: "zeta/tools", Project: "LEGION", Tree: "LEGION-209", Title: "Tools",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "V", LingerUntil: &until}
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
 	putOutboxIssue(t, pool, records, widgets)
 	putOutboxIssue(t, pool, records, tools)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
