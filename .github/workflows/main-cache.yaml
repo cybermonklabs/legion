@@ -398,24 +398,6 @@ jobs:
                   pass
           PY
 
-      # Reports only: every test above ran as it would without this step, nothing reads what it
-      # stores to skip a test, and its failure fails no job.
-      - name: Report the test keys of cistore_test
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          target=//packages/envoy/internal/cistore:cistore_test
-          query="$RUNNER_TEMP/testkeys-query.json"
-          bazel query "kind('go_library|go_test', deps($target))" --output=streamed_jsonproto > "$query"
-          store="$RUNNER_TEMP/testkeys-store"
-          if [[ -f "$RUNNER_TEMP/bazel-remote.pid" ]]; then
-            store=http://127.0.0.1:9093
-          fi
-          bazel run --config=ci //tools/testkeys -- ci -target "$target" -bep "$BEP_DIR/bep.json" \
-            -reports "$BEP_DIR" -bazel-query "$query" -commit "$TESTED_SHA" -store "$store"
-
       - name: Save Bazel repository cache on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

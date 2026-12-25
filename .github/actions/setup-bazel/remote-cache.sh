@@ -273,11 +273,6 @@ pending_uploads() {
       if (field[2] == "OK" && hex64(field[1])) accepted["ac:" field[1]] = 1
       next
     }
-    index($0, " PUT 200 ") {
-      n = split($NF, part, "/")
-      if (n == 3 && part[1] == "" && (part[2] == "ac" || part[2] == "cas") && hex64(part[3]) && part[3] != empty) accepted[part[2] ":" part[3]] = 1
-      next
-    }
     index($0, "S3 UPLOAD ") {
       split(after("S3 UPLOAD "), field, " ")
       key = object(field[2])
