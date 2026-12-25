@@ -630,7 +630,7 @@ func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 	h.observe(runtime.Alive)
 
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
 
 	h.conn.FailPrompt(nil)
@@ -640,11 +640,11 @@ func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
 	h.wantBudgets(Budgets{PromptFailures: 2})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptRetires: 1})
 	h.wantState(StateLaunching)
 
@@ -661,11 +661,11 @@ func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 		h.advance(testRPC)
 	}
 	h.wantBudgets(Budgets{PromptFailures: 2, PromptRetires: 1})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.observe(runtime.Alive)
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantCalls("Resume", 1)
 	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
 	h.wantState(StateFailed)
@@ -773,7 +773,7 @@ func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 			if stored := h.store.load(testToken).Budgets; stored != (Budgets{}) {
 				t.Errorf("stored budgets %+v, want the end of the run persisted", stored)
 			}
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
@@ -796,7 +796,7 @@ func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 			if p := h.pending(); !p.ConfirmedAt.IsZero() {
 				t.Fatalf("after the refused send the task is %+v, want it still owed", p)
 			}
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }

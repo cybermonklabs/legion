@@ -383,7 +383,7 @@ func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *test
 	if p := h.pending(); p.SendFailures != limit {
 		t.Errorf("the pending task records %d failed sends when the notice goes, want prompt_failure_limit %d", p.SendFailures, limit)
 	}
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
 
 	h.observe(runtime.Alive)
@@ -412,7 +412,7 @@ func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *test
 	if p := h.pending(); p.SendFailures != limit {
 		t.Errorf("the pending task records %d failed sends since the turn took it, want %d", p.SendFailures, limit)
 	}
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 
 	replaced := h.pending()
@@ -437,7 +437,7 @@ func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *test
 		t.Errorf("the notice's reason %q does not name the new task %s", got[1], h.pending().ID)
 	}
 	wantAnsweredFailures(t, h, limit, true)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 }
 
@@ -473,7 +473,7 @@ func TestBusyAnswersAreNotCountedTowardTheTasksAnsweredFailureNotice(t *testing.
 		t.Fatalf("told %d times after the third refusal, want once", len(got))
 	}
 	wantAnsweredFailures(t, h, h.m.deps.Limits.PromptFailures, true)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 }
 
@@ -516,7 +516,7 @@ func TestATasksAnsweredFailuresAndItsNoticeOutliveARestartAndARebuild(t *testing
 				t.Fatalf("told %d times after %d more answered failures past the %s, want still once: %q", len(got), limit, tc.name, got)
 			}
 			wantAnsweredFailures(t, h, 2*limit, true)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }
@@ -595,7 +595,7 @@ func TestAnswersThatComeAfterTheTurnWaitRanOutCountOnTheTask(t *testing.T) {
 	if p := h.pending(); p.SendFailures != 4 || !strings.Contains(p.LastSendError, agentRefusal) {
 		t.Errorf("the pending task records %d failed sends, the last %q; want the four late answers, the last naming %q", p.SendFailures, p.LastSendError, agentRefusal)
 	}
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 func TestANoTurnResultBeforeItsAcknowledgementIsSentAgainAtTheNextSweep(t *testing.T) {

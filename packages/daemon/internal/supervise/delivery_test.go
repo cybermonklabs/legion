@@ -519,7 +519,7 @@ func TestAnAgentThatRefusesEveryPromptIsNotStopped(t *testing.T) {
 	}
 
 	h.wantPrompts(7)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantCalls("Resume", 0)
 	h.wantBudgets(Budgets{})
 	h.wantState(StateReady)
