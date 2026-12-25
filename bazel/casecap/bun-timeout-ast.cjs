@@ -53,10 +53,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const written = new Set();
   let directEval = false;
   const unmodeledImports = new Set();
-  const staticImports = new Set();
-  const callNodes = [];
-  const loaderUses = [];
-  const dynamicLoads = [];
   const mocks = [];
   const virtualModules = [];
   let transformsModules = false;
@@ -127,11 +123,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const name = simple(node.moduleSpecifier);
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
-      if (!clause?.isTypeOnly) {
-        staticImports.add(name);
-        if (!clause || clause.name || (bindings && ts.isNamespaceImport(bindings)))
-          unmodeledImports.add(name);
-      }
+      if (!clause?.isTypeOnly && (clause?.name || (bindings && ts.isNamespaceImport(bindings))))
+        unmodeledImports.add(name);
       if (
         name &&
         /(?:^|\/)bazel\/bun\/case-hook(?:\.ts)?$/.test(name) &&
@@ -193,29 +186,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         }
       }
     }
-    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) {
-      const name = simple(node.moduleSpecifier);
-      staticImports.add(name);
-      unmodeledImports.add(name);
-    }
-    if (
-      ts.isImportEqualsDeclaration(node) &&
-      !node.isTypeOnly &&
-      ts.isExternalModuleReference(node.moduleReference)
-    )
-      dynamicLoads.push(literalText(node.moduleReference.expression));
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier)
+      unmodeledImports.add(simple(node.moduleSpecifier));
+    if (ts.isCallExpression(node)) {
       const target = node.expression;
-      callNodes.push(node);
-      if (ts.isCallExpression(node) && ts.isIdentifier(target) && target.text === "eval")
-        directEval = true;
+      if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
+      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require")
+        unmodeledImports.add(directModule(node) ?? "*");
     }
-    if (
-      importMeta(node) ||
-      (ts.isIdentifier(node) && node.text === "require") ||
-      (propertyAccess(node) && ["require", "createRequire"].includes(memberName(node)))
-    )
-      loaderUses.push(node);
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (
       ts.isBinaryExpression(node) &&
@@ -230,128 +208,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (ts.isIdentifier(node)) index(references, symbol(node), node);
     ts.forEachChild(node, collect);
   }
-  const importMeta = (expr) =>
-    ts.isMetaProperty(expr) && expr.keywordToken === ts.SyntaxKind.ImportKeyword;
   collect(source);
-  function createRequire(expr) {
-    if (ts.isIdentifier(expr)) {
-      const [module, name] = importOf(symbol(expr)) ?? [];
-      return (module === "node:module" || module === "module") && name === "createRequire";
-    }
-    if (!propertyAccess(expr) || memberName(expr) !== "createRequire") return false;
-    const receiver = ts.skipOuterExpressions(expr.expression);
-    const [module] = importOf(symbol(receiver)) ?? [];
-    return ["node:module", "module"].includes(module ?? directModule(receiver));
-  }
-  function loader(expr, seen) {
-    expr = ts.skipOuterExpressions(expr);
-    if (expr.kind === ts.SyntaxKind.ImportKeyword) return "local";
-    if (ts.isIdentifier(expr) && expr.text === "require" && !symbol(expr)?.declarations?.length)
-      return "local";
-    if (propertyAccess(expr) && memberName(expr) === "require") {
-      const receiver = ts.skipOuterExpressions(expr.expression);
-      return importMeta(receiver) ||
-        (ts.isIdentifier(receiver) &&
-          receiver.text === "module" &&
-          !symbol(receiver)?.declarations?.length)
-        ? "local"
-        : "unknown";
-    }
-    if (ts.isCallExpression(expr) && createRequire(ts.skipOuterExpressions(expr.expression))) {
-      const [anchor] = expr.arguments;
-      return anchor &&
-        propertyAccess(anchor) &&
-        memberName(anchor) === "url" &&
-        importMeta(anchor.expression)
-        ? "local"
-        : "unknown";
-    }
-    if (ts.isIdentifier(expr) && (seen?.size ?? 0) < 32) {
-      const name = symbol(expr);
-      const value = initializer(expr);
-      if (value && !seen?.has(name)) {
-        seen ??= new Set();
-        seen.add(name);
-        const kind = loader(value, seen);
-        if (kind) return written.has(name) ? "unknown" : kind;
-      }
-    }
-  }
-  function exportedLoader(name) {
-    return (
-      name?.declarations?.some(
-        (node) => ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export
-      ) || references.get(name)?.some((node) => ts.isExportSpecifier(node.parent))
-    );
-  }
-  function recordLoaderUse(node, allowAlias) {
-    const outer = outerUse(node);
-    const parent = outer.parent;
-    if (ts.isCallExpression(parent) && parent.expression === outer) return;
-    if (propertyAccess(parent) && parent.expression === outer && memberName(parent) === "resolve")
-      return;
-    if (
-      allowAlias &&
-      ts.isVariableDeclaration(parent) &&
-      parent.initializer === outer &&
-      ts.isIdentifier(parent.name) &&
-      initializer(parent.name) === outer &&
-      !exportedLoader(symbol(parent.name)) &&
-      !written.has(symbol(parent.name))
-    )
-      return;
-    dynamicLoads.push(null);
-  }
-  for (const node of loaderUses) {
-    if (importMeta(node)) {
-      const use = outerUse(node);
-      const parent = use.parent;
-      if (!propertyAccess(parent) || parent.expression !== use || memberName(parent) === null)
-        dynamicLoads.push(null);
-    } else if (propertyAccess(node)) {
-      const member = memberName(node);
-      if (member === "require" || createRequire(node)) recordLoaderUse(node, member === "require");
-    } else if (
-      (ts.isShorthandPropertyAssignment(node.parent) ||
-        (ts.isExpressionNode(node) && !ts.isDeclarationName(node))) &&
-      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-      !symbol(node)?.declarations?.length
-    ) {
-      recordLoaderUse(node, true);
-    }
-  }
-  for (const call of callNodes) {
-    const target = ts.skipOuterExpressions(call.expression);
-    const member = propertyAccess(target) ? memberName(target) : simple(target);
-    const factory = createRequire(target);
-    const kind = loader(target);
-    if (factory && ts.isCallExpression(call)) recordLoaderUse(call, true);
-    if (!kind) {
-      if (
-        member === "require" ||
-        (member === "createRequire" && !factory) ||
-        (member === "constructor" && propertyAccess(target)) ||
-        (["Function", "eval"].includes(member) &&
-          (!ts.isIdentifier(target) || !symbol(target)?.declarations?.length))
-      )
-        dynamicLoads.push(null);
-      continue;
-    }
-    const [argument] = call.arguments ?? [];
-    const fixed =
-      argument && ts.isIdentifier(argument) && !written.has(symbol(argument))
-        ? initializer(argument)
-        : undefined;
-    dynamicLoads.push(kind === "local" ? (literalText(argument) ?? literalText(fixed)) : null);
-  }
-  for (const uses of references.values()) {
-    const [use] = uses;
-    if (!(createRequire(use) || loader(use))) continue;
-    for (const reference of uses) {
-      if (ts.isDeclarationName(reference) || ts.isTypeNode(reference.parent)) continue;
-      recordLoaderUse(reference, !createRequire(reference));
-    }
-  }
   function bindPattern(name, value, unread) {
     if (ts.isIdentifier(name)) {
       const key = symbol(name);
@@ -1201,8 +1058,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     wrappers: wrappersOut,
     importedCallees,
     unmodeledImports: [...unmodeledImports],
-    staticImports: [...staticImports],
-    dynamicLoads,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),

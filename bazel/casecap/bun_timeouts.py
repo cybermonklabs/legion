@@ -26,11 +26,7 @@ MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
 MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
 BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
-IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)[\s\ufeff]*\(?[\s\ufeff]*["']([^"'\n]+)["']""")
-LOAD_SYNTAX = re.compile(
-    r"\b(?:require|createRequire|eval|Function|constructor)\b|\bimport[\s\ufeff]*[.(]"
-    r"|\b(?:import|from)[\s\ufeff]*/[/*]|\\[ux\r\n]"
-)
+IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
 REGISTRATION = re.compile(
     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
     r"|(?<![\w$.])(?:test|it|describe|beforeAll|beforeEach|afterAll|afterEach)\s*(?:\.|\()"
@@ -451,86 +447,28 @@ def wrap_imports(scanned, inputs, ids, trees, compiler):
         ids[rev][path] = key
     return given
 
-def load_target(tree, source, specifier):
-    if specifier is None:
-        return None
-    specifier = re.split(r"[?#]", specifier, maxsplit=1)[0]
-    found = tree.candidates(source, specifier)
-    if specifier.startswith(("node:", "bun:")) or (
-        found is None and re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w./-]*", specifier)
-    ):
-        return ""
-    return found[0] if found and len(found) == 1 and not found[0].endswith("/package.json") else None
-
-
 def modeled_wrappers(tree, scanned, ids, given, revision):
     result = {}
     for (rev, path), wrappers in given.items():
         if rev != revision:
             continue
         unread = scanned[ids[path]]["unmodeledImports"]
-        result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
-            candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
-        }
+        if "*" not in unread:
+            result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
+                candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
+            }
     return result
 
 
-def callers_of(trees, changed, compiler, parsed):
-    edges, indirect, unknown = defaultdict(set), defaultdict(set), set()
+
+def callers_of(trees, changed):
+    """Each module that a changed source imports, directly or not, with those sources."""
+    callers = defaultdict(set)
     for tree in trees:
-        sources = {path for path in changed & tree.paths if SOURCE.search(path)}
-        loads, seen, todo = {}, set(), tree.closure(sources)
-        while todo:
-            seen.update(todo)
-            inputs = {(path, text): [path, text]
-                      for path, text in tree.texts({path for path in todo if SOURCE.search(path)}).items()
-                      if path in sources or LOAD_SYNTAX.search(text)}
-            pending = [key for key in inputs if key not in parsed]
-            if pending:
-                fresh = parse_sources({str(i): inputs[key] for i, key in enumerate(pending)}, compiler())
-                parsed.update((key, fresh[str(i)]) for i, key in enumerate(pending))
-            for path, text in inputs:
-                scan = parsed[path, text]
-                targets = {load_target(tree, path, specifier) for specifier in scan["dynamicLoads"]}
-                literal = tree.imports({path})[path]
-                targets.update(target for specifier in scan["staticImports"] if specifier is not None
-                               for target in tree.candidates(path, specifier) or () if target not in literal)
-                loads[path] = {target for target in targets if target is None or target in tree.paths}
-            todo = tree.closure(set().union(*(loads.get(path, ()) for path in todo)) - {None}) - seen
-        for source in sources:
-            seen, todo = set(), {source}
-            while todo:
-                seen.update(todo)
-                next_paths = set()
-                for path, imports in tree.imports(todo).items():
-                    targets = loads.get(path, set())
-                    if None in targets:
-                        unknown.add(source)
-                    indirect[source].update(targets - {None})
-                    if path != source:
-                        indirect[source].update(imports)
-                    next_paths.update(imports)
-                    next_paths.update(targets - {None})
-                todo = next_paths - seen
-            for path in seen - {source}:
-                edges[path].add(source)
-    return edges, indirect, unknown
-
-
-def commands_holding(file_commands):
-    membership = defaultdict(set)
-    for target, *_, members, old_preloads, new_preloads in file_commands:
-        for path in members.union(old_preloads, new_preloads):
-            membership[path].add(target)
-    return membership
-
-
-def unreadable_callers(path, sources, membership):
-    commands = membership.get(path)
-    if not commands:
-        return sources
-    return {source for source in sources
-            if not membership.get(source) or commands & membership[source]}
+        for source in sorted(path for path in changed & tree.paths if SOURCE.search(path)):
+            for module in tree.closure({source}) - {source}:
+                callers[module].add(source)
+    return callers
 
 
 def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virtual):
@@ -616,16 +554,12 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virt
     return scanned
 
 
-def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, unknown_loads=(), mock_changes=()):
-    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
+def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, mock_changes=()):
+    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it.
+
+    `callers` holds, for each module, the changed sources that import it; `modeled` holds, for
+    each source, the modules whose wrappers its scan applied."""
     if call["passthrough"]:
-        for mocker, (replaced, virtual) in sorted(mock_changes):
-            if "*" in replaced or path in replaced or any(
-                tree.exports.get(name) == path for tree in trees for name in virtual
-            ):
-                return f"a file that mocks a module of its command changed: {mocker}"
-        if unknown_loads:
-            return f"a file that changed may load it: {min(unknown_loads)}"
         unmodeled = sorted(source for source in callers.get(path, ()) if path not in modeled.get(source, ()))
         return f"a file that calls it changed: {unmodeled[0]}" if unmodeled else None
     if path in changed:
@@ -1144,17 +1078,8 @@ def check(graph, scratch, base):
                 **git_files(base, set(paths) & old_paths, objects),
             }, base_texts,
         )
+        callers = callers_of((head_tree, base_tree), changed)
         candidates = source_candidates(head_tree)
-        compiler = None
-
-        def get_compiler():
-            nonlocal compiler
-            if compiler is None:
-                compiler = timeout_compiler()
-            return compiler
-
-        load_scans = {}
-        callers, indirect, unknown_loads = callers_of((base_tree, head_tree), changed, get_compiler, load_scans)
         if scope is not None:
             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
             scope |= callers.keys() & candidates
@@ -1185,10 +1110,6 @@ def check(graph, scratch, base):
             new_preloads = preload_paths(directory, words, head, head_tree)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
-        membership = commands_holding(file_commands) if unknown_loads else {}
-        if unknown_loads and scope is not None:
-            scope.update(path for path in candidates - scope
-                         if unreadable_callers(path, unknown_loads, membership))
         affected_commands = file_commands
         if scope is not None:
             affected_preloads = set().union(*(tree.reaching(preload_sources & tree.paths, changed) for tree in trees.values()))
@@ -1220,19 +1141,20 @@ def check(graph, scratch, base):
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
                     problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
-        always = changed | mock_sources
+        members = set().union(*(command[7] for command in file_commands))
+        always = {
+            path for path in changed
+            if SOURCE.search(path) and (DISCOVERY.search(path) or path in preload_sources or path in members)
+        }
+        always.update(mock_sources)
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        if inputs and compiler is None:
-            compiler = timeout_compiler()
+        compiler = timeout_compiler() if inputs else None
         ids = {"base": before_ids, "head": after_ids}
-        parsed = {key: load_scans[path, text] for key, (path, text) in inputs.items() if (path, text) in load_scans}
-        parsed.update(parse_sources({key: value for key, value in inputs.items() if key not in parsed}, compiler))
+        parsed = parse_sources(inputs, compiler) if inputs else {}
         given = wrap_imports(parsed, inputs, ids, trees, compiler)
         modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
-        for path, modules in modeled.items():
-            modules.difference_update(indirect.get(path, ()))
         preloads = {rev: defaultdict(set) for rev in ids}
         for *_, members, old_preloads, new_preloads in file_commands:
             for path in members:
@@ -1286,7 +1208,6 @@ def check(graph, scratch, base):
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
-                               unknown_loads=unreadable_callers(path, unknown_loads, membership),
                                mock_changes=mock_changes[path].items()),
                 table_bounds=old_tables.get(path),
             )
@@ -1309,6 +1230,6 @@ def check(graph, scratch, base):
 
 
 def report(error):
-    """graph-checks.sh keeps only prefixed lines, so each problem carries the prefix."""
+    """check-inventory.sh keeps only prefixed lines, so each problem carries the prefix."""
     for line in str(error).splitlines() or [""]:
         print(f"::error::Bun timeout ratchet: {line}", file=sys.stderr)

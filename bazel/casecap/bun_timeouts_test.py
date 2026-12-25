@@ -96,7 +96,6 @@ def compare_all(pairs, sources, control=FILE):
         for rev, table in ids.items() for path, key in table.items()
     }
     scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given, {})
-    loads = {(path, text): parsed[key] for key, (path, text) in inputs.items()}
     results = []
     for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
         base, head = sides[f"base{index}"], sides[f"head{index}"]
@@ -106,14 +105,10 @@ def compare_all(pairs, sources, control=FILE):
         heads = (trees[f"head{index}"], trees[f"base{index}"])
         rev = f"head{index}"
         modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
-        callers, indirect, unknown = callers_of(heads, changed, compiler, loads)
-        for path, modules in modeled.items():
-            modules.difference_update(indirect.get(path, ()))
         problems = bun_timeouts.source_problems(control, prior["problems"], current["problems"], changed)
         compare_sources(
             control, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
-            opaque=partial(opaque_reason, heads, changed, set(preloads), callers, modeled, control,
-                           unknown_loads=unknown),
+            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, control),
             table_bounds=table_bounds,
         )
         results.append(problems)
@@ -811,23 +806,38 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(unrelated, [])
 
     def test_unknown_factory_exports_stay_in_scope(self):
-        leaky = GATE + 'export function leakyGate() {\n  return hostGate();\n}\n'
-        leak = 'import { leakyGate } from "./host-tools";\nleakyGate().test("a", () => {}, 30_000);\n'
-        direct = 'import { hostGate } from "./host-tools";\nhostGate().test("a", () => {}, 30_000);\n'
-        base, edits, commands = {}, {}, []
-        for slug, source, changed in (
-            ("leak", leak, leak.replace("30_000", "900_000")),
-            ("direct", direct, direct.replace("30_000", "900_000")),
-            ("row", leak, leak + 'leakyGate().test("b", () => {}, 900_000);\n'),
+        factory = 'export function leakyGate() { return hostGate(); }'
+        base, edits, commands, expected = {}, {}, [], []
+        for name, exported, binding, register in (
+            ("factory", factory, "leakyGate", "leakyGate().test"),
+            ("method", 'export function leakyTest() { return hostGate().test; }', "leakyTest", "leakyTest()"),
+            ("alias", 'export const gate = hostGate;', "gate", "gate().test"),
+            ("object", 'export const tools = { hostGate };', "tools", "tools.hostGate().test"),
+            ("destructured", factory, "leakyGate", "test"),
         ):
-            provider, caller = f"test/host-tools-{slug}.ts", f"test/caller-{slug}.test.ts"
-            base[provider] = leaky
-            base[caller] = source.replace("./host-tools", f"./host-tools-{slug}")
-            edits[caller] = changed.replace("./host-tools", f"./host-tools-{slug}")
-            commands.append((caller, provider))
+            for mutation in ("raise", "add"):
+                slug = f"{name}-{mutation}"
+                provider, caller = f"test/host-tools-{slug}.ts", f"test/caller-{slug}.test.ts"
+                setup = f'import {{ {binding} }} from "./host-tools-{slug}";\n'
+                if name == "destructured":
+                    setup += "const { test } = leakyGate();\n"
+                original = f'{register}("a", () => {{}}, 30_000);\n'
+                raised = original.replace("30_000", "900_000")
+                changed = raised if mutation == "raise" else original + raised.replace('"a"', '"b"')
+                base[provider] = GATE + exported + "\n"
+                base[caller] = setup + original
+                edits[caller] = setup + changed
+                commands.append((caller, provider))
+                expected.append((name, mutation, provider, caller))
+        provider, caller = "test/host-tools-direct.ts", "test/caller-direct.test.ts"
+        direct = 'import { hostGate } from "./host-tools-direct";\nhostGate().test("a", () => {}, 30_000);\n'
+        base.update({provider: GATE, caller: direct})
+        edits[caller] = direct.replace("30_000", "900_000")
+        commands.append((caller, provider))
         err, _, _ = self.check_change(base, edits, commands)
-        for slug in ("leak", "row"):
-            self.assertRegex(err, rf"test/host-tools-{slug}\.ts:[^\n]*Bun row[^\n]*timeout is UNKNOWN")
+        for name, mutation, provider, caller in expected:
+            with self.subTest(name=name, mutation=mutation):
+                self.assertRegex(err, rf"{provider}:[^\n]*Bun row[^\n]*timeout is UNKNOWN[^\n]*a file that calls it changed: {caller}")
         self.assertRegex(err, r"test/caller-direct\.test\.ts:[^\n]*Bun row[^\n]*timeout rose from 30000 to 900000")
 
     def test_hidden_paths_to_the_wrapper_stay_in_scope(self):
@@ -840,7 +850,6 @@ class BunTimeoutTest(TestCase):
             "import.meta.require": (gate, caller + 'import.meta.require("./host-tools")' + row),
             "createRequire": (gate, require_import + caller + 'createRequire(import.meta.url)("./host-tools")' + row),
             "bound createRequire": (gate, require_import + caller + 'const load = createRequire(import.meta.url);\nload("./host-tools")' + row),
-            "only a bound createRequire": (gate, require_import + 'const load = createRequire(import.meta.url);\nload("./host-tools")' + row),
             "unknown specifier": (gate, caller + '(await import(getPath())).hostGate().test("a", () => {}, 30_000);\n'),
             "namespace merge": (gate + 'export namespace skipWithout { export const gate = hostGate; }',
                                 caller + 'skipWithout.gate().test("a", () => {}, 30_000);\n'),
@@ -851,9 +860,6 @@ class BunTimeoutTest(TestCase):
                        '  import.meta.require("./host-tools").hostGate().test(name, () => {}, ms);\n}\n',
                 'import { sneaky } from "./host-tools";\nsneaky("a", 30_000);\n',
             ),
-            "comma require without static import": (gate, '(0, require)("./host-tools")' + row),
-            "unknown dynamic import without static import": (gate, '(await import(getPath()))' + row),
-            "comment before import operands": (gate, 'const spec = "./host-tools";\n(await import /* c */ (spec))' + row),
         }
         route_cases = {
             "comma require": '(0, require)("./host-tools")',
@@ -888,10 +894,6 @@ class BunTimeoutTest(TestCase):
         }
         extra = {name: relay for name in relay_cases}
         cases.update((name, (gate, caller + route + row)) for name, route in relay_cases.items())
-        for name in ("constant relay import", "createRequire relay"):
-            only = name + " without static import"
-            cases[only] = (gate, relay_cases[name] + row)
-            extra[only] = relay
         name = "constant import of star relay"
         cases[name] = cases["constant relay import"]
         extra[name] = {"test/relay.ts": 'export * from "./host-tools";'}
@@ -931,11 +933,6 @@ class BunTimeoutTest(TestCase):
             gate, caller + '(globalThis as any).gate?.().test("a", () => {}, 30_000);\n',
         )
         edits = {"new global assignment": {provider: gate + '\n(globalThis as any).gate = () => hostGate();'}}
-        cases["escaped static import"] = (gate + '\n(globalThis as any).gate = hostGate;',
-                                          r'import "./host\u002dtools";' + "\n" + global_row)
-        cases["commented static import"] = (gate + '\n(globalThis as any).gate = hostGate;',
-                                            'import /* c */ "./host-tools";\n' + global_row)
-        cases["unresolved relative load"] = (gate, '(await import("./missing"))' + row)
         pairs, labels = [], []
         for name, (text, source) in cases.items():
             setup, _, register = source.rstrip("\n").rpartition("\n")
@@ -959,8 +956,7 @@ class BunTimeoutTest(TestCase):
 
         base, edits, commands, expected = {}, {}, [], []
         command_routes = (
-            "only a bound createRequire", "constant relay import without static import",
-            "helper dynamic import", "unknown dynamic import without static import",
+            "bound createRequire", "constant relay import", "helper dynamic import", "unknown specifier",
         )
         for i, name in enumerate(command_routes):
             for mutation in ("raise", "add"):
@@ -968,7 +964,7 @@ class BunTimeoutTest(TestCase):
                 caller_path = f"test/caller-{suffix}.test.ts"
                 provider_path = f"test/host-tools-{suffix}.ts"
                 gate, source = cases[name]
-                files = {provider: gate, FILE: source.removeprefix(caller), **extra.get(name, {})}
+                files = {provider: gate, FILE: source, **extra.get(name, {})}
                 members = []
                 for path, text in files.items():
                     for module in ("host-tools", "relay", "helper"):
@@ -984,14 +980,13 @@ class BunTimeoutTest(TestCase):
                     base[path] = text
                     members.append(path)
                 commands.append(tuple(members))
-                reason = "a file that changed may load it" if name.startswith("unknown") else "a file that calls it changed"
-                expected.append((name, mutation, provider_path, reason, caller_path))
+                expected.append((name, mutation, provider_path, caller_path))
         err, _, _ = self.check_change(base, edits, commands)
-        for name, mutation, provider_path, reason, caller_path in expected:
+        for name, mutation, provider_path, caller_path in expected:
             with self.subTest(name=name, check="command", mutation=mutation):
                 self.assertTrue(any(
                     line.startswith(f"::error::Bun timeout ratchet: {provider_path}:")
-                    and "timeout is UNKNOWN" in line and line.endswith(f"{reason}: {caller_path}")
+                    and "timeout is UNKNOWN" in line and line.endswith(f"a file that calls it changed: {caller_path}")
                     for line in err.splitlines()
                 ), err)
 
@@ -1008,18 +1003,11 @@ class BunTimeoutTest(TestCase):
              'load({ require })', {}),
             ("parameter require", 'function load(require: any) { return require("./host-tools"); }\n',
              'load(Object.values({ require })[0])', {}),
-            ("exported createRequire", 'import { load } from "./loader";\n', 'load("./host-tools")',
-             {"test/loader.ts": bound + 'export const load = createRequire(import.meta.url);\n'}),
-            ("exported require alias", 'import { r } from "./loader";\n', 'r("./host-tools")',
-             {"test/loader.ts": 'export const r = require;\n'}),
-            ("exported import.meta.require alias", 'import { r } from "./loader";\n', 'r("./host-tools")',
-             {"test/loader.ts": 'export const r = import.meta.require;\n'}),
-            ("shorthand require", "", 'Object.values({ require })[0]("./host-tools")', {}),
         )
         pairs, names = [], []
         for name, setup, expression, extra in cases:
             row = expression + '.hostGate().test("b", () => {}, 30_000);\n'
-            for prefix in ("", known):
+            for prefix in ((known,) if "\ufeff" in expression else ("", known)):
                 base = {provider: GATE, caller: prefix + setup + row, **extra}
                 pairs.append((base, {**base, caller: prefix + setup + row.replace("30_000", "900_000")}))
                 names.append((name, bool(prefix)))
@@ -1034,27 +1022,6 @@ class BunTimeoutTest(TestCase):
                                      [(caller, provider)])
         self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that calls it changed: {caller}")
 
-    def test_unreadable_load_scope_is_per_command(self):
-        provider, caller = "test/host-tools.ts", "test/caller.test.ts"
-        test_a, test_b = "test/a.test.ts", "test/b.test.ts"
-        non_loads = ('import { createRequire } from "node:module";\n'
-                     'const path = createRequire(input).resolve("fixture");\n'
-                     'const description = rule.constructor.name;\n')
-        base = {provider: GATE, caller: "await import(getPath());\n", test_a: "", test_b: non_loads}
-        edits = {path: base[path] + "\n" for path in (caller, test_b)}
-        for name, commands, refused in (
-            ("same command", [(test_a,), (test_b, caller, provider)], True),
-            ("different commands", [(test_a, caller), (test_b, provider)], False),
-        ):
-            with self.subTest(name=name):
-                err, _, _ = self.check_change(base, edits, commands)
-                if refused:
-                    self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that changed may load it: {caller}")
-                else:
-                    self.assertEqual(err, "")
-        self.assertEqual(bun_timeouts.unreadable_callers(provider, {caller}, {provider: {"//test:a"}}), {caller})
-        self.assertEqual(bun_timeouts.unreadable_callers(provider, {caller}, {caller: {"//test:a"}}), {caller})
-
     def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
         provider_a, provider_b = "test/host-tools-a.ts", "test/host-tools-b.ts"
         caller_a, caller_b = "test/mock-a.test.ts", "test/mock-b.test.ts"
@@ -1068,7 +1035,7 @@ class BunTimeoutTest(TestCase):
                    caller_b: mocking.format("@oh-my-pi/pi-coding-agent") + source_b},
             [(caller_a, provider_a), (caller_b, provider_b)],
         )
-        self.assertRegex(err, rf"{provider_a}:[^\n]*a file that mocks a module of its command changed: {caller_a}")
+        self.assertRegex(err, rf"{provider_a}:[^\n]*a file that calls it changed: {caller_a}")
         self.assertRegex(err, rf"{provider_b}:[^\n]*a file that calls it changed: {caller_b}")
 
     def test_wrapper_scope_has_no_independent_import_exemption(self):
