@@ -676,7 +676,6 @@ func TestMarksVCopy15CR09(t *testing.T) {
 	r.AwaitCopy(t, "the restart's write-back of the create to its prior tombstone, holding it as pending", sid, func(c native.MarkCopy, ok bool) bool {
 		return ok && c.Tombstone != nil && craSameTombstone(*c.Tombstone, older) && c.Pending != nil && c.Pending.PublicationID == id
 	})
-	craAwaitWrittenBack(t, f, sid, id)
 	if left := time.Until(older.DeletedAt.Add(keep)); left > 0 {
 		testwait.Span(t, left+time.Second, "the tombstone's keep is a clock fan-out reads; no write marks its end")
 	}
@@ -1690,6 +1689,10 @@ func TestMarksVCopy15CR23(t *testing.T) {
 		a := r.StartFanout(t, 0, r.HookedFanoutOptions(holderA, CopyHooks{Marks: hooks}))
 		t.Cleanup(pause.Release)
 		testwait.Receive(t, "the deposed owner to reach its pause in the reconcile of "+sid, pause.Reached(sid))
+		// Frozen, as deposedOwnersMarkheldCreate freezes it, the deposed owner learns nothing of the
+		// takeover before its release, so its create is still sent.
+		a.Proxy.Freeze()
+		t.Cleanup(a.Proxy.Restore)
 		b := r.StartFanout(t, 1, r.FanoutOptions(holderB))
 		r.TakeOver(t, a, b, 0)
 		return a, b, pause
@@ -1698,6 +1701,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	a, b, pause := deposedRun(late, "fanout-a", "fanout-b", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateHeld = g.Wait })
 	craAwaitMarkersGone(t, r, late)
 	pause.Release()
+	a.Proxy.Restore()
 	created := testwait.Until(t, "the deposed owner's late create of held."+late, func() (time.Time, bool) {
 		return time.Now(), r.HeldStands(t, late)
 	})
@@ -1717,7 +1721,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	b.Stop(t)
 	a.Stop(t)
 
-	_, d, pause := deposedRun(refused, "fanout-c", "fanout-d", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateMarkheld = g.Wait })
+	c, d, pause := deposedRun(refused, "fanout-c", "fanout-d", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateMarkheld = g.Wait })
 	testwait.Until(t, "the new owner to settle "+refused, func() (marks.Pending, bool) {
 		owner := d.Owner(0)
 		if owner == nil {
@@ -1728,6 +1732,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	})
 	released := time.Now()
 	pause.Release()
+	c.Proxy.Restore()
 	testwait.Until(t, "a minute past the deposed owner's release, with no markheld."+refused+" or held."+refused, func() (time.Duration, bool) {
 		if _, ok := r.MarkHeldOf(t, refused); ok {
 			t.Fatalf("the deposed owner's markheld.%s create landed after the new owner settled the session, want it refused", refused)
