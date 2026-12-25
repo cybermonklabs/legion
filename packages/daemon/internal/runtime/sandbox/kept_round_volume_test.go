@@ -225,6 +225,43 @@ func TestGoneTaskScopeReadersDoNotReadTheSharedSandbox(t *testing.T) {
 	})
 }
 
+func TestAGoneTaskSandboxsOriginLookupNamesNoRepositoryOfTheSharedPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	spec.Repository = ghrepo.MustParse("sjawhar/a-task-repository")
+	task := g.spawn(spec)
+	name, uid := task.Sandbox.Name, task.Sandbox.PodUID
+	sharedRepository := rootSpec(t).Repository
+	if sharedRepository == spec.Repository {
+		t.Fatalf("both pods fetch %s, so a repository read from the shared pod is invisible", sharedRepository)
+	}
+	if repo, named := g.r.podRepository(testTree, name, uid); !named || repo != spec.Repository {
+		t.Fatalf("the live task round's pod names repository %s, named %t; want %s", repo, named, spec.Repository)
+	}
+	if repo, named := g.r.podRepository(testTree, shared.Sandbox.Name, shared.Sandbox.PodUID); !named || repo != sharedRepository {
+		t.Fatalf("the shared round's pod names repository %s, named %t; want %s", repo, named, sharedRepository)
+	}
+	if repo, named := g.r.podRepository(testTree, name, shared.Sandbox.PodUID); named {
+		t.Errorf("the live task round names repository %s for the shared pod's UID; want no repository", repo)
+	}
+
+	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the task Sandbox to leave the informer cache", func() bool {
+		u, err := g.r.storedObject(name)
+		return err == nil && u == nil
+	})
+	if repo, named := g.r.podRepository(testTree, shared.Sandbox.Name, shared.Sandbox.PodUID); !named || repo != sharedRepository {
+		t.Fatalf("the shared round's pod names repository %s, named %t while the task Sandbox is gone; want %s: the shared Sandbox is alive beside the gone one", repo, named, sharedRepository)
+	}
+	if repo, named := g.r.podRepository(testTree, name, shared.Sandbox.PodUID); named {
+		t.Errorf("the gone task round names repository %s; want no repository: a round whose Sandbox is gone reads as gone, never the shared pod's disk", repo)
+	}
+}
+
 func TestPlacedRoundChecksCacheWhenItsOwnVolumeWillBeReset(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
