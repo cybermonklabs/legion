@@ -24,6 +24,7 @@ internal/record Postgres.AncestorsOf 1 token
 internal/record Postgres.ArchitectIssueOfSession 1 session
 internal/record Postgres.ArchitectLaunches 1 issues
 internal/record Postgres.ArchitectServed 1 issue
+internal/record Postgres.ClaimGeneration 1 token
 internal/record Postgres.ClaimKeptDecisions 1 token
 internal/record Postgres.ClaimKeptDecisions 2 token
 internal/record Postgres.ClaimSession 1 token

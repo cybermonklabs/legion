@@ -349,7 +349,7 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
 			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
 	}
-	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id)); err != nil {
+	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id), generation, session); err != nil {
 		return fmt.Errorf("record on %s that the release's ask ended its turn's assignment: %w", token, err)
 	}
 	run.mu.Lock()

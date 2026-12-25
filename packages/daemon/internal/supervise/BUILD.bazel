@@ -109,6 +109,7 @@ go_test(
         "eviction_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
+        "fenced_request_generation_test.go",
         "freshrun_test.go",
         "gate_test.go",
         "givenentry_test.go",

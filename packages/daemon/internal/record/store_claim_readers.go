@@ -271,6 +271,17 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
+func (s *Postgres) ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error) {
+	var generation int64
+	if err := tx.QueryRow(ctx, "select generation from claims where token = $1 for share", string(token)).Scan(&generation); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read the generation of claim %s: %w", token, err)
+	}
+	return uint64(generation), nil
+}
+
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role

@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A `ready`, `exit`, `ready_for_update`, `wait` or `wait-news` call from a process whose generation
+  a relaunch ended while the call was in progress is refused, and it changes nothing that the claim,
+  the issue or the wait holds; the daemon still records that it read the call. Before, such a call
+  could act for the new generation, or write before it was refused: queue the role publication of
+  the issue, write a capability report, repair or settle the claim, record the answer to a project
+  release, or declare or end a wait. News of the generation that follows still ends the wait.
+time: 2026-12-25T14:25:45Z
+custom:
+    Issue: INFRA-3570

@@ -10,6 +10,7 @@ import (
 type WaitDeclared struct {
 	Run           record.StepRef
 	Claim         claim.Token
+	Generation    uint64
 	Session       string
 	ID            string
 	WaitingOn     string
@@ -22,10 +23,11 @@ type WaitDeclared struct {
 func (f WaitDeclared) namedIssue() (string, bool) { return f.Run.Issue(), true }
 
 type WaitNews struct {
-	Issue   string
-	Claim   claim.Token
-	Session string
-	ID      string
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	Session    string
+	ID         string
 }
 
 func (f WaitNews) namedIssue() (string, bool) { return f.Issue, true }

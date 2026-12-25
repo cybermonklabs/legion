@@ -227,44 +227,62 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "ready", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
 	defer decided()
-	if req.Capabilities == nil && s.roleHoldersChanged != nil {
-		if c := m.Claim(); c.Issue != "" && c.Role != claim.RoleController {
-			if err := s.roleHoldersChanged(ctx, c); err != nil {
-				s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
-					"claim", c.Token, "issue", c.Issue, "error", err)
-				s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
-				return
-			}
-		}
-	}
+	var accepted supervise.Claim
 	err := m.Handle(ctx, supervise.RequestReady{
 		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
+		Publish: s.readyPublication(req),
+		Accepted: func(ctx context.Context, c supervise.Claim) {
+			accepted = c
+			if req.Capabilities == nil {
+				return
+			}
+			report := s.capabilityReport(c, req)
+			if s.capabilityReported != nil {
+				s.capabilityReported(ctx, c, report)
+			}
+		},
 	})
+	if errors.Is(err, errRolePublication) {
+		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
+		return
+	}
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return
 	}
-	c := m.Claim()
-	if req.Capabilities != nil {
-		report := s.capabilityReport(c, req)
-		if s.capabilityReported != nil {
-			s.capabilityReported(ctx, c, report)
-		}
-	}
 	if s.claimReady != nil {
-		s.claimReady(c)
+		s.claimReady(accepted)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var errRolePublication = errors.New("the daemon could not queue the publication of the issue's role sessions")
+
+func (s *server) readyPublication(req claim.ReadyRequest) func(context.Context, supervise.Claim) error {
+	if req.Capabilities != nil || s.roleHoldersChanged == nil {
+		return nil
+	}
+	return func(ctx context.Context, c supervise.Claim) error {
+		if c.Issue == "" || c.Role == claim.RoleController {
+			return nil
+		}
+		if err := s.roleHoldersChanged(ctx, c); err != nil {
+			s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
+				"claim", c.Token, "issue", c.Issue, "error", err)
+			return errRolePublication
+		}
+		return nil
+	}
 }
 
 func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) capabilities.Report {
@@ -296,12 +314,12 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "exit", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -426,6 +444,14 @@ func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, n
 	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
 		"launch", launch.Generation, "reported", generation)
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+}
+
+func (s *server) refuseOtherGeneration(w http.ResponseWriter, r *http.Request, name string, held supervise.Claim, generation uint64) bool {
+	if generation == held.Generation {
+		return false
+	}
+	s.refuseStaleGeneration(w, r, name, BootToken{Claim: held.Token, Generation: held.Generation}, generation)
+	return true
 }
 
 func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {

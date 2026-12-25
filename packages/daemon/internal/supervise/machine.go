@@ -968,6 +968,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if read != nil {
 		defer read()
 	}
+	if pass, err := m.fenceAgentRequest(ev); !pass {
+		return err
+	}
 	m.launchWritten = launched
 	defer func() { m.launchWritten = nil }()
 	m.answering = answered
@@ -1025,6 +1028,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
+	if ready, ok := ev.(RequestReady); ok && ready.Publish != nil {
+		if err := ready.Publish(ctx, m.claim); err != nil {
+			return err
+		}
+	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
@@ -1075,6 +1083,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	err = errors.Join(err, m.outsideRow(r, from, held))
 	m.reparkWake(ctx, dropped)
+	if ready, ok := ev.(RequestReady); ok && err == nil && ready.Accepted != nil {
+		ready.Accepted(ctx, m.claim)
+	}
 	return err
 }
 
@@ -1795,6 +1806,18 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 
 func (m *Machine) fenceRequest(request string, generation uint64, session string) (bool, error) {
 	return fenceClaimRequest(&m.claim, request, generation, session)
+}
+
+func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
+	switch request := ev.(type) {
+	case RequestReady:
+		return m.fenceRequest("ready", request.Generation, request.Session)
+	case RequestExit:
+		return m.fenceRequest("exit", request.Generation, request.Session)
+	case PodUpdateSignalled:
+		return m.fenceRequest("ready_for_update", request.Generation, request.Session)
+	}
+	return true, nil
 }
 
 func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {

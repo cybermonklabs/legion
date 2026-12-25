@@ -52,6 +52,17 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 	return run
 }
 
+func claimGenerationOf(t *testing.T, pool *pgxpool.Pool, token claim.Token) uint64 {
+	t.Helper()
+	var generation uint64
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		generation, err = record.NewStore().ClaimGeneration(t.Context(), tx, token)
+		return err
+	})
+	return generation
+}
+
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
@@ -64,7 +75,7 @@ func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string,
 func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.Run, session, id string, at time.Time) record.Run {
 	t.Helper()
 	result := applyWaitFacts(t, pool, engine, "declare:"+id, intake.WaitDeclared{
-		Run: run.Ref, Claim: run.Claim, Session: session, ID: id, WaitingOn: "the remote check",
+		Run: run.Ref, Claim: run.Claim, Generation: claimGenerationOf(t, pool, run.Claim), Session: session, ID: id, WaitingOn: "the remote check",
 		At: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry, TakenDelivery: "taken-delivery",
 	})
 	if result.Wait == nil || result.Wait.Ref != run.Ref || result.Wait.Wait == nil || result.Wait.Wait.ID != id {
@@ -151,7 +162,7 @@ func TestADeclaredWaitHoldsAnAlreadyArmedBackstopUntilTheWaitEnds(t *testing.T) 
 		t.Fatal("an already armed backstop fired or woke the declared-wait worker")
 	}
 	applyWaitFacts(t, rig.pool, rig.engine, "backstop-news", intake.WaitNews{
-		Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
+		Issue: "LEGION-208", Claim: token, Generation: claimGenerationOf(t, rig.pool, token), Session: "session-implementer", ID: run.Wait.ID,
 	})
 	applyWaitFacts(t, rig.pool, rig.engine, "backstop-due", fact)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
