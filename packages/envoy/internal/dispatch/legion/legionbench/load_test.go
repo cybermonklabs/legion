@@ -55,6 +55,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
+		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
 		if err := database.MigrateThrough(ctx, before); err != nil {
 			return err

@@ -2281,6 +2281,7 @@ type Ask struct {
 	AskedOfAt         *time.Time         `json:"asked_of_at"`
 	WaitingOn         string             `json:"waiting_on,omitempty"`
 	WaitingOnPerson   string             `json:"waiting_on_person,omitempty"`
+	Scope             TextScope          `json:"-"`
 	Rewrite           *TextRewrite       `json:"rewrite,omitempty"`
 }
 
@@ -3517,6 +3518,75 @@ type CommentDeliveryEventPayload struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
+// TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
+// text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
+// by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
+// reader, so no stored row, event payload or frame of the bus carries it (`json:"-"` wherever it
+// stands); a read shape writes it as its question_document member (NamedDocument).
+//
+// Written as a member it takes the three states a client reads: absent where no read named it
+// (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
+// string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
+type TextScope struct {
+	Named    bool
+	Document string
+}
+
+// ScopeNamed is the scope a read answered for one text: document, the value of a scope column,
+// nil where the column answered none.
+func ScopeNamed(document *string) TextScope {
+	if document == nil {
+		return TextScope{Named: true}
+	}
+	return TextScope{Named: true, Document: *document}
+}
+
+// IsZero reports that no read named the scope, which `omitzero` leaves out of the object.
+func (s TextScope) IsZero() bool {
+	return !s.Named
+}
+
+// MarshalJSON writes a named scope: the document's id, or null where the read named none.
+func (s TextScope) MarshalJSON() ([]byte, error) {
+	if s.Document == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.Document)
+}
+
+// UnmarshalJSON reads a member a read wrote as named: null is none, a string the document's id.
+// An absent member is never read, so it stays the zero value, not named.
+func (s *TextScope) UnmarshalJSON(data []byte) error {
+	var document *string
+	if err := json.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	*s = ScopeNamed(document)
+	return nil
+}
+
+// JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
+// document's id or null. Absence is the member's json tag's to say.
+func (TextScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// NamedDocument is the question_document member of a read shape that carries the text of a
+// comment, an ask or a message: the id of the document a `#id` in that text resolves against for
+// the reader of the read (TextScope), JSON null where it resolves against none for that reader.
+// It is absent where no read named it - a write's answer, and an answer of a build before this
+// member - so its three states are the three a client reads: a document, none, or not named. A
+// read shape embeds it last, so the members before it keep their order.
+type NamedDocument struct {
+	QuestionDocument TextScope `json:"question_document,omitzero"`
+}
+
+// NamedDocumentOf is scope as a read shape writes it: absent where no read named it, null where
+// the read named none, and the document's id otherwise.
+func NamedDocumentOf(scope TextScope) NamedDocument {
+	return NamedDocument{QuestionDocument: scope}
+}
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
@@ -3541,6 +3611,7 @@ type Comment struct {
 	Deliveries     []CommentDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
+	Scope          TextScope         `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -3581,6 +3652,7 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	Scope      TextScope  `json:"-"`
 }
 
 // Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
@@ -3746,6 +3818,7 @@ type Message struct {
 	Deliveries     []MessageDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
+	Scope          TextScope         `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4402,28 +4475,29 @@ type ArtifactReferences struct {
 // own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
-	Kind           string       `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
-	ID             string       `json:"id"`
-	BlockID        string       `json:"block_id,omitempty"`
-	IssueKey       *string      `json:"issue_key,omitempty"`
-	Project        string       `json:"project,omitempty"`
-	Ref            string       `json:"ref,omitempty"`
-	Document       string       `json:"document,omitempty"`
-	ChangedVersion int          `json:"changed_version,omitempty"`
-	MadeBy         []Actor      `json:"made_by"`
-	MadeAt         *time.Time   `json:"made_at"`
-	ChangedBy      []Actor      `json:"changed_by"`
-	ChangedAt      *time.Time   `json:"changed_at"`
-	EditedAt       *time.Time   `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
-	DeletedBy      *Actor       `json:"deleted_by,omitempty"`
-	Parent         *NodeParent  `json:"parent"`
-	ParentVersion  *int         `json:"parent_version"`
-	State          string       `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string       `json:"visibility,omitempty" enum:"project,author"`
-	Text           string       `json:"text,omitempty"`
-	Pin            *BlockPin    `json:"pin,omitempty"`
-	Frames         []GraphFrame `json:"frames,omitempty"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
+	ID             string      `json:"id"`
+	BlockID        string      `json:"block_id,omitempty"`
+	IssueKey       *string     `json:"issue_key,omitempty"`
+	Project        string      `json:"project,omitempty"`
+	Ref            string      `json:"ref,omitempty"`
+	Document       string      `json:"document,omitempty"`
+	ChangedVersion int         `json:"changed_version,omitempty"`
+	MadeBy         []Actor     `json:"made_by"`
+	MadeAt         *time.Time  `json:"made_at"`
+	ChangedBy      []Actor     `json:"changed_by"`
+	ChangedAt      *time.Time  `json:"changed_at"`
+	EditedAt       *time.Time  `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time  `json:"deleted_at,omitempty"`
+	DeletedBy      *Actor      `json:"deleted_by,omitempty"`
+	Parent         *NodeParent `json:"parent"`
+	ParentVersion  *int        `json:"parent_version"`
+	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
+	Text           string      `json:"text,omitempty"`
+	Pin            *BlockPin   `json:"pin,omitempty"`
+	NamedDocument
+	Frames []GraphFrame `json:"frames,omitempty"`
 }
 
 // GraphFrame is one frame of a run's stream as the run's interaction node holds it, one `frame`
@@ -4438,10 +4512,17 @@ type GraphFrame struct {
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's
 // uuid, an issue's key, a component's `<project>/<id>`), and Ref, its dispatch:// address,
 // absent for a parent that has none (a session, a direct message, a document no project owns).
+// NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
+// reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 	Ref  string `json:"ref,omitempty"`
+	NamedDocument
 }
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
@@ -4558,18 +4639,20 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID         int64                      `json:"id"`
-	IssueKey   *string                    `json:"issue_key"`
-	ArtifactID *string                    `json:"artifact_id"`
-	ProjectKey *string                    `json:"-"`
-	Project    string                     `json:"project"`
-	Seq        int                        `json:"seq"`
-	Type       string                     `json:"type"`
-	Actor      Actor                      `json:"actor"`
-	Notify     bool                       `json:"notify"`
-	CreatedAt  time.Time                  `json:"created_at"`
-	Payload    any                        `json:"payload"`
-	Trees      map[string]json.RawMessage `json:"trees,omitempty"`
+	ID             int64                      `json:"id"`
+	IssueKey       *string                    `json:"issue_key"`
+	ArtifactID     *string                    `json:"artifact_id"`
+	ProjectKey     *string                    `json:"-"`
+	Project        string                     `json:"project"`
+	Seq            int                        `json:"seq"`
+	Type           string                     `json:"type"`
+	Actor          Actor                      `json:"actor"`
+	Notify         bool                       `json:"notify"`
+	CreatedAt      time.Time                  `json:"created_at"`
+	Payload        any                        `json:"payload"`
+	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
+	Scope          TextScope                  `json:"-"`
+	QuotedAskScope TextScope                  `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
