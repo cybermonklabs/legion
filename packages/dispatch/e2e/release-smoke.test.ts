@@ -447,7 +447,7 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       STUB_B_INSTANCE: earlierInstance,
       STUB_CONTRACTS_STATUS: String(stub.contracts ?? 0),
       STUB_DIR: dir,
-      STUB_FRESH_LIVE: stub.freshLive ?? psqlRows(writablePair().live.toReversed()),
+      STUB_FRESH_LIVE: stub.freshLive ?? psqlRows(writablePair().live.reverse()),
       STUB_OMIT_PAGE: String(stub.omitPagePrecondition ?? false),
       STUB_PRECONDITION: stub.precondition ?? "expected",
       STUB_REAL_BUN: process.execPath,

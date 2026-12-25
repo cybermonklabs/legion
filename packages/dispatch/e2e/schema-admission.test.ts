@@ -450,7 +450,7 @@ test("does not trust a changed manifest with the same schema bounds", async () =
 
 function rollingBuilds(
   buildB: string | undefined,
-  { a = tag.commit, b = buildB === undefined ? a : v44.commit } = {}
+  { a = tag.commit, b = buildB === undefined ? a : v44.commit }: { a?: string; b?: string } = {}
 ) {
   return {
     buildB,
