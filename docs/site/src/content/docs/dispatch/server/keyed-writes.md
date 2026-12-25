@@ -114,8 +114,10 @@ Each item below names a status and code, then its meaning.
 - `409 KEY_COMMITTED`, no `Retry-After`
 
   A repeat whose first request committed a write but whose answer was lost:
-  its lease lapsed in flight, or it ended in a 5xx or a panic after committing (every transaction a keyed request commits that wrote a row marks the key's `committed_at` in that same transaction;
-  a lock-only `SELECT … FOR UPDATE` marks nothing, and a COMMIT refused after the mark leaves none).
+  its lease lapsed in flight, or it ended in a 5xx or a panic after committing.
+  A transaction of the request's own attempt marks the key's `committed_at` in that same transaction when it has an assigned PostgreSQL transaction ID and its record contains a non-bookkeeping write that survived savepoint rollback.
+  Detached transactions and bookkeeping-only transactions mark nothing.
+  A lock-only `SELECT … FOR UPDATE` marks nothing, and a COMMIT refused after the mark leaves none.
   The write landed and is not run again; there is no answer to replay, so the caller reads what it wrote.
   Also a repeat of a keyed `POST /api/v1/me/agent-tokens` or `POST /api/v2/me/agent-tokens` that minted, once that first request has finished, answer lost or not:
   the mint's answer carries the plaintext token, so it is never kept under the key, never replayed, and no second token is minted (a mint refused with a 4xx commits nothing, so its key is released and a repeat runs it again).
