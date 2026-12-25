@@ -16,14 +16,23 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
-const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
+const windowReadinessStagedMembers = `select (member->>'number')::int as number, member->>'head' as head,
+	coalesce(bool_or(st.verdict in ('passed', 'lands')), false) as landing
 	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
-	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
+	where st.repo = $1 and st.ended_at is null
+	group by 1, 2`
+
+const windowReadinessUnknownRetry = 10 * time.Second
+
+const windowReadinessStagedUnknown = `s.number is not null and h.base_ref = w.default_branch
+	and f.github_readiness->>'conflict' = 'UNKNOWN'`
+
+const windowReadinessReadAt = `coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')`
 
 type windowReadinessRepair struct {
-	number  int
-	landing bool
-	trunk   string
+	number int
+	staged bool
+	trunk  string
 }
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -80,25 +89,25 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			errs = append(errs, err)
 			continue
 		}
-		rows, err := r.pool.Query(ctx, `with landing as (`+windowReadinessLandingMembers+`)
-			select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
+		rows, err := r.pool.Query(ctx, `with staged as (`+windowReadinessStagedMembers+`)
+			select f.number, s.number is not null, coalesce(w.default_branch, '') from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			left join merge_window_repositories w on w.repo = f.repo
-			left join landing l on l.number = f.number and l.head = h.head_sha
+			left join staged s on s.number = f.number and s.head = h.head_sha
 			where f.repo = $1 and (
-				f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+				f.github_readiness_invalidated_at >= `+windowReadinessReadAt+`
 				or f.github_readiness_fence->>'retry' = 'true'
-				or l.number is not null and h.base_ref = w.default_branch and (
-					f.github_readiness->>'base' is distinct from w.base_sha
-					or f.github_readiness->>'conflict' = 'UNKNOWN'))
-			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1)
+				or s.number is not null and h.base_ref = w.default_branch and f.github_readiness->>'base' is distinct from w.base_sha
+				or `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` < clock_timestamp() - make_interval(secs => $3))
+			order by coalesce(s.landing, false) desc, s.number is not null desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number
+			limit $2`, full, windowRepairReads+1, windowReadinessUnknownRetry.Seconds())
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.landing, &p.trunk)
+			err := row.Scan(&p.number, &p.staged, &p.trunk)
 			return p, err
 		})
 		if err != nil {
@@ -116,14 +125,25 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], &cost); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				if errors.Is(err, errReadinessIncomplete) {
-					more = more || batch[0].landing
+					more = more || batch[0].staged
 					continue
 				}
 				break
 			}
-			more = more || batch[0].landing
+			more = more || batch[0].staged
 		}
 		more = more || len(due) > n
+		var waiting bool
+		if err := r.pool.QueryRow(ctx, `with staged as (`+windowReadinessStagedMembers+`)
+			select exists (select from pull_request_window_facts f
+				join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+				join merge_window_repositories w on w.repo = f.repo
+				join staged s on s.number = f.number and s.head = h.head_sha
+				where f.repo = $1 and `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` >= clock_timestamp() - make_interval(secs => $2))`,
+			full, windowReadinessUnknownRetry.Seconds()).Scan(&waiting); err != nil {
+			errs = append(errs, err)
+		}
+		more = more || waiting
 	}
 	r.logUnread(&cost)
 	return more, errors.Join(errs...)
