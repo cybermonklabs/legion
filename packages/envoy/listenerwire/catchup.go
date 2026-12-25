@@ -1141,6 +1141,21 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if v.Progress > v.SentThrough {
 			return catchupFail(what, "progress is past sent_through")
 		}
+		above := v.Progress
+		for i, r := range v.Unsent {
+			switch {
+			case r.First > r.Last:
+				return catchupFail(what, "an unsent range's first is past its last")
+			case i == 0 && r.First <= above:
+				return catchupFail(what, "the first unsent range is not above progress")
+			case r.First <= above:
+				return catchupFail(what, "an unsent range does not start a sequence or more after the one before it")
+			}
+			above = r.Last + 1
+		}
+		if n := len(v.Unsent); n > 0 && v.Unsent[n-1].Last > v.SentThrough {
+			return catchupFail(what, "the last unsent range is past sent_through")
+		}
 	case *CatchupRefusal:
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(

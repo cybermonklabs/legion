@@ -663,10 +663,17 @@ export interface CatchupBucketRecoveryRecord extends CatchupRecoveryRecord {
   readonly sync_completed: boolean;
 }
 
+/** One range of a predecessor progress's unsent sequences: first through last, both in it. */
+export interface CatchupUnsentRange {
+  readonly first: number;
+  readonly last: number;
+}
+
 export interface CatchupPredecessorProgress {
   readonly mailbox_stream_id: string;
   readonly progress: number;
   readonly sent_through: number;
+  readonly unsent: readonly CatchupUnsentRange[];
 }
 
 export interface CatchupResolutionHistory {
@@ -1229,9 +1236,22 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
   CatchupRecoveryRecord: recoveryRecordRule,
   CatchupBucketRecoveryRecord: recoveryRecordRule,
   CatchupPredecessorProgress(what, out) {
-    const value = out as Named<"progress" | "sent_through">;
-    if ((value.progress as number) > (value.sent_through as number)) {
-      fail(what, "progress is past sent_through");
+    const value = out as Named<"progress" | "sent_through" | "unsent">;
+    const progress = value.progress as number;
+    const sentThrough = value.sent_through as number;
+    const unsent = value.unsent as readonly CatchupUnsentRange[];
+    if (progress > sentThrough) fail(what, "progress is past sent_through");
+    let above = progress;
+    for (const [i, range] of unsent.entries()) {
+      if (range.first > range.last) fail(what, "an unsent range's first is past its last");
+      if (i === 0 && range.first <= above) fail(what, "the first unsent range is not above progress");
+      if (range.first <= above) {
+        fail(what, "an unsent range does not start a sequence or more after the one before it");
+      }
+      above = range.last + 1;
+    }
+    if ((unsent.at(-1)?.last ?? 0) > sentThrough) {
+      fail(what, "the last unsent range is past sent_through");
     }
   },
   CatchupRefusal(what, out) {

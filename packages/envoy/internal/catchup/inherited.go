@@ -48,8 +48,9 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 
 // inheritedEntry is what an inherited read selected of one predecessor's mailboxes: the copies it
 // sends, the last of them, the copies whose frames carry a retention gap that the predecessor
-// check told before them, and the copies not for the successor in whose place a retention gap item
-// goes, which tells such a gap.
+// check told before them, the copies not for the successor in whose place a retention gap item
+// goes, which tells such a gap, the missing sequence of the gap each of those tells, and what the
+// read sends of these mailboxes, which holds each record the selection passed over.
 type inheritedEntry struct {
 	session string
 	last    uint64
@@ -57,9 +58,11 @@ type inheritedEntry struct {
 	sizes   []int64
 	gaps    map[uint64]bool
 	items   map[uint64]bool
+	missing map[uint64]uint64
+	sends   predecessorSends
 }
 
-func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool) {
+func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool, missing uint64) {
 	i, _ := slices.BinarySearchFunc(e.copies, msg.Sequence, func(c bus.SubjectMessage, seq uint64) int { return cmp.Compare(c.Sequence, seq) })
 	e.copies = slices.Insert(e.copies, i, msg)
 	e.sizes = slices.Insert(e.sizes, i, size)
@@ -75,6 +78,12 @@ func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool)
 		}
 		e.gaps[msg.Sequence] = true
 	}
+	if item || gap {
+		if e.missing == nil {
+			e.missing = map[uint64]uint64{}
+		}
+		e.missing[msg.Sequence] = missing
+	}
 	e.last = e.copies[len(e.copies)-1].Sequence
 }
 
@@ -83,6 +92,7 @@ func (e *inheritedEntry) drop() int64 {
 	seq, size := e.copies[n].Sequence, e.sizes[n]
 	delete(e.gaps, seq)
 	delete(e.items, seq)
+	delete(e.missing, seq)
 	e.copies, e.sizes = e.copies[:n], e.sizes[:n]
 	e.last = 0
 	if n > 0 {
@@ -91,14 +101,53 @@ func (e *inheritedEntry) drop() int64 {
 	return size
 }
 
+// trim drops the entry's copies above through and, past the page's first copy, those past the
+// page's bytes, and with them each copy at or above the missing sequence of a gap a dropped copy
+// tells: the successor's progress past that sequence would never have the gap told again. Where
+// that would leave none of the copies the bytes alone dropped, it keeps instead the fewest copies
+// past the bytes, up to through, below every missing sequence of a gap it drops, so the
+// predecessor still has a copy to send and the next read tells each gap.
 func (e *inheritedEntry) trim(bytes, pageBytes int64, taken int, through uint64) (int64, int, bool) {
-	dropped := false
-	for len(e.copies) > 0 && (e.last > through || bytes > pageBytes && taken > 1) {
-		bytes -= e.drop()
+	n := len(e.copies)
+	hard := n
+	for hard > 0 && e.copies[hard-1].Sequence > through {
+		hard--
+		bytes -= e.sizes[hard]
 		taken--
-		dropped = true
 	}
-	return bytes, taken, dropped
+	cut := hard
+	for size, count := bytes, taken; cut > 0 && size > pageBytes && count > 1; count-- {
+		cut--
+		size -= e.sizes[cut]
+	}
+	lowest := make([]uint64, n+1)
+	for i := n - 1; i >= 0; i-- {
+		lowest[i] = lowest[i+1]
+		if m, told := e.missing[e.copies[i].Sequence]; told && (lowest[i] == 0 || m < lowest[i]) {
+			lowest[i] = m
+		}
+	}
+	tells := func(k int) bool { return k == 0 || lowest[k] == 0 || e.copies[k-1].Sequence < lowest[k] }
+	keep := cut
+	for !tells(keep) {
+		keep--
+	}
+	if keep == 0 && cut > 0 {
+		for k := cut + 1; k <= hard; k++ {
+			if tells(k) {
+				keep = k
+				break
+			}
+		}
+	}
+	for i := hard; i > keep; i-- {
+		bytes -= e.sizes[i-1]
+		taken--
+	}
+	for len(e.copies) > keep {
+		e.drop()
+	}
+	return bytes, taken, keep < n
 }
 
 func (e *inheritedEntry) cutAbove(seq uint64) {
@@ -209,7 +258,9 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		if _, err := s.copyView(ctx, in.conn); err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
+		sends := make(map[string]*predecessorSends, covered)
 		for i := range entries[:covered] {
+			sends[entries[i].session] = &entries[i].sends
 			for j := range entries[i].copies {
 				copies = append(copies, &entries[i].copies[j])
 			}
@@ -235,13 +286,19 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				sendErr = fmt.Errorf("no predecessor for %s", msg.Subject)
 				break
 			}
+			sent := sends[p.row.Predecessor]
+			var item, full bool
 			verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: live, Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+				item, full = false, false
 				eligible, err := s.inheritedCopyAt(ctx, in, p, *msg, frame, &view)
 				if err != nil {
 					return bus.SubjectWrite{}, copyWait, err
 				}
-				item := (items[msg.Sequence] || gaps[msg.Sequence]) && !eligible
+				item = (items[msg.Sequence] || gaps[msg.Sequence]) && !eligible
 				if !eligible && !item {
+					return bus.SubjectWrite{}, copyWithhold, nil
+				}
+				if full = !sent.fits(p.progress.value, msg.Sequence, item); full {
 					return bus.SubjectWrite{}, copyWithhold, nil
 				}
 				headers, err := native.BuildServiceFrame(native.ServiceFrame{
@@ -266,9 +323,14 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				sendErr = err
 				break
 			}
+			if full {
+				break
+			}
 			if verdict != copySend {
+				sent.withheld(msg.Sequence)
 				continue
 			}
+			sent.framed(msg.Sequence, item)
 			for i := range listed[:covered] {
 				if listed[i].Session == p.row.Predecessor {
 					listed[i].LastSeq = msg.Sequence
@@ -283,7 +345,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		for _, sent := range listed[:covered] {
 			if sent.LastSeq != 0 {
-				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, sent.LastSeq); err != nil {
+				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, sends[sent.Session]); err != nil {
 					return native.InheritedReadAnswer{}, err
 				}
 			}
@@ -349,8 +411,10 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						stop, ended = &inheritedStop{row: i, msg: record.msg, refusal: record.refused}, true
 						break
 					}
-					due, item := owed.carry(in, record)
+					missing, item := owed.carry(in, record)
+					due := missing != 0
 					if !record.eligible && !item {
+						entry.sends.withheld(record.msg.Sequence)
 						continue
 					}
 					msg := record.msg
@@ -370,7 +434,7 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						return nil, nil, fmt.Errorf("build the frame of %d: %w", msg.Sequence, err)
 					}
 					size := frameBytes(headers, msg.Data)
-					entry.add(msg, size, item, due && !item)
+					entry.add(msg, size, item, due && !item, missing)
 					bytes += size
 					taken++
 				}

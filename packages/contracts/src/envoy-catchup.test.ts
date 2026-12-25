@@ -35,6 +35,7 @@ import {
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_REQUEST_MAX_BYTES,
@@ -1387,17 +1388,33 @@ test("the derived change id of Dispatch's removal matches its Go twin", () => {
   }
 });
 
-test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and a ninth range and progress past sent_through are refused", () => {
+  const progress = JSON_SEQUENCE_MAX - 3 * CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX - 1;
   const longest = {
     mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),
-    progress: JSON_SEQUENCE_MAX,
+    progress,
     sent_through: JSON_SEQUENCE_MAX,
+    unsent: Array.from({ length: CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX }, (_, i) => ({
+      first: progress + 1 + 3 * i,
+      last: progress + 2 + 3 * i,
+    })),
   };
   expect(encodeCatchup("CatchupPredecessorProgress", longest)).toHaveLength(
     CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES
   );
   expect(() =>
-    encodeCatchup("CatchupPredecessorProgress", { ...longest, sent_through: JSON_SEQUENCE_MAX - 1 })
+    encodeCatchup("CatchupPredecessorProgress", {
+      ...longest,
+      unsent: [...longest.unsent, { first: JSON_SEQUENCE_MAX, last: JSON_SEQUENCE_MAX }],
+    })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupPredecessorProgress", {
+      ...longest,
+      progress: JSON_SEQUENCE_MAX,
+      sent_through: JSON_SEQUENCE_MAX - 1,
+      unsent: [],
+    })
   ).toThrow();
 });
 

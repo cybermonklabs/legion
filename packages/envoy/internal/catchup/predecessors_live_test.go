@@ -199,6 +199,12 @@ func (r *rig) predecessorProgress(sid, cid, pred string) listenerwire.CatchupPre
 	return value
 }
 
+// sameProgress reports whether a and b are one predecessor progress, field by field and range by
+// range; a key with no value reads as the zero value.
+func sameProgress(a, b listenerwire.CatchupPredecessorProgress) bool {
+	return a.MailboxStreamID == b.MailboxStreamID && a.Progress == b.Progress && a.SentThrough == b.SentThrough && slices.Equal(a.Unsent, b.Unsent)
+}
+
 func chainRows(sid string, state catchup.PredecessorState, end time.Time, preds ...string) []catchup.ChainRow {
 	rows := make([]catchup.ChainRow, len(preds))
 	for i, pred := range preds {
@@ -944,7 +950,7 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 	beforeValue := r.predecessorProgress(rigSession, cid, pred)
 	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq}})
 	requireInherited(t, answer, frames)
-	if got := r.predecessorProgress(rigSession, cid, pred); got != beforeValue {
+	if got := r.predecessorProgress(rigSession, cid, pred); !sameProgress(got, beforeValue) {
 		t.Fatalf("reapplied report changed progress: %+v", got)
 	}
 }
@@ -953,10 +959,10 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 // its write that another writer's write overtakes is refused, and it reads the key again and
 // writes on what it read, lowering nothing the other writer stored. A proxy holds back the
 // replica's write while the operator writes the key as another replica would. In the create race,
-// the inherited read raises sent_through to the second of two copies on the storage connection
-// while the other writer creates the key with progress at the first. In the update race, a tail's
-// report raises progress to the second copy on the pinned connection while the other writer raises
-// sent_through to a third.
+// the inherited read raises sent_through to the second of two copies on the pinned connection it
+// took at its start while the other writer creates the key with progress at the first. In the
+// update race, a tail's report raises progress to the second copy on the pinned connection while
+// the other writer raises sent_through to a third.
 func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -991,7 +997,7 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 	}
 	requireStored := func(race string, want listenerwire.CatchupPredecessorProgress, writes int) {
 		t.Helper()
-		if got := r.predecessorProgress(rigSession, cid, pred); got != want {
+		if got := r.predecessorProgress(rigSession, cid, pred); !sameProgress(got, want) {
 			t.Fatalf("after the %s race the progress key holds %+v, want %+v", race, got, want)
 		}
 		if n := a.count(t, subject); n != writes {
@@ -1003,7 +1009,7 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 		answer listenerwire.CatchupInheritedAnswer
 		frames []delivery
 	}
-	created := a.proxy.Withhold(subject, "")
+	created := a.pinned.Withhold(subject, "")
 	defer created.Release()
 	read := make(chan inheritedRead, 1)
 	go func() {

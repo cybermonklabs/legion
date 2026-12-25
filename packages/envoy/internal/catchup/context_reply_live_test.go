@@ -275,7 +275,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	if after := r.writer.Head(rigSession, c.ctx); after.Revision != head.Revision {
 		t.Errorf("the head of S's context moved from revision %d to %d", head.Revision, after.Revision)
 	}
-	if got := r.predecessorProgress(rigSession, c.ctx, predecessor); got != (listenerwire.CatchupPredecessorProgress{}) {
+	if got := r.predecessorProgress(rigSession, c.ctx, predecessor); !sameProgress(got, listenerwire.CatchupPredecessorProgress{}) {
 		t.Errorf("the predecessor-progress key holds %+v, want none", got)
 	}
 	if letters := c.deadLetters(); len(letters) != 0 {

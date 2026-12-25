@@ -192,9 +192,10 @@ func SenderBudgetFixedSettings() Store {
 // (JetStreamContext.KeyValue), which takes any stream KV_<bucket> that keeps at least one version
 // per subject (kv.go:397-419). It is not a row of Declared: its byte limit is capacity sized from
 // one key per context and one legacy key per moved session at the positions' encoded maximum,
-// inputs not yet measured, so production provisions none of it until the provisioning table's
-// owner adds a row derived from this value. Each call returns fresh values, which a caller may
-// change.
+// and one predecessor-progress key, p.<pred>, per context and predecessor at
+// listenerwire.CatchupPredecessorProgressMaxBytes, 580 bytes, inputs not yet measured, so
+// production provisions none of it until the provisioning table's owner adds a row derived from
+// this value. Each call returns fresh values, which a caller may change.
 func SessionPositionsFixedSettings() Store {
 	positions := bucketStream(&nats.KeyValueConfig{
 		Bucket:   native.PositionsBucket,

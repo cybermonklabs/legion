@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Catch-up's predecessor progress, the value of `p.<pred>`, is now protocol 2 and holds `unsent`:
+  up to 8 ranges of the sequences above `progress` and at or below `sent_through` whose copy an
+  inherited read did not send the successor, because it passed the copy over, withheld it at its
+  send, or sent a gap item in its place. Each read that sends frames stores what it sent in the
+  same compare-and-set as its raise of `sent_through`, a read that sends a copy in a range again
+  takes it out, and a progress write drops the ranges at or below it. A read ends its page before
+  a frame that would need a ninth range. The dead-letter intake now refuses a predecessor's copy in
+  a range `copy_not_found`, so it records a refusal only for a copy the service sent. A decoder
+  refuses a protocol-1 value, which reads as no progress, and the value's largest encoding is now
+  580 bytes.
+time: 2026-12-25T07:00:00Z
+custom:
+    Issue: INFRA-8632

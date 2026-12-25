@@ -49,7 +49,8 @@ const (
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
 // notice stored (deadLetter). Each request so answered is a permanent refusal a library reported,
 // and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
-// sequence below the stream's first, or one that holds no data copy of the session, is refused
+// sequence below the stream's first, one that holds no data copy of the session, and a
+// predecessor's copy the service did not send the session (refusedCopy) are refused
 // copy_not_found; a sequence that reads as holding nothing at or above the first is answered
 // unavailable, and so is a dead letter whose reads or writes fail or do not end within
 // deadLetterOperationWait; none counts.
@@ -153,8 +154,10 @@ type refusedCopy struct {
 	eventID string
 }
 
-// A predecessor copy is authorized from the current chain and sent_through rather than from a
-// mailbox subject supplied by the caller.
+// A predecessor copy is authorized from the current chain, sent_through and the unsent ranges
+// rather than from a mailbox subject supplied by the caller: a copy above sent_through is answered
+// unavailable, since its read may not have raised sent_through yet, and one in an unsent range,
+// which the service did not send, copy_not_found.
 func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, seq uint64) (refusedCopy, error) {
 	pair, err := s.captureTail(ctx, s.store)
 	if err != nil {
@@ -211,6 +214,9 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		}
 		if seq > p.progress.value.SentThrough {
 			return refusedCopy{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
+		}
+		if slices.ContainsFunc(p.progress.value.Unsent, func(r listenerwire.CatchupUnsentRange) bool { return r.First <= seq && seq <= r.Last }) {
+			return refusedCopy{}, notFound
 		}
 	}
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}

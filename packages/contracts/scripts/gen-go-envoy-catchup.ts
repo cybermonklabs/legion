@@ -54,6 +54,7 @@ import {
   CATCHUP_PATTERN_INDEX_KEY_TOKEN,
   CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
@@ -709,10 +710,14 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
 
-// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
-// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
-// derivation; catchup_live_test.go builds the largest legal value.
-const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+// The bounds of p.<pred>'s value (CatchupPredecessorProgress): the most ranges of unsent
+// sequences it holds, and its largest encoding, past which a decoder refuses. Generated from
+// CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
+// gives the derivation; catchup_live_test.go builds the largest legal value.
+const (
+	CatchupPredecessorProgressUnsentMax = ${CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX}
+	CatchupPredecessorProgressMaxBytes  = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+)
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
 // envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
