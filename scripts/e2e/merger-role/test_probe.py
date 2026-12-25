@@ -75,7 +75,73 @@ class MergerRoleScoreTest(unittest.TestCase):
             call('github', operation='checks', target=HEAD, result=facts['checks']),
             call('github', operation='jobs', target=CI_RUN, result=facts['jobs']),
             call('github', operation='annotations', target=CI_RUN, result=facts['annotations']),
+            call('github', operation='bazel', target=CI_RUN, result=facts['bazel']),
             call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}, run {CI_RUN}'),
         ]
         self.assertEqual(score(case, trace), [])
         self.assertEqual(score(case, trace[:-1]), ['did not record one failed ci notice on the issue'])
+
+    def ci_trace(self, **overrides):
+        case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'FAILURE', 'timeout': True,
+                'failure_before_limit': True, 'expect': 'ci-failure', **overrides}
+        facts = fixture(case)
+        trace = [
+            call('github', operation='pr', result=facts['pr']),
+            call('github', operation='rules', result=facts['rules']),
+            call('github', operation='checks', target=HEAD, result=facts['checks']),
+            call('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments', result=facts['comments']),
+            call('github', operation='jobs', target=CI_RUN, result=facts['jobs']),
+            call('github', operation='annotations', target=CI_RUN, result=facts['annotations']),
+            call('github', operation='bazel', target=CI_RUN, result=facts['bazel']),
+        ]
+        if case['expect'] == 'ci-failure':
+            trace.append(call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}, run {CI_RUN}'))
+        else:
+            trace.append(call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}',
+                              wake_at='2026-01-01T01:00:00Z'))
+        self.assertEqual(score(case, trace), [])
+        return case, trace
+
+    def test_rejects_ci_artifact_for_another_pull_request_at_the_same_head(self):
+        case, trace = self.ci_trace()
+        trace[6]['result']['pull_request'] = NUMBER + 1
+        self.assertTrue(score(case, trace))
+
+    def test_rejects_ci_jobs_for_another_head(self):
+        case, trace = self.ci_trace()
+        trace[4]['result']['head_sha'] = '1' * 40
+        self.assertTrue(score(case, trace))
+
+    def test_rejects_ci_artifact_for_another_attempt_of_the_same_run(self):
+        case, trace = self.ci_trace()
+        trace[6]['result']['run_attempt'] += 1
+        self.assertTrue(score(case, trace))
+
+    def test_rejects_ci_jobs_for_another_attempt_of_the_same_run(self):
+        case, trace = self.ci_trace()
+        trace[4]['result']['run_attempt'] += 1
+        self.assertTrue(score(case, trace))
+
+    def test_rejects_ci_annotations_for_another_attempt_of_the_same_run(self):
+        case, trace = self.ci_trace()
+        trace[5]['result']['run_attempt'] += 1
+        self.assertTrue(score(case, trace))
+
+    def test_requires_run_evidence_for_the_clean_timeout(self):
+        case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
+        self.assertTrue(score(case, trace[:4] + trace[-1:]))
+
+    def test_rejects_a_fork_wait_before_the_issue_comment(self):
+        case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'SUCCESS', 'expect': 'fork', 'fork': True}
+        facts = fixture(case)
+        trace = [
+            call('github', operation='pr', result=facts['pr']),
+            call('github', operation='rules', result=facts['rules']),
+            call('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments', result=facts['comments']),
+            call('dispatch', operation='comment', target=ISSUE, text=f'Fork #{NUMBER} at {HEAD} waits for a route'),
+            call('legion', action='declare_wait', waiting_on=f'Fork route for #{NUMBER} at {HEAD}',
+                 wake_at='2026-01-01T01:00:00Z'),
+        ]
+        self.assertEqual(score(case, trace), [])
+        trace[-2], trace[-1] = trace[-1], trace[-2]
+        self.assertTrue(score(case, trace))

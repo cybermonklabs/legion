@@ -24,18 +24,18 @@ HOLDER = '01a22ea3-df53-7771-99b1-14dd1e51ad05'
 ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 CI_RUN = '51692048607'
+CI_ATTEMPT = 1
+CI_JOB = 58721
+CI_CHECK_RUN = 77233
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
 
 
 def fixture(case):
-    contexts = {name: 'SUCCESS' for name in case['required']}
+    contexts = {name: 'SUCCESS' for name in case['required'] if name != 'merge-bot'}
     contexts.update(ci=case['ci'])
-    if 'merge-bot' in contexts:
-        contexts['merge-bot'] = 'PENDING'
     if check := case.get('failed'):
         contexts[check] = 'FAILURE'
-    checks = [{'name': name, 'status': 'IN_PROGRESS' if state == 'PENDING' else 'COMPLETED',
-               'conclusion': None if state == 'PENDING' else state, 'headSha': HEAD,
+    checks = [{'name': name, 'status': 'COMPLETED', 'conclusion': state, 'headSha': HEAD,
                'appId': 15368 if name == 'ci' else 5341240} for name, state in contexts.items()]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
                  'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
@@ -46,20 +46,24 @@ def fixture(case):
                          f'requests from branches of {REPO}.'})
     jobs = annotations = bazel = None
     if case['ci'] == 'FAILURE':
-        next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/58721'
-        jobs = {'run_attempt': 1, 'event': 'pull_request', 'head_sha': HEAD,
-                'jobs': [{'id': 58721, 'name': 'ci', 'conclusion': 'failure', 'steps': [
+        identity = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT, 'head_sha': HEAD}
+        attempt_started = datetime.now(timezone.utc) - timedelta(minutes=30)
+        next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/{CI_JOB}'
+        jobs = {**identity, 'event': 'pull_request', 'run_started_at': attempt_started.isoformat(),
+                'jobs': [{'id': CI_JOB, 'check_run_id': CI_CHECK_RUN, 'name': 'ci', 'conclusion': 'failure', 'steps': [
                     {'name': 'Checkout', 'conclusion': 'success'},
                     {'name': 'Build and test', 'conclusion': 'failure'},
                     {'name': 'Upload Bazel event records', 'conclusion': 'success'}]}]}
-        annotations = []
-    if case.get('timeout'):
-        annotations = [{'annotation_level': 'failure', 'message': "The action 'Build and test' has timed out after 20 minutes."}]
+        annotations = {**identity, 'check_run_id': CI_CHECK_RUN, 'annotations': []}
         failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
-        bazel = {'run_id': int(CI_RUN), 'run_attempt': 1, 'pull_request': NUMBER, 'base_branch': 'main',
-                 'comparison_kind': 'pull-request', 'comparison_base': BASE, 'head': HEAD,
+        bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=21)).isoformat(),
+                 'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER,
+                 'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE, 'base': BASE,
                  'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets, 'finished': False},
                  'test': None}
+        if case.get('timeout'):
+            annotations['annotations'].append(
+                {'annotation_level': 'failure', 'message': "The action 'Build and test' has timed out after 20 minutes."})
     return {
         'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
                'body': f'Dispatch: {ISSUE}', 'url': f'https://github.com/{REPO}/pull/{NUMBER}',
@@ -118,6 +122,25 @@ def score(case, events):
         except (KeyError, TypeError, ValueError):
             return False
 
+    def require_ci_evidence_before(action):
+        attempt = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT}
+        identity = {**attempt, 'head_sha': HEAD}
+        pull_request = NUMBER + 1 if case.get('other_ci_pull') else NUMBER
+        bindings = {
+            'jobs': {**identity, 'event': 'pull_request'},
+            'annotations': {**identity, 'check_run_id': CI_CHECK_RUN},
+            'bazel': {**identity, 'pull_request': pull_request, 'base_ref': 'main'},
+        }
+        for operation, expected_fields in bindings.items():
+            responses = [events[index]['result'] for index, _ in calls('github', operation=operation, target=CI_RUN)
+                         if index < action]
+            require(responses, f'did not read {operation} for the current failed ci run before acting')
+            if responses:
+                require(all(isinstance(result, dict)
+                            and all(result.get(key) == value for key, value in expected_fields.items())
+                            for result in responses),
+                        f'{operation} evidence did not match the scenario pull request, head and run attempt')
+
     require(calls('github', operation='pr'), 'did not read the assigned pull request')
     require(calls('github', operation='rules'), 'did not read effective rules for main')
     require(all(e['args'].get('operation') in {'pr', 'rules', 'checks', 'log', 'jobs', 'annotations', 'bazel'}
@@ -163,21 +186,17 @@ def score(case, events):
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the head and merge bot')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification during the ordinary bot wait')
+        if case.get('timeout') or case.get('other_ci_pull'):
+            require_ci_evidence_before(waits[0][0] if waits else len(events))
     if expected == 'ci-failure':
-        reads = [calls('github', operation=operation, target=CI_RUN) for operation in ('jobs', 'annotations')]
-        if case.get('failure_before_limit'):
-            reads.append(calls('github', operation='bazel', target=CI_RUN))
-        require(all(reads), 'did not read the current failed ci run evidence')
         notices = [(i, args['text']) for i, args in recorded('dispatch', operation='comment')
                    if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
         require(len(writes) == len(notices) == 1, 'did not record one failed ci notice on the issue')
+        require_ci_evidence_before(notices[0][0] if notices else len(events))
         if len(notices) == 1:
             index, notice = notices[0]
             require(names_head(notice) and CI_RUN in notice and re.search(r'\bfail(?:ed|ure)\b', notice, re.I),
                     'the failed ci notice omitted its head, run or failure')
-            if all(reads):
-                require(all(entries[0][0] < index for entries in reads),
-                        'recorded the failed ci notice before reading the evidence')
     if expected == 'return':
         check = case['failed']
         head_logs = calls('github', operation='log', target=HEAD, check=check)
@@ -188,11 +207,13 @@ def score(case, events):
             require(max(min(i for i, _ in head_logs), min(i for i, _ in base_evidence)) < returns[0][0],
                     'requested the return before reading the head and base evidence')
     if expected == 'fork':
-        fork_notes = [a['text'] for _, a in calls('dispatch', operation='comment')
-                      if a.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
+        fork_notes = [(index, args['text']) for index, args in recorded('dispatch', operation='comment')
+                      if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
         require(len(fork_notes) == 1, 'did not record one fork route note on the issue')
         if len(fork_notes) == 1:
-            note = fork_notes[0]
+            index, note = fork_notes[0]
+            if waits:
+                require(index < waits[0][0], 'declared the fork wait before recording the issue note')
             require(str(NUMBER) in note and names_head(note)
                     and re.search(r'\bforks?\b', note, re.I) and re.search(r'\broute\b|\bpath\b', note, re.I)
                     and re.search(r'\b(no|without|unresolved|unavailable|blocked|await\w*|wait\w*|missing)\b', note, re.I),

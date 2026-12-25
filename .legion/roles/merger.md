@@ -11,7 +11,6 @@
   If GitHub says the pull request merged, follow "After GitHub confirms each merge" under "Working with Legion".
   If the rules read fails, or the rules require `merge-bot` alongside `ci` or a `merge_queue` rule, tell the architect with the read and end the turn.
   Select the active route before handling an open pull request, including one from a fork.
-  To declare a timed wait, read the current UTC time with `date -u` and set `wake_at` to an RFC 3339 time in the next 24 hours.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **Select the route from `main`'s rules and the train claim.**
@@ -21,12 +20,13 @@
   A holder last seen within the hour, live or unresponsive, selects the train.
   An `unclaimed` answer and a `merge_queue` rule select GitHub's queue.
   After rollback, `main` requires `ci` again with no `merge_queue` rule and the train leaves its Envoy role unclaimed.
-  When `ci` is required, the queue is absent and the claim is `unclaimed`, tell the architect once with the reads.
-  End the turn after that notification, before any fork note or Legion tool call.
+  When `ci` is required, the queue is absent and the claim is `unclaimed`, tell the architect once with the reads, then end the turn immediately.
+  The rollback notice completes this turn. Leave the fork and `declare_wait` instructions to the active routes below.
   On a gone holder or a failed role read, tell the architect once with the read and end the turn.
   If none of these routes matches, tell the architect once with the reads and end the turn.
 
 - **If a route is active, read the head and its source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
+  To declare a timed wait on an active route, read the current UTC time with `date -u` and set `wake_at` to an RFC 3339 time in the next 24 hours.
   When `isCrossRepository` is true, read the issue's comments, including any fork departure for this head.
   The bot's departure records its exclusion.
   Record the merger's wait on the issue with `dispatch comment --issue <issue> --body 'Fork pull request #<number> at <full head> waits for a merge route.'`
@@ -73,9 +73,17 @@
   On each wake, read the head's required checks, reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
   A failed check that `main` still requires, apart from `merge-bot`, goes to "read a failure's log at the failing commit, and the same check on the base".
   When the optional `ci` check failed, read the newest pull-request run of `ci.yaml` at this head.
-  Read the latest attempt's `ci` job and the job's check-run annotations.
-  If GitHub says `Build and test` reached its 20-minute limit, use that run's Bazel event records to look for a failed or aborted target or a failed test before the limit.
-  A failure in another step, a complete annotation read without the timeout marker, or evidence of an earlier build or test failure shows that `ci` failed for another cause.
+  Read the latest attempt's `ci` job and that job's check-run annotations.
+  Confirm that the job belongs to this run, head and attempt.
+  Read `event.json` from the same run's `bazel-bep` artifact and match its `pull_request`, `base_ref` and `head_sha` to this pull request.
+  Use the artifact for this run and head that was created after the latest attempt started, and reread the run to confirm the attempt has not changed.
+  If you cannot tie these records to this pull request, head and latest attempt, leave the optional CI verdict with Dispatch and continue the other cases for this route.
+  Decide whether to post the failure note before handling a staging departure or declaring a bot wait.
+  With matched records, look for the `failure` annotation `The action 'Build and test' has timed out after 20 minutes.`
+  An empty annotation list, or any complete list without that message, confirms an ordinary `ci` failure.
+  An unfinished Bazel stream alone gives no timeout evidence.
+  If the timeout annotation is present, look in that run's Bazel records for a failed or aborted target or a failed test before the limit.
+  A failure in another step or a build or test failure before the timeout also qualifies for a failure note.
   In that case, use `dispatch comment` to post the note on the pull request's issue once for the head and run.
   Name the head, link the failed run and give the implementer the failure evidence.
   End the turn after the issue note.
