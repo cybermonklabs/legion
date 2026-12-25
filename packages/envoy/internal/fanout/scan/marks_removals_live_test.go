@@ -841,7 +841,10 @@ func failedDeleteMadeAtTheNextWalk(t *testing.T) {
 	}
 	w.awaitEndKeyGone(t, "the next walk's delete of the end key", seq)
 	testwait.Until(t, "the next walk's purge of the answered key", func() (bool, bool) {
-		_, ok := w.fanoutKey(t, akey)
+		value, ok := w.fanoutKey(t, akey)
+		if ok && time.Since(failed) > rewake+3*time.Second {
+			t.Fatalf("%s still stands (%s) %s after the failed delete, past the next walk's %s bound", akey, string(value), time.Since(failed), rewake+3*time.Second)
+		}
 		return ok, !ok
 	})
 	if took := time.Since(failed); took > rewake+3*time.Second {

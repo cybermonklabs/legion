@@ -2704,9 +2704,14 @@ func TestMarksVCopy15CR71(t *testing.T) {
 		r.DeleteMessage(t, "KV_"+native.EndsBucket, seq)
 		_, revision, _ := r.RecordAt(t, sid)
 		answers := len(r.EndAnswersOf(t, nativeaccounts.RigOwner, sid))
+		restarted := time.Now()
 		r.StartFanout(t, 1, r.FanoutOptions("fanout-b"))
+		akey := crcAnsweredKey(t, sid)
 		testwait.Until(t, "the restart's walk to purge the orphan answered key", func() (bool, bool) {
-			_, ok := r.FanoutAt(t, crcAnsweredKey(t, sid))
+			msg, ok := r.FanoutAt(t, akey)
+			if ok && time.Since(restarted) > r.Settings.ReWake {
+				t.Fatalf("%s still stands at revision %d (%s) %s after the restart, past one re-wake interval of %s", akey, msg.Sequence, string(msg.Data), time.Since(restarted), r.Settings.ReWake)
+			}
 			return ok, !ok
 		})
 		crcRequireNever(t, crcQuiet, "the end answered again after the restart", func() (string, bool) {

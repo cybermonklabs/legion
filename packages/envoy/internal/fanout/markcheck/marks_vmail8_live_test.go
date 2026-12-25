@@ -322,6 +322,9 @@ func mail8HeldHook(t *testing.T, r *Rig, d *vcopyDeposed, restart bool, n uint64
 	retry, _ := r.Mark(t, d.sid, 1, n)
 	refusedNotOwner(t, "the owner's retry of N "+strconv.FormatUint(n, 10)+" past the retirement", r.AwaitAnswer(t, d.sid, retry))
 	mail8NotDone(t, "while the hook's call is held", d.sid, done)
+	if rec, ok := r.Record(t, d.sid); !ok || rec.Ended == nil || rec.Ended.Case != native.MarkEndCaseM || rec.Ended.N != n {
+		t.Fatalf("while the retire-end hook is held after the owner's retry, %s's record reads %+v (present %t), want the retry's fence ended (m) at N %d", d.sid, rec, ok, n)
+	}
 	released.Store(true)
 	got := mail8AwaitDone(t, "once the held call is released", d.sid, done)
 	mail8RequireEndedM(t, r, "once the held call is released", d.sid, n, got)
@@ -463,6 +466,11 @@ func TestMarksVMail8(t *testing.T) {
 			}
 		}
 		lane := r.Lane(t, nativeaccounts.RigOwner)
+		for _, sid := range []string{moved, lost} {
+			if _, ok := mail8EndM(t, r, sid); !ok {
+				t.Fatalf("before the started owner reads its lane after retire answered done, the lane holds no end (m) answer of %s", sid)
+			}
+		}
 		owner.AwaitRead(t, lane[len(lane)-1].Seq)
 		for _, sid := range []string{moved, lost} {
 			if got := owner.Agent(sid); got != fanouttest.AgentAwake {
@@ -584,6 +592,9 @@ func TestMarksVMail8(t *testing.T) {
 		r.AwaitRuns(t, b, 0)
 		got := mail8AwaitDone(t, "retire again on the new owner", sid, done)
 		mail8RequireEndedM(t, r, "retire again on the new owner", sid, 1, got)
+		if _, ok := mail8EndM(t, r, sid); !ok {
+			t.Fatalf("before the running owner resumes its agent after retire answered done, the lane holds no end (m) answer of %s", sid)
+		}
 		testwait.Until(t, "the running owner to resume "+sid+"'s agent on the end (m) answer", func() (fanouttest.AgentState, bool) {
 			got := r.Owner.Agent(sid)
 			return got, got == fanouttest.AgentAwake
@@ -655,6 +666,7 @@ func TestMarksVMail8(t *testing.T) {
 			done := mail8StartRetire(t, r, d.sid)
 			vcopyRetireAtRequest(t, r, d.c)
 			testwait.Receive(t, "retire to reach the new owner's hook while its reconcile is held", called.seen)
+			mail8NotDoneDuringQuiet(t, "while the new owner's reconcile is held and the deposed create is still withheld", d.sid, done)
 			landed := d.landCreate(t)
 			hold.Release()
 			got := mail8AwaitDone(t, "retire once the reconcile goes on", d.sid, done)

@@ -1,20 +1,27 @@
-Control mm-vlongstop-owed-from-memory of marks-v-long-stop (tenth, third and fourth runs): a hold
-whose owed read fails takes the owed source the partition keeps in memory, though a later read
-found nothing owed, in place of the last answered read's outcome.
+Control mm-vlongstop-owed-from-memory of marks-v-long-stop (tenth, third and fourth runs):
+where a failed stored-time read needs a new ends frontier, use the hold's start rather than the
+last answered read or EarliestFrontierAt with a kept move. An already-set frontier stays set.
 It must fail TestAFailedOwedReadTakesTheLastAnsweredRead, then TestMarksVLongStop10ReadsFail and
-TestMarksVLongStop10ReadsFailFromTakeover:
+TestMarksVLongStop10ReadsFailFromTakeover on their frontier assertions:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go
-@@ -171,7 +171,9 @@
- 	switch {
- 	case !ok:
- 		return marks.NoAnsweredRead{}
--	case read.Answered == OwedSource:
-+	// Control mm-vlongstop-owed-from-memory: an owed source kept in memory counts, whatever the last
-+	// answered read found.
-+	case read.Answered == OwedSource || !read.StoredAt.IsZero():
- 		return marks.OwedAnswer{StoredTime: read.StoredAt, Identity: read.StreamID}
- 	case read.Answered == OwedNothing:
- 		return marks.NothingOwedAnswer{ServerTime: read.NothingOwedAt, Identity: read.NothingOwedStreamID}
+@@ -151,16 +151,7 @@
+ // acquisition under the partition's identity of ENVOY_NOTIFICATIONS (marks.OwedTime), or else to
+ // the earliest time, keeping the oldest owed source for one move.
+ func (p *Partition) frontierFromMemory(f marks.EndsFrontier) marks.EndsFrontier {
+-	if at, ok := marks.OwedTime(p.owedReading(), p.identity, owedSkew); ok {
+-		if next, err := f.Set(at); err == nil {
+-			return next
+-		}
+-	}
+-	seq, streamID := p.oldestOwedSource()
+-	if next, err := f.SetEarliest(seq, streamID); err == nil {
+-		return next
+-	}
+-	next, _ := f.Set(marks.EarliestFrontierAt)
++	next, _ := f.Set(p.clock.Now())
+ 	return next
+ }
+ 
