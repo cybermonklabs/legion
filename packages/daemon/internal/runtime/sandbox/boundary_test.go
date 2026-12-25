@@ -502,6 +502,115 @@ func TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod(t *testing.T) {
 	}
 }
 
+func TestATaskRestoreRefusalKeepsTheIssuesVolume(t *testing.T) {
+	t.Parallel()
+	const keptBranch = "legion/" + testTree + ".kept"
+	const refusedBranch = "legion/" + testTree + ".refused"
+	local := newMicroVMInitRig(t, buildLegion(t), SandboxMicroVM, true)
+	agent := local.agent()
+	git, jj := filepath.Join(local.bin, "git"), filepath.Join(local.bin, "jj")
+	seed := filepath.Join(local.root, "seed")
+	writeFile(t, filepath.Join(seed, "task.txt"), "published task file\n")
+	agent.Run(seed, git, "add", "--", "task.txt")
+	agent.Run(seed, git, "-c", "user.name=Legion test", "-c", "user.email=legion-test@example.invalid", "commit", "--quiet", "-m", "Published task")
+	agent.Run(seed, git, "push", "--quiet", local.github.remote, "HEAD:refs/heads/"+keptBranch, "HEAD:refs/heads/"+refusedBranch)
+	published := agent.Run(seed, git, "rev-parse", "HEAD")
+
+	store := &replacementTaskStore{fakeStore: newFakeStore(), branches: []string{keptBranch}}
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withOptions(func(o *Options) { o.Store = store }))
+	spec := workerSpec(t)
+	original := g.spawn(spec)
+	name, claimName := original.Sandbox.Name, IssueClaimName(spec.Claim)
+	first, err := local.start(g.pod(name).Spec)
+	if err != nil {
+		t.Fatalf("initialize the issue's first pod: %v", err)
+	}
+	mountsClaim(t, first, claimName)
+	issue := first.workspace(testTree)
+	keptDir, refusedDir := issue+".kept", issue+".refused"
+	parent := func(dir string) string {
+		t.Helper()
+		return strings.TrimSpace(agent.Out(dir, jj, "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+	}
+	if got := parent(keptDir); got != published {
+		t.Fatalf("the kept task starts at %s, want the published commit %s", got, published)
+	}
+	const edit = "an unpushed edit in the other task\n"
+	writeFile(t, filepath.Join(keptDir, "task.txt"), edit)
+	agent.Run(keptDir, jj, "commit", "-m", "Unpushed task work")
+	unpushed := parent(keptDir)
+	if unpushed == "" || unpushed == published {
+		t.Fatalf("the kept task did not record a new local commit: %q", unpushed)
+	}
+
+	location, err := workspace.Location(first.disk, spec.Repository, testTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Run(location.Clone, jj, "bookmark", "track", refusedBranch+"@origin", "--ignore-working-copy")
+	agent.Run(location.Clone, jj, "bookmark", "delete", refusedBranch, "--ignore-working-copy")
+	if _, err := os.Lstat(refusedDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the refused task must start without a working copy: stat error %v", err)
+	}
+	store.mu.Lock()
+	store.branches = []string{keptBranch, refusedBranch}
+	store.mu.Unlock()
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
+		t.Fatal(err)
+	}
+	local.delete(first)
+	failed := g.spawn(nextGeneration(spec, 2))
+	refusal, err := local.start(g.pod(name).Spec)
+	mountsClaim(t, refusal, claimName)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() <= 0 || !strings.Contains(err.Error(), "Bookmark "+refusedBranch+" was deleted") {
+		t.Fatalf("init must refuse the deleted task bookmark: %v", err)
+	}
+	if _, err := os.Lstat(refusedDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused task acquired a working copy: stat error %v", err)
+	}
+
+	g.editPod(name, "the pod store to see the workspace init refusal", func(p *corev1.Pod) {
+		p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: initContainer, RestartCount: initRestartGrace + 1,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: int32(exit.ExitCode()), Reason: "Error"}},
+		}}}
+	})
+	pod := g.r.storedPod(name)
+	before := g.sandbox(name)
+	if before == nil || !ownsKeptVolume(before) || !ownedBy(pod, before.UID) {
+		t.Fatal("the failed pod must be owned by the Sandbox that owns the kept volume")
+	}
+	if reset := volumeReset(before, pod); reset != "" {
+		t.Errorf("the task restore refusal asks to reset the kept volume: %s", reset)
+	}
+
+	next := g.spawn(nextGeneration(spec, 3))
+	if next.Sandbox.PodUID == failed.Sandbox.PodUID {
+		t.Error("the next launch reused the pod whose workspace init failed")
+	}
+	after := g.sandbox(name)
+	if after == nil {
+		t.Fatalf("the next launch left no Sandbox for the kept volume owned by %s", before.UID)
+	}
+	if after.UID != before.UID {
+		t.Errorf("the next launch replaced Sandbox %s that owned the kept volume with %s", before.UID, after.UID)
+	}
+	kept, err := local.create(g.pod(name).Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mountsClaim(t, kept, claimName)
+	dir := kept.workspace(testTree) + ".kept"
+	if err := fileHolds(filepath.Join(dir, "task.txt"), edit); err != nil {
+		t.Errorf("the other task's unpushed edit did not survive the refusal: %v", err)
+	}
+	if got := parent(dir); got != unpushed {
+		t.Errorf("the other task's unpushed commit is %s after the refusal, want %s", got, unpushed)
+	}
+}
+
 func writeFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

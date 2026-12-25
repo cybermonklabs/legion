@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -62,5 +63,33 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 				t.Errorf("ensureRepoClone = %v, want the failure with its token scrubbed", err)
 			}
 		})
+	}
+}
+
+type taskCheckoutReply struct {
+	Runner
+	stderr string
+}
+
+func (r taskCheckoutReply) Run(context.Context, Command) (Result, error) {
+	return Result{ExitCode: 255, Stderr: r.stderr}, nil
+}
+
+func TestATaskRestoreDistinguishesLazyOriginAuthFailureFromLocalCheckoutFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stderr  string
+		outside bool
+	}{
+		{"promisor origin: exit status: 128; fatal: Authentication failed for 'https://github.com/acme/widgets/'", true},
+		{"Error: Failed to update working copy paths\nCaused by: Permission denied (os error 13)", false},
+	} {
+		argv := []string{"jj", "sparse", "reset"}
+		run := taskRestoreRunner{Runner: taskCheckoutReply{stderr: tc.stderr}}
+		result, err := run.Run(t.Context(), Command{Argv: argv})
+		_, err = checkedResult(argv, result, err)
+		if err == nil || errors.Is(err, ErrOutsideVolume) != tc.outside {
+			t.Errorf("checkout tried %q: error %v, want outside the volume = %t", tc.stderr, err, tc.outside)
+		}
 	}
 }
