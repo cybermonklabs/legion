@@ -960,6 +960,8 @@ func (d *scratchDispatch) stop() bool {
 	command := d.command
 	d.command = nil
 	clean := true
+	d.t.Logf("%s rigmark scratch Dispatch stop begins", time.Now().UTC().Format("15:04:05.000"))
+	defer func() { d.t.Logf("%s rigmark scratch Dispatch stopped", time.Now().UTC().Format("15:04:05.000")) }()
 	_ = command.Process.Signal(os.Interrupt)
 	giveUp, cancel := replyContext(d.t)
 	defer cancel()

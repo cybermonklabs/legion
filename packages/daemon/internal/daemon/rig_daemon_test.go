@@ -65,6 +65,7 @@ func TestRigDaemon(t *testing.T) {
 		}) {
 			t.Errorf("the record's calls hold no POST %s with status 200", rigDefectRoute)
 		}
+		t.Logf("%s rigmark route body end", time.Now().UTC().Format("15:04:05.000"))
 		t.Logf("the route case: defect %s of %s recorded, %s stands in %s", got.Defects[0].ID, got.Issue, got.Issue, got.Phase)
 	})
 
@@ -196,6 +197,7 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	t.Helper()
 	mark := func(what string) { t.Logf("%s rigmark %s", time.Now().UTC().Format("15:04:05.000"), what) }
 	mark("start")
+	t.Cleanup(func() { mark("cleanups done") })
 	natsURL := workflowNATS(t)
 	mark("nats")
 	proof := newLiveProofOn(t, natsURL)
@@ -228,6 +230,7 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	r.configureMoment(&o, file)
 	r.start(o, handed, spec)
 	mark("daemon started")
+	t.Cleanup(func() { mark("cleanups begin") })
 	return r
 }
 
