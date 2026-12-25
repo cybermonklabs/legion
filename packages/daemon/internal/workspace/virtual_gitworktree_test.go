@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -46,6 +47,7 @@ func TestVirtualWorkspaceOf(t *testing.T) {
 	t.Run("first_task_copy", testFirstVirtualTaskCopy)
 	t.Run("restore_published_task_copy", func(t *testing.T) { testRestoreVirtualTaskCopy(t, true) })
 	t.Run("skip_unpublished_task_copy", func(t *testing.T) { testRestoreVirtualTaskCopy(t, false) })
+	t.Run("refuse_locally_deleted_task_bookmark", testRefuseLocallyDeletedVirtualTaskBookmark)
 }
 
 func useVirtualWorkspaceRoots(t *testing.T) {
@@ -182,6 +184,34 @@ func testRestoreVirtualTaskCopy(t *testing.T, published bool) {
 	for _, path := range []string{parent, want + ".lock", want} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("skipping the unpublished task must leave %s absent: %v", path, err)
+		}
+	}
+}
+
+func testRefuseLocallyDeletedVirtualTaskBookmark(t *testing.T) {
+	issue, run := newVirtualTaskIssue(t)
+	request := provisionRequest(t)
+	request.StateDir = virtualStateDir
+	issue.DefaultBranch = request.DefaultBranch
+
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "task.txt")
+	runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:"+branch, "-R", issue.Clone)
+	runSetup(t, issue.Clone, "jj", "bookmark", "track", branch+"@origin", "-R", issue.Clone)
+	runSetup(t, issue.Clone, "jj", "bookmark", "delete", "exact:"+branch, "-R", issue.Clone)
+
+	parent := filepath.Join(virtualStateDir, "workspaces", "acme", "widgets")
+	task := filepath.Join(parent, "widgets-42.d")
+	if _, err := os.Lstat(parent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("physical workspace parent %s must be absent before RestoreTaskCopies: %v", parent, err)
+	}
+	err := RestoreTaskCopies(t.Context(), run, request, issue, []string{branch})
+	if !errors.Is(err, ErrTaskRestoreRefused) || !strings.Contains(err.Error(), "Bookmark "+branch+" was deleted in the shared clone") {
+		t.Errorf("RestoreTaskCopies(%s) = %v; want a refusal for the local bookmark deletion", branch, err)
+	}
+	for _, path := range []string{parent, task + ".lock", task} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("refusing the deleted task bookmark must leave %s absent: %v", path, err)
 		}
 	}
 }
