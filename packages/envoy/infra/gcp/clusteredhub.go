@@ -52,9 +52,15 @@ var (
 	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
 )
 
+// clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
+// streamMaxBytes may take, and clusteredHubNonHeapMemory the most of it measured outside
+// nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
+// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub without streamMaxBytes.
 var (
 	clusteredHubIdleMemory         = new(big.Rat).SetInt64(38486016)
 	clusteredHubGoMemLimitFraction = big.NewRat(4, 5)
+	clusteredHubResidentFraction   = big.NewRat(7, 10)
+	clusteredHubNonHeapMemory      = new(big.Rat).SetInt64(2271 << 20)
 )
 
 var dns1035LabelRule = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
@@ -511,7 +517,7 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
 		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
 	}
-	size.goMemLimit = clusteredHubGoMemLimit(memory)
+	size.goMemLimit = clusteredHubGoMemLimit(memory, args.StreamMaxBytes != nil)
 	return size, nil
 }
 
@@ -533,7 +539,7 @@ func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex
 	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
 	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
 	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
-		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 80%% of natsMemory; leave it unset for %dGi",
+		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
 		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
 		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
 	if floor.Cmp(clusteredHubServerMemory) > 0 {
@@ -547,12 +553,15 @@ func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex
 
 func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
 	floor := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory)
-	return floor.Quo(floor, clusteredHubGoMemLimitFraction)
+	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
+	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 
-func clusteredHubGoMemLimit(memory *big.Rat) string {
+func clusteredHubGoMemLimit(memory *big.Rat, streamMaxBytes bool) string {
 	limit := new(big.Rat).Mul(memory, clusteredHubGoMemLimitFraction)
+	if streamMaxBytes {
+		limit.Mul(memory, clusteredHubResidentFraction).Sub(limit, clusteredHubNonHeapMemory)
+	}
 	limit.Quo(limit, new(big.Rat).SetInt64(1<<20))
 	return new(big.Int).Quo(limit.Num(), limit.Denom()).String() + "MiB"
 }

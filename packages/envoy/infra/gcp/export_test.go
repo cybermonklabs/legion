@@ -41,7 +41,7 @@ type ClusteredNatsHubSettings struct {
 	NatsImage, ReloaderImage, ExporterImage     string
 	NatsReplicas, StreamMaxBytes                int
 	DiskSizeGb, MaxFileStoreGb                  int
-	NatsCPU, NatsMemory                         string
+	NatsCPU, NatsMemory, GoMemLimit             string
 	StorageClassName, PriorityClassName         string
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
@@ -79,7 +79,7 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsImage: s.images.nats, ReloaderImage: s.images.reloader, ExporterImage: s.images.exporter,
 		NatsReplicas: s.natsReplicas, StreamMaxBytes: s.streamMaxBytes,
 		DiskSizeGb: s.size.diskSizeGb, MaxFileStoreGb: s.size.maxFileStoreGb,
-		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
+		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory, GoMemLimit: s.size.goMemLimit,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
 		AuthConf:    s.authConf,
@@ -108,6 +108,8 @@ func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
 }
 
 var ClusteredHubMessageIDBytes, ClusteredHubSubjectEntryBytes = clusteredHubMessageIDBytes, clusteredHubSubjectEntryBytes
+
+var ClusteredHubGoMemLimit = clusteredHubGoMemLimit
 
 func ClusteredHubMemoryFloor(streamMaxBytes int) (floor *big.Rat, owed []string, err error) {
 	index, owed, err := clusteredHubSubjectIndex()

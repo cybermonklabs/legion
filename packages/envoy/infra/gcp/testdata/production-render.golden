@@ -7285,19 +7285,19 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "56524MiB"
+                    "GOMEMLIMIT": "57223MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
                   "resources": {
                     "limits": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     },
                     "requests": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     }
                   }
                 },
@@ -8782,19 +8782,19 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "56524MiB"
+                    "GOMEMLIMIT": "57223MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
                   "resources": {
                     "limits": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     },
                     "requests": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     }
                   }
                 },
@@ -11149,19 +11149,19 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "56524MiB"
+                    "GOMEMLIMIT": "57223MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
                   "resources": {
                     "limits": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     },
                     "requests": {
-                      "cpu": "11",
-                      "memory": "69Gi"
+                      "cpu": "13",
+                      "memory": "83Gi"
                     }
                   }
                 },

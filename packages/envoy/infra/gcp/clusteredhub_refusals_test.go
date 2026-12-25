@@ -130,9 +130,10 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
 			[]string{"diskSizeGb 2292 must be above maxFileStoreGb 2292, its default for streamMaxBytes 44023414784"}},
 		{"natsMemory 64Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("64Gi") }, "natsMemory",
-			[]string{`natsMemory "64Gi" is below the 69.00 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "166.42 B each", "320.11 B for each of the 174023207 subjects", "leave it unset for 69Gi"}},
-		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("70653Mi") }, "natsMemory",
-			[]string{`natsMemory "70653Mi" is below the 69.00 GiB that streamMaxBytes 44023414784 and the topology table need`}},
+			[]string{`natsMemory "64Gi" is below the 82.03 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "166.42 B each", "320.11 B for each of the 174023207 subjects",
+				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 83Gi"}},
+		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("83991Mi") }, "natsMemory",
+			[]string{`natsMemory "83991Mi" is below the 82.03 GiB that streamMaxBytes 44023414784 and the topology table need`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},
