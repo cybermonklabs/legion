@@ -18,9 +18,11 @@
 --
 -- There is no down file. The way back is the transaction that ends this header, its last
 -- paragraph (migrations.WayBack). The release before reads the footer of a review's body and no
--- row of this table, so a review submitted through the route after this migration, which carries
--- no footer, decides nothing there. The way back drops the table, including the pre-create
--- boundary, and deletes this migration's schema_version row, so the roll forward applies this
+-- row of this table. Since INFRA-9191 a review submitted through the route ends with a footer
+-- naming its session, head and entry, which that release reads as it read a reviewer's own
+-- footer; one submitted before carries no footer and decides nothing there. The way back drops
+-- the table, including the pre-create boundary, and deletes this migration's schema_version row,
+-- so the roll forward applies this
 -- file again. Run it with every project's daemon on that database stopped. Each statement runs
 -- again with no error.
 --
