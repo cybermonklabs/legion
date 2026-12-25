@@ -1,0 +1,15 @@
+Control commit-request-without-deadline of fanout-v-engine: each request of a checkpoint commit's
+state batch carries no deadline of its own, so a commit whose answer the old leader never sends at
+a leader change waits with no bound, and the copies held behind it stall.
+It must fail the dropped-answer row of TestEveryPartitionResumesWithin120SecondsOfAnEnvoyFanoutLeaderChange
+in scan and router, at its 120 s bound:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEveryPartitionResumesWithin120SecondsOfAnEnvoyFanoutLeaderChange$/^the_commit_answers_in_flight_dropped$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEveryPartitionResumesWithin120SecondsOfAnEnvoyFanoutLeaderChange$/^the_commit_answers_in_flight_dropped$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/batch.go
++++ b/packages/envoy/internal/fanout/store/batch.go
+@@ -66,4 +66,2 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
+ 	request := func(msg *nats.Msg) (*nats.Msg, error) {
+-		ctx, cancel := context.WithTimeout(ctx, stateBatchRequestWait)
+-		defer cancel()
+ 		return conn.RequestMsgWithContext(ctx, msg)

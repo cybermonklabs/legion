@@ -14,6 +14,7 @@ go_library(
         "github.go",
         "heads.go",
         "lead.go",
+        "load.go",
         "loss.go",
         "mailbox.go",
         "move.go",

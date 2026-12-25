@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -381,6 +382,56 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 		t.Fatalf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent, past %v", took, fanouttest.FenceStreamLossBound)
 	}
 	t.Logf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent", took)
+}
+
+// While copies flow to each of four partitions, envoy_fanout's leader steps down to another member,
+// and no replica and no server is lost: each partition copies the first source stored once the new
+// leader leads within 120 s of the step-down's request (fanouttest.FenceStreamLossBound), the copy's
+// time read at ENVOY_MAILBOXES' leader, and the test logs the move's time and each partition's. In
+// the first row the rig's proxy drops, from just before the step-down until it completes, the answer
+// to every state batch commit replica A sends (Nats-Batch-Commit), as an old leader that leaves a
+// request in flight unanswered does: each such commit waits its bound for the answer and is made
+// again under the new leader, and the copies held behind it go on. The second row is a plain
+// step-down, which completes in tens of milliseconds and leaves no commit in flight, so it passes
+// with or without a commit's bound: its times are measured data, and it has no control.
+func TestEveryPartitionResumesWithin120SecondsOfAnEnvoyFanoutLeaderChange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		drop bool
+	}{
+		{"the commit answers in flight dropped", true},
+		{"a plain step-down", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const partitions = 4
+			w := startWorld(t, partitions, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+			fanouttest.RequireStoresInMemory(t, w.rig)
+			sids, subjects := make([]string, partitions), make([]string, partitions)
+			for p := range partitions {
+				sids[p] = w.sessionIn(t, fmt.Sprintf("ses_state_leader_%d", p), uint32(p))
+				subjects[p] = contracts.AgentSubject(project, sids[p])
+				w.register(t, sids[p], ctxN(1), alpha)
+			}
+			a := w.startArm(t, 0, w.config("replica-a"))
+			w.awaitOwned(t, a.Arm, "replica A to own every partition")
+			for _, sid := range sids {
+				w.awaitMarker(t, sid, ctxN(1))
+			}
+			load := fanouttest.StartLoad(t, w.writer, 100*time.Millisecond, subjects...)
+			for p, sid := range sids {
+				flowing := load.AwaitStoredAfter(t, subjects[p], time.Now())
+				testwait.Until(t, fmt.Sprintf("partition %d to copy the load", p), func() ([]uint64, bool) {
+					got := w.copiedSources(t, sid, ctxN(1))
+					return got, slices.Contains(got, flowing.Seq)
+				})
+			}
+			fanouttest.RequireLeaderChangeResumes(t, w.rig, w.ops, a.proxy, load, row.drop, partitions, subjects,
+				func(p int) []uint64 { return w.copiedSources(t, sids[p], ctxN(1)) },
+				func(p int) string { return mailboxOf(t, sids[p], ctxN(1)) })
+		})
+	}
 }
 
 // heldFor is how long a renewal test holds back the answers to an owner's writes: three times the
