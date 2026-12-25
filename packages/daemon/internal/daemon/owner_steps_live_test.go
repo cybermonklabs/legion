@@ -442,8 +442,8 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
 	}
 	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, steps) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming %v", body, steps)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || taken.Plan.Tasks[0].Role != steps[0] {
+		t.Fatalf("register_plan answered %s, want version 1 with one task a and its role %s", body, steps[0])
 	}
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }

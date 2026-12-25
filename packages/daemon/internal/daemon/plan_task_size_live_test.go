@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +30,8 @@ const (
 )
 
 const sizeMost = 10000
+
+const sizeSteps = "implementer reviewer"
 
 const sizeBody = "Make the change."
 
