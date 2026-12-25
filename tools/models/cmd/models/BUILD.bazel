@@ -37,7 +37,6 @@ go_test(
     deadline = 30,  # keep
     embed = [":models_lib"],
     tools = [
-        "bash",
         "go",
         "jq",
     ],  # keep
