@@ -360,7 +360,11 @@ _FORCED_ORDER_LINKED_STANDALONE = [
         tools = ["jq"],
     )
     for suffix, packages, case in [("", _FORCED_ORDER_LINKED, "")] + [
-        ("_" + suffix, [package], name)
+        (
+            "_" + suffix,
+            [package],
+            name,
+        )
         for suffix, package, name in _FORCED_ORDER_LINKED_STANDALONE
     ]
 ]
