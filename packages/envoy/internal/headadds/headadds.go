@@ -1,34 +1,39 @@
-//go:build headadds
-
-// Package headadds holds TestTheHeadAddsNoSeriesStateOrRequests, which compares what this pull
+// Command headadds runs TestTheHeadAddsNoSeriesStateOrRequests, which compares what this pull
 // request's head adds to the listener, Dispatch, the intake receiver and the daemon with its base:
 // three runs of each program, each on a NATS server of its own, one at the base with the absence
 // census on, one at the base with it off and one at the head with the setting that turned it on.
 // Each run drives the same traffic, and the test holds the head to the first two runs: no metric
 // series, no consumer, bucket or stream and no JetStream API request the base did not have.
 //
-// Every file of the package builds only with the tag headadds, so a go test of the module's
-// packages runs none of it: it runs by hand, with -tags headadds and LEGION_BASE_SHA naming the
-// base.
-package headadds
+// The base is the commit LEGION_BASE_SHA names, or else the merge base of HEAD and origin/main.
+// The command runs the test through testing.MainStart, so it takes a test binary's flags, among
+// them -test.run, -test.v and -test.timeout, and fails as a test binary does when the test fails.
+// From the repository's root, all four programs, and the listener alone:
+//
+//	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 75m
+//	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 40m -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'
+//
+// Its go build of each program at the head inherits the environment, so GOFLAGS=-overlay=<file>
+// builds the head with the files that overlay replaces.
+//
+// The Dispatch and daemon runs each take a database of their own from the test server
+// DISPATCH_TEST_DATABASE_URL names, and at most two of the command's processes hold connections
+// there at once: the daemon's run starts a Dispatch beside it.
+package main
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testwait"
 )
 
-// The Dispatch and daemon runs each take a database of their own from the test server
-// DISPATCH_TEST_DATABASE_URL names, and at most two of the test's processes hold connections there
-// at once: the daemon's run starts a Dispatch beside it.
-func TestMain(m *testing.M) {
+func main() {
+	m := testing.MainStart(testDeps{}, []testing.InternalTest{{Name: "TestTheHeadAddsNoSeriesStateOrRequests", F: TestTheHeadAddsNoSeriesStateOrRequests}}, nil, nil, nil)
 	os.Exit(storetest.RunProcesses(2, 1, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -59,7 +64,7 @@ func programs() []program {
 // stamp. The listener's subtest also holds the head, which starts with the setting, to no record
 // of the absence producer.
 func TestTheHeadAddsNoSeriesStateOrRequests(t *testing.T) {
-	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
+	root := checkoutRoot(t)
 	base := baseCommit(t, root)
 	t.Logf("the base is %s", base)
 	builds := t.TempDir()

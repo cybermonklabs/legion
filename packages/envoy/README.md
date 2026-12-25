@@ -99,7 +99,8 @@ The tests of `internal/linequery`, and the line tests of `cmd/listener` and `cmd
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
-`internal/headadds` builds only with `-tags headadds`, so `go test ./...` leaves it out: it compares the head's programs with the base commit `LEGION_BASE_SHA` names, and runs by hand.
+`go run ./internal/headadds -test.v -test.timeout 75m` compares the listener, Dispatch, the intake receiver and the daemon at the head with the base commit, `LEGION_BASE_SHA` or else the merge base of `HEAD` and `origin/main`, and fails where the head serves a metric series, makes a consumer, bucket or stream, or sends a JetStream API request that the base does not.
+It runs by hand before a merge and takes a test binary's flags: `-test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'` compares the listener alone.
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
