@@ -154,6 +154,13 @@ Both decoders refuse `false`, and `true` with a `read_seq` or a `registration_se
 A decoder sees one record, so the writer keeps the rest of the rule: a write that names another pair or another `mailbox_stream_id`, or that starts `read_seq` again at 0, leaves `activated` out.
 Each decoder refuses a member that it does not know, so a service that reads native positions takes a decoder with `activated` before any client writes it.
 
+A role catch-up answer's `last_seq` is the end of the range that the page read, its markers and its expired copies included, so it can be above the page's last frame.
+`frames` is the number of frames, of any kind, that the service sent for the answer's request: a stored gap marker's frame counts, and a gap that `gaps` names and no frame carried, such as that of a copy at or below its project's expiry floor or the retention descriptor, does not.
+Each ask has a request id of its own, also one made again after a page that was not whole.
+A reader counts the frames whose `catchup_request_id` is the answer's `request`, each sequence once, so that a late frame of an earlier attempt never fills the place of a lost one.
+Both decoders refuse an answer without `frames`, and one whose `frames` is not a whole number from 0 to `STORED_READ_PAGE_MAX_ITEMS` (100) or is above `last_seq`, since each frame has a sequence of its own.
+`frames` 0 with a `last_seq` above the requested position is a page of expired copies alone, which both take.
+
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, role receipt requests, role lease reads, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
