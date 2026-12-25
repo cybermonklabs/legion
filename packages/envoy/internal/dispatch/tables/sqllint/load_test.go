@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // exportImporter imports each package from the export data that go_export_data declares.
@@ -93,10 +94,13 @@ func checkPackage(root, dir string, fset *token.FileSet, imports types.Importer)
 func TestMeasure(t *testing.T) {
 	start := time.Now()
 	srcdir := os.Getenv("TEST_SRCDIR")
-	root := filepath.Join(srcdir, os.Getenv("TEST_WORKSPACE"))
+	root := filepath.Join(testcheckout.Dir(t), "../../../../../..")
 	set, err := tables.Load(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(set.ModuleClaims()) == 0 {
+		t.Fatalf("the module notes below %s claim nothing", root)
 	}
 	for _, claim := range set.ModuleClaims() {
 		if _, ok := tables.EnvoyRel(claim.Path); !ok || strings.HasSuffix(claim.Path, "_test.go") || tables.IsTestSupport(claim.Path) {
@@ -124,6 +128,12 @@ func TestMeasure(t *testing.T) {
 	var loading, scanning time.Duration
 	var packages, files, ignored, sites, lines int
 	rules := map[string]int{}
+	required := map[string]bool{
+		"packages/envoy/internal/cistore/marks.go":        false,
+		"packages/envoy/internal/cistore/reader.go":       false,
+		"packages/envoy/internal/cistore/verify_watch.go": false,
+	}
+	checkedEval := false
 	for _, pkg := range tree {
 		if tables.IsTestSupport(pkg.Dir) {
 			continue
@@ -157,7 +167,25 @@ func TestMeasure(t *testing.T) {
 			continue
 		}
 		packages++
-		files += held
+		for _, file := range result.files {
+			name, err := filepath.Rel(root, fset.PositionFor(file.Pos(), false).Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name = filepath.ToSlash(name)
+			owner, err := set.ModuleOf(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if owner == "" {
+				continue
+			}
+			files++
+			if _, needed := required[name]; needed {
+				required[name] = true
+			}
+			checkedEval = checkedEval || path.Dir(name) == "packages/envoy/going/eval"
+		}
 		at = time.Now()
 		scan, err := scanner.Scan(fset, result.files, result.info, false)
 		scanning += time.Since(at)
@@ -171,6 +199,18 @@ func TestMeasure(t *testing.T) {
 			sites += allowance.Sites
 		}
 	}
+	if packages == 0 || files == 0 {
+		t.Fatalf("the run read %d packages and %d files", packages, files)
+	}
+	if !checkedEval {
+		t.Error("the run did not type-check packages/envoy/going/eval")
+	}
+	for name, checked := range required {
+		if !checked {
+			t.Errorf("the run did not type-check %s", name)
+		}
+	}
+	t.Logf("modules=%d going/eval=%t internal/cistore=%v", len(set.Modules), checkedEval, required)
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
 		t.Fatal(err)

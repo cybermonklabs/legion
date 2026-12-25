@@ -42,15 +42,21 @@ go_export_data(
 go_test(
     name = "sqllint_test",
     size = "small",
-    srcs = ["load_test.go"],
+    srcs = [
+        "load_test.go",
+        "loader_test.go",
+    ],
     data = [
         ":dispatch_exports",  # keep
         "//:dispatch_architecture",  # keep
     ] + ["//%s:go_files" % package for package in _READ],  # keep
     embed = [":sqllint"],
     env = {"SQLLINT_EXPORTS": "$(rlocationpath :dispatch_exports)"},  # keep
+    # The notes' reader takes regular files only, and runfiles are links.
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "//packages/envoy/testcheckout",
     ],
 )
