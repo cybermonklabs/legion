@@ -472,3 +472,187 @@ func flowEntriesByTransaction(t *testing.T, r *admissionStateRig) [][]flowEntryP
 	}
 	return written
 }
+
+const (
+	stateRelayMaxPayload  = 1_048_576
+	stateRelayFrameHeader = 264
+	probeBlockFrame       = 1_048_518
+	probeHoldBytes        = 276
+)
+
+// A pass that writes one entry beside an admission block the transport still takes puts both on
+// the state stream: the block in a message within the transport limit and equal to the block the
+// state serves, and the entry once.
+//
+// The listener refuses a state message whose relay frame is past the server's max payload
+// (stateRelayMaxPayload): the envelope it builds around the message, under the relay's headers
+// (bus.RelayFrameHeaderBytes, stateRelayFrameHeader bytes and the subject's length;
+// packages/envoy/docs/architecture.md). The daemon's module cannot import the listener's package,
+// so those two numbers stand here and the test prints every frame it measures. The envelope is
+// the one the listener answers with, which internal/notify/testdata/publish/200-duplicate.json
+// captures from a live listener: the members of listenerEnvelope, in that order, with ids of 32
+// hex characters.
+//
+// The review's probe of 7f0facc1 (pull request 13087, comment 8070562797) is the fixture:
+// an admission block whose relay frame alone takes probeBlockFrame bytes, within the transport
+// limit, and 1,048,813 bytes with one probeHoldBytes-byte hold entry beside it, past it. The
+// listener refuses that row and the outbox drops it (outbox.go:581), so neither the block nor the
+// entry reaches the state stream.
+func TestAFlowEntryBesideABlockAtTheTransportLimitKeepsBothPublished(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	hold := probeHoldEntry(t)
+	block := record.AdmissionBlock{Cap: 1}
+	frameOf := func(keys, pad int) int {
+		block.Waiting = probeWaiting(keys, pad)
+		frame := r.queueProbeBlock(t, block, nil)
+		t.Logf("%d waiting keys, the last %d characters longer: the block's frame takes %d bytes", keys, pad, frame)
+		return frame
+	}
+	keys := 50_000
+	first := frameOf(keys, 0)
+	perKey := (frameOf(keys+100, 0) - first) / 100
+	if perKey <= 0 {
+		t.Fatalf("100 waiting keys more left the block's frame at %d bytes: the fixture cannot be sized by its waiting line", first)
+	}
+	keys += (probeBlockFrame-first)/perKey - 1
+	pad := probeBlockFrame - frameOf(keys, 0)
+	if pad < 0 {
+		t.Fatalf("%d waiting keys take the block's frame %d bytes past the %d the probe names, and a key only lengthens it", keys, -pad, probeBlockFrame)
+	}
+	frame := frameOf(keys, pad)
+	if frame != probeBlockFrame {
+		t.Fatalf("the block's frame takes %d bytes, want the %d the probe names", frame, probeBlockFrame)
+	}
+	stored := r.storedBlock(t)
+	from := len(r.publisher.publishes())
+	withHold := r.queueProbeBlock(t, block, []record.FlowEntry{hold})
+	t.Logf("the block's frame alone takes %d bytes, and the pass's first message %d with the one %d-byte hold, against the transport limit of %d (the probe: 1048518, 1048813, 276)",
+		frame, withHold, probeHoldBytes, stateRelayMaxPayload)
+	for i, published := range r.publisher.publishes()[from:] {
+		if size := stateRelayFrame(t, published); size > stateRelayMaxPayload {
+			t.Fatalf("message %d (%s) of the pass reaches a session in a relay frame of %d bytes, past the transport limit of %d: the listener refuses it and the outbox drops the row, so nothing the row carries reaches the state stream",
+				i, published.message, size, stateRelayMaxPayload)
+		}
+	}
+	var blocks []map[string]any
+	var entries []int64
+	for _, state := range statesPublished(t, r.publisher, from) {
+		for _, raw := range state.message.Events {
+			kind, carried, ids := probeEventEntries(t, raw)
+			if kind == "admission" {
+				blocks = append(blocks, carried)
+			}
+			entries = append(entries, ids...)
+		}
+	}
+	if len(blocks) != 1 || !reflect.DeepEqual(blocks[0], stored) {
+		t.Fatalf("the pass published %d admission events, want one carrying the block the state serves:\n got: %v\nwant: %v",
+			len(blocks), blocks, stored)
+	}
+	if want := []int64{hold.ID}; !slices.Equal(entries, want) {
+		t.Fatalf("flow entry ids of the pass's published events, in order: got %v, want %v, the one hold once", entries, want)
+	}
+}
+
+func probeEventEntries(t *testing.T, raw json.RawMessage) (string, map[string]any, []int64) {
+	t.Helper()
+	var event struct {
+		Kind      string               `json:"kind"`
+		Admission map[string]any       `json:"admission"`
+		Entries   []struct{ ID int64 } `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("decode the published state event %s: %v", raw, err)
+	}
+	carried := event.Entries
+	if beside, held := event.Admission["flowEntries"]; held {
+		encoded, err := json.Marshal(beside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &carried); err != nil {
+			t.Fatalf("decode the flow entries beside the admission block: %v", err)
+		}
+		delete(event.Admission, "flowEntries")
+	}
+	ids := make([]int64, 0, len(carried))
+	for _, entry := range carried {
+		ids = append(ids, entry.ID)
+	}
+	return event.Kind, event.Admission, ids
+}
+
+func probeWaiting(keys, pad int) []string {
+	waiting := slices.Repeat([]string{"LEGION-1000000"}, keys)
+	waiting[keys-1] += strings.Repeat("0", pad)
+	return waiting
+}
+
+func probeHoldEntry(t *testing.T) record.FlowEntry {
+	t.Helper()
+	entry := record.FlowEntry{ID: 1, At: time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC), Kind: "hold", Issue: "LEGION-1000",
+		Repo: "acme/widgets", InFlight: 2, Delivered: 1, TargetHours: new("24"), Limit: new("2"), HoldsOn: true, Known: true,
+		Reasons: []string{"repository-unread"}}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > probeHoldBytes {
+		t.Fatalf("the probe's hold takes %d bytes as the publisher encodes it, past the %d the probe names: %s", len(encoded), probeHoldBytes, encoded)
+	}
+	entry.Reasons = []string{entry.Reasons[0] + strings.Repeat("-", probeHoldBytes-len(encoded))}
+	encoded, err = json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) != probeHoldBytes {
+		t.Fatalf("the probe's hold takes %d bytes as the publisher encodes it, want the %d the probe names", len(encoded), probeHoldBytes)
+	}
+	return entry
+}
+
+func (r *stateRig) queueProbeBlock(t *testing.T, block record.AdmissionBlock, entries []record.FlowEntry) int {
+	t.Helper()
+	from := len(r.publisher.publishes())
+	queued := block
+	queued.FlowEntries = entries
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		_, err := r.records.QueueAdmissionBlock(ctx, tx, "LEGION", queued)
+		return err
+	})
+	r.drain(t)
+	published := r.publisher.publishes()[from:]
+	if len(published) == 0 {
+		t.Fatal("the queued admission block published no state message")
+	}
+	return stateRelayFrame(t, published[0])
+}
+
+func (r *stateRig) storedBlock(t *testing.T) map[string]any {
+	t.Helper()
+	var stored []byte
+	if err := r.pool.QueryRow(t.Context(), `select block from state_admission_blocks where project = 'LEGION'`).Scan(&stored); err != nil {
+		t.Fatalf("read the stored admission block: %v", err)
+	}
+	var block map[string]any
+	if err := json.Unmarshal(stored, &block); err != nil {
+		t.Fatal(err)
+	}
+	return block
+}
+
+func stateRelayFrame(t *testing.T, published outboxPublish) int {
+	t.Helper()
+	payload, err := json.Marshal(published.payload)
+	if err != nil {
+		t.Fatalf("encode the published payload as the listener's publisher does: %v", err)
+	}
+	id := strings.Repeat("0", 32)
+	envelope, err := json.Marshal(listenerEnvelope{EventID: id, Source: "agent", SourceEventID: id, Topic: published.topic,
+		DedupeKey: published.key, IssuedAt: 1_796_402_593_478, PayloadSummary: published.message, Payload: string(payload), TraceID: id})
+	if err != nil {
+		t.Fatalf("encode the envelope as the listener builds it: %v", err)
+	}
+	return len(envelope) + stateRelayFrameHeader + len(published.topic)
+}
