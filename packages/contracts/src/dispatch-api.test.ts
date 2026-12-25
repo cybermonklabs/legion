@@ -642,7 +642,6 @@ test("preserves block-pinned and legacy anchors in ask event payloads", () => {
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reply names the block it answers, and an event recorded before reads no block", () => {
   const actor = { id: "bob", kind: "user" } as const satisfies Actor;
   const commentInput: CreateCommentInput = {

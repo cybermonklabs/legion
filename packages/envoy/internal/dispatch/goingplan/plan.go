@@ -60,13 +60,8 @@ type Plan struct {
 // Backend is bound to the authenticated person for the run. None of its methods
 // may send a write to learn whether the operation is allowed.
 type Backend interface {
-	// Authorize checks the ordinary permission for this operation (not just
-	// read access). Earlier contains the waiting rows named by any new-issue
-	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
 	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 

@@ -687,10 +687,6 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
-// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
-// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
-// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
-// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
