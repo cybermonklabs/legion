@@ -17864,7 +17864,7 @@ describe("envoy OMP extension", () => {
               if (messageID === acceptOrder[0]) firstArrived.resolve();
               return {
                 accepted: true,
-                body: messageID === DIRECT_MESSAGE_ID ? "!sleep 600" : "!printf hi",
+                body: _count === 1 ? "!sleep 600" : "!printf hi",
               };
             },
             limitMs: 1_000,
