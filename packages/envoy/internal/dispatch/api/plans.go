@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -69,25 +71,27 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	if unchanged != nil {
-		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
-			held, found, err := workflowstore.PlanOfIssue(r.Context(), s.deps.Store.Pool, key, id.String())
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if found && unchanged(held) {
-				WriteJSON(w, http.StatusOK, planRecord(held))
-				return
-			}
+	taskForm := slices.ContainsFunc(input.Tasks, func(task planTaskInput) bool { return task.Role != "" })
+	if !taskForm && len(input.Cancellations) > 0 {
+		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
+		return
+	}
+	ctx := r.Context()
+	var cancellationWrite *planCancellationWrite
+	if id, err := uuid.Parse(r.PathValue("id")); err == nil {
+		body := input
+		body.Actor = nil
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
+		cancellationWrite = &planCancellationWrite{issue: key, id: id.String(), version: input.document().Version, body: encoded}
 	}
 
-	ctx := r.Context()
 	var project string
 	var writer issueWriter
 	var archives map[string]workflowstore.TaskArchive
-	taskForm := slices.ContainsFunc(input.Tasks, func(task planTaskInput) bool { return task.Role != "" })
 	graphWrite := false
 	if taskForm {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
@@ -98,6 +102,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		writer, err = s.requestWriter(r, input.Actor)
 		if err != nil || !writer.provesProjectDaemon(project) {
 			writeError(w, r, apicode.StepWriter, "the issue's proven daemon selects its task plan")
+			return
+		}
+		if cancellationWrite != nil && len(input.Archives) != 0 &&
+			s.answerPlanCancellationReplay(w, r, s.deps.Store.Pool, cancellationWrite, nil) {
 			return
 		}
 		archives, err = s.verifyTaskArchives(ctx, input.Archives)
@@ -141,6 +149,24 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	}
+	if cancellationWrite != nil {
+		release := func() { _ = tx.Rollback(ctx) }
+		if s.answerPlanCancellationReplay(w, r, tx, cancellationWrite, release) {
+			return
+		}
+		if unchanged != nil && len(input.Cancellations) == 0 {
+			held, found, err := workflowstore.PlanOfIssue(ctx, tx, key, cancellationWrite.id)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if found && unchanged(held) {
+				release()
+				WriteJSON(w, http.StatusOK, planRecord(held))
+				return
+			}
+		}
+	}
 	var tasks []workflowstore.PlanTask
 	if input.Tasks != nil {
 		tasks = make([]workflowstore.PlanTask, len(input.Tasks))
@@ -151,10 +177,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	document := input.document()
 	var previous *workflowstore.Plan
 	var reasons map[string]string
-	if !taskForm && len(input.Cancellations) > 0 {
-		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
-		return
-	}
 	if taskForm {
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -199,8 +221,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var selected *workflowstore.Plan
 	if taskForm && len(set) != 0 {
-		selected, err := workflowstore.NewestPlan(ctx, tx, key)
+		selected, err = workflowstore.NewestPlan(ctx, tx, key)
 		if err == nil && selected != nil && selected.ID == written.ID {
 			err = guardRemovedTasks(ctx, tx, key, previous, selected, archives)
 		}
@@ -213,6 +236,15 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 	}
 	record := planRecord(written)
+	if len(reasons) > 0 {
+		if selected == nil || selected.ID != written.ID || selected.Document != nil && selected.Document.Version != cancellationWrite.version ||
+			previous != nil && previous.ID == selected.ID && reflect.DeepEqual(previous.Document, selected.Document) {
+			writeError(w, r, apicode.PlanInput, "cancellations require a newly selected plan version")
+			return
+		}
+		s.commitPlanCancellation(w, r, tx, cancellationWrite, actor, set, record)
+		return
+	}
 	var eventIssue *string
 	if taskForm {
 		eventIssue = &key
@@ -220,6 +252,60 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	s.commitRecordWrite(w, r, tx, eventIssue, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record)
+}
+
+type planCancellationWrite struct {
+	issue, id string
+	version   int
+	body      []byte
+}
+
+func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planCancellationWrite, release func()) bool {
+	const query = `
+		select saved.request_body = $4::jsonb, saved.answer, saved.event_id
+		from workflow_plan_cancellation_answers saved
+		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
+		where saved.plan_id = $2 and saved.plan_version = $3 and plan.attributes->>'issue' = $1`
+	var same bool
+	var record model.PlanRecord
+	var eventID int64
+	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if release != nil {
+		release()
+	}
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case !same:
+		writeError(w, r, apicode.PlanInput, "this plan version already recorded a different cancellation write")
+	default:
+		events.ObserveCommittedID(r.Context(), eventID)
+		WriteJSON(w, http.StatusOK, record)
+	}
+	return true
+}
+
+func (s *server) commitPlanCancellation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planCancellationWrite, actor model.Actor, set []string, record model.PlanRecord) {
+	ctx := r.Context()
+	event, err := s.appendEvent(ctx, tx, model.Event{IssueKey: &sent.issue, Type: model.PlanRecordedEventType, Actor: actor,
+		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
+	if err == nil {
+		_, err = tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
+			(plan_id, plan_version, request_body, answer, event_id)
+			values ($1, $2, $3, $4, $5)`, sent.id, sent.version, sent.body, record, event.ID)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, event)
+	WriteJSON(w, http.StatusOK, record)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, tasks []planTaskInput) bool {

@@ -7,18 +7,11 @@ import (
 	"testing"
 )
 
-// workspaceTask is a plan task that asks for a working copy of its own.
 const workspaceTask = ":::plan_task{#build steps=\"implementer\" workspace=\"worktree\"}\nBuild the parser.\n:::\n"
 
-// plan_task's workspace, where the task works, is read from version 22 and created from 24, the
-// provisional version of the writer raise that lands with its reader. Builds of 22 and 23 read a
-// stored task that names one, edit beside it, and refuse a write that puts one into a document
-// that holds none; a build of 24 writes one; a build of 21 does not know it (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT).
-//
 //nolint:paralleltest // it installs the process-wide manifest at each version from 21 to 24.
 func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	const since, creates = 22, 24
+	const since, creates = 22, 25
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "workspace"}, since, creates,
 		workspaceTask, strings.ReplaceAll(workspaceTask, "#build", "#review"))
 }
@@ -34,8 +27,8 @@ func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 	if _, err := ParseForWrite(workspaceTask, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("this build writing a task whose workspace is \"worktree\" into no document = %v, want ErrSchema saying %q", err, refusal)
 	}
-	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 24") {
-		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 24, the version that creates it", err)
+	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 25") {
+		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 25, the version that creates it", err)
 	}
 	attribute, declared := embedded.types["plan_task"].Attributes.Lookup("workspace")
 	if !declared || attribute.Kind != BlockAttributeEnum || !slices.Equal(attribute.Choices, []string{"issue", "worktree", "pod"}) || attribute.Default != nil {

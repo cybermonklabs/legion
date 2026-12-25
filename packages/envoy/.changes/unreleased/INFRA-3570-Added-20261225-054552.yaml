@@ -3,12 +3,23 @@ body: >-
   Dispatch appends `pull_request.finalized` on a pull request's issue once the pull request is
   attributed to that issue and merged or closed, at most once for each final state. `POST
   /api/v2/issues/{key}/close` closes an issue only on Dispatch's verified basis: no open child, no
-  open attributed pull request, a merge into the default branch or approved checks of
-  document-only work, every current check passing, no open defect and no open ask. It records the
-  answer of each request_id and answers a repeat of it that record, and `GET
-  /api/v2/issues/{key}/close` reads what blocks the close, how the issue closed and the newest
-  request. Every `issue.closed` carries `close`, its disposition: `verified` with its request, or
-  `ordinary`.
+  open attributed pull request, a delivered merge into the default branch for every task that
+  merges separately (or the checks of document-only work), every check Dispatch serves for the
+  issue passing, the generated production check of each delivered merge passing where the
+  workflow holds one, no open defect and no open ask. A defect is open until every task that names
+  it in `fixes_defect` is delivered, or is cancelled with a recorded reason; an ask is open until
+  it is answered or resolved. It records the answer of each
+  request_id with its actor and expected revision, and answers a repeat of it that record, a
+  stale refusal included; a repeat with another expected revision or actor is refused
+  `CLOSE_REQUEST_REUSED`. `GET /api/v2/issues/{key}/close` reads what blocks the close, how the
+  issue closed and the newest request. Every `issue.closed` carries `close`, its disposition:
+  `verified` with its request, or `ordinary`. A plan task can name the defect report it fixes
+  (`fixes_defect`), and a plan write's `cancellations` record why it removes each task, which the
+  workflow snapshot's task slot reads back as `cancel_reason`. Both plan APIs replay the first
+  answer to an identical cancellation write for a plan version and refuse changed cancellations.
+  Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
+  name defect reports. A writer's results read can append `pull_request.finalized` when it stores
+  an attributed pull request in a final state.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570

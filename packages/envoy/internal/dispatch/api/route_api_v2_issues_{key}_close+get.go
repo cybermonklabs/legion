@@ -7,16 +7,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2, Sight: sightPath, Read: readNoHistory,
+		Method: http.MethodGet, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2, Sight: sightPath,
+		Read: readNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
 			"The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
-			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found; disposition is " +
+			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
+			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
+			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
+			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
+			"the close. " + closeVerificationDescription +
+			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
 			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
 			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +
 			"reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
@@ -42,9 +49,9 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var checks issueCheckResults
+	var checks []displaymodel.CheckBlock
 	if status != "done" {
-		if checks, _, err = s.readIssueChecks(ctx, key, "", nil, nil, nil); err != nil {
+		if checks, err = s.readCloseChecks(ctx, key); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -69,7 +76,7 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 			answer.Disposition = &disposition
 		} else {
 			answer.State = "open"
-			blocks, err := closeBlockers(ctx, tx, issue, checks.Checks, sees)
+			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
 			if err != nil {
 				return err
 			}

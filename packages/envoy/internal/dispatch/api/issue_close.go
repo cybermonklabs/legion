@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,8 +20,8 @@ import (
 )
 
 type issueCloseInput struct {
-	RequestID        string `json:"request_id" required:"true"`
-	ExpectedRevision *int64 `json:"expected_revision" required:"true"`
+	RequestID        string `json:"request_id" required:"true" format:"uuid"`
+	ExpectedRevision *int64 `json:"expected_revision" required:"true" minimum:"0"`
 }
 
 type issueCloseActor struct {
@@ -36,13 +37,13 @@ const (
 
 type issueCloseRecord struct {
 	Issue            string          `json:"issue"`
-	RequestID        string          `json:"request_id"`
-	ExpectedRevision int64           `json:"expected_revision"`
+	RequestID        string          `json:"request_id" format:"uuid"`
+	ExpectedRevision int64           `json:"expected_revision" minimum:"0"`
 	Actor            issueCloseActor `json:"actor"`
 	Outcome          string          `json:"outcome" enum:"closed,already_closed,refused"`
-	Code             *string         `json:"code"`
+	Code             *string         `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
 	Reason           string          `json:"reason"`
-	Revision         int64           `json:"revision"`
+	Revision         int64           `json:"revision" minimum:"0"`
 	AnsweredAt       time.Time       `json:"answered_at"`
 	children         []closeChild
 }
@@ -58,14 +59,14 @@ type issueCloseRefusalBody struct {
 }
 
 type issueCloseBlocker struct {
-	Rule  string   `json:"rule"`
+	Rule  string   `json:"rule" enum:"CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
 	Keys  []string `json:"keys" nullable:"false"`
-	Count int      `json:"count"`
+	Count int      `json:"count" minimum:"0"`
 }
 
 type issueCloseState struct {
 	Issue       string              `json:"issue"`
-	Revision    int64               `json:"revision"`
+	Revision    int64               `json:"revision" minimum:"0"`
 	State       string              `json:"state" enum:"open,closed"`
 	Blockers    []issueCloseBlocker `json:"blockers" nullable:"false"`
 	Disposition *string             `json:"disposition" enum:"verified,ordinary"`
@@ -86,7 +87,10 @@ var (
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
 )
 
-func (s *server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record issueCloseRecord) {
+func (s *server) writeCloseRecord(w http.ResponseWriter, record issueCloseRecord) {
+	if wrapped, ok := w.(*writeRecipientWriter); ok {
+		w = wrapped.Unwrap()
+	}
 	if record.Code == nil {
 		WriteJSON(w, http.StatusOK, record)
 		return
@@ -269,6 +273,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
 	var open, intermediate []string
+	var mergeRepositories []string
 	protected := false
 	for _, pull := range workflow.PullRequests {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
@@ -279,24 +284,44 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 			protected = true
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
+			mergeRepositories = append(mergeRepositories, strings.ToLower(pull.Repository))
 		}
 	}
 	if len(open) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
+	missing := undeliveredPlannedMerges(workflow)
+	var deliveryBlock *closeBlock
 	switch {
+	case len(missing) > 0:
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
+			reason: fmt.Sprintf("%s stays open: its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
+				before.Key, strings.Join(missing, ", "))}
 	case protected:
 	case len(intermediate) > 0:
-		blocks = append(blocks, closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
-			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit; "+
-				"%s merged into no default branch.", before.Key, strings.Join(intermediate, ", "))})
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
+			reason: fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
+				before.Key, strings.Join(intermediate, ", "))}
 	case len(checks) == 0:
-		blocks = append(blocks, closeBlock{code: apicode.CloseDeliveryMissing, keys: []string{},
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
-				"and it has no approved check to deliver document-only work.", before.Key)})
+				"and it has no Verification check that can deliver document-only work.", before.Key)}
+	}
+	if deliveryBlock != nil {
+		if len(mergeRepositories) > 0 {
+			unknown, err := closeUnknownDefaultBranches(ctx, q, mergeRepositories)
+			if err != nil {
+				return nil, err
+			}
+			if len(unknown) > 0 {
+				deliveryBlock.reason += " In Dispatch, no default branch is recorded for " + strings.Join(unknown, ", ") + "."
+			}
+		}
+		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
+	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -307,7 +332,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	}
 	if defects := closeDefectRule(workflow); len(defects) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
-			reason: fmt.Sprintf("%s stays open: its defects %s have no delivered or cancelled task.", before.Key, strings.Join(defects, ", "))})
+			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
 	}
 	asks, err := closeAskRule(ctx, q, before.Key)
 	if err != nil {
@@ -320,20 +345,86 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	return blocks, nil
 }
 
+func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
+	if !workflow.Plan.TaskForm() {
+		return nil
+	}
+	var missing []string
+	for _, task := range workflow.Plan.Tasks {
+		if !workflow.SeparatelyMerges(task) {
+			continue
+		}
+		slot := workflow.Slot(task.TaskKey())
+		if slot != nil {
+			attempt := workflow.TaskResultAttempt(slot)
+			if slot.Cancelled || (attempt != nil && attempt.Delivered) {
+				continue
+			}
+		}
+		missing = append(missing, task.ID)
+	}
+	return missing
+}
+
+func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {
+	if !workflow.Plan.TaskForm() {
+		return
+	}
+	for _, task := range workflow.Plan.Tasks {
+		if !workflow.SeparatelyMerges(task) {
+			continue
+		}
+		key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
+		check := workflow.Slot(key)
+		source := workflow.Slot(task.TaskKey())
+		if check == nil || check.Cancelled || source == nil || source.Cancelled {
+			continue
+		}
+		merge := workflow.TaskResultAttempt(source)
+		if merge == nil || !merge.Delivered {
+			continue
+		}
+		pull, attempt := workflow.ReportedPull(merge), workflow.TaskResultAttempt(check)
+		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.Merge &&
+			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
+		switch {
+		case checksMerge && attempt.PassStands:
+		case checksMerge && attempt.Report != nil && attempt.Decision == "fail":
+			failed.keys = append(failed.keys, key)
+			failed.named = append(failed.named, key+" (the production check of "+task.ID+"'s merge failed)")
+		default:
+			pending.keys = append(pending.keys, key)
+			pending.named = append(pending.named, key+" (no standing pass of the production check of "+task.ID+"'s delivered merge)")
+		}
+	}
+}
+
+func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []string) ([]string, error) {
+	rows, err := q.Query(ctx, `select distinct named.repo from unnest($1::text[]) named(repo)
+		left join merge_window_repositories r on named.repo = r.repo
+		where coalesce(r.default_branch, '') = '' order by named.repo`, repositories)
+	if err != nil {
+		return nil, fmt.Errorf("read the default branches of the issue's merged pull requests: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func closeDefectRule(workflow *workflowstore.TaskWorkflow) []string {
 	answered := func(receipt string) bool {
+		named := false
 		for _, slot := range workflow.Tasks {
 			if !strings.EqualFold(slot.FixesDefect(), receipt) {
 				continue
 			}
+			named = true
 			if slot.Cancelled && slot.CancelReason != nil && strings.TrimSpace(*slot.CancelReason) != "" {
-				return true
+				continue
 			}
-			if attempt := workflow.Attempt(slot.Attempt); attempt != nil && attempt.Delivered {
-				return true
+			if attempt := workflow.TaskResultAttempt(&slot); attempt == nil || !attempt.Delivered {
+				return false
 			}
 		}
-		return false
+		return named
 	}
 	var open []string
 	for _, defect := range workflow.Defects {
@@ -389,6 +480,57 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 		record.Reason, _ = closeChildReason(record.Issue, record.children, sees)
 	}
 	return record
+}
+
+func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displaymodel.CheckBlock, error) {
+	artifact, held, repo, err := s.verificationDocumentOfRead(ctx, issueKey)
+	if err != nil || !held {
+		return nil, err
+	}
+	pool := s.deps.Store.Pool
+	checks, err := readVerificationChecks(ctx, pool, s.deps.Docs, artifact, nil, true)
+	if err != nil || len(checks) == 0 {
+		return nil, err
+	}
+	results, err := loadCheckResults(ctx, pool, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	retractions, err := loadCheckResultRetractions(ctx, pool, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range checks {
+		checks[i].Results = results[checks[i].BlockID]
+		for j := range checks[i].Results {
+			result := &checks[i].Results[j]
+			if retraction, held := retractions[result.ID]; held {
+				result.Retracted = &retraction
+			}
+		}
+	}
+	if githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
+	}
+	if s.deps.resultsGitHub() != nil {
+		if err := s.takeResultsRead(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { <-s.resultsReads }()
+	}
+	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: repo})
+	reader.readOnly, reader.fills.readOnly = true, true
+	reader.learn(ctx, checks)
+	reader.headCI, err = s.deriveCIResults(ctx, reader, issueKey, checks, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range checks {
+		if err := reader.answer(ctx, &checks[i]); err != nil {
+			return nil, err
+		}
+	}
+	return checks, nil
 }
 
 type closeCheckList struct {

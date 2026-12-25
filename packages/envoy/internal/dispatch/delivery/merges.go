@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,7 @@ type MergedPullRequest struct {
 	MergeCommitSHA  string
 	MergedAt        *time.Time
 	AttributionRule int
+	MergedThrough   bool
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
@@ -36,7 +38,8 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
+const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule, ` +
+	store.PullRequestMergedThrough
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -55,7 +58,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what 
 	for rows.Next() {
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)
@@ -75,8 +78,8 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 }
 
 var mergeOfIssueQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
-	where issue_key = $1 and state = 'merged' and read_via is null
+	select ` + mergedColumns + ` from pull_request_heads h
+	where h.issue_key = $1 and h.state = 'merged' and h.read_via is null
 	order by ` + NewestMergeFirst
 
 var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
@@ -96,14 +99,13 @@ func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, rep
 // the newest one whose final head holds the merge it follows (api/results_merge.go). repo is
 // compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
-// The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702).
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch), landingRead, repo, branch)
 }
 
 var landingQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
-	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
+	select ` + mergedColumns + ` from pull_request_heads h
+	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
 	order by ` + NewestMergeFirst
 
 var landingRead = newHeadsStatement("", landingQuery, 2, "")
@@ -123,10 +125,37 @@ func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, numb
 }
 
 var mergedPullRequestOfQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
+	select ` + mergedColumns + ` from pull_request_heads h
+	where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged'`
 
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
+
+func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest) ([]MergedPullRequest, error) {
+	if len(pulls) < 2 {
+		return pulls, nil
+	}
+	commits := make([]string, 0, len(pulls))
+	for _, pull := range pulls {
+		if pull.MergeCommitSHA != "" {
+			commits = append(commits, pull.MergeCommitSHA)
+		}
+	}
+	if len(commits) < 2 {
+		return pulls, nil
+	}
+	var contained []string
+	if err := q.QueryRow(ctx, `
+		select array(
+			select distinct merge_sha from commit_holds
+			where repo = lower($1) and holds and commit_sha <> merge_sha
+				and commit_sha = any($2) and merge_sha = any($2)
+		)`, repo, commits).Scan(&contained); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(pulls, func(pull MergedPullRequest) bool {
+		return slices.Contains(contained, pull.MergeCommitSHA)
+	}), nil
+}
 
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)

@@ -291,6 +291,80 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+	seedExec(t, rig.database, "stored ancestry of the two default-branch merges",
+		`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+		values ('acme/widgets', $1, $2, true, now())`, mergeOrderM6, mergeOrderM5)
+	wantBases(t, "stored ancestry orders the merges despite their timestamps", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM6))
+}
+
+func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A joined merge into main", mergeOrderBranchChecks)
+	for offset, pull := range []struct {
+		number      int
+		head, merge string
+	}{
+		{1360, mergeOrderF5, mergeOrderM5},
+		{1358, mergeOrderF6, mergeOrderF5},
+		{1359, mergeOrderP, mergeOrderF5},
+	} {
+		mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main",
+			HeadRef: fmt.Sprintf("legion/%s.%d", issue, pull.number), State: "merged",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+		}); err != nil {
+			t.Fatalf("record the merge of #%d: %v", pull.number, err)
+		}
+	}
+
+	wantBases(t, "the joined pull request merged before GitHub marked its inputs merged",
+		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+}
+
+func TestAfterMergeResultsKeepAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A merge into main before promotion", mergeOrderBranchChecks)
+	const repo = "acme/widgets"
+	writeKnownMergeOnBase(t, rig.database, repo, 5, mergeOrderF5, issue, "main", mergeOrderM5)
+	writeHeadOnBase(t, rig.database, repo, 6, mergeOrderM5, "open", "", "release/1")
+
+	wantBases(t, "a release pull request uses the default-branch merge as its head",
+		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+}
+
+type matchingMergeHeadCase struct {
+	name, merge, otherRepo string
+}
+
+var matchingMergeHeadCases = []matchingMergeHeadCase{
+	{name: "own head", merge: headCommit},
+	{name: "another repository", merge: mergeCommit, otherRepo: "acme/tools"},
+}
+
+func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, issue string, number int) {
+	t.Helper()
+	writeKnownMergeOnBase(t, database, repo, number, headCommit, issue, "main", tc.merge)
+	if tc.otherRepo != "" {
+		writeHeadOnBase(t, database, tc.otherRepo, number+1, tc.merge, "open", "", "main")
+	}
+}
+
+func TestAfterMergeResultsKeepAMergeWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range matchingMergeHeadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A merge into main with a matching pull request head", mergeOrderBranchChecks)
+			tc.seed(t, rig.database, "acme/widgets", issue, 5)
+
+			wantBases(t, tc.name, rig.read(t, issue)["a1"], branchBasis("main", tc.merge))
+		})
+	}
 }
 
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {

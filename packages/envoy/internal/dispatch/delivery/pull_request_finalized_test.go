@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -108,29 +109,171 @@ func TestAPullRequestFinalizedEventReachesAnIssueThatAttributesAMergedRowLate(t 
 	}
 	late := attributedHeadRow(182, &issue, sourceBranch)
 	late.State, late.MergeCommitSHA = "merged", finalizedMerge
-	for _, what := range []string{"attribute the merged pull request", "write it again"} {
-		if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
+	if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
+		t.Fatalf("attribute the merged pull request: %v", err)
 	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Number != 182 || found[0].State != "merged" || !found[0].Protected {
-		t.Fatalf("the late attribution left %+v, want one protected merge of #182", found)
+	first := finalizedPayloads(t, ctx, pool, issue)
+	if len(first) != 1 || first[0].Number != 182 || first[0].State != "merged" || !first[0].Protected {
+		t.Fatalf("the first late attribution left %+v, want one protected merge of #182", first)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
+		t.Fatalf("write the attributed merge again: %v", err)
+	}
+	if again := finalizedPayloads(t, ctx, pool, issue); len(again) != 1 || again[0] != first[0] {
+		t.Fatalf("repeating the attribution left %+v, want exactly the original event %+v", again, first[0])
 	}
 }
 
 func TestAPullRequestFinalizedEventIsNotProtectedForAMergeIntoAnotherBranch(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name, base, merge string
+		recorded          bool
+	}{
+		{"a merge into another branch", "release/1", finalizedMerge, true},
+		{"a merge into the default branch with no merge commit", "main", "", true},
+		{"a merge into a repository with no default-branch record", "main", finalizedMerge, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if row.recorded {
+				seedDefaultBranch(t, ctx, pool)
+			}
+			issue := seedHeadIssue(t, ctx, pool, 83)
+			head := attributedHeadRow(183, &issue, sourceBranch)
+			head.BaseRef, head.State, head.MergeCommitSHA = row.base, "merged", row.merge
+			if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
+				t.Fatalf("merge into %s: %v", row.base, err)
+			}
+			found := finalizedPayloads(t, ctx, pool, issue)
+			if len(found) != 1 || found[0].Protected || found[0].Base != row.base || found[0].Merge != row.merge ||
+				!strings.EqualFold(found[0].Repository, "acme/widgets") {
+				t.Fatalf("%s appended %+v, want one unprotected merge into %s", row.name, found, row.base)
+			}
+		})
+	}
+}
+
+func TestAPullRequestFinalizedEventNamesOnlyTheJoinedPullRequestAsProtected(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		order []int
+	}{
+		{"GitHub merge order", []int{0, 1, 2}},
+		{"an input is recorded while the joined pull request is open", []int{1, 0, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 84)
+			broker := events.NewBroker()
+			pulls := []PullRequestHead{
+				attributedHeadRow(1360, &issue, sourceBranch),
+				attributedHeadRow(1358, &issue, sourceBranch),
+				attributedHeadRow(1359, &issue, sourceBranch),
+			}
+			pulls[1].HeadSHA, pulls[2].HeadSHA = strings.Repeat("a1", 20), strings.Repeat("b2", 20)
+			pulls[1].Repo = "Acme/Widgets"
+			joined := pulls[0]
+			mergeAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+			openedAt := mergeAt.Add(-time.Hour)
+			joined.EventAt = &openedAt
+			if err := UpsertPullRequestHead(ctx, pool, broker, joined); err != nil {
+				t.Fatalf("open the joined pull request: %v", err)
+			}
+			for offset := range pulls {
+				mergedAt := mergeAt.Add(time.Duration(offset) * time.Second)
+				pulls[offset].State, pulls[offset].EventAt, pulls[offset].MergedAt = "merged", &mergedAt, &mergedAt
+				pulls[offset].MergeCommitSHA = joined.HeadSHA
+			}
+			pulls[0].MergeCommitSHA = finalizedMerge
+			for _, index := range tc.order {
+				pull := pulls[index]
+				if err := UpsertPullRequestHead(ctx, pool, broker, pull); err != nil {
+					t.Fatalf("record the merge of #%d: %v", pull.Number, err)
+				}
+			}
+			found := finalizedPayloads(t, ctx, pool, issue)
+			if len(found) != len(pulls) {
+				t.Fatalf("finalized events = %+v, want three", found)
+			}
+			for position, index := range tc.order {
+				pull := pulls[index]
+				want := PullRequestFinalizedEventPayload{Repository: pull.Repo, Number: pull.Number,
+					Head: pull.HeadSHA, Merge: pull.MergeCommitSHA, State: "merged", Base: "main", Protected: index == 0}
+				if found[position] != want {
+					t.Errorf("finalized #%d = %+v, want %+v", pull.Number, found[position], want)
+				}
+			}
+		})
+	}
+}
+
+func TestAPullRequestFinalizedEventStaysProtectedAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDefaultBranch(t, ctx, pool)
-	issue := seedHeadIssue(t, ctx, pool, 83)
-	head := attributedHeadRow(183, &issue, sourceBranch)
-	head.BaseRef, head.State, head.MergeCommitSHA = "release/1", "merged", finalizedMerge
-	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
-		t.Fatalf("merge into release/1: %v", err)
+	issue := seedHeadIssue(t, ctx, pool, 85)
+	broker := events.NewBroker()
+
+	promotion := attributedHeadRow(185, nil, sourceNone)
+	promotion.HeadSHA, promotion.HeadRef, promotion.BaseRef = finalizedMerge, "main", "release/1"
+	if err := UpsertPullRequestHead(ctx, pool, broker, promotion); err != nil {
+		t.Fatalf("record the open release pull request: %v", err)
 	}
-	found := finalizedPayloads(t, ctx, pool, issue)
-	if len(found) != 1 || found[0].Protected || found[0].Base != "release/1" || !strings.EqualFold(found[0].Repository, "acme/widgets") {
-		t.Fatalf("a merge into release/1 appended %+v, want one unprotected merge into release/1", found)
+	merged := attributedHeadRow(184, &issue, sourceBranch)
+	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, merged); err != nil {
+		t.Fatalf("record the merge into main: %v", err)
+	}
+
+	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+		Head: merged.HeadSHA, Merge: finalizedMerge, State: "merged", Base: "main", Protected: true}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+		t.Fatalf("finalized events with an open release pull request at the merge commit = %+v, want one %+v", found, want)
+	}
+}
+
+func TestAPullRequestFinalizedEventStaysProtectedWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		ownHead bool
+	}{
+		{name: "own head", ownHead: true},
+		{name: "another repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 86)
+			broker := events.NewBroker()
+
+			merged := attributedHeadRow(186, &issue, sourceBranch)
+			merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+			if tc.ownHead {
+				merged.MergeCommitSHA = merged.HeadSHA
+			} else {
+				mirror := attributedHeadRow(187, nil, sourceNone)
+				mirror.Repo, mirror.HeadSHA = "acme/tools", merged.MergeCommitSHA
+				if err := UpsertPullRequestHead(ctx, pool, broker, mirror); err != nil {
+					t.Fatalf("record the matching pull request in another repository: %v", err)
+				}
+			}
+			if err := UpsertPullRequestHead(ctx, pool, broker, merged); err != nil {
+				t.Fatalf("record the merge into main: %v", err)
+			}
+
+			want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+				Head: merged.HeadSHA, Merge: merged.MergeCommitSHA, State: "merged", Base: "main", Protected: true}
+			if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+				t.Fatalf("finalized events with a matching head = %+v, want one %+v", found, want)
+			}
+		})
 	}
 }
 

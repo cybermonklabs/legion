@@ -97,11 +97,8 @@ func mergeInRead() headsStatement {
 }
 
 var mergeInQuery = `
-	select ` + mergedColumns + ` from (
-		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
-			h.merged_at, h.attribution_rule
-		from linked_pulls l
-		` + linkedHeadJoin + `
-		where lower(l.repo) = lower($2) and h.state = 'merged'
-	) merged
+	select distinct ` + mergedColumns + `
+	from linked_pulls l
+	` + linkedHeadJoin + `
+	where lower(l.repo) = lower($2) and h.state = 'merged'
 	order by ` + NewestMergeFirst

@@ -2,6 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "count": {
+      "minimum": 0,
       "type": "integer"
     },
     "keys": {
@@ -11,6 +12,15 @@
       "type": "array"
     },
     "rule": {
+      "enum": [
+        "CLOSE_CHILD_OPEN",
+        "CLOSE_PULL_REQUEST_OPEN",
+        "CLOSE_DELIVERY_MISSING",
+        "CLOSE_CHECK_FAILED",
+        "CLOSE_CHECK_PENDING",
+        "CLOSE_DEFECT_OPEN",
+        "CLOSE_ASK_OPEN"
+      ],
       "type": "string"
     }
   },
