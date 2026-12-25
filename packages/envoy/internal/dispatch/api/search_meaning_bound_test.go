@@ -1416,6 +1416,23 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.mu.Unlock()
 }
 
+func (s *statementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+// TraceBatchQuery records a statement sent in a batch. pgx reports it only once its result is
+// read, so its start and its end are recorded together.
+func (s *statementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events,
+		statementTraceEvent{pid: pid, sql: data.SQL},
+		statementTraceEvent{ended: true, pid: pid, sql: data.SQL, err: data.Err})
+}
+
+func (s *statementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
