@@ -80,6 +80,12 @@ static_binaries(
 )
 
 filegroup(
+    name = "reads_dispatch_config",
+    srcs = ["fixtures/shell-quote.json"],
+    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
+)
+
+filegroup(
     name = "reads_pi_legion",
     srcs = [
         "lib/nats-host.sh",

@@ -936,6 +936,7 @@ seed signs in to, nor turns off the Envoy the session's environment configured. 
 server, which reads the same files, refuses to start on a checkout's `envoy` section. A checkout's
 OpenCode-era `.opencode/envoy.json` is never read.
 While the checkout has `.opencode/envoy.json` and no `.envoy/envoy.json`, the raw `warnings` array holds `<old file> is not read: mkdir -p <cwd>/.envoy && mv <old file> <cwd>/.envoy/envoy.json`, or, where the two directories are on different filesystems, `<old file> is not read, and is on another filesystem than <cwd>/.envoy/envoy.json (a mount): create <cwd>/.envoy/envoy.json, and move <old file> on the machine that owns it`.
+Each path in that `mkdir -p … && mv …` command is one shell word (`@legion/envoy-client/shell-quote`), so a checkout whose path holds a space or a quote gets a command that pastes as it reads.
 The start notice uses that raw warning.
 The `dispatch` command, the three Dispatch census scripts, and the operator-dispatch helper print every physical warning line as `dispatch: warning: <line>`.
 They treat CRLF as one boundary and also recognize LF, lone CR, U+2028 (LINE SEPARATOR), and U+2029 (PARAGRAPH SEPARATOR).
