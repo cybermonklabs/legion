@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -518,6 +519,117 @@ func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
 		t.Errorf("legion_reads = %v, want only the successor's read", rows)
 	}
 	requireLastSeq(t, database, "INFRA", 10)
+}
+
+func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
+	t.Parallel()
+	const handedBack = "legion intake: the intake stopped before a state message was applied; handing it back"
+	type owed struct {
+		reasons string
+		held    bool
+		holds   int
+	}
+	kept := owed{ReadReasonGap, true, 2}
+	for _, tc := range []struct {
+		name     string
+		start    func(*testing.T, *intakeRig)
+		moved    map[string]any
+		answered func(*intakeRig)
+		then     owed
+	}{
+		{
+			name: "the read a refused message owes",
+			start: func(_ *testing.T, rig *intakeRig) {
+				rig.start()
+				rig.awaitWholeReads(1)
+			},
+			moved:    moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`)),
+			answered: func(rig *intakeRig) { rig.settledHolding(1) },
+			then:     owed{ReadReasonGap + "," + ReadReasonRefused, true, 3},
+		},
+		{
+			name: "the release of the holder an earlier build blocks",
+			start: func(t *testing.T, rig *intakeRig) {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					with earlier as (
+						insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
+						values (gen_random_uuid(), 'c0', 'build-c0', '{k0}', 1))
+					insert into legion_event_cursors (project, state_url) values ('INFRA', '')`); err != nil {
+					t.Fatalf("register an earlier build beside a cursor with no starting point: %v", err)
+				}
+				rig.start()
+				rig.awaitLogRecords(earlierBuildLine, 1)
+			},
+			moved:    moved("phase", "implementing"),
+			answered: func(rig *intakeRig) { rig.settled() },
+			then:     owed{ReadReasonGap, false, 0},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newIntakeRig(t)
+			pool := rig.database.Pool
+			seedLegionProject(t, rig.database, "INFRA", newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA"))).URL)
+			tc.start(t, rig)
+			begin := func() pgx.Tx {
+				t.Helper()
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				return tx
+			}
+			standing := func() owed {
+				t.Helper()
+				row := cursorOf(t, rig.database, "INFRA")
+				return owed{strings.Join(row.readReasons, ","), row.readHolder != nil && *row.readHolder == int64(rig.lastStreamSeq()), row.readHolds}
+			}
+
+			cursor := begin()
+			var holder int
+			if err := cursor.QueryRow(ctx, `select pg_backend_pid() from legion_event_cursors where project = 'INFRA' for update`).Scan(&holder); err != nil {
+				t.Fatalf("hold INFRA's cursor: %v", err)
+			}
+			rig.publish("INFRA", change(11, "INFRA-1", tc.moved))
+			testwait.Eventually(t, "the message's batch to wait for INFRA's cursor", func() bool {
+				var waits bool
+				if err := pool.QueryRow(ctx, `
+					select exists (select from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`,
+					holder).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			})
+			underTheIntakesHold(t, pool)
+			successor := begin()
+			if _, err := successor.Exec(ctx, `select from duty_lease_generations where name = 'delivery-intake-legion-state-events' for share`); err != nil {
+				t.Fatalf("hold the successor's generation: %v", err)
+			}
+			if _, err := cursor.Exec(ctx, `update legion_event_cursors set read_reasons = $1, read_holder = $2, read_holds = $3 where project = 'INFRA'`,
+				[]string{kept.reasons}, int64(rig.lastStreamSeq()), kept.holds); err != nil {
+				t.Fatalf("write the successor's cursor: %v", err)
+			}
+			if err := cursor.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			testwait.Eventually(t, "the former holder to hand the message back or to write INFRA's owed read", func() bool {
+				return len(rig.logRecords(handedBack)) != 0 || standing() != kept
+			})
+			if got := standing(); got != kept {
+				t.Fatalf("INFRA's owed read after the former holder's late write = %+v, want the successor's %+v", got, kept)
+			}
+			if err := successor.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tc.answered(rig)
+			if got := standing(); got != tc.then {
+				t.Errorf("INFRA's owed read once the message came back under a new generation = %+v, want %+v", got, tc.then)
+			}
+		})
+	}
 }
 
 func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {

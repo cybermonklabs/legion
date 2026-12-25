@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +28,14 @@ type owedRead struct {
 
 func readOf(setting Settings, reason string) owedRead {
 	return owedRead{setting: setting, reason: reason, joined: []string{reason}}
+}
+
+type fencedExecer struct {
+	db duty.Writer
+}
+
+func (f fencedExecer) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return duty.ExecFenced(ctx, f.db, sql, args...)
 }
 
 func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq int64) error {

@@ -34,7 +34,8 @@ body: |-
   removes at most 1,000 rows. Once another process has taken the lease of the merge window
   reconcile or of the check states settler from a process that lost it, the old holder writes
   nothing more of that loop, and an old holder of the Legion state intake's hold records no more
-  whole reads: each of those writes checks a generation that the new holder advances
+  whole reads and no more of what they owe: each of those writes checks a generation that the new
+  holder advances
   (`duty_lease_generations`). `envoy-infra`'s
   `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with
   its replica count or a HorizontalPodAutoscaler. The Deployment of the entry that runs `api`

@@ -160,6 +160,76 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 	}
 }
 
+func TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue(t *testing.T) {
+	t.Parallel()
+	for _, refreshes := range []bool{false, true} {
+		name := "its pass"
+		if refreshes {
+			name = "its refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			queued := func(n int) {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.queue = []any{map[string]any{
+					"headCommit":  map[string]any{"oid": fmt.Sprintf("group-%d", n)},
+					"pullRequest": map[string]any{"number": n, "headRefOid": fmt.Sprintf("head-%d", n)},
+				}}
+			}
+			queued(7)
+			entered, release := make(chan struct{}), make(chan struct{})
+			t.Cleanup(sync.OnceFunc(func() { close(release) }))
+			var held atomic.Bool
+			hold := func() {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.direct[8] = windowTestPull(8, "main")
+				fake.beforeQueue = func() {
+					if held.CompareAndSwap(false, true) {
+						close(entered)
+						<-release
+					}
+				}
+			}
+			wake := make(chan struct{}, 1)
+			if !refreshes {
+				hold()
+			}
+			run := startWindowRun(t, r, wake)
+			if refreshes {
+				run.next(t, "the loop's wait after its boot pass")
+				hold()
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"pr","repo":"acme/widgets","number":"8","action":"enqueued","head_sha":"head-8"}`); err != nil {
+					t.Fatal(err)
+				}
+				wake <- struct{}{}
+				run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the queue move wakes"))
+			}
+			testwait.Receive(t, "the former holder's queue read", entered)
+			dutytest.LoseLease(t, r.pool, windowReconcileLease)
+
+			queued(8)
+			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := windowSuccessor(t, successor, storetest.Leases(t, r.pool), successor.Pass); err != nil {
+				t.Fatalf("the successor's pass: %v", err)
+			}
+			queued(7)
+			release <- struct{}{}
+			run.next(t, "the loop's wait after the pass or refresh that lost its lease")
+			want := []mergewindow.QueueEntry{{Number: 8, Head: "head-8", Group: "group-8"}}
+			if s, err := r.attributor.LoadWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool)); err != nil || !slices.Equal(s.Queue, want) {
+				t.Fatalf("the queue record after the former holder's late read = %+v, %v; want the successor's alone, %+v", s.Queue, err, want)
+			}
+		})
+	}
+}
+
 func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

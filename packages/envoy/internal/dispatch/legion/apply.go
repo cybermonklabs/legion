@@ -152,7 +152,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 	}
 	if blocked, err := in.startBlocked(ctx, read.reason); err != nil || blocked {
 		if blocked && attempt.cursor.heldBy(attempt.seq) {
-			err = owe(ctx, in.pool, attempt.message.Project, readAnswer{release: true}, attempt.seq)
+			err = owe(ctx, fencedExecer{in.pool}, attempt.message.Project, readAnswer{release: true}, attempt.seq)
 		}
 		return outcomeEarlierBuild, err
 	}
@@ -163,7 +163,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // (ReadReasonRefused): the read's rows then hold the daemon's state, the refused message's events
 // among it, since the daemon commits each event before it publishes it. The read rule decides it as
 // it decides every read a message calls for (answerRead), and what the rule owes is recorded
-// through the pool, since no batch is open. A read that is due is made (makeRead), and readRefused
+// under the fence, since no batch is open. A read that is due is made (makeRead), and readRefused
 // then decides again on the cursor the read left, the message calling for no read of its own once
 // one was made for it (ownRead). A read that is not due is recorded owed, and once that is written
 // the message goes back to the stream where it holds the owed read, and is acknowledged otherwise
@@ -187,7 +187,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	if dropped {
 		attempt.reason = ""
 	}
-	answer, err := in.answerRead(ctx, in.pool, attempt, current, attempt.reason)
+	answer, err := in.answerRead(ctx, fencedExecer{in.pool}, attempt, current, attempt.reason)
 	if err != nil {
 		if refusedForGood(err) != nil {
 			err = nil
@@ -221,7 +221,7 @@ func refusedForGood(err error) *pgconn.PgError {
 // attempt's message calls for, and answers what the rule decides. A read made now for a message of
 // another store carries that message's store (readAnswer.store). Where the rule makes no read now,
 // answerRead first records what the rule owes (owe) through db: the batch's transaction
-// (applyBatch), or the pool (readRefused). The caller sets the message's answer from it afterwards
+// (applyBatch), or the fenced pool (readRefused). The caller sets the message's answer from it after
 // (messageAttempt.answered).
 func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAttempt, current cursor, reason string) (readAnswer, error) {
 	answer := current.readFor(reason, in.clock.Now(), attempt.seq, attempt.readMade, nil)

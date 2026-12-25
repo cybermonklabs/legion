@@ -193,8 +193,6 @@ func TestAPassOfAHolderThatLostItsLeaseWritesNothingOnceItsSuccessorHoldsIt(t *t
 	}
 }
 
-// A holder that stops inside a fenced write delays its successor's advance by the transaction's
-// idle bound and no longer, and what it had written is rolled back.
 func TestAHolderIdleInAFencedWriteDelaysItsSuccessorByTheIdleBoundAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -203,7 +201,7 @@ func TestAHolderIdleInAFencedWriteDelaysItsSuccessorByTheIdleBoundAlone(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	former, end := duty.WithFence(t.Context(), fence.WithIdleBound(300*time.Millisecond))
+	former, end := duty.WithFence(t.Context(), fence.WithIdleBound(2*time.Second))
 	t.Cleanup(end)
 	tx, err := duty.BeginFenced(former, database.Pool, pgx.TxOptions{})
 	if err != nil {
