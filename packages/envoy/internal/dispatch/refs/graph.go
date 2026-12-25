@@ -1551,7 +1551,8 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+seen, args...)
+		where `+held+` and `+seen+` and not exists (select 1 from graph_nodes reserved_block where reserved_block.kind = 'block'
+			and reserved_block.id = coalesce(d.node_address, d.node_id) and reserved_block.visibility = 'author')`, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
