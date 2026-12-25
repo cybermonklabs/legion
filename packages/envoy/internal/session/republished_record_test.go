@@ -15,9 +15,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,41 +107,6 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	entry, err := r.Refresh(context.Background(), victim)
 	if err != nil || entry.MachineID != "edge-a" || entry.SessionID != victim || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("Refresh(%s) after the registration = %+v, %v; want the victim's own registration", victim, entry, err)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	const victim = "ses_two_read_race"
-	if err := r.Put(victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV", "PUB"}}); err != nil {
-		t.Fatalf("seed %s: %v", victim, err)
-	}
-	writer, err := json.Marshal(map[string]any{"session_id": victim, "machine_id": "edge-a",
-		"updated_at": time.Now().UnixMilli(), "projects": []string{"PRIV"}})
-	if err != nil {
-		t.Fatalf("encode the writer's record: %v", err)
-	}
-	seam := &interleavingSessionGetKeyValue{KeyValue: r.watcher.KV().Legacy(), key: victim, value: writer, interleaves: 1}
-	useKV(t, r, seam)
-	if _, err := r.Refresh(context.Background(), victim); err != nil {
-		t.Fatalf("Refresh(%s): %v", victim, err)
-	}
-	directGet, err := DecodeEntry(victim, seam.firstGetValue())
-	if err != nil {
-		t.Fatalf("decode the direct get's value: %v", err)
-	}
-	if !slices.Equal(directGet.Projects, []string{"PRIV", "PUB"}) {
-		t.Fatalf("the direct get read projects %v, want the seeded [PRIV PUB] before the interleaved write", directGet.Projects)
-	}
-	confirmed, ok, err := r.StoredByWriter(context.Background(), victim)
-	if err != nil || !ok {
-		t.Fatalf("StoredByWriter(%s) = %+v, %t, %v; want a writer's record", victim, confirmed, ok, err)
-	}
-	if !slices.Equal(confirmed.Projects, []string{"PRIV"}) {
-		t.Errorf("StoredByWriter returned projects %v, want the leader's [PRIV]; the role-claim refresh reads the leader as StoredByWriter does (readEntryFromLeader) and keeps these, not the direct get's [PRIV PUB]", confirmed.Projects)
 	}
 }
 

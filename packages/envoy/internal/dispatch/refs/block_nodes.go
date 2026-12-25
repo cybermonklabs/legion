@@ -402,7 +402,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			if link.sourceSeq != nil && *link.sourceSeq > 0 {
 				b.copied = append(b.copied, link)
 			}
-			if link.sourceSeq == nil && *b.publicationSeq != graphstore.NoEvent {
+			if link.sourceSeq == nil {
 				link.sourceSeq = b.publicationSeq
 				if link.named && asserted {
 					reasserted := b.assertedLink(link, writer)
@@ -435,7 +435,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			}
 			link.sourceSeq = ref.sourceSeq
 		}
-		if link.sourceSeq == nil && b.publicationSeq != nil && *b.publicationSeq != graphstore.NoEvent {
+		if link.sourceSeq == nil && b.publicationSeq != nil {
 			link.sourceSeq = b.publicationSeq
 		}
 		links = append(links, link)
