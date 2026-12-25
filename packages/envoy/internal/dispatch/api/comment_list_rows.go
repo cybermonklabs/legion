@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -192,13 +193,22 @@ func (c *commentListCache) nearlyFull() bool {
 	return c.held >= c.limit/4*3
 }
 
+func (l *commentList) matchesBasis(basis commentListBasis) bool {
+	return l != nil && l.createdAt.Equal(basis.createdAt) && l.storage == basis.storage && l.epoch == basis.epoch
+}
+
 func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
+	keptKey := key
+	kept := s.commentLists.get(keptKey)
+	if trees && !kept.matchesBasis(basis) {
+		keptKey.trees = false
+		kept = s.commentLists.get(keptKey)
+	}
 	var answer *commentList
 	var err error
-	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
-		kept.storage == basis.storage && kept.epoch == basis.epoch {
-		answer, err = s.updateCommentList(ctx, kept, owner, filter, trees)
+	if kept.matchesBasis(basis) {
+		answer, err = s.updateCommentList(ctx, kept, owner, filter, trees, trees && !keptKey.trees)
 	} else {
 		answer, err = s.buildCommentList(ctx, owner, filter, trees, basis)
 	}
@@ -226,7 +236,7 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
-func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
+func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees, addTrees bool) (*commentList, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
@@ -294,6 +304,22 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	for index := range asked {
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
+	var bodyTrees []displaymodel.DisplayTree
+	if addTrees {
+		bodyTrees = make([]displaymodel.DisplayTree, len(kept.rows))
+		for index, row := range kept.rows {
+			if changed[row.id] {
+				continue
+			}
+			var plain struct {
+				Body string `json:"body"`
+			}
+			if err := json.Unmarshal(row.encoded, &plain); err != nil {
+				return nil, fmt.Errorf("read the body of kept comment %s: %w", row.id, err)
+			}
+			reader.body(&bodyTrees[index], plain.Body)
+		}
+	}
 	reader.resolve()
 	freshRows, err := newCommentListRows(fresh, reads)
 	if err != nil {
@@ -311,12 +337,18 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	}
 	rows := make([]*commentListRow, 0, len(kept.rows)+len(freshRows))
 	next := 0
-	for _, row := range kept.rows {
+	for index, row := range kept.rows {
 		if changed[row.id] {
 			continue
 		}
 		if rewritten, read := rebuilt[row]; read {
 			row = rewritten
+		}
+		if addTrees && len(bodyTrees[index]) > 0 {
+			row, err = row.withBodyTree(bodyTrees[index])
+			if err != nil {
+				return nil, err
+			}
 		}
 		for next < len(freshRows) && commentListOrder(freshRows[next], row) < 0 {
 			rows = append(rows, freshRows[next])
@@ -368,13 +400,16 @@ func newCommentListRows(comments []model.Comment, reads []shapedComment) ([]*com
 		if err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
-		row := &commentListRow{id: comments[index].ID, createdAt: comments[index].CreatedAt, encoded: encoded}
-		if node := comments[index].RepliesToBlock; node != nil {
-			at := bytes.LastIndex(encoded, replyBlockMember)
-			if at < 0 {
-				return nil, fmt.Errorf("encode the list answer: the row of comment %s holds no %s member", row.id, replyBlockMember)
-			}
-			row.repliesToBlock, row.blockAt = *node, at+len(replyBlockMember)
+		at := bytes.LastIndex(encoded, replyBlockMember)
+		if at < 0 {
+			return nil, fmt.Errorf("encode the list answer: the row of comment %s holds no %s member", comments[index].ID, replyBlockMember)
+		}
+		row := &commentListRow{
+			id:             comments[index].ID,
+			createdAt:      comments[index].CreatedAt,
+			encoded:        encoded,
+			repliesToBlock: deref(comments[index].RepliesToBlock),
+			blockAt:        at + len(replyBlockMember),
 		}
 		rows[index] = row
 	}
@@ -389,6 +424,26 @@ func (r *commentListRow) withBlock(block []byte) *commentListRow {
 	rewritten := *r
 	rewritten.encoded = encoded
 	return &rewritten
+}
+
+func (r *commentListRow) withBodyTree(tree displaymodel.DisplayTree) (*commentListRow, error) {
+	treeJSON, err := json.Marshal(tree)
+	if err != nil {
+		return nil, fmt.Errorf("encode the tree of kept comment %s: %w", r.id, err)
+	}
+	const member = `"body_tree":`
+	added := len(member) + len(treeJSON) + 1
+	at := r.blockAt - len(replyBlockMember)
+	encoded := make([]byte, 0, len(r.encoded)+added)
+	encoded = append(encoded, r.encoded[:at]...)
+	encoded = append(encoded, member...)
+	encoded = append(encoded, treeJSON...)
+	encoded = append(encoded, ',')
+	encoded = append(encoded, r.encoded[at:]...)
+	rewritten := *r
+	rewritten.encoded = encoded
+	rewritten.blockAt += added
+	return &rewritten, nil
 }
 
 func commentListOrder(a, b *commentListRow) int {
