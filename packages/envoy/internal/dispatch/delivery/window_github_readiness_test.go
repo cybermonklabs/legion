@@ -846,6 +846,63 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessRereadsAStagedMembersUnknownMergeability rereads a member of a staging still
+// in CI whose read answered UNKNOWN, as GitHub answers while it recomputes mergeability after main
+// moves, so the staging's conclusion does not wait for the sweep. A fresh UNKNOWN read is not read
+// again at once, the repair asks for another pass while one waits, and a member of an ended
+// staging is left to the sweep.
+func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	primeReadiness(t, r)
+	reads := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.directReads
+	}
+	backdate := func() {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '1 minute'))
+			where repo = 'acme/widgets' and number = 7`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh := func(step string, wantReads int, wantConflict string, wantMore bool) {
+		t.Helper()
+		before := reads()
+		more, err := r.refreshGitHubReadiness(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if got := readGitHubReadinessTest(t, r); reads()-before != wantReads || got["conflict"] != wantConflict || got["base"] != "base" || more != wantMore {
+			t.Fatalf("%s: reads %d, readiness %v, more %t; want reads %d, conflict %s at base, more %t",
+				step, reads()-before, got, more, wantReads, wantConflict, wantMore)
+		}
+	}
+	stage := func(ended bool) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict, ended_at)
+			values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]',
+				case when $1 then 'not_ready' end, case when $1 then now() end)`, ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.direct[7] = readinessTestPull("UNKNOWN", "base")
+	backdate()
+	stage(true)
+	refresh("member of an ended staging", 0, "UNKNOWN", false)
+	stage(false)
+	refresh("member of a staging in CI", 1, "UNKNOWN", true)
+	refresh("fresh UNKNOWN read", 0, "UNKNOWN", true)
+	backdate()
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	refresh("UNKNOWN read past the retry bound", 1, "MERGEABLE", true)
+	refresh("member answered MERGEABLE", 0, "MERGEABLE", false)
+}
+
 // TestGitHubReadinessDoesNotWriteAcrossASettlementChange keeps the earlier
 // observation when a check settlement changes before the write.
 func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
