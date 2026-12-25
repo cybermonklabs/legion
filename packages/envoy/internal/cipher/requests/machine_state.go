@@ -83,6 +83,8 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
+	// ErrAccountTokenLive means the account already has a live token. The error includes its expiry.
+	ErrAccountTokenLive = errors.New("a token for this Google service account is live")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
 	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
@@ -167,6 +169,7 @@ var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrAccountTokenLive,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that

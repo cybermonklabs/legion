@@ -168,11 +168,30 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	}
 }
 
+func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, expires_at)
+		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), clock_timestamp() - interval '1 minute'),
+		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), clock_timestamp() + interval '1 hour')`); err != nil {
+		t.Fatal(err)
+	}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(t.Context())
+	var accounts []string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(account order by account) from google_account_live_tokens`).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(accounts, []string{"live@example-project.iam.gserviceaccount.com"}) {
+		t.Fatalf("accounts after sweep = %v; want only the live account", accounts)
+	}
+}
+
 // sweepsOfATick is how many sweeps one Tick runs, each with a failure line of its own: the count
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 8
+const sweepsOfATick = 9
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose

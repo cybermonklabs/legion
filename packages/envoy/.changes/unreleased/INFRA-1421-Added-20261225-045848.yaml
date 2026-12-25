@@ -1,0 +1,5 @@
+kind: Added
+body: 'A human-tier `google-service-account` secret tagged `one-live-token: "true"` releases one live access token of its bound account at a time, across every broker that shares the database: while that token lives, another release of the account, from the same session or another, is refused with HTTP 409 `ACCOUNT_TOKEN_LIVE`, which names when the live token expires. The loader refuses the tag on another type, on agent tier, behind the proxy, and beside an untagged secret bound to the same account. Migration `0072` adds the table of live tokens; upgrade every broker that serves the database before you tag a secret.'
+time: 2026-12-25T04:58:48Z
+custom:
+    Issue: INFRA-1421

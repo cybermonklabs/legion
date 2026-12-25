@@ -546,6 +546,8 @@ both replicas; neither held a reload. Size the budget for the deployment's actua
 and calls, within the account's own quota.
 [Health and logs](#health-and-logs) names the lines a hold writes.
 
+#### Google service account bindings
+
 `BROKER_SERVICE_ACCOUNT_SECRETS` binds each `google-service-account`, `anthropic-federation` and
 `userdata` secret to the one Google service account the broker may mint a token for, whitespace-separated
 `<SECRET NAME>=<account email>` entries:
@@ -571,9 +573,15 @@ stored value naming any other account, release nothing: the session is answered
 `502 MINT_FAILED` and the broker logs `class=binding`, before any call reaches Google. Unset, no
 secret is bound and every release of those types is refused, which is where a
 deployment stands between this build and the apply that writes its bindings; the broker still
-boots and still serves every other type. The policy loader reads the setting as well, for one
-rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
-service among its `requesters`.
+boots and still serves every other type. The policy loader reads the setting as well, for two
+rules: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
+service among its `requesters`; and a secret bound to an account that a `one-live-token` secret is
+bound to must carry the tag too (below).
+
+Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
+Use a dedicated account or let existing access tokens expire before enabling the tag on its bindings. Every serving replica must support the tag before enablement.
+All secrets bound to that account must carry the tag. The broker refuses untagged bindings with `one-live-token-account` and refuses proxied secrets or profiles with `one-live-token-proxy`.
+Keep the tag in place while its released tokens live. Revoking a grant ends the broker's authority to release a token under it, and Google still honors the token it already minted until expiry.
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated

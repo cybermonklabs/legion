@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -240,6 +241,18 @@ const (
 	// nor a google-login one a person owns (TagRules). No minter reads the tag there, so it would
 	// narrow nothing while saying it had.
 	ReasonScopesType = "scopes-type"
+	// ReasonOneLiveTokenMalformed is a one-live-token tag with a value other than "true".
+	ReasonOneLiveTokenMalformed = "one-live-token-malformed"
+	// ReasonOneLiveTokenType is a one-live-token tag on a type other than google-service-account.
+	ReasonOneLiveTokenType = "one-live-token-type"
+	// ReasonOneLiveTokenTier is a one-live-token secret without human approval.
+	ReasonOneLiveTokenTier = "one-live-token-tier"
+	// ReasonOneLiveTokenBinding is a one-live-token secret with no configured account.
+	ReasonOneLiveTokenBinding = "one-live-token-binding"
+	// ReasonOneLiveTokenProxy is a one-live-token secret or profile served behind the proxy.
+	ReasonOneLiveTokenProxy = "one-live-token-proxy"
+	// ReasonOneLiveTokenAccount is an untagged secret bound to an account with a one-live-token secret.
+	ReasonOneLiveTokenAccount = "one-live-token-account"
 	// ReasonProjectMalformed: the dispatch-project tag is not one Dispatch project key
 	// (ParseProject): another case, white space, an empty value or the word none. A tag the
 	// broker cannot read names no project it could check, so the secret goes to nobody rather
@@ -464,7 +477,49 @@ func (l Loader) clock() time.Time {
 // A failed store call fails the whole load.
 func (l Loader) Load(ctx context.Context) (*Set, error) {
 	set, _, err := l.load(ctx)
-	return set, err
+	if err != nil {
+		return nil, err
+	}
+	return l.refuseUntaggedAccountAliases(set), nil
+}
+
+func (l Loader) effective(set *Set) *Set {
+	return l.Profiles.apply(l.refuseUntaggedAccountAliases(set), l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+}
+
+func (l Loader) refuseUntaggedAccountAliases(set *Set) *Set {
+	accounts := l.Configuration.ServiceAccounts
+	protected := make(map[string]bool)
+	for name, account := range accounts {
+		if observation := set.observed[l.Configuration.Prefix+slugOf(name)]; observation != nil &&
+			observation.Tags[TagOneLiveToken] == "true" && TypeFromTags(observation.Tags) == TypeGoogleServiceAccount {
+			protected[account] = true
+		}
+	}
+	var next *Set
+	for name, account := range accounts {
+		if !protected[account] {
+			continue
+		}
+		secret, served := set.Secrets[name]
+		if !served || secret.OneLiveTokenAccount != "" {
+			continue
+		}
+		if next == nil {
+			next = new(*set)
+			next.Secrets, next.Refused, next.versions = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.versions)
+		}
+		delete(next.Secrets, name)
+		delete(next.versions, name)
+		next.Refused[l.Configuration.Prefix+slugOf(name)] = Refusal{
+			Reason: ReasonOneLiveTokenAccount, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
+			Detail: "another secret bound to this Google service account carries one-live-token",
+		}
+	}
+	if next != nil {
+		return setOf(l.Profiles, next)
+	}
+	return set
 }
 
 // listAnswer is how one List answered: whether the store gave its last result rather than what it
@@ -614,7 +669,21 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
-	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+	found, err := l.loadOne(ctx, name, secretstore.ReadOptions{})
+	account := l.Configuration.ServiceAccounts[name]
+	if err != nil || !found.Served || found.Secret.OneLiveTokenAccount != "" || account == "" {
+		return found, err
+	}
+	for other, bound := range l.Configuration.ServiceAccounts {
+		if other != name && bound == account {
+			set, err := l.Load(ctx)
+			if err != nil {
+				return Lookup{}, err
+			}
+			return entryIn(set, name, l.Configuration.Prefix+slugOf(name)), nil
+		}
+	}
+	return found, nil
 }
 
 // loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
@@ -701,6 +770,7 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
+	s.ProfileDigest = oneLiveTokenDigest(s)
 	if !ls.HasCurrentValue {
 		// A secret `agent-secrets secret create` made before its value (Unfilled: the create label,
 		// no version) is a create waiting for that value for PendingValueWindow (pendingAt), whose
@@ -961,6 +1031,25 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 			return Secret{}, ReasonAdminMalformed, "", nil
 		}
 		s.Admin = true
+	}
+	if raw, tagged := ls.Tags[TagOneLiveToken]; tagged {
+		switch {
+		case raw != "true":
+			return Secret{}, ReasonOneLiveTokenMalformed, "", nil
+		case secretType != TypeGoogleServiceAccount:
+			return Secret{}, ReasonOneLiveTokenType, "", nil
+		case s.Tier != TierHuman:
+			return Secret{}, ReasonOneLiveTokenTier, "", nil
+		case l.Configuration.ServiceAccounts[s.Name] == "":
+			return Secret{}, ReasonOneLiveTokenBinding, "", nil
+		}
+		if _, proxied := ls.Tags[TagProxy]; proxied {
+			return Secret{}, ReasonOneLiveTokenProxy, "", nil
+		}
+		if _, narrowed := ls.Tags[TagProxyNarrowed]; narrowed {
+			return Secret{}, ReasonOneLiveTokenProxy, "", nil
+		}
+		s.OneLiveTokenAccount = l.Configuration.ServiceAccounts[s.Name]
 	}
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {

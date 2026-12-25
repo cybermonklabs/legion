@@ -830,6 +830,10 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
+- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding. Each grant requires an owner's approval.
+  While a token for that account lives, the broker refuses another release with HTTP `409 ACCOUNT_TOKEN_LIVE` and the token's expiry. This holds across sessions, grants, secret names and profiles of the account.
+  The broker refuses an untagged secret bound to the same account and refuses the tag on a secret or profile served behind the proxy.
+  Adding or removing the tag ends grants made under the previous policy. See [Google account bindings](/legion/broker/operate/#google-service-account-bindings).
 - **`admin`** is optional, and `true` is its only value; anything else is refused
   `admin-malformed`. It marks a secret whose grant is an administrator's, which the broker cannot
   read off the type, an admin console password and a personal API key both being stored strings.
@@ -1149,7 +1153,7 @@ A withhold covers every profile of the withheld name's source, and the source's 
 So a revoke of a read profile's grant withholds its write sibling too.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
-grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
+grant, `requesters` list, `scopes` list, `admin` mark, project, project channels and `one-live-token` account, and of the
 fingerprint of each profile it serves, recorded on every request. A type secret's source names its
 type, so a type change moves the version too, and so does any change to a list, to a project tag or
 to a profile's entry, which ends that profile's grants. A secret with no list, no project tag and no

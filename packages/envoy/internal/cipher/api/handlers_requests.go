@@ -778,6 +778,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())
+		return
 	case errors.Is(err, requests.ErrMintFailed):
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return

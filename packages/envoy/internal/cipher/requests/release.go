@@ -298,9 +298,8 @@ func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
 // holds back: the session's release of a minted name behind the airlock reads its metadata and
 // mints nothing (airlockSlots), and the proxy's read takes a name a session's release handed it
 // (want.handed) in place of a mint, and is otherwise served its scope's token where the name is of
-// a value-token GitHub profile (release). It runs with no transaction open: no Secrets Manager
-// read, no mint and no wait on Current's writer lock (RefuseValue) holds the head's share lock. A
-// read that fails after it minted a value for an earlier name, or for this one, hands that value
+// a value-token GitHub profile (release). The read holds no policy-head lock. A read that fails
+// after it minted a value for an earlier name, or for this one, hands that value
 // to nobody, so it starts each such value's give-back (giveBack) before it answers the failure; the
 // give-back runs in the background, and a broker that stops first cuts it short and leaves the
 // token to lapse. Each stored value it read is checked against the policy as it stands once the
@@ -385,6 +384,49 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}
 	return read, nil
+}
+
+func (m *Machine) mintOneLiveToken(ctx context.Context, account, grantID string, mint func() (secrets.Minted, mintedFrom, error)) (secrets.Minted, mintedFrom, error) {
+	var token secrets.Minted
+	var from mintedFrom
+	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('broker-google-token:' || $1, 0))`, account); err != nil {
+			return fmt.Errorf("lock Google service account mint: %w", err)
+		}
+		var expiry time.Time
+		err := tx.QueryRow(ctx, `select expires_at from google_account_live_tokens
+			where account = $1 and expires_at > statement_timestamp()`, account).Scan(&expiry)
+		if err == nil {
+			return fmt.Errorf("%w until %s", ErrAccountTokenLive, expiry.UTC().Format(time.RFC3339Nano))
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read active Google token expiry: %w", err)
+		}
+		token, from, err = mint()
+		if err != nil {
+			return err
+		}
+		expiry = token.Expires.Truncate(time.Microsecond)
+		if expiry.Before(token.Expires) {
+			expiry = expiry.Add(time.Microsecond)
+		}
+		recorded, err := tx.Exec(ctx, `insert into google_account_live_tokens (account, grant_id, expires_at)
+			select $1, $2, $3::timestamptz
+			where $3 > statement_timestamp() and $3 <= statement_timestamp() + interval '1 hour 1 minute'
+			on conflict (account) do update set grant_id = excluded.grant_id, expires_at = excluded.expires_at`,
+			account, grantID, expiry)
+		if err != nil {
+			return fmt.Errorf("record Google service account token expiry: %w", err)
+		}
+		if recorded.RowsAffected() != 1 {
+			return fmt.Errorf("%w: Google returned no usable token expiry within one hour", ErrMintFailed)
+		}
+		return nil
+	})
+	if err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
+	}
+	return token, from, nil
 }
 
 // gitHubValueOf is the served profile's github.value, including app, or empty for a name

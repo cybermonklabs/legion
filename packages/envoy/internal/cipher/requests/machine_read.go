@@ -680,7 +680,16 @@ func grantLocations(granted []requestedSecret) []string {
 // airlock says the airlock holds the name back, and person is the person the session acts for
 // (releasePerson).
 func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, airlock, person)
+	var minted secrets.Minted
+	var from mintedFrom
+	var err error
+	if account := served.OneLiveTokenAccount; account != "" {
+		minted, from, err = m.mintOneLiveToken(ctx, account, grantID, func() (secrets.Minted, mintedFrom, error) {
+			return m.release(ctx, g, served, airlock, person)
+		})
+	} else {
+		minted, from, err = m.release(ctx, g, served, airlock, person)
+	}
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
 	}
