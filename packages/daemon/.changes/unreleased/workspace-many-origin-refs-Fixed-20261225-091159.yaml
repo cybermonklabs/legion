@@ -1,6 +1,6 @@
 kind: Fixed
 body: >-
-  A pod update can replace a paused pod whose workspace commits are already published across many branches or tags on origin, even if the pod has not fetched those refs. The round still keeps a paused pod with unpublished work.
+  An update round can replace a paused pod when its launcher supports the full origin comparison and all workspace commits are already published across origin refs. The round still keeps a paused pod with unpublished work. Pods with older launchers keep the bounded comparison and report when the limit leaves published work counted.
 time: 2026-12-25T09:11:59Z
 custom:
   Issue: INFRA-3570

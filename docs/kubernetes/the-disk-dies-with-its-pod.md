@@ -292,9 +292,14 @@ A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/pres
 When a workspace read finds work, the daemon reads the current refs of the pod's repository from `origin` using the configured Git transport.
 A launcher that supports the origin comparison uses that result to check the full workspace before it counts and samples unpublished work.
 This can exclude work held across many origin tags, including tags the pod has never fetched.
+A running pod keeps the launcher from its own image after a daemon upgrade.
 An older reader can compare only the first 20 commits of each response.
 The daemon asks it to read again with newly verified commits added to the exclusions until the exclusions reach the 100-head limit or no remaining match can be found.
 The limit also includes the issue's merged pull request heads.
+A pod that still runs the older launcher can remain held even when origin has all its work.
+If a bulk tag fetch caused the keep, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
+If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
+To move a held pod to the current image, first check the reported work against origin and [carry out any unpublished work](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before replacing it.
 If the origin comparison cannot be completed, the daemon keeps the last successful workspace result.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.

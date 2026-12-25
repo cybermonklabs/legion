@@ -750,8 +750,12 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int6
 const checkDecidingWait = "the release's workspace check decides nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
 
 func declineReason(work runtime.WorkspaceWork) string {
-	reason := fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads sent %s",
-		work.Count, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
+	publication := "not on origin"
+	if work.OriginComparisonLimit > 0 {
+		publication = "still counted by the read"
+	}
+	reason := fmt.Sprintf("%d commit(s) %s, working-copy change %t, head %s, commits %s, merged heads sent %s",
+		work.Count, publication, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
 	if work.OriginComparisonLimit > 0 {
 		reason += ". " + legacyOriginLimitReason(work.OriginComparisonLimit)
 	}
@@ -766,6 +770,10 @@ func commitList(ids []string) string {
 }
 
 func declineMessage(issue string, work runtime.WorkspaceWork) string {
+	if work.OriginComparisonLimit > 0 {
+		found := append([]string{"The daemon did not release this issue's idle pod."}, workFound(work)...)
+		return strings.Join(append(found, workspaceKeepAdvice(work, "")), " ")
+	}
 	found := append([]string{"The daemon did not release this issue's idle pod. Its workspace holds work that no branch or tag on origin holds."},
 		workFound(work)...)
 	found = append(found,
@@ -782,6 +790,9 @@ func workFound(work runtime.WorkspaceWork) []string {
 
 func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 	var found []string
+	if work.OriginComparisonLimit > 0 {
+		unheld = "still counted by the read"
+	}
 	if work.Changed {
 		found = append(found, fmt.Sprintf("The working copy %s a change (commit %s).", holds, work.Head))
 	}
@@ -805,6 +816,15 @@ func legacyOriginLimitReason(limit int) string {
 	return fmt.Sprintf("The legacy workspace read reached its limit of %d merged heads and still counted work held by origin.", limit)
 }
 
+func workspaceKeepAdvice(work runtime.WorkspaceWork, ordinary string) string {
+	if work.OriginComparisonLimit == 0 {
+		return ordinary
+	}
+	return "Check the reported commits against origin before pushing or abandoning any work. " +
+		"The same reader can reach this limit again. " +
+		"To save any unpublished work before replacing the pod, see docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
+}
+
 func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
 	where := "The daemon did not delete the pod of " + issue
 	if pod != "" {
@@ -815,8 +835,8 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
-			"You are told this once for this pod.", issue, issue))
+		workspaceKeepAdvice(work, fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s.",
+			issue, issue))+" You are told this once for this pod.")
 }
 
 func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error, opening, unread string, rest ...string) string {
@@ -825,7 +845,9 @@ func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWo
 		found = append(found, unread+", so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"The error of the read, in quotes, is: "+readError(failed)+".")
 	} else {
-		found = append(found, "The workspace holds work that no branch or tag on origin holds.")
+		if work.OriginComparisonLimit == 0 {
+			found = append(found, "The workspace holds work that no branch or tag on origin holds.")
+		}
 		found = append(found, workFound(work)...)
 	}
 	states := "The claims of " + issue + " are: " + claims.String() + "."

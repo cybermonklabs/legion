@@ -471,6 +471,43 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 	}
 }
 
+func TestACappedOriginReadTellsTheRecipientWhatStillNeedsChecking(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const pod = "pod-a"
+	const commit = "4444444444444444444444444444444444444444"
+	const limit = 37
+	work := runtime.WorkspaceWork{Count: 1, Commits: []string{commit}, OriginComparisonLimit: limit}
+	hasLimit := func(message string) bool { return slices.Contains(strings.Fields(message), strconv.Itoa(limit)) }
+	linksGuide := func(message string) bool {
+		return slices.ContainsFunc(strings.Fields(message), func(word string) bool {
+			return strings.HasPrefix(word, "docs/") && strings.HasSuffix(strings.TrimSuffix(word, "."), ".md")
+		})
+	}
+	for name, notice := range map[string]func(runtime.WorkspaceWork) string{
+		"controller":   func(w runtime.WorkspaceWork) string { return waitingLaunchKept(issue, pod, nil, w, nil) },
+		"architect":    func(w runtime.WorkspaceWork) string { return roundKeptMessage(issue, pod, "", nil, w, nil) },
+		"phase worker": func(w runtime.WorkspaceWork) string { return podKeptMessage(issue, pod, "", w) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			limited := notice(work)
+			if !strings.Contains(limited, commit) || !hasLimit(limited) || !linksGuide(limited) ||
+				strings.Contains(limited, "legion/"+issue) {
+				t.Errorf("the limited read's notice = %q, want the commit, the limit and recovery guidance instead of a blanket instruction to push", limited)
+			}
+			uncapped := work
+			uncapped.OriginComparisonLimit = 0
+			ordinary := notice(uncapped)
+			wantBranch := name != "controller"
+			if !strings.Contains(ordinary, commit) || linksGuide(ordinary) || hasLimit(ordinary) ||
+				strings.Contains(ordinary, "legion/"+issue) != wantBranch {
+				t.Errorf("the ordinary read's notice = %q, want the unpublished commit, branch advice only for issue roles, and no limit or recovery guidance", ordinary)
+			}
+		})
+	}
+}
+
 func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	t.Parallel()
 	const end = "The launcher removes the git lock /legion/repos/github.com/acme/widgets/.git/index.lock in about 16 minutes."

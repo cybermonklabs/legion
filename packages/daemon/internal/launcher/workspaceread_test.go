@@ -100,6 +100,7 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 	return answer.Head, answer.Changed, answer.Work, err
 }
 
+//nolint:paralleltest // The contained case replaces workspaceReadLaunch.
 func TestTheLauncherReadsAChunkedOriginSnapshot(t *testing.T) {
 	requireAllHeadsGit(t)
 	root := namespaceScratch(t, "")
