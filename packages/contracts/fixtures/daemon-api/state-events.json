@@ -53,10 +53,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -131,7 +128,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -404,7 +401,7 @@
           "dedupe_key": "legion-outbox:2:1795017660000000",
           "issued_at": 1795017660001,
           "payload_summary": "LEGION state 2-4",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"},{\"field\":\"generation\",\"old\":null,\"new\":1}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"},{\"field\":\"generation\",\"old\":null,\"new\":1}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\"}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "d2f7a2172bfca9b08ea2fbc43a6cfbe4"
         }
       ],
@@ -449,10 +446,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -557,7 +551,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -875,10 +869,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -1000,7 +991,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1318,10 +1309,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -1445,7 +1433,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1763,10 +1751,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -1892,7 +1877,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2210,10 +2195,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -2343,7 +2325,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2616,7 +2598,7 @@
           "dedupe_key": "legion-outbox:9:1795017960000000",
           "issued_at": 1795017960001,
           "payload_summary": "LEGION state 9-10",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-1\",\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-1\",\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\"}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "d364d62bac27a98a0e659f0775db6824"
         }
       ],
@@ -2662,10 +2644,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -2813,7 +2792,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3132,10 +3111,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -3283,7 +3259,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3602,10 +3578,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -3753,7 +3726,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4062,10 +4035,7 @@
           ],
           "blocked": [
             {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8"
-              ]
+              "issue": "LEGION-2"
             }
           ],
           "held": [],
@@ -4213,7 +4183,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4490,7 +4460,7 @@
       }
     },
     {
-      "name": "a blocker link moves what the waiting root is blocked by",
+      "name": "Dispatch reports the waiting root eligible",
       "messages": [
         {
           "event_id": "0540542e81b7cbce86198845dc9a03e6",
@@ -4500,7 +4470,7 @@
           "dedupe_key": "legion-outbox:15:1795018200000000",
           "issued_at": 1795018200001,
           "payload_summary": "LEGION state 15-15",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-1\",\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[\"LEGION-1\",\"LEGION-2\"],\"setting\":\"board_rank_alone\"},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "b95303371a2ddcbd19504ff63961f34f"
         }
       ],
@@ -4544,15 +4514,7 @@
             "LEGION-1",
             "LEGION-2"
           ],
-          "blocked": [
-            {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8",
-                "LEGION-9"
-              ]
-            }
-          ],
+          "blocked": [],
           "held": [],
           "rank": {
             "setting": "board_rank_alone",
@@ -4588,9 +4550,10 @@
               "count": 0
             },
             "belowFirstWaiting": {
-              "count": 0
+              "count": 0,
+              "first": "LEGION-2"
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-2, which waits for a slot."
           }
         },
         "issues": {
@@ -4698,7 +4661,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -5029,15 +4992,7 @@
             "LEGION-1",
             "LEGION-2"
           ],
-          "blocked": [
-            {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8",
-                "LEGION-9"
-              ]
-            }
-          ],
+          "blocked": [],
           "held": [],
           "rank": {
             "setting": "board_rank_alone",
@@ -5073,9 +5028,10 @@
               "count": 0
             },
             "belowFirstWaiting": {
-              "count": 0
+              "count": 0,
+              "first": "LEGION-2"
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-2, which waits for a slot."
           }
         },
         "issues": {
@@ -5190,7 +5146,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -5521,15 +5477,7 @@
             "LEGION-1",
             "LEGION-2"
           ],
-          "blocked": [
-            {
-              "issue": "LEGION-2",
-              "blockedBy": [
-                "LEGION-8",
-                "LEGION-9"
-              ]
-            }
-          ],
+          "blocked": [],
           "held": [],
           "rank": {
             "setting": "board_rank_alone",
@@ -5565,9 +5513,10 @@
               "count": 0
             },
             "belowFirstWaiting": {
-              "count": 0
+              "count": 0,
+              "first": "LEGION-2"
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-2, which waits for a slot."
           }
         },
         "issues": {
@@ -5682,7 +5631,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
