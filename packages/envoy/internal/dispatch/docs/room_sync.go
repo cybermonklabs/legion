@@ -119,6 +119,7 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: removals.recheck,
 			nextWake:  removals.wakeIn,
 			woke:      removals.woke,
+			attach:    func(lane *roomSyncLane) { removals.lane = lane },
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
 		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
@@ -135,11 +136,14 @@ type removedRoomRetry struct {
 
 type removedRoomCloser struct {
 	service *Service
+	lane    *roomSyncLane
 	pending map[string]removedRoomRetry
 }
 
 func (r *removedRoomCloser) recheck(ctx context.Context) {
-	r.service.recheckRemovedRooms(ctx, r.notified)
+	if rooms := r.service.residentRemovedRooms(ctx); len(rooms) != 0 {
+		r.lane.push(r.lane.roomTurns(rooms, r.notified, nil))
+	}
 }
 
 func (r *removedRoomCloser) notified(ctx context.Context, room string) {
@@ -194,10 +198,7 @@ func (r *removedRoomCloser) woke(ctx context.Context) {
 }
 
 func (r *roomSync) connected(ctx context.Context) {
-	r.service.catchUps.sweep(ctx)
-	if r.listening != nil {
-		r.listening()
-	}
+	r.service.catchUps.sweep(ctx, r.listening)
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
@@ -262,8 +263,30 @@ func (l *roomSyncLane) pop() func(context.Context) {
 	}
 	work := l.queue[0]
 	l.queue[0] = nil
-	l.queue = l.queue[1:]
+	if len(l.queue) == 1 {
+		l.queue = l.queue[:0]
+	} else {
+		l.queue = l.queue[1:]
+	}
 	return work
+}
+
+// roomTurns keeps just one continuation queued, so notices and due retries can run between rooms.
+func (l *roomSyncLane) roomTurns(rooms []string, visit func(context.Context, string), done func()) func(context.Context) {
+	var turn func(context.Context)
+	turn = func(ctx context.Context) {
+		visit(ctx, rooms[0])
+		rooms = rooms[1:]
+		if ctx.Err() != nil {
+			return
+		}
+		if len(rooms) != 0 {
+			l.push(turn)
+		} else if done != nil {
+			done()
+		}
+	}
+	return turn
 }
 
 func roomSyncDelay(now, deadline time.Time) time.Duration {

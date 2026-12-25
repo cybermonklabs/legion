@@ -1889,12 +1889,14 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 
 const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-func (s *Service) recheckRemovedRooms(ctx context.Context, closeRoom func(context.Context, string)) {
+func (s *Service) residentRemovedRooms(ctx context.Context) []string {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
-		return
+		return nil
 	}
-	rows, err := s.store.Pool.Query(ctx, residentArtifactsStatement, rooms)
+	readCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	rows, err := s.store.Pool.Query(readCtx, residentArtifactsStatement, rooms)
 	var held []string
 	if err == nil {
 		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
@@ -1903,20 +1905,22 @@ func (s *Service) recheckRemovedRooms(ctx context.Context, closeRoom func(contex
 		if ctx.Err() == nil {
 			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
 		}
-		return
+		return nil
 	}
 	if len(held) == len(rooms) {
-		return
+		return nil
 	}
 	stands := make(map[string]struct{}, len(held))
 	for _, room := range held {
 		stands[room] = struct{}{}
 	}
+	removed := rooms[:0]
 	for _, room := range rooms {
 		if _, there := stands[room]; !there {
-			closeRoom(ctx, room)
+			removed = append(removed, room)
 		}
 	}
+	return removed
 }
 
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {

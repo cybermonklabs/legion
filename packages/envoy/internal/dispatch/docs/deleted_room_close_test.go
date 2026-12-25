@@ -37,9 +37,38 @@ var deleteCloses = []struct {
 	{name: "the delete's announcement", close: func(_ *testing.T, service *Service, artifactID string) {
 		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
-	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()), service.documentRemoved)
+	{name: "the pass after a LISTEN", close: func(t *testing.T, service *Service, _ string) {
+		runRemovalSweepForTest(t, service, poolguard.WithTransactionTracking(context.Background()))
 	}},
+}
+
+func roomRemovalTestLane(t *testing.T, service *Service) (*roomSyncLane, func(context.Context, string)) {
+	t.Helper()
+	for _, handler := range newRoomSync(service).handlers() {
+		for _, channel := range handler.channels {
+			if channel.name == documentRemovedChannel {
+				if channel.notified == nil || handler.connected == nil || handler.nextWake == nil || handler.woke == nil {
+					t.Fatal("the document removal handler is missing a notice, reconnect, or retry callback")
+				}
+				lane := newRoomSyncLane(handler)
+				if handler.attach != nil {
+					handler.attach(lane)
+				}
+				return lane, channel.notified
+			}
+		}
+	}
+	t.Fatal("no handler is registered for document removals")
+	return nil, nil
+}
+
+func runRemovalSweepForTest(t *testing.T, service *Service, ctx context.Context) {
+	t.Helper()
+	lane, _ := roomRemovalTestLane(t, service)
+	lane.handler.connected(ctx)
+	for work := lane.pop(); work != nil; work = lane.pop() {
+		work(ctx)
+	}
 }
 
 func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifactID string) {
@@ -330,22 +359,8 @@ func TestAReconnectRemovalSweepLetsADueRetryCloseItsSocket(t *testing.T) {
 		t.Fatalf("hold every sweep room's owner lock: %v", err)
 	}
 
-	var handler roomSyncHandler
-	var notify func(context.Context, string)
-	for _, candidate := range newRoomSync(service).handlers() {
-		for _, channel := range candidate.channels {
-			if channel.name == documentRemovedChannel {
-				handler, notify = candidate, channel.notified
-			}
-		}
-	}
-	if notify == nil || handler.connected == nil || handler.nextWake == nil || handler.woke == nil {
-		t.Fatal("the document removal handler is missing a notice, reconnect, or retry callback")
-	}
-	lane := newRoomSyncLane(handler)
-	if handler.attach != nil {
-		handler.attach(lane)
-	}
+	lane, notify := roomRemovalTestLane(t, service)
+	handler := lane.handler
 	// Put the reconnect behind the initial notice before the retry is scheduled.
 	retryDue := make(chan time.Time, 1)
 	lane.push(func(ctx context.Context) {
