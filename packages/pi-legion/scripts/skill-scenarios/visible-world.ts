@@ -25,7 +25,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { COMMIT_ID_FORMATS, COMMIT_ID_HEX } from "@legion/contracts/commit-id";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 
 export interface Term {
   readonly kind: string;
