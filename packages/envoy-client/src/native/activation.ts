@@ -13,24 +13,15 @@ import type { RegistrationPair } from "./positions";
  *   `Envoy-Source-Seq` (`marker_source.seq`) equals the commit answer's `registration_seq` and whose
  *   `Envoy-Source-Stream-Id` (`marker_source.stream_id`) hashes to its `registration_stream`
  *   (`markerStreamIsRegistrations`).
- * - After a restore whose `restored_through` the tail answer names, 0 included, for a
- *   registration answered under an earlier mailbox identity, it is the first such marker stored
- *   above `restored_through`. A marker the restore kept (at or below `restored_through`), a marker
- *   of an earlier pair and a `rebuild_complete` activate no context, so a context whose marker
- *   comes late reads its merged view on past a `rebuild_complete` to the marker of its pair in
- *   force.
+ * - After a restore whose `restored_through` the tail answer names, 0 included, it is the first
+ *   such marker stored above `restored_through`, whichever identity the registration's answer
+ *   named. A marker the restore kept (at or below `restored_through`), a marker of an earlier pair
+ *   and a `rebuild_complete` activate no context, so a context whose marker comes late reads its
+ *   merged view on past a `rebuild_complete` to the marker of its pair in force.
  * - A tail answer that leaves `restored_through` out gives no boundary: no recorded restore kept a
  *   copy, and the context activates at the marker of its registration in force, as with no
  *   restore.
- * - A registration answered under the identity the stream was replaced to is newer than the
- *   restore, so its marker is stored above the boundary and activates the context.
  */
-
-/** The registration in force: the pair its commit answer names and the mailbox identity its
- *  register answer named. */
-export interface RegistrationInForce extends RegistrationPair {
-  readonly mailboxStreamId: string;
-}
 
 export function markerStreamIsRegistrations(
   markerStreamId: string,
@@ -50,7 +41,7 @@ export interface StreamRestore {
  *  activation point under `registration` and, on the `stream_replaced` path, `restore`. */
 export function isActivationPoint(
   frame: NativeFrame,
-  registration: RegistrationInForce | undefined,
+  registration: RegistrationPair | undefined,
   restore: StreamRestore | undefined
 ): boolean {
   const { item } = frame;
@@ -63,8 +54,5 @@ export function isActivationPoint(
   ) {
     return false;
   }
-  if (restore === undefined || registration.mailboxStreamId === restore.mailboxStreamId) {
-    return true;
-  }
-  return frame.sequence > restore.restoredThrough;
+  return restore === undefined || frame.sequence > restore.restoredThrough;
 }

@@ -7,11 +7,7 @@
 // session. The holds of a context those operations take (`NATIVE_CONTEXT_ENDING`,
 // `NATIVE_CONTEXT_HANDOVER`) and the start of a change of scope's new context stay inside the
 // library.
-export {
-  isActivationPoint,
-  type RegistrationInForce,
-  type StreamRestore,
-} from "./native/activation";
+export { isActivationPoint, type StreamRestore } from "./native/activation";
 export * from "./native/catchup-client";
 export * from "./native/clock";
 export * from "./native/frame-acceptance";

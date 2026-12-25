@@ -2,13 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject } from "@legion/contracts";
 import {
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  ENVOY_MAILBOXES_STREAM,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import type { NatsConnection } from "@nats-io/nats-core";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   type NativeSessionUser,
@@ -16,6 +18,7 @@ import {
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { REGISTRATION_STREAM_ID, registrationMarkerSource } from "../../test/native/frame-builders";
 import {
@@ -103,6 +106,22 @@ const W5Z = scoped(ZERO, BRAVO);
 const REFUSED_TAIL = "sess-restore-refused-tail";
 const N6 = scoped(REFUSED_TAIL, ALPHA, BRAVO);
 const W6 = scoped(REFUSED_TAIL, BRAVO);
+const GONE_MARKER = "sess-restart-gone-marker";
+const R1 = scoped(GONE_MARKER, ALPHA);
+const RESTORED_STOPPED = "sess-restart-restored";
+const R2 = scoped(RESTORED_STOPPED, ALPHA, BRAVO);
+const W2 = scoped(RESTORED_STOPPED, BRAVO);
+const RESTORED_AGAIN = "sess-restart-restored-again";
+const R2A = scoped(RESTORED_AGAIN, ALPHA, BRAVO);
+const W2A = scoped(RESTORED_AGAIN, BRAVO);
+const NEW_PAIR = "sess-restart-new-pair";
+const R3 = scoped(NEW_PAIR, ALPHA, BRAVO);
+const W3R = scoped(NEW_PAIR, BRAVO);
+const OTHER_PAIR = "sess-activated-other-pair";
+const P = scoped(OTHER_PAIR, ALPHA, BRAVO);
+const WP = scoped(OTHER_PAIR, BRAVO);
+/** An ENVOY_NOTIFICATIONS identity no registration of the rows' contexts resolved under. */
+const OTHER_NOTIFICATIONS = "q4Vm8sTn2LwXcPeR";
 /** Another session, whose copies no merged view of the rows' sessions holds. */
 const OTHER = "sess-restore-other";
 const X = scoped(OTHER, ALPHA);
@@ -116,7 +135,7 @@ function direct(sid: string, project: string, label: string): CopyOptions {
   };
 }
 
-describe.skipIf(!takesStandInRows)("activation after a restore", () => {
+describe.skipIf(!takesStandInRows)("activation after a restore or a restart", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [
       O1,
@@ -137,6 +156,15 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
       W5Z,
       N6,
       W6,
+      R1,
+      R2,
+      W2,
+      R2A,
+      W2A,
+      R3,
+      W3R,
+      P,
+      WP,
       X,
     ].map((each) => each.user),
   });
@@ -171,9 +199,16 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
     readonly session: NativeSession;
   }
 
-  async function begin(context: Scoped): Promise<Started> {
-    const clock = drivenClock(START_MS);
-    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+  /** A session of `context`, on the host and clock of `earlier` where given, as after a restart:
+   *  the host's records outlive the session; through `connect` where given. */
+  async function begin(
+    context: Scoped,
+    earlier?: Started,
+    connect?: (options: ConnectionOptions) => Promise<NatsConnection>
+  ): Promise<Started> {
+    const clock = earlier?.clock ?? drivenClock(START_MS);
+    const host =
+      earlier?.host ?? hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const controls: AgentStreamControl[] = [];
     const session = await startSession({
       cluster,
@@ -183,9 +218,64 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
       host,
       periods,
       controls,
+      ...(connect === undefined ? {} : { connect }),
     });
     sessions.push(session);
     return { clock, host, controls, session };
+  }
+
+  /** `context` started again after `before`'s session stopped, on its host and clock, through
+   *  `connect` where given: catch-up answers its registration again of the same accepted set as an
+   *  equal registration. */
+  function startAgain(
+    context: Scoped,
+    before: Started,
+    connect?: (options: ConnectionOptions) => Promise<NatsConnection>
+  ): Promise<Started> {
+    catchup.answerEqual(context.user.sid, context.user.ctx);
+    return begin(context, before, connect);
+  }
+
+  /** `context`'s session once it activated at its marker and handled A1 past it, A1's position
+   *  durable. */
+  async function activatedPast(context: Scoped) {
+    const started = await begin(context);
+    const marker = await storeMarker(context);
+    const a1 = direct(context.user.sid, ALPHA, "A1");
+    const first = await storeCopy(cluster, harness, context.user, a1);
+    await positionWhen(harness, context.user, "A1 durable", (p) => p.mailbox_seq === first.seq);
+    return { started, marker, a1, first };
+  }
+
+  /** The restore of case r2 while `context`'s session is stopped: the restore keeps its marker
+   *  and A1, and the rebuild stores the copy B2 of `sibling`, which `context`'s merged view owes,
+   *  and then `context`'s marker again above restored_through. */
+  async function restoredWhileStopped(context: Scoped, sibling: Scoped, a1: CopyOptions) {
+    const identity = await restore(2);
+    const kept = await storeMarker(context);
+    const restoredA1 = await storeCopy(cluster, harness, context.user, a1);
+    expect([kept, restoredA1.seq]).toEqual([1, 2]);
+    const sid = context.user.sid;
+    const b2 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "B2"));
+    await storeMarker(context, true);
+    return { identity, b2 };
+  }
+
+  /** `started`'s host gets `b2` from its `from`th event on, besides A1 again, which it answers
+   *  from its record, and `context` then takes its own copies live. */
+  async function siblingThenLive(
+    context: Scoped,
+    started: Started,
+    from: number,
+    first: StoredCopy,
+    b2: StoredCopy
+  ) {
+    const { sid } = context.user;
+    await until("B2 handled", () => called(started.host, sid, from).includes(b2.digest));
+    expect(called(started.host, sid, from).filter((digest) => digest !== first.digest)).toEqual([
+      b2.digest,
+    ]);
+    await takenLive(context, started, direct(sid, ALPHA, "A3"));
   }
 
   /** The catch-up reads `context` sent: true for a merged-view read, false for its own
@@ -693,6 +783,113 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
       expect(await readPosition(harness, N6.user)).toEqual(position);
       catchup.release("tail");
       await forcedRestartHolds(N6, before, again, { identity, from, watch }, [b1]);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(r1) a restart after activation, the marker since gone by its time limit and nothing else changed: the context takes a further copy of its own subject, stored once its start's tail answer and the read after it are done, from the live frame, and sends no merged read for it", async () => {
+    const { started, marker } = await activatedPast(R1);
+    await started.session.close();
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, marker);
+    const tails = catchup.requestsOf("tail", R1.user).length;
+    const reads = catchup.requestsOf("catchup", R1.user).length;
+    const again = await startAgain(R1, started);
+    await until(
+      "the start's tail check and read",
+      () =>
+        catchup.requestsOf("tail", R1.user).length > tails &&
+        catchup.requestsOf("catchup", R1.user).length > reads
+    );
+    await fence(harness, GONE_MARKER, again.controls);
+    await takenLive(R1, again, direct(GONE_MARKER, ALPHA, "A2"));
+  });
+
+  test("(r2) first run: ENVOY_MAILBOXES was restored under a new identity while the session was stopped, keeping its marker below restored_through, and the rebuild stores an owed sibling copy and then its marker again above it: after the restart the host gets the sibling copy and the context activates at the marker stored again", async () => {
+    const { started, a1, first } = await activatedPast(R2);
+    await started.session.close();
+    const { b2 } = await restoredWhileStopped(R2, W2, a1);
+    const from = started.host.events().length;
+    const again = await startAgain(R2, started);
+    await siblingThenLive(R2, again, from, first, b2);
+  });
+
+  // The gate holds every catch-up read of the second session on its own connection, so no read
+  // brings it the sibling copy, and the reads end with its connection.
+  test("(r2) second run: the session restarts again after its first write under the new identity and before it reads the sibling copy: after the second restart the host gets the sibling copy and the context activates at the marker stored again", async () => {
+    const { started, a1, first } = await activatedPast(R2A);
+    await started.session.close();
+    const { identity, b2 } = await restoredWhileStopped(R2A, W2A, a1);
+    const from = started.host.events().length;
+    const gate = connectionGate();
+    gate.hold("catchup");
+    const second = await startAgain(R2A, started, gate.connect);
+    await positionWhen(
+      harness,
+      R2A.user,
+      "the first write under the new identity",
+      (p) => p.mailbox_stream_id === identity
+    );
+    expect(called(started.host, RESTORED_AGAIN, from)).toEqual([]);
+    await second.session.close();
+    const third = await startAgain(R2A, second);
+    await siblingThenLive(R2A, third, from, first, b2);
+  });
+
+  test("(r3) before the restart the context registered again at a new pair and wrote its position for that pair, but read neither the owed sibling copy before the new marker nor that marker: after the restart the host gets the sibling copy and the context activates at the new marker", async () => {
+    const { started, first } = await activatedPast(R3);
+    const { sid, ctx } = R3.user;
+    const pair = await catchup.rebind(sid, ctx, randomId128(), 7);
+    await settled(
+      "the follow",
+      started.session.follow([`notifications.issue.${ALPHA}.${ALPHA}-2`])
+    );
+    await positionWhen(
+      harness,
+      R3.user,
+      "the new pair, its merged view read",
+      (p) =>
+        p.registration_seq === pair.registration_seq &&
+        p.registration_stream === pair.registration_stream &&
+        p.read_seq >= first.seq
+    );
+    await started.session.close();
+    const b2 = await storeCopy(cluster, harness, W3R.user, direct(sid, BRAVO, "B2"));
+    await storeMarker(R3);
+    const from = started.host.events().length;
+    const again = await startAgain(R3, started);
+    await siblingThenLive(R3, again, from, first, b2);
+  });
+
+  test("(pair) an activated context meets a registration marker of another pair above its read_seq, then an owed sibling copy and the marker of its own pair again, and the tail check answers its own pair: the context reads its merged view again, gets the sibling copy and activates again at its pair's next marker", async () => {
+    const { started, first } = await activatedPast(P);
+    const { sid, ctx } = P.user;
+    const own = (await readPosition(harness, P.user))?.position;
+    const watch = await watchPosition(harness, P.user);
+    try {
+      const reads = catchup.requestsOf("catchup", P.user).length;
+      const from = started.host.events().length;
+      const other = await storeFanoutMarker(harness, {
+        kind: "registration",
+        mailboxSubject: sessionMailboxSubject(sid, ctx),
+        ...registrationMarkerSource(OTHER_NOTIFICATIONS, 40n),
+      });
+      const b2 = await storeCopy(cluster, harness, WP.user, {
+        ...direct(sid, BRAVO, "B2"),
+        sourceStreamId: OTHER_NOTIFICATIONS,
+        sourceSeq: 37n,
+      });
+      await storeMarker(P, true);
+      await until("B2 handled", () => called(started.host, sid, from).includes(b2.digest));
+      expect(readForms(P).slice(reads)).toContain(true);
+      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
+        registration_seq: own?.registration_seq,
+        registration_stream: own?.registration_stream,
+        read_seq: 0,
+      });
+      expect(other).toBeGreaterThan(first.seq);
+      await takenLive(P, started, direct(sid, ALPHA, "A3"));
     } finally {
       watch.stop();
     }

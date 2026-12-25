@@ -26,12 +26,7 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
-import {
-  isActivationPoint,
-  markerStreamIsRegistrations,
-  type RegistrationInForce,
-  type StreamRestore,
-} from "./activation";
+import { isActivationPoint, markerStreamIsRegistrations, type StreamRestore } from "./activation";
 import { zeroCounts } from "./counts";
 import type { RegistrationPair } from "./positions";
 import { checkSequence } from "./sequence";
@@ -413,7 +408,7 @@ export class FrameAcceptance {
    *  starts so, before its first registration is answered. */
   private merged = true;
   /** The registration in force, once its answer came. */
-  private registration: RegistrationInForce | undefined;
+  private registration: RegistrationPair | undefined;
   /** The `mailbox_seq` the registration in force's write kept, at or below which no marker is the
    *  activation point. */
   private floor = 0n;
@@ -468,8 +463,10 @@ export class FrameAcceptance {
    * in force, the first one, one again after a challenge or one a tail check named after a marker
    * of another pair, starts the context's merged view again from `read_seq` 0 up to its own marker
    * stored above `floor`: the copies of the session's other mailboxes are released again from
-   * their first, and a pair check out ends. The answer to a retry of the same registration, the
-   * same `registration_seq` and `registration_stream`, changes nothing.
+   * their first, and a pair check out ends. A restore's boundary stays while the registration names
+   * the identity the stream was replaced to, so a marker the restore kept activates no registration
+   * in force. The answer to a retry of the same registration, the same `registration_seq` and
+   * `registration_stream`, changes nothing.
    */
   registered(registration: RegistrationPair, mailboxStreamId: string, floor = 0n): void {
     const { registration_seq, registration_stream } = registration;
@@ -486,11 +483,11 @@ export class FrameAcceptance {
       this.gapAsked.clear();
     }
     this.merged = true;
-    this.restore = undefined;
+    if (this.restore?.mailboxStreamId !== mailboxStreamId) this.restore = undefined;
     this.pairCheck = undefined;
     this.passed = undefined;
     this.floor = floor;
-    this.registration = { registration_seq, registration_stream, mailboxStreamId };
+    this.registration = { registration_seq, registration_stream };
   }
 
   /** The tail check a registration marker of another pair asked for named the registration in
@@ -541,7 +538,10 @@ export class FrameAcceptance {
    * Tail request `requestId` was answered. Its answer supersedes every request sent before it. An
    * answer naming a new identity is the `stream_replaced` path: the context reads its merged view
    * again up to the activation point that path gives (`./activation`), by the restore's
-   * `restored_through` when the answer names one, 0 included.
+   * `restored_through` when the answer names one, 0 included. While the context reads its merged
+   * view, an answer for the identity it holds that names `restored_through` bounds its activation
+   * point the same way, as at a start under an identity a restore made, which an earlier run of the
+   * session crossed to.
    */
   tailAnswered(requestId: string, result: CatchupTailResult): FrameDecision[] {
     const answered = this.tails.find((tail) => tail.id === requestId);
@@ -563,6 +563,8 @@ export class FrameAcceptance {
         result.restored_through === undefined
           ? undefined
           : { mailboxStreamId: identity, restoredThrough: BigInt(result.restored_through) };
+    } else if (this.merged && result.restored_through !== undefined) {
+      this.restore = { mailboxStreamId: identity, restoredThrough: BigInt(result.restored_through) };
     }
     this.positionIdentity = identity;
     this.held = identity;
