@@ -569,8 +569,7 @@ func (p *Partition) answerable(w *answerWait) bool {
 	if w.p.StreamID == p.identity && p.settled < w.p.Seq {
 		return false
 	}
-	held, ok := p.marks.holds.HoldPosition(w.sid)
-	return !ok || held.StreamID != w.p.StreamID || held.Seq >= w.p.Seq
+	return true
 }
 
 // awaitAnswerable waits until the partition lets sid's answer at p go (answerable), or ctx ends.
