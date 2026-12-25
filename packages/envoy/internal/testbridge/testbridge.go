@@ -4,12 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"testing"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 )
 
 const DefaultBridge = "bridge"
+
+const reaperOff = "TESTCONTAINERS_RYUK_DISABLED"
+
+// RequireReaperOff fails the test unless testcontainers-go's reaper, Ryuk, is off. Ryuk publishes a
+// host port Docker chooses, and testcontainers-go reads its setting from the environment of the
+// process that starts a container, so a test calls this before its first testcontainers-go call.
+func RequireReaperOff(t testing.TB) {
+	t.Helper()
+	if value := os.Getenv(reaperOff); value != "true" {
+		t.Fatalf("%s=%q, so testcontainers-go would start its reaper, Ryuk, whose container publishes a host port Docker chooses: run the test with %s=true, as its Bazel target does (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md)", reaperOff, value, reaperOff)
+	}
+}
 
 func NoPublish() testcontainers.CustomizeRequestOption {
 	return func(req *testcontainers.GenericContainerRequest) error {

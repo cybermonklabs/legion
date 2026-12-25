@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testbridge",
@@ -9,4 +9,11 @@ go_library(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
+)
+
+go_test(
+    name = "testbridge_test",
+    size = "small",
+    srcs = ["testbridge_test.go"],
+    embed = [":testbridge"],
 )

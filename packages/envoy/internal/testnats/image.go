@@ -22,6 +22,7 @@ const imageConfigPath = "/etc/nats/nats-server.conf"
 
 func startImage(t testing.TB, image, config string, serverArgs []string) string {
 	t.Helper()
+	testbridge.RequireReaperOff(t)
 	ctx := context.Background()
 	ready := left(t)
 	ctr, err := tcnats.Run(ctx, image,
