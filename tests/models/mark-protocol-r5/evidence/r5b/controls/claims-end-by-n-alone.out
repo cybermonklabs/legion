@@ -1,0 +1,29 @@
+
+  mark_copy_test
+    1) otherBindingReturnTest failed after 1 test(s)
+
+  1 failed
+
+  1) otherBindingReturnTest:
+       Error [QNT508]: Expect condition does not hold true
+        at /legion/scratch/tmp/mark-model.4DXacE/r5b/control1/tree.G6IJrI/tests/models/mark-protocol-r5/mark_copy_test.qnt:932:37
+        932:   action otherBindingReturnTest_3 = otherBindingReturnTest_2
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
+        933:     .then(fanRecord).expect(claimsKeptWhileStanding)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        934:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        935:     .then(fanAnswer).expect(claimsKeptWhileStanding)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        936:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        937:     .then(hear("S")).expect(claimsKeptWhileStanding)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        938:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        939:     .then(rsDecides("S")).expect(claimsKeptWhileStanding)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=otherBindingReturnTest to repeat.
+
+error: Tests failed

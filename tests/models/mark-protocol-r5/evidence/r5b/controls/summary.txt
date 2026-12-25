@@ -1,0 +1,5 @@
+Control claims-end-by-n-alone (faults/claims-end-by-n-alone.patch) on run otherBindingReturnTest, 2026-12-25, pinned
+Quint 0.35.0: quint test --match ^otherBindingReturnTest$ --max-samples 1 --seed 0x51a7 exits 1. The ITF trace
+(otherBindingReturnTest.itf.json) shows step 24, rsReleasesClaims(S, binding 2), with binding 2's mark N=1 standing
+(set at step 21): the role service took binding 1's ended N=1, which it read at step 14, as that mark's end, and
+claimsKeptWhileStanding fails. The same run passes on the unpatched model (26 passing).
