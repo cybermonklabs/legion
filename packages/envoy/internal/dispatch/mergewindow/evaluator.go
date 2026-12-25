@@ -1065,7 +1065,7 @@ func failureFirst(a, b change) int {
 }
 
 func (c change) holds() bool {
-	return c.verdict.Conclusion == "failure"
+	return c.verdict.Conclusion != "success"
 }
 
 func (v HeadVerdict) givesWay() bool {
@@ -1115,11 +1115,13 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if unread[v.Head] && v.Conclusion != "failure" {
+		if unread[v.Head] && v.Conclusion == "success" {
 			continue
 		}
 		sum := summarySHA(v.Summary)
 		switch reason := createReason(row, ok, v.Conclusion); {
+		case ok && row.confirmed && row.conclusion == "" && v.Conclusion != "" && !unread[v.Head]:
+			patches = append(patches, change{verdict: v, summary: sum, row: row, update: true})
 		case reason != "":
 			c := change{verdict: v, summary: sum, create: true, reason: reason, row: row}
 			c.revokes = (ok || unread[v.Head]) && c.holds()
@@ -1329,7 +1331,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	p.left--
-	holdsHead := j.named() || (c.create && c.verdict.Conclusion == "success")
+	holdsHead := j.named() || ((c.create || c.update) && c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)
@@ -1360,8 +1362,12 @@ func (e *Evaluator) post(p *publication, c change) {
 	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
+		status := "completed"
+		if c.verdict.Conclusion == "" {
+			status = "in_progress"
+		}
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
-			Name: j.checkName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
+			Name: j.checkName, HeadSHA: c.verdict.Head, Status: status, Conclusion: c.verdict.Conclusion,
 			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
 	} else if c.update {

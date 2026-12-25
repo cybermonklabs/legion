@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -94,8 +95,12 @@ func TestASubjectWithAnUnansweredQuestionIsNotHeldByFewer(t *testing.T) {
 	cutEval := requireCutAgrees(t, "#3's answer about #2 unanswered", s, whole, func(k int) bool {
 		return needed[k].Head != headOf(3) || needed[k].Protected != headOf(2)
 	})
-	if _, v := verdictOf(t, cutEval.Heads, 3); v.Kind != mergewindow.NotJudged {
+	head, v := verdictOf(t, cutEval.Heads, 3)
+	if v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#3 without its answer about #2: %+v, want not judged", v)
+	}
+	if head.Conclusion != "failure" || head.Title != "Confirmed hold by #1" {
+		t.Fatalf("#3's check after the independent comparison went unread has conclusion %q and title %q, want a completed failure naming its confirmed hold by #1", head.Conclusion, head.Title)
 	}
 }
 
@@ -157,6 +162,203 @@ func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *t
 	cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
 	if _, v := verdictOf(t, cutEval.Heads, 31); v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#31 without its own comparisons: %+v, want not judged", v)
+	}
+}
+
+func TestAnUnreadLowerRankedStackCannotFailItsSharedCheck(t *testing.T) {
+	t.Parallel()
+	s := window(pull(20, issueAt("ACME", 5), queued), pull(21, issueAt("ACME", 6), queued),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 3), atHead(headOf(31))))
+	s.Queue = inQueue(20, 21)
+	whole := answer(s)
+	known := mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(30), Head: headOf(31), Protected: headOf(20)}
+	missing := mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(30), Head: headOf(31), Protected: headOf(21)}
+	if _, ok := whole[known]; !ok {
+		t.Fatal("fixture did not ask about the stack's conflict with #20")
+	}
+	if _, ok := whole[missing]; !ok {
+		t.Fatal("fixture did not ask about the stack's conflict with #21")
+	}
+	whole[known] = conflicts.Answer{Question: whole[known].Question, Method: conflicts.MethodVersion, Verdict: conflicts.VerdictConflict, Files: []string{"stack.txt"}}
+	for _, verdict := range []conflicts.Verdict{conflicts.VerdictClean, conflicts.VerdictConflict} {
+		a := whole[missing]
+		a.Verdict = verdict
+		whole[missing] = a
+		h, higher := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 33)
+		if h.Conclusion != "success" || higher.Kind != mergewindow.Free {
+			t.Fatalf("with %s answer for #21 the shared check is %q and #33 is %+v, want success and #33 free", verdict, h.Conclusion, higher)
+		}
+	}
+
+	delete(whole, missing)
+	e := mergewindow.Evaluate(s, whole)
+	h, lower := verdictOf(t, e.Heads, 31)
+	_, higher := verdictOf(t, e.Heads, 33)
+	if h.Conclusion != "" || lower.Kind != mergewindow.NotJudged || higher.Kind != mergewindow.Free ||
+		!strings.Contains(h.Summary, "#20 merges first") || !strings.Contains(h.Summary, "the conflict of #31 with #21") {
+		t.Fatalf("with only the lower stack's comparison missing: check = %q %q, #31 = %+v, #33 = %+v; want pending with both facts and #33 free", h.Conclusion, h.Summary, lower, higher)
+	}
+
+	base := whole[known]
+	base.Verdict = conflicts.VerdictChangeConflictsBase
+	whole[known] = base
+	h, lower = verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 31)
+	if h.Conclusion != "" || lower.Kind != mergewindow.NotJudged || !strings.Contains(lower.Line, "#31 conflicts with main") {
+		t.Fatalf("with a base conflict measured only on the lower-ranked stack: check = %q %q, #31 = %+v; want pending with the conflict in #31's summary", h.Conclusion, h.Title, lower)
+	}
+}
+
+func TestAnUnreadComparisonKeepsAMeasuredBaseConflictVisible(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
+	a := answer(s)
+	measured := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(3), Protected: headOf(1)}
+	missing := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(3), Protected: headOf(2)}
+	if _, ok := a[measured]; !ok {
+		t.Fatal("fixture did not ask the comparison that measures #3's base conflict")
+	}
+	if _, ok := a[missing]; !ok {
+		t.Fatal("fixture did not ask #3's independent comparison with #2")
+	}
+	const title = "#3 conflicts with main: GitHub holds it until main is merged in"
+	answerToMissing := a[missing]
+	delete(a, missing)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+	if h.Conclusion != "" || v.Kind != mergewindow.NotJudged {
+		t.Fatalf("without a measured base conflict: check = %q %q, #3 = %+v, want pending", h.Conclusion, h.Title, v)
+	}
+
+	a[measured] = conflicts.Answer{Question: a[measured].Question, Method: conflicts.MethodVersion, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"base.txt"}}
+	for range 3 {
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+		if h.Conclusion != "success" || h.Title != title || v.Kind != mergewindow.NotJudged ||
+			!strings.Contains(h.Summary, "conflicts with main") || !strings.Contains(h.Summary, "the conflict of #3 with #2") {
+			t.Fatalf("with a measured base conflict: check = %q %q, #3 = %+v, want GitHub to hold and the summary to name both facts", h.Conclusion, h.Summary, v)
+		}
+	}
+
+	a[missing] = answerToMissing
+	h, v = verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+	if v.Kind != mergewindow.ConflictsWithBase || h.Conclusion != "success" || h.Title != title {
+		t.Fatalf("after restoring the comparison: check = %q %q, #3 = %+v, want the same check with a settled base conflict", h.Conclusion, h.Title, v)
+	}
+}
+
+func sharedStackComparisons(stackRank, directRank int, stackEdit, directEdit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+	s := window(pull(20, issueAt("ACME", 5), queued), pull(21, issueAt("ACME", 6), queued),
+		pull(30, issueAt("ACME", stackRank), layerOf(7, "main")),
+		pull(31, issueAt("ACME", stackRank), layerOf(7, "b30"), stackEdit),
+		pull(33, issueAt("ACME", directRank), atHead(headOf(31)), directEdit))
+	s.Queue = inQueue(20, 21)
+	return s
+}
+
+func setSharedStackComparison(t *testing.T, s mergewindow.Snapshot, answers mergewindow.Answers, below string, holder int, verdict conflicts.Verdict) {
+	t.Helper()
+	key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: below, Head: headOf(31), Protected: headOf(holder)}
+	a, ok := answers[key]
+	if !ok {
+		t.Fatalf("fixture did not ask the comparison %+v", key)
+	}
+	if verdict == "" {
+		delete(answers, key)
+		return
+	}
+	a.Verdict = verdict
+	answers[key] = a
+}
+
+func TestSharedCheckRequiresMeasuredHoldsForTheSubjectsThatDecideIt(t *testing.T) {
+	t.Parallel()
+	unchanged := func(*mergewindow.PullRequest) {}
+	reviewsUnread := func(p *mergewindow.PullRequest) {
+		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews}
+	}
+	rankUnread := func(p *mergewindow.PullRequest) {
+		p.Rank = mergewindow.DeliveryRank{Unread: "the delivery rank of #33"}
+	}
+	for _, row := range []struct {
+		name              string
+		directRank        int
+		stack, direct     func(*mergewindow.PullRequest)
+		stack21, direct20 conflicts.Verdict
+		direct21          conflicts.Verdict
+		want              string
+	}{
+		{"only lower stack held", 3, unchanged, unchanged, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"one tied top free", 10, unchanged, unchanged, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"one tied top without enough evidence", 10, unchanged, unchanged, "", conflicts.VerdictClean, "", ""},
+		{"all tied tops measured despite unread comparisons", 10, unchanged, unchanged, "", conflicts.VerdictConflict, "", "failure"},
+		{"one complete hold and one partial hold decide a tie", 10, unchanged, unchanged, "", conflicts.VerdictConflict, conflicts.VerdictClean, "failure"},
+		{"all tied tops completely held", 10, unchanged, unchanged, conflicts.VerdictClean, conflicts.VerdictConflict, conflicts.VerdictClean, "failure"},
+		{"only lower member unread", 30, unchanged, unchanged, "", conflicts.VerdictClean, "", "failure"},
+		{"only ranked ready member held", 3, unchanged, changesRequested, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"no member ready and a measured hold", 3, changesRequested, changesRequested, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"sibling may outrank after its reviews are read", 3, unchanged, reviewsUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"sibling stays lower after its reviews are read", 30, unchanged, reviewsUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"the unread sibling rank could decide the check", 10, unchanged, rankUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := sharedStackComparisons(10, row.directRank, row.stack, row.direct)
+			a := answer(s)
+			setSharedStackComparison(t, s, a, headOf(30), 20, conflicts.VerdictConflict)
+			setSharedStackComparison(t, s, a, headOf(30), 21, row.stack21)
+			setSharedStackComparison(t, s, a, "", 20, row.direct20)
+			setSharedStackComparison(t, s, a, "", 21, row.direct21)
+			h, _ := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 31)
+			if h.Conclusion != row.want {
+				t.Fatalf("head check = %q %q, want conclusion %q\n%s", h.Conclusion, h.Title, row.want, h.Summary)
+			}
+			if row.want == "" && !strings.HasPrefix(h.Title, "Not judged: ") {
+				t.Errorf("pending title = %q, want the missing input named", h.Title)
+			}
+			if row.stack21 == "" && row.direct21 == "" && strings.Contains(h.Summary, "#21 merges first") {
+				t.Errorf("an unread comparison was published as a hold by #21:\n%s", h.Summary)
+			}
+		})
+	}
+}
+
+func TestSharedCheckKeepsEachMembersMeasuredBaseConflict(t *testing.T) {
+	t.Parallel()
+	unchanged := func(*mergewindow.PullRequest) {}
+	for _, row := range []struct {
+		name        string
+		directRank  int
+		stack20     conflicts.Verdict
+		direct20    conflicts.Verdict
+		unreadBelow string
+		want        string
+	}{
+		{"lower stack measured and top sibling unread", 3, conflicts.VerdictChangeConflictsBase, conflicts.VerdictClean, "", ""},
+		{"tied stack measured and sibling unread", 10, conflicts.VerdictChangeConflictsBase, conflicts.VerdictClean, "", ""},
+		{"direct sibling measured and stack unread", 3, conflicts.VerdictClean, conflicts.VerdictChangeConflictsBase, headOf(30), ""},
+		{"every member independently blocked by its base", 3, conflicts.VerdictChangeConflictsBase, conflicts.VerdictChangeConflictsBase, "", "success"},
+		{"no measured base evidence", 3, conflicts.VerdictClean, conflicts.VerdictClean, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := sharedStackComparisons(10, row.directRank, unchanged, unchanged)
+			a := answer(s)
+			setSharedStackComparison(t, s, a, headOf(30), 20, row.stack20)
+			setSharedStackComparison(t, s, a, "", 20, row.direct20)
+			setSharedStackComparison(t, s, a, row.unreadBelow, 21, "")
+			e := mergewindow.Evaluate(s, a)
+			h, stack := verdictOf(t, e.Heads, 31)
+			_, direct := verdictOf(t, e.Heads, 33)
+			if h.Conclusion != row.want {
+				t.Errorf("head check = %q %q, want conclusion %q", h.Conclusion, h.Title, row.want)
+			}
+			for _, member := range []struct {
+				v    mergewindow.PullRequestVerdict
+				want bool
+			}{{stack, row.stack20 == conflicts.VerdictChangeConflictsBase}, {direct, row.direct20 == conflicts.VerdictChangeConflictsBase}} {
+				if strings.Contains(member.v.Line, "conflicts with main") != member.want {
+					t.Errorf("#%d summary = %q, want measured base conflict present = %v", member.v.Number, member.v.Line, member.want)
+				}
+			}
+		})
 	}
 }
 

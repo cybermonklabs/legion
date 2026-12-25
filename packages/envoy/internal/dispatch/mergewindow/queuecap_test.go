@@ -208,8 +208,8 @@ func TestUnreadQueueMoveDoesNotAdmitSiblingAtUnjudgedHead(t *testing.T) {
 	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{50: {Take: true}, 51: {Take: true}}}
 	e := evaluate(s)
 	head, verdict := verdictOf(t, e.Heads, sibling.Number)
-	if verdict.Kind != mergewindow.Free || head.Conclusion != "failure" {
-		t.Fatalf("sibling verdict = %v, shared check = %q; want own Free and failed shared check", verdict.Kind, head.Conclusion)
+	if verdict.Kind != mergewindow.Free || head.Conclusion != "" {
+		t.Fatalf("sibling verdict = %v, shared check conclusion = %q, want own Free and an in-progress shared check", verdict.Kind, head.Conclusion)
 	}
 	i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == sibling.Number })
 	if i < 0 || e.Admissions[i].Kind != mergewindow.NotJudged {
@@ -674,7 +674,7 @@ func TestQueueCapDoesNotFreeAMemberOfAPossibleHeadOutsideTheCap(t *testing.T) {
 	}
 	delete(answers, key)
 	h, v := verdictOf(t, mergewindow.Evaluate(s, answers).Heads, 4)
-	if v.Kind == mergewindow.Free || h.Conclusion != "failure" {
+	if v.Kind == mergewindow.Free || h.Conclusion != "" {
 		t.Fatalf("#4 = kind %d, head %s %q; an unanswered lower layer cannot give it a pass", v.Kind, h.Conclusion, h.Title)
 	}
 

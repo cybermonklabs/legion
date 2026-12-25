@@ -258,8 +258,7 @@ type Readiness struct {
 // names (Head), the entry's head commit (Group, "" where GitHub answered none), its place as
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
 // MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
-// in the queue against a held verdict: the window's check posted at Head
-// was a failure when a read of the queue first found it there.
+// in the queue while the window's posted check at Head still blocked it.
 type QueueEntry struct {
 	Number, Position   int
 	Head, Group, State string

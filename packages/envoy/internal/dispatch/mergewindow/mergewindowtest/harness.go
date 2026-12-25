@@ -238,6 +238,18 @@ func (g *GitHub) SetRunApp(id, appID int64) {
 	g.runApps[id] = appID
 }
 
+func (g *GitHub) ExpireCheckRun(id int64, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, p := range g.posted {
+		if p.ID == id && p.Method == http.MethodPost && p.Status == "in_progress" {
+			g.posted[i].Status, g.posted[i].Conclusion, g.posted[i].CompletedAt = "completed", "stale", at
+			return
+		}
+	}
+	g.t.Fatalf("cannot expire check run %d: no in-progress create", id)
+}
+
 // RefuseRunRead makes subsequent single-run reads return status; zero restores reads.
 func (g *GitHub) RefuseRunRead(status int) {
 	g.mu.Lock()
@@ -344,8 +356,8 @@ func (g *GitHub) latestCheckRun(head string) (PostedCheckRun, bool) {
 			latest = p
 		} else if p.Method == http.MethodPatch && p.ID == latest.ID {
 			latest.Title, latest.Summary = p.Title, p.Summary
-			if p.Conclusion != "" {
-				latest.Conclusion = p.Conclusion
+			if p.Status != "" {
+				latest.Status, latest.Conclusion, latest.CompletedAt = p.Status, p.Conclusion, p.CompletedAt
 			}
 		}
 	}
@@ -1274,18 +1286,20 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			} else {
 				run := accepted[p.ID]
 				run.Title, run.Summary = p.Title, p.Summary
-				if p.Conclusion != "" {
-					run.Conclusion = p.Conclusion
+				if p.Status != "" {
+					run.Status, run.Conclusion, run.CompletedAt = p.Status, p.Conclusion, p.CompletedAt
 				}
 				accepted[p.ID] = run
 			}
 		}
 		if filter == "latest" && len(ids) > 0 {
-			latest := ids[0]
-			for _, id := range ids[1:] {
-				a, b := accepted[id], accepted[latest]
-				if a.CompletedAt.After(b.CompletedAt) || (a.CompletedAt.Equal(b.CompletedAt) && id > latest) {
-					latest = id
+			latest := slices.Max(ids)
+			if accepted[latest].Status == "completed" {
+				for _, id := range ids {
+					a, b := accepted[id], accepted[latest]
+					if a.Status == "completed" && (a.CompletedAt.After(b.CompletedAt) || (a.CompletedAt.Equal(b.CompletedAt) && id > latest)) {
+						latest = id
+					}
 				}
 			}
 			ids = []int64{latest}
@@ -1301,7 +1315,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, id := range ids[start:end] {
 			run := accepted[id]
 			runs = append(runs, map[string]any{"id": run.ID, "name": run.Name, "head_sha": head,
-				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
+				"status": run.Status, "conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
 				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
@@ -1415,7 +1429,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || (run.Name != checknames.MergeWindowCheck && run.Name != checknames.DispatchVerificationCheck) || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
+		err := json.NewDecoder(r.Body).Decode(&run)
+		validResult := run.Status == "completed" && run.Conclusion != "" && !run.CompletedAt.IsZero() ||
+			run.Status == "in_progress" && run.Conclusion == "" && run.CompletedAt.IsZero()
+		if err != nil || (run.Name != checknames.MergeWindowCheck && run.Name != checknames.DispatchVerificationCheck) || !validResult || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault
@@ -1454,13 +1471,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var patch struct {
 			Conclusion, Status string
 			Output             struct{ Title, Summary string }
+			CompletedAt        time.Time `json:"completed_at"`
 		}
 		head, ok := g.runs[id]
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
 		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Name: g.latestCheckName(id), Status: patch.Status, Conclusion: patch.Conclusion, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
-			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
+			CompletedAt: patch.CompletedAt, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
 		g.pullAnswer(w, path)

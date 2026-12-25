@@ -49,7 +49,7 @@ func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]str
 // The evaluator's pass posts what the cap its setting names decides, from the queue the
 // reconcile's read recorded: before a read of the queue, the queue is not read and no ready pull
 // request is freed; at a cap of 1, the highest-ranked takes the place and the others wait, each
-// wait a patch of the failing run that said the queue was not read; once it is in the queue, its
+// wait completing the run that said the queue was not read; once it is in the queue, its
 // run, still a success, takes the queued title as a patch, the others wait on a full queue, and
 // since a wait's title names nothing that moves, the new numbers are a patch of each waiting
 // head's summary, posted after every create of the pass, never a new run that would wake its
@@ -61,12 +61,12 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	setting("o/r=1")
 	h.Pass()
 	unread := "Not judged: the merge queue of o/r"
-	w.require(t, "before a read of the queue", create(heads[1], "failure", unread), create(heads[2], "failure", unread), create(heads[3], "failure", unread))
+	w.require(t, "before a read of the queue", create(heads[1], "", unread), create(heads[2], "", unread), create(heads[3], "", unread))
 
 	h.Reconcile()
 	h.Pass()
-	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
-		retitle(heads[1], capTitle(1, 1)), retitle(heads[3], capTitle(3, 1)))
+	w.require(t, "an empty queue at a cap of 1", complete(heads[2], "success", freeTitle(2)),
+		complete(heads[1], "failure", capTitle(1, 1)), complete(heads[3], "failure", capTitle(3, 1)))
 
 	group := h.Enqueue(2)
 	h.Pass()
@@ -139,8 +139,11 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
 	readNow := func() {
 		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
+		tag, err := h.Store.Pool.Exec(t.Context(), `
+			with refreshed as (update merge_window_repositories set read_at = $1 returning repo)
+			update merge_window_queues q set read_at = $1 from refreshed r where r.repo = q.repo`, h.Clock.Now())
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("refreshing the same queue under the synthetic clock wrote %d rows, want 1: %v", tag.RowsAffected(), err)
 		}
 	}
 	h.Clock.Advance(59 * time.Minute)

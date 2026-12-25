@@ -525,6 +525,8 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 			adopt = adopt || run == observed.latest.id
 		}
 	}
+	// GitHub's stale conclusion confirms that the create landed. Only its receipt is useful.
+	adopt = adopt && observed.latest.conclusion != "stale"
 	if len(found) == 0 && !adopt {
 		return nil, nil
 	}
@@ -560,7 +562,7 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	for _, attempt := range found {
 		run := observed.byExternalID[createExternalID(head, attempt)]
 		e.log().Info(j.logPrefix+" found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
-			"check_run", run, "adopted", run == latest.id)
+			"check_run", run, "adopted", adopt && run == latest.id)
 	}
 	return found, nil
 }
@@ -609,8 +611,8 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 		Total *int `json:"total_count"`
 		Runs  []struct {
 			publicationRun
-			Conclusion string
-			Output     struct{ Title, Summary string }
+			Status, Conclusion string
+			Output             struct{ Title, Summary string }
 		} `json:"check_runs"`
 	}
 	if err := json.Unmarshal(body, &latest); err != nil {
@@ -623,6 +625,9 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 		run := latest.Runs[0]
 		if !j.matches(run.publicationRun, head, appID) {
 			return observed, errors.New("GitHub's check observation did not identify the requested App, head and check")
+		}
+		if run.Conclusion == "" && (j.named() || run.Status != "in_progress") {
+			return observed, errors.New("GitHub answered a check with no conclusion or recognized in-progress status")
 		}
 		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true, appID: appID}
 	}

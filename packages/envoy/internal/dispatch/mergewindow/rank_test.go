@@ -153,7 +153,7 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Dependents("ACME-50", "FAN", deliveryrank.MaxClosure+1)
 	h.Pass()
 	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
-	w.require(t, "K's rank past the loader's bound", retitle(l, unread), create(k, "failure", unread))
+	w.require(t, "K's rank past the loader's bound", create(l, "", unread), create(k, "", unread))
 }
 
 func TestTheEvaluatorRanksAChildByItsOwnPlace(t *testing.T) {

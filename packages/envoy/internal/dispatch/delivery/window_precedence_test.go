@@ -90,8 +90,8 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 
 	h.Dequeue(1)
 	unsettle("dequeued")
-	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "failure" || run.Title != "Not judged: the reviews of #1" {
-		t.Fatalf("#1's run out of the queue with its reviews unread = %+v, want failure Not judged: the reviews of #1", run)
+	if run := posted("dequeued, its reviews unread", one); run.Status != "in_progress" || run.Conclusion != "" || run.Title != "Not judged: the reviews of #1" {
+		t.Fatalf("#1's run out of the queue with its reviews unread = %+v, want in_progress with no conclusion on #1's reviews", run)
 	}
 
 	h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
@@ -108,5 +108,37 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	runOne, runTwo := posted("past the read bound", one), posted("past the read bound", two)
 	if runOne.Conclusion != runTwo.Conclusion || runOne.Title != runTwo.Title || runOne.Title != unsettled.Title {
 		t.Fatalf("past the read bound, #1's run = %+v, want #2's run %+v, titled %q", runOne, runTwo, unsettled.Title)
+	}
+}
+
+func TestWindowCheckStaysPendingUntilTheWritersOnlyReadConfirmsApproval(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 1, "A")
+	head := h.Commit(h.Origin.SHA("main"), "change one", map[string]string{"one.txt": "one\n"})
+	h.Open(1, "ACME-1", head, "one", "main")
+	h.Reconcile()
+	h.Settle(1, head)
+	h.ApproveUnread(1, head)
+	h.Pass()
+
+	pending, ok := h.GitHub.LatestCheckRun(head)
+	if !ok || pending.Status != "in_progress" || pending.Conclusion != "" || !pending.CompletedAt.IsZero() {
+		t.Fatalf("before the writers-only read, GitHub has %+v, want an in-progress check without a conclusion or completion time", pending)
+	}
+	if !strings.Contains(pending.Summary, "the reviews of #1") || !strings.Contains(pending.Summary, "alice's approval") {
+		t.Fatalf("pending check summary does not name the missing approval: %q", pending.Summary)
+	}
+	writes := len(h.Posted())
+	h.Pass()
+	if len(h.Posted()) != writes {
+		t.Fatalf("unchanged unread reviews caused another write: %+v", h.Posted()[writes:])
+	}
+
+	h.Refresh()
+	h.Pass()
+	finished, ok := h.GitHub.LatestCheckRun(head)
+	if !ok || finished.ID != pending.ID || finished.Status != "completed" || finished.Conclusion != "success" {
+		t.Fatalf("after the writers-only read, GitHub has %+v, want run %d completed with success", finished, pending.ID)
 	}
 }

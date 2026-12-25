@@ -280,7 +280,7 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+			where repo = $1 and conclusion <> 'success' and head_sha = any($2::text[])`, repo, heads)
 		if err != nil {
 			return err
 		}
