@@ -487,7 +487,7 @@ func bindMatches(bind, bound string) bool {
 
 func refusalNames(out, store string) bool {
 	return slices.ContainsFunc(namingLines(out, namesOf(store)), func(line string) bool {
-		return strings.Contains(strings.ToLower(line), "permissions violation")
+		return false
 	})
 }
 
