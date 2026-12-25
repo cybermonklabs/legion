@@ -966,12 +966,14 @@ describe("which inbound a session takes", () => {
 
   test("ENVOY_INBOUND=nats is what an unset one is", async () => {
     const env = { ...pod(), ENVOY_NATS_URL: "nats://nats.internal.example:4222" };
-    expect((await settings({ ...env, ENVOY_INBOUND: "nats" })).resolved.inbound).toEqual(
-      (await settings(env)).resolved.inbound
-    );
-    expect((await settings({ ...env, ENVOY_INBOUND: "" })).resolved.inbound).toEqual(
-      (await settings(env)).resolved.inbound
-    );
+    for (const choice of [undefined, "", "nats"]) {
+      const { inbound } = (await settings({ ...env, ENVOY_INBOUND: choice })).resolved;
+      expect(inbound).toMatchObject({
+        natsUrls: [env.ENVOY_NATS_URL],
+        natsServersSetting: "ENVOY_NATS_URL",
+        natsCredential: { kind: "broker" },
+      });
+    }
   });
 
   test("the start notice says the relay socket carries no live view", async () => {
