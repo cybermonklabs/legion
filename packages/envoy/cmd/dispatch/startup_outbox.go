@@ -40,7 +40,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
-		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met

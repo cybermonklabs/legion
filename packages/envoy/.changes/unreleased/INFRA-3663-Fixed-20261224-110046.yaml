@@ -61,8 +61,8 @@ body: |-
     floor; two drains racing from the same cursor, or a drain that stops between the notice and
     the cursor write, can store an overlapping one. The first deploy writes about one notice per
     lane whose cursor lies below the floor when a drain first reads it, most of them for stretches
-    that hold no copy. Nothing reads the new subject yet; Dispatch's outbox reads only
-    `notifications.envoy.kept.expired.>`.
+    that hold no copy. Dispatch's outbox reads the notices and tells each role's live holder of its
+    given-up stretches.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it

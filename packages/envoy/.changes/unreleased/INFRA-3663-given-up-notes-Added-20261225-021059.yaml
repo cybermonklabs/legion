@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  Dispatch's outbox reads the listeners' given-up notices (`notifications.envoy.kept.given-up.<role>`,
+  `bus.KeptLaneGivenUp`) beside the expiry notices, on every expiry pass, from a cursor of its own
+  (`outbox_kept_given_up_cursor`), and tells each role's live holder which stretches of the role's
+  kept lanes Envoy gave up unread. A given-up copy gets no expiry notice, so before this nothing
+  told anyone of it.
+  - Each notice becomes one row of `outbox_role_given_up_notes`: the role, the lane's keep time,
+    the stretch's sequences, the store times of its first and last messages, read at their
+    sequences when the stream still holds them (not the copies' contents), and whether a forward of
+    a copy there to the holder had begun unconfirmed. A notice that names no valid role, was stored
+    on another role's subject, names another stream or no stretch stored before it is passed over
+    with an Error line (`dispatch outbox: a given-up notice names no stretch of a role's kept lane;
+    it is passed over`).
+  - Once the role has a live holder, the outbox posts that session one direct message as the
+    system actor `dispatch-outbox`, delivery `btw`, naming every unposted stretch of the role, at
+    most 50 a message, each with its lane and time range, and saying to read the events routed to
+    the role in each range from the event store (`tq`), not from GitHub. The message's id derives
+    from the role and the rows it names, so a post made again after a crash writes no second
+    message. A role with no live holder, or whose holder cannot be read, waits 30 seconds before
+    the next check; a failed post backs off as the undelivered notes do.
+  - `api.Background.PostSystemMessage` posts a direct message to a session when
+    `model.SystemMessage` names a `Target` (`session:<id>`) and no issue; the outbox's
+    `Deps.PostIssueMessage` is renamed `Deps.PostSystemMessage`.
+time: 2026-12-25T02:10:59Z
+custom:
+    Issue: INFRA-3663

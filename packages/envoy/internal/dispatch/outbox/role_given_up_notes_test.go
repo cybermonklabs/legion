@@ -148,7 +148,7 @@ func dueGivenUpNotes(t *testing.T, rig *roleRig, role string) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update outbox_role_given_up_notes set next_attempt_at = null where role = $1 and posted_at is null
-	`, role); err != nil && !strings.Contains(err.Error(), "does not exist") {
+	`, role); err != nil {
 		t.Fatalf("make role %s's given-up notes due: %v", role, err)
 	}
 }
