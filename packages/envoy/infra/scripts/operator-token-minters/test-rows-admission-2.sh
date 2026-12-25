@@ -124,7 +124,7 @@ backend_row() {
   esac
 }
 if row ce; then
-  each backend_row backend jobs cronjobs replicationcontrollers exec attach ephemeralcontainers configmaps other-cluster excluded url \
+  each_split 14 backend_row backend jobs cronjobs replicationcontrollers exec attach ephemeralcontainers configmaps other-cluster excluded url \
     external-name no-selector spec-unreadable refused cluster-rule star-rule crd-rule namespaced-rule star-namespaced refused-cluster-discovery
   passed "(ce) a write to a matching webhook's backend (a Deployment's patch, N2's jobs, cronjobs, replicationcontrollers, pods/exec, pods/attach and pods/ephemeralcontainers, and rv17's configmaps) exits 1 naming the webhook, on the operator's cluster or another, and so does one whose rule can match a cluster-scoped object whatever its selector; an excluding selector exits 0; a URL webhook, an ExternalName or selector-less Service, one whose spec jq cannot read, a refused list and a cluster-scoped discovery that cannot be read whole read UNKNOWN"
 fi
