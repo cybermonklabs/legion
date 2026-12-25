@@ -2437,7 +2437,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags "
+readonly cluster_test_static_parts=" start-sites all-flags results-history-flag-refusals results-history-tenfold-outside results-history-run-job "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
   marked_processes_gone term >/dev/null || true

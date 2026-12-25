@@ -4,13 +4,24 @@
 results_history_fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 results_history_main=$(printf 'c%.0s' {1..40})
 
-results_history_up() {
-  pod_up "$1" --github-fake 0 --github-fake-image "$results_history_fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
-  export FAKE_FAST_SLEEP="$replay_fast_sleep 90"
+results_history_flags() {
   results_history_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 2m)
   results_history_rates=$tmp/results-history-webhook-rates.json
   jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
     deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$results_history_rates"
+}
+
+results_history_up() {
+  pod_up "$1" --github-fake 0 --github-fake-image "$results_history_fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+  export FAKE_FAST_SLEEP="$replay_fast_sleep 90"
+  results_history_flags
+  base=$(wc -l <"$fake/kubectl.log")
+}
+
+results_history_bare() {
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$1
+  results_history_flags
 }
 
 results_history_start() { awk -v b="$base" -v j="secrets='/work/secrets/$1." 'NR > b && index($0, j) && index($0, "sh -c name=") { print NR; exit }' "$fake/kubectl.log"; }
@@ -30,15 +41,14 @@ results_history_names() {
 
 results_history_step_files() { find "$run_dir/steps/$1" -maxdepth 1 -name 'results-history-*' -printf '%f\n' 2>/dev/null | sort | tr '\n' ' '; }
 
-part_results_history() {
+part_results_history_run() {
 
 local main_image head_image hook token listener_token bodies rolled plan feed fill polled results before bg run_at webhooks window window_wait pg_stop head_at stop_at probes main_probe head_probe up_at main_at got at prev steps want job log warmup
-results_history_up "$tmp/root-results-history"
+results_history_up "$tmp/root-results-history-run"
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
 token=$(jq -r .secrets.dispatch_token "$run_dir/state.json") listener_token=$(jq -r .secrets.listener_token "$run_dir/state.json")
 head_image=$(jq -r .images.dispatch "$run_dir/state.json")
 main_image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$results_history_main")
-base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" rh1 "${results_history_args[@]}" --webhook-rates "$results_history_rates" \
   --results-history --results-history-main-commit "$results_history_main"
 ((RC == 0)) || fail "replay-mix --results-history exited $RC: $(tail -n 5 "$tmp/out")"
@@ -133,8 +143,13 @@ for want in results-history-fill.json results-history-feed.json results-history-
   results-history-answers-head.json results-history-answers-main.json results-history-unread-head.json; do
   [[ " $got " == *" $want "* ]] || fail "job-files does not ship $want: $got"
 done
+pass "replay-mix --results-history sets ENVOY_GITHUB_BODIES=on on the listener and waits for its roll before the history, plans one history, feeds it, fills before the window, writes the results before it and takes the before capture, runs the window's driver beside the replay with the webhook sender given the plan, takes the head capture after the drain and main's capture on main's rendered build after the final metrics, then renders the head's build back; its feed and window jobs read the copy's tokens, DSN and webhook secret by file; the fill runs in a Dispatch pod and its record holds placement, exit and its log's last line; job-files ships the history's records"
+}
 
-base=$(wc -l <"$fake/kubectl.log")
+part_results_history_fill_absent() {
+
+local got
+results_history_up "$tmp/root-results-history-fill-absent"
 FAKE_RESULTS_FILL=absent run_cluster replay-mix --namespace "$ns" rh2 "${results_history_args[@]}" --results-history
 ((RC == 0)) || fail "replay-mix on a build with no results-fill stopped: exit $RC: $(tail -n 5 "$tmp/out")"
 got=$(jq -r 'select(.placement == "before-window" and .absent == true and .exit == 2) | .why // empty' "$run_dir/steps/rh2/results-history-fill.json" 2>/dev/null)
@@ -143,23 +158,25 @@ got=$(jq -r 'select(.placement == "before-window" and .absent == true and .exit 
 { [ -n "$(results_history_start results-history-results-rh2)" ] && [ -n "$(results_history_start replay-mix-rh2)" ]; } ||
   fail "the run did not go on to the results before the window and the window past a build with no results-fill"
 ! grep -q '^results-history-capture-main-rh2 ' "$fake/runner-starts" || fail "a run with no --results-history-main-commit took a main capture"
+pass "a build without results-fill is recorded absent, exit 2, with its log's line, and the run goes on to the results before the window and the window, taking no main capture without --results-history-main-commit"
+}
 
-base=$(wc -l <"$fake/kubectl.log")
+part_results_history_fill_fails() {
+
+local log
+results_history_up "$tmp/root-results-history-fill-fails"
 FAKE_RESULTS_FILL=fail run_cluster replay-mix --namespace "$ns" rh3 "${results_history_args[@]}" --results-history
 ((RC != 0)) || fail "a fill that failed did not stop the run: exit $RC"
 log=$run_dir/steps/rh3/results-history-fill.log
 jq -e --arg l "$(results_history_last_line "$log")" '.exit == 1 and $l != "" and .last_line == $l and (has("absent") | not)' "$run_dir/steps/rh3/results-history-fill.json" >/dev/null ||
   fail "the failed fill's record does not hold exit 1 and its log's last line: $(cat "$run_dir/steps/rh3/results-history-fill.json" 2>/dev/null)"
 ! grep -qE '^(results-history-results|results-history-capture-before|replay-mix)-rh3 ' "$fake/runner-starts" || fail "the run went on past a fill that failed"
-pass "replay-mix --results-history sets ENVOY_GITHUB_BODIES=on on the listener and waits for its roll before the history, plans one history, feeds it, fills before the window, writes the results before it and takes the before capture, runs the window's driver beside the replay with the webhook sender given the plan, takes the head capture after the drain and main's capture on main's rendered build after the final metrics, then renders the head's build back; its feed and window jobs read the copy's tokens, DSN and webhook secret by file; the fill runs in a Dispatch pod and its record holds placement, exit and its log's last line; a build without results-fill is recorded absent, exit 2, with its log's line, and the run goes on; a fill that fails stops the run before the results and the window"
+pass "a fill before the window that fails stops the run before the results, the before capture and the window, its record holding exit 1 and its log's last line"
 }
 
-part_results_history_placements() {
+part_results_history_fill_off() {
 
-local run_at window fill results got pg_stop warmup
-results_history_up "$tmp/root-results-history-placements"
-
-base=$(wc -l <"$fake/kubectl.log")
+results_history_up "$tmp/root-results-history-fill-off"
 run_cluster replay-mix --namespace "$ns" off "${results_history_args[@]}" --results-history --results-fill off
 ((RC == 0)) || fail "replay-mix --results-fill off exited $RC: $(tail -n 5 "$tmp/out")"
 [ ! -s "$fake/results-fill-runs" ] || fail "--results-fill off ran the fill: $(cat "$fake/results-fill-runs")"
@@ -167,8 +184,13 @@ jq -e '. == {command: "/usr/local/bin/envoy-dispatch results-fill", placement: "
   fail "results-history-fill.json does not record the fill off and nothing else: $(cat "$run_dir/steps/off/results-history-fill.json" 2>/dev/null)"
 { [ -n "$(results_history_start results-history-results-off)" ] && [ -n "$(results_history_start results-history-capture-before-off)" ] &&
   [ -n "$(results_history_start results-history-window-off)" ]; } || fail "--results-fill off left out a phase of the results history other than the fill"
+pass "--results-fill off runs no fill, records only its command and placement, and runs every other phase of the results history"
+}
 
-base=$(wc -l <"$fake/kubectl.log")
+part_results_history_fill_at_minute() {
+
+local run_at window fill results got pg_stop warmup
+results_history_up "$tmp/root-results-history-fill-at-minute"
 run_cluster replay-mix --namespace "$ns" minute "${results_history_args[@]}" --results-history --results-fill at-minute:1
 ((RC == 0)) || fail "replay-mix --results-fill at-minute:1 exited $RC: $(tail -n 5 "$tmp/out")"
 results=$(results_history_start results-history-results-minute) run_at=$(results_history_start replay-mix-minute)
@@ -184,10 +206,13 @@ jq -e '.placement == "at-minute:1" and .exit == 0' "$run_dir/steps/minute/result
   fail "results-history-fill.json does not record the fill at minute 1: $(cat "$run_dir/steps/minute/results-history-fill.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/minute/results-history-fill.json" "$fake/runner/work/steps/minute/results-history-fill.json" ||
   fail "the window's fill record did not reach the runner's step directory before judge-input"
+pass "--results-fill at-minute:1 starts the fill a minute past the run's warm-up, after the window's run and driver, and waits for it before the window's end handling, its record in the runner's step directory"
+}
 
-: >"$fake/results-fill-runs"
-rm -f "$fake/listener-bodies"
-base=$(wc -l <"$fake/kubectl.log")
+part_results_history_fill_alone() {
+
+local got
+results_history_up "$tmp/root-results-history-fill-alone"
 run_cluster replay-mix --namespace "$ns" alone "${results_history_args[@]}" --webhook-rates "$results_history_rates" --results-fill before-window
 ((RC == 0)) || fail "replay-mix --results-fill before-window alone exited $RC: $(tail -n 5 "$tmp/out")"
 { [ -n "$(results_history_fill_line)" ] && jq -e '.placement == "before-window" and .exit == 0' "$run_dir/steps/alone/results-history-fill.json" >/dev/null; } ||
@@ -199,9 +224,13 @@ got=$(grep '^replay-mix-alone ' "$fake/runner-starts")
 [[ $got != *results_history* ]] || fail "--results-fill alone declared the results_history part: $got"
 [[ $(grep '^webhooks-alone ' "$fake/runner-starts") != *-history-plan* ]] || fail "--results-fill alone gave the webhook sender a history plan"
 [ ! -e "$fake/listener-bodies" ] || fail "--results-fill alone set ENVOY_GITHUB_BODIES on the listener"
+pass "--results-fill before-window alone fills and writes only the fill's record and log, runs no other job of the results history, declares no results_history part, gives the webhook sender no plan and sets nothing on the listener"
+}
 
-: >"$fake/results-fill-runs"
-base=$(wc -l <"$fake/kubectl.log")
+part_results_history_neither() {
+
+local got
+results_history_up "$tmp/root-results-history-neither"
 run_cluster replay-mix --namespace "$ns" plain "${results_history_args[@]}" --webhook-rates "$results_history_rates"
 ((RC == 0)) || fail "replay-mix with neither flag exited $RC: $(tail -n 5 "$tmp/out")"
 { [ ! -s "$fake/results-fill-runs" ] && [ -z "$(results_history_step_files plain)" ] && ! grep -qE '^results-history-[a-z-]+-plain ' "$fake/runner-starts" &&
@@ -209,15 +238,14 @@ run_cluster replay-mix --namespace "$ns" plain "${results_history_args[@]}" --we
   fail "a run with neither --results-history nor --results-fill ran, recorded or set something of them: $(results_history_step_files plain)"
 got=$(grep '^webhooks-plain ' "$fake/runner-starts")
 [[ $got == *" -rate-multiple 1 -out /work/steps/plain/webhooks.json" ]] || fail "the webhook sender of a run without --results-history changed: $got"
-pass "--results-fill off runs no fill and records only that, at-minute:1 starts it 90 s into the run (its warm-up and a minute) after the window's driver and waits for it before the window's end handling, before-window alone fills and writes only the fill's record and log, setting nothing on the listener, and a run with neither flag runs, records and sets none of it"
+pass "a run with neither --results-history nor --results-fill runs, records and sets none of them, and its webhook sender is unchanged"
 }
 
-part_results_history_refusals() {
+part_results_history_flag_refusals() {
 
-local bad flags words main_image wrong job
-results_history_up "$tmp/root-results-history-refusals"
+local bad flags words main_image
+results_history_bare "$tmp/root-results-history-flag-refusals"
 main_image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$results_history_main")
-wrong=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$commit_ok")
 for bad in "--results-history --merges-per-day 100|--results-history|--merges-per-day" \
   "--results-history-main-commit $results_history_main|--results-history-main-commit|--results-history" \
   "--results-history --results-history-main-image $main_image|--results-history-main-image|--results-history-main-commit" \
@@ -235,9 +263,15 @@ done
 LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster replay-mix --namespace "$ns" bad "${results_history_args[@]}" --results-history --results-history-main-commit "$results_history_main"
 { ((RC != 0)) && results_history_names "$tmp/out" --results-history-main-image "$results_history_main"; } ||
   fail "in-cluster replay-mix took a main commit with no image, or its refusal does not name the image flag and the commit: exit $RC: $(tail -n 3 "$tmp/out")"
-{ [ ! -d "$run_dir/steps/bad" ] && ! grep -q -- '-bad ' "$fake/runner-starts" 2>/dev/null; } || fail "a refused replay-mix made its step or started a job"
+[ ! -s "$fake/kubectl-count" ] || fail "a refused replay-mix called kubectl: $(cat "$fake/kubectl.log")"
+pass "replay-mix refuses, before any kubectl call, naming the flag and value it refuses: --results-history beside --merges-per-day, its main flags without it or each other, a main commit that is no sha, a main image outside in-cluster mode and none in it, and --results-fill other than before-window, off or a whole minute of the window"
+}
 
-replay_mix_setup "$tmp/root-results-history-nofake"
+part_results_history_no_fake() {
+
+local bad flags words
+replay_mix_setup "$tmp/root-results-history-no-fake"
+results_history_flags
 for bad in "--results-history|--results-history|--github-fake" "--results-fill off --results-history|--results-history|--github-fake" \
   "--results-fill before-window|--results-fill before-window|--github-fake"; do
   read -r -a flags <<<"${bad%%|*}"
@@ -246,22 +280,39 @@ for bad in "--results-history|--results-history|--github-fake" "--results-fill o
   { ((RC != 0)) && results_history_names "$tmp/out" "${words[@]}" && [ ! -d "$run_dir/steps/nofake" ] && ! grep -q -- '-nofake ' "$fake/runner-starts" 2>/dev/null; } ||
     fail "replay-mix on a copy with no GitHub fake took ${bad%%|*}, made its step or started a job, or its refusal does not name ${words[*]}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
-replay_mix_setup "$tmp/root-results-history-cloudsql" --github-fake 0 --github-fake-image "$results_history_fimg" \
+pass "on a copy with no GitHub fake, replay-mix refuses --results-history and a --results-fill other than off before it makes its step or starts a job, naming the flag and --github-fake"
+}
+
+part_results_history_outside_pod() {
+
+replay_mix_setup "$tmp/root-results-history-outside-pod" --github-fake 0 --github-fake-image "$results_history_fimg" \
   --merge-window-no-record "the test's merge window worker has no record of the day"
+results_history_flags
 run_cluster replay-mix --namespace "$ns" outside "${results_history_args[@]}" --results-history
 { ((RC != 0)) && results_history_names "$tmp/out" "--results-fill before-window" "--results-fill off" && [ ! -d "$run_dir/steps/outside" ] &&
   ! grep -q -- '-outside ' "$fake/runner-starts" 2>/dev/null; } ||
   fail "replay-mix on a database outside the pod took the fill before the window, or its refusal does not name the placement and off: exit $RC: $(tail -n 3 "$tmp/out")"
+pass "on a database outside the copy's Postgres pod, replay-mix --results-history refuses the fill before the window before it makes its step or starts a job, naming the placement and off"
+}
 
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-results-history-tenfold
+part_results_history_tenfold_outside() {
+
+results_history_bare "$tmp/root-results-history-tenfold-outside"
 export "${dsn_sentinel_env[@]}"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${results_history_args[@]}" \
   --github-fake 0 --github-fake-image "$results_history_fimg" --merge-window-no-record "the test's merge window worker has no record of the day" \
   --webhook-no-record "the test's day holds no delivery" --results-history
-{ ((RC != 0)) && results_history_names "$tmp/out" "--results-fill before-window" "--database cloudsql" && no_create; } ||
-  fail "tenfold --database cloudsql took --results-history's fill, created something before refusing it, or its refusal does not name the placement and the database: exit $RC: $(tail -n 3 "$tmp/out")"
+{ ((RC != 0)) && results_history_names "$tmp/out" "--results-fill before-window" "--database cloudsql" && no_create && [ ! -s "$fake/kubectl-count" ]; } ||
+  fail "tenfold --database cloudsql took --results-history's fill, called kubectl before refusing it, or its refusal does not name the placement and the database: exit $RC: $(tail -n 3 "$tmp/out")"
+pass "tenfold --database cloudsql --results-history refuses the fill before the window before any kubectl call, naming the placement and the database"
+}
 
+part_results_history_run_job() {
+
+local bad flags words main_image wrong job
+results_history_bare "$tmp/root-results-history-run-job"
+main_image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$results_history_main")
+wrong=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$commit_ok")
 job=(run-job --name results-history-job --namespace "$ns" --image "$results_history_fimg" --active-deadline-seconds 3600 -- tenfold --namespace "$ns" --dispatch-commit "$commit_ok" --results-history)
 run_cluster "${job[@]}" --results-history-main-commit "$results_history_main" --results-history-main-image "$main_image" --results-fill at-minute:5
 ((RC == 0)) || fail "run-job with the main capture's flags exited $RC: $(tail -n 3 "$tmp/out")"
@@ -279,5 +330,5 @@ for bad in "--results-history-main-commit $results_history_main|--results-histor
   { ((RC != 0)) && results_history_names "$tmp/out" "${words[@]}" && ! grep -q '"kind"' "$tmp/out"; } ||
     fail "run-job printed a Job for ${bad%%|*}, or its refusal does not name ${words[*]}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
-pass "each refusal exits non-zero before a step directory, a runner job or a created object, naming the flag and value it refuses: --results-history beside --merges-per-day, its main flags without it or each other, a main commit that is no sha, a main image outside in-cluster mode and none in it, a copy with no GitHub fake, and a fill on a database outside the pod (tenfold before anything is created); --results-fill other than before-window, off or a whole minute of the window; run-job passes the flags to the Job and refuses a main commit with no image, an image with no commit, another commit's image and a flag given twice"
+pass "run-job passes the results history's flags to the Job and refuses, printing no manifest and naming the flag and value, a main commit with no image, an image with no commit, another commit's image and a flag given twice"
 }
