@@ -170,9 +170,18 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	if launch.Session != "" {
+		if err := r.launchHolds(ctx, m, launch); err != nil {
+			return err
+		}
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
+		if err := r.countAttempt(ctx, row); err != nil {
+			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and counting the take did not confirm its commit: %w",
+				m.what, holder, launch.Session, m.role, launch.Generation, err)
+		}
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
 			m.what, holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
@@ -191,6 +200,18 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
+}
+
+func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervise.ClaimView) error {
+	holder, state, err := r.notices.RoleHolder(ctx, string(m.token))
+	if err != nil {
+		return fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
+	}
+	if holder != "" && !launch.HoldsSession(holder) {
+		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (the listener names %s): a publish now would be handed to that session",
+			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder, state))
+	}
+	return nil
 }
 
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {

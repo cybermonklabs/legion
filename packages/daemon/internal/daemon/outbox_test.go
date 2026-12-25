@@ -1660,6 +1660,7 @@ type listenerStandIn struct {
 	mu        sync.Mutex
 	status    int
 	body      string
+	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
 }
@@ -1693,6 +1694,10 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.published = append(l.published, request)
+	if l.serve != nil {
+		l.serve(w, request)
+		return
+	}
 	w.WriteHeader(l.status)
 	_, _ = io.WriteString(w, l.body)
 }

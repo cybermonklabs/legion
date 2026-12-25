@@ -126,7 +126,7 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 
 func (c *endCase) rehold() {
 	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
+	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), key: record.OutboxKey(1), architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
 		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)

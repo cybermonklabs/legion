@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -165,6 +167,64 @@ func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndeli
 				}
 			})
 		}
+	}
+}
+
+// Reports that a telling's attempts failed name each attempt by its own key: the row's key, then
+// the same key with the count of the refusals before it. The telling is written on its issue and
+// alerted once for them all, under the key of its row, at each ending a report brings it to, and
+// also where every attempt they name follows a refusal.
+func TestAHeldRefreshIsWrittenOnceForEveryAttemptItsReportsName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		issue    string
+		role     claim.Role
+		ph       phase.Phase
+		lingers  bool
+		resends  int
+		refusals []int
+	}{
+		{name: "the architect stopped with its finished tree", issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying, lingers: true, refusals: []int{0, 1, 2}},
+		{name: "the architect stopped with its finished tree, each attempt after a refusal", issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying, lingers: true, refusals: []int{1, 2}},
+		{name: "copies spent", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing, resends: len(noticeReholdDelays), refusals: []int{0, 1, 2}},
+		{name: "copies spent, each attempt after a refusal", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing, resends: len(noticeReholdDelays), refusals: []int{1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{lingers: tc.lingers})
+			r.withClaims(rootWorking(r))
+			told := unheardTelling(tc.role, tc.issue, tc.ph, "outbox:41")
+			row := r.queue(tc.issue, told)
+			first := publishKey(t, r.pool, row.ID)
+			r.drain(1)
+			if tc.lingers {
+				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
+			}
+			told.Resends = tc.resends
+			for _, refusals := range tc.refusals {
+				key := record.AfterRefusals(first, refusals)
+				if err := store.KeepPublishedNoticeKey(r.ctx, r.pool, key); err != nil {
+					t.Fatalf("keep the key of the attempt %s: %v", key, err)
+				}
+				report := laneReport{fmt.Sprintf("evt-failed-%d", refusals), "delivery_failed", architectTopic(t, "LEGION-1"),
+					noticeSummary(told.Kind, row.Issue), told, key, "ses_architect_legion-1"}
+				if err := r.runner.rehold(r.ctx, report.envelope(t)); err != nil {
+					t.Fatalf("rehold the telling on the report of its attempt %s: %v", key, err)
+				}
+			}
+			r.drain(3)
+			if posts, alerts := r.dispatch.postsTo(tc.issue), r.alertsOn(tc.issue); len(posts) != 1 || len(alerts) != 1 {
+				t.Errorf("Dispatch took %d messages and the alert topic %d alerts of %s, want one each for the %d reports", len(posts), len(alerts), tc.issue, len(tc.refusals))
+			}
+			written := loggedMessages(t, r.logged.String(), "outbox refresh-held telling written on its issue and sent to the alert route: its architect did not take it")
+			if len(written) != 1 || written[0]["row"] != float64(row.ID) {
+				t.Errorf("the log says the telling was written as %v, want one line that names row %d", written, row.ID)
+			}
+			if !r.unheardMarked(record.OutboxKey(row.ID)) {
+				t.Errorf("no once-only mark of the telling under its row's key %s", record.OutboxKey(row.ID))
+			}
+		})
 	}
 }
 
