@@ -32,7 +32,11 @@ func TestCheckStoredHeaderBlockVectors(t *testing.T) {
 	rows := readHeaderBlockVectors(t, "MarkSource").Rows
 	requireBothAnswers(t, "MarkSource", rows)
 	for _, row := range rows {
-		header, err := listenerwire.CheckStoredHeaderBlock([]byte(row.Block), markReaderHeaders)
+		allowed := markReaderHeaders
+		if row.Allowed != nil {
+			allowed = row.Allowed
+		}
+		header, err := listenerwire.CheckStoredHeaderBlock([]byte(row.Block), allowed)
 		if (err != nil) != row.Refused {
 			t.Errorf("%s: CheckStoredHeaderBlock(%q) = %q, %v; want refused %t", row.Name, row.Block, header, err, row.Refused)
 			continue
