@@ -458,7 +458,7 @@ func (rec *recorder) FlushError() error {
 	rec.flushed = true
 	rec.sending()
 	err := http.NewResponseController(rec.ResponseWriter).Flush()
-	if err == nil && rec.written > 0 && rec.stream.streamed && !rec.head && rec.stream.firstByte.IsZero() {
+	if err == nil && rec.written > 0 && rec.stream.streamed && rec.stream.firstByte.IsZero() {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
