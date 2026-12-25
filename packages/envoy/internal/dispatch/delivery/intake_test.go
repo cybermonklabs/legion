@@ -91,7 +91,7 @@ func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	return storetest.Open(t).Pool, t.Context()
 }
 
-const branchCommitsMigration = 20261107234701
+const branchCommitReadsMigration = 20261225064829
 
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()

@@ -2511,93 +2511,17 @@ const (
 	mergeCommit   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-func branchCommitsOn(t *testing.T, ctx context.Context, pool *store.Pool, repo, branch string) int {
+func withoutBranchCommitReads(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
 	t.Helper()
-	var rows int
-	if err := pool.QueryRow(ctx, `
-		select count(*) from branch_commits where repo = $1 and branch = $2
-	`, repo, branch).Scan(&rows); err != nil {
-		t.Fatalf("count the branch answers stored for %s on %s: %v", repo, branch, err)
-	}
-	return rows
-}
-
-func TestAMergeRecordsItsMergeCommitOnItsBaseBranch(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const base = "integration/138"
-	merged := PullRequestHead{
-		Repo: "acme/widgets", Number: 91, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
-		BaseRef: base, State: "merged", AttributionSource: "none", Title: "A change",
-		URL: "https://github.com/acme/widgets/pull/91", MergeCommitSHA: mergeCommit,
-	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err != nil {
-		t.Fatalf("store the head of a merged pull request: %v", err)
-	}
-	stored, found, err := readBranchCommit(ctx, pool, merged.Repo, base, mergeCommit)
-	if err != nil {
-		t.Fatalf("read whether the merge commit is on %s: %v", base, err)
-	}
-	if !found || !stored.OnBranch {
-		t.Fatalf("the merge commit on %s = %v, stored %v; want true, true", base, stored.OnBranch, found)
-	}
-
-	open := merged
-	open.Number, open.State, open.MergeCommitSHA = 92, "open", unaskedCommit
-	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
-		t.Fatalf("store the head of an open pull request: %v", err)
-	}
-	unread := merged
-	unread.Number, unread.MergeCommitSHA = 93, ""
-	if err := UpsertPullRequestHead(ctx, pool, nil, unread); err != nil {
-		t.Fatalf("store the head of a merge whose merge commit nobody read: %v", err)
-	}
-	if rows := branchCommitsOn(t, ctx, pool, merged.Repo, base); rows != 1 {
-		t.Fatalf("answers stored about %s = %d, want only the merge's own", base, rows)
-	}
-}
-
-func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const base = "integration/138"
-	merged := PullRequestHead{
-		Repo: "Acme/Widgets", Number: 94, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
-		BaseRef: base, State: "merged", AttributionSource: "none", Title: "A change",
-		URL: "https://github.com/Acme/Widgets/pull/94", MergeCommitSHA: mergeCommit,
-	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err != nil {
-		t.Fatalf("store the head of a merged pull request: %v", err)
-	}
-
-	var compares atomic.Int64
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
-		compares.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	})
-	branches := &Branches{}
-	answer, _ := branches.ApplyCommitOnBranch(ctx, pool, fake.newTestClient(), HeadAnswers{}, nil, "acme/widgets", base, mergeCommit, time.Now(), nil)
-	if answer != BranchCarries {
-		t.Fatalf("the merge commit on %s, asked for under the lowercased name = %v, want %v", base, answer, BranchCarries)
-	}
-	if spent := compares.Load(); spent != 0 {
-		t.Fatalf("compare reads spent on a commit the merge itself answered for = %d, want 0", spent)
-	}
-}
-
-func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commits"); err != nil {
-		t.Fatalf("drop branch_commits: %v", err)
+	if _, err := pool.Exec(ctx, "drop table branch_commit_reads, branch_tips"); err != nil {
+		t.Fatalf("drop branch_commit_reads: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commits: %v", err)
+		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitReadsMigration); err != nil {
+			t.Fatalf("forget the migration of branch_commit_reads: %v", err)
 		}
 		if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
-			t.Fatalf("put branch_commits back: %v", err)
+			t.Fatalf("put branch_commit_reads back: %v", err)
 		}
 	}
 }
@@ -2605,7 +2529,7 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	withoutBranchCommits(t, ctx, pool)
+	withoutBranchCommitReads(t, ctx, pool)
 	merged := PullRequestHead{
 		Repo: "acme/widgets", Number: 95, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
 		BaseRef: "integration/138", State: "merged", AttributionSource: "none", Title: "A change",
@@ -2637,7 +2561,7 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	withoutBranchCommits(t, ctx, pool)
+	withoutBranchCommitReads(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)

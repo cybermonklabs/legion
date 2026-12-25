@@ -47,7 +47,6 @@ type Reconcile struct {
 	github            *githubapp.Client
 	events            *events.Broker
 	attributor        *Attributor
-	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
 	atStart           bool
@@ -72,7 +71,7 @@ type reconcileClock interface {
 // attributor, the process's Attributor, and whose passes read their moment, and whose page reads
 // wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, clock: clock.Real()}
 }
 
 // ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.

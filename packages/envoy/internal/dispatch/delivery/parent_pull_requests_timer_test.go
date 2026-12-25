@@ -318,9 +318,7 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 		t.Fatalf("(%s, 22415) = %+v (held %v), want merged as %s, %s, read via %s, read at the pass's moment, between %s and %s",
 			parentRepo, closed, held, merge, issue, forkRepo, passBefore, passAfter)
 	}
-	var onBranch bool
-	if err := pool.QueryRow(ctx, `select on_branch from branch_commits where repo = $1 and branch = 'main' and sha = $2`,
-		parentRepo, merge).Scan(&onBranch); err != nil || !onBranch {
+	if onBranch, _, err := StoredOnBranch(ctx, pool, parentRepo, "main", merge); err != nil || onBranch != OnBranchYes {
 		t.Fatalf("the merge commit on %s's main = %v, %v; want on the branch", parentRepo, onBranch, err)
 	}
 	var ciRead *string

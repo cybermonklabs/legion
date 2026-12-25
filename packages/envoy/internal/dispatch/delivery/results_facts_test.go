@@ -1,0 +1,633 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const releaseBeforeBranchUpsert = `
+		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
+		values (lower($1), $2, $3, $4, $5)
+		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
+	`
+
+func mustRecordTip(t *testing.T, ctx context.Context, pool *store.Pool, repo, branch, tip string, at time.Time) {
+	t.Helper()
+	if _, _, err := RecordBranchTip(ctx, pool, repo, branch, tip, at); err != nil {
+		t.Fatalf("record %.7s as the tip of %s on %s: %v", tip, branch, repo, err)
+	}
+}
+
+func requireOnBranch(t *testing.T, ctx context.Context, pool *store.Pool, repo, branch, commit string, want OnBranchFact) EarlierRead {
+	t.Helper()
+	got, read, err := StoredOnBranch(ctx, pool, repo, branch, commit)
+	if err != nil || got != want {
+		t.Fatalf("StoredOnBranch(%s, %s, %.7s) = %v, %v; want %v", repo, branch, commit, got, err, want)
+	}
+	return read
+}
+
+func mustStoreUnread(t *testing.T, ctx context.Context, pool *store.Pool, fact MissingFact, reason UnreadReason, failedBy string, cause error) {
+	t.Helper()
+	if err := StoreUnread(ctx, pool, fact, reason, failedBy, cause); err != nil {
+		t.Fatalf("store %s unread as %s: %v", fact, reason, err)
+	}
+}
+
+func listUnread(t *testing.T, ctx context.Context, pool *store.Pool) []MissingFact {
+	t.Helper()
+	facts, err := ListUnreadResultsFacts(ctx, pool, 50)
+	if err != nil {
+		t.Fatalf("list the unread results facts: %v", err)
+	}
+	return facts
+}
+
+func seedReadMergedHead(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	issue := seedHeadIssue(t, ctx, pool, number)
+	read := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: "5151515151515151515151515151515151515151",
+		HeadRef: "legion/" + issue, BaseRef: "main", State: "merged", IssueKey: &issue,
+		AttributionSource: "branch", AttributionComplete: true, CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store the read merged head #%d: %v", number, err)
+	}
+	if staleHeadListed(t, ctx, pool, number) {
+		t.Fatalf("the stale heads list #%d before any read failed, want a read row left alone", number)
+	}
+}
+
+func staleHeadListed(t *testing.T, ctx context.Context, pool *store.Pool, number int) bool {
+	t.Helper()
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("list the stale heads: %v", err)
+	}
+	return slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == number })
+}
+
+func TestAStoredNoAnswersOnlyAtItsTip(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, branch = "acme/widgets", "main"
+		firstTip     = "1010101010101010101010101010101010101010"
+		laterTip     = "2020202020202020202020202020202020202020"
+		commit       = "3030303030303030303030303030303030303030"
+		tipless      = "4040404040404040404040404040404040404040"
+	)
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	mustRecordTip(t, ctx, pool, repo, branch, firstTip, at)
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, commit, false, firstTip, at); err != nil {
+		t.Fatalf("record a no at the first tip: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, repo, branch, commit, OnBranchNo)
+
+	mustRecordTip(t, ctx, pool, repo, branch, laterTip, at.Add(time.Minute))
+	requireOnBranch(t, ctx, pool, repo, branch, commit, OnBranchStale)
+
+	_, err := pool.Exec(ctx, `
+		insert into branch_commit_reads (repo, branch, sha, on_branch, read_at) values ($1, $2, $3, false, now())
+	`, repo, branch, tipless)
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.CheckViolation || refused.TableName != "branch_commit_reads" {
+		t.Fatalf("a no stored with no compared tip = %v, want branch_commit_reads to refuse it with a check violation", err)
+	}
+}
+
+func TestAnUnreadOnBranchRowNeverReplacesAYes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, branch = "acme/widgets", "main"
+		tip          = "1111111111111111111111111111111111111111"
+		laterTip     = "1212121212121212121212121212121212121212"
+		commit       = "1313131313131313131313131313131313131313"
+	)
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, commit, true, tip, at); err != nil {
+		t.Fatalf("record a yes: %v", err)
+	}
+	fact := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: branch, Commit: commit, Tip: laterTip}
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadFailed, "delivery-1", errors.New("GitHub answered 502 Bad Gateway"))
+	requireOnBranch(t, ctx, pool, repo, branch, commit, OnBranchYes)
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-2", nil)
+	requireOnBranch(t, ctx, pool, repo, branch, commit, OnBranchYes)
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("the unread results facts = %v, want none: a yes is never stored unread", listed)
+	}
+}
+
+func TestThePreviousReleasesBranchUpsertCannotChangeAStoredAnswer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, branch = "acme/widgets", "main"
+		tip          = "2121212121212121212121212121212121212121"
+		answered     = "2222222222222222222222222222222222222222"
+		unread       = "2323232323232323232323232323232323232323"
+		oldYes       = "2424242424242424242424242424242424242424"
+		oldNo        = "2525252525252525252525252525252525252525"
+	)
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	mustRecordTip(t, ctx, pool, repo, branch, tip, at)
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, answered, false, tip, at); err != nil {
+		t.Fatalf("record a no at the tip: %v", err)
+	}
+	mustStoreUnread(t, ctx, pool, MissingFact{Kind: FactOnBranch, Repo: repo, Branch: branch, Commit: unread, Tip: tip},
+		UnreadReadFailed, "delivery-7", errors.New("GitHub answered 502 Bad Gateway"))
+
+	for _, onBranch := range []bool{true, false} {
+		for _, sha := range []string{answered, unread} {
+			if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, sha, onBranch, at.Add(time.Hour)); err != nil {
+				t.Fatalf("run the release before's upsert of %.7s with on_branch %t: %v", sha, onBranch, err)
+			}
+		}
+		requireOnBranch(t, ctx, pool, repo, branch, answered, OnBranchNo)
+		read := requireOnBranch(t, ctx, pool, repo, branch, unread, OnBranchUnread)
+		if read.Reason != UnreadReadFailed || read.By != "delivery-7" || !strings.Contains(read.Cause, "502") {
+			t.Fatalf("the unread row after the release before wrote on_branch %t = %+v, want read_failed by delivery-7 with its 502", onBranch, read)
+		}
+	}
+
+	for sha, onBranch := range map[string]bool{oldYes: true, oldNo: false} {
+		if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, sha, onBranch, at); err != nil {
+			t.Fatalf("run the release before's upsert of %.7s: %v", sha, err)
+		}
+	}
+	requireOnBranch(t, ctx, pool, repo, branch, oldYes, OnBranchYes)
+	requireOnBranch(t, ctx, pool, repo, branch, oldNo, OnBranchNone)
+}
+
+func TestTheMergedHeadSeedWritesBranchCommitReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const base = "integration/138"
+	merged := PullRequestHead{
+		Repo: "Acme/Widgets", Number: 91, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
+		BaseRef: base, State: "merged", AttributionSource: "none", Title: "A change",
+		URL: "https://github.com/Acme/Widgets/pull/91", MergeCommitSHA: mergeCommit,
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err != nil {
+		t.Fatalf("store the head of a merged pull request: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, "acme/widgets", base, mergeCommit, OnBranchYes)
+
+	open := merged
+	open.Number, open.State, open.MergeCommitSHA = 92, "open", unaskedCommit
+	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
+		t.Fatalf("store the head of an open pull request: %v", err)
+	}
+	unread := merged
+	unread.Number, unread.MergeCommitSHA = 93, ""
+	if err := UpsertPullRequestHead(ctx, pool, nil, unread); err != nil {
+		t.Fatalf("store the head of a merge whose merge commit nobody read: %v", err)
+	}
+	var reads, legacy int
+	if err := pool.QueryRow(ctx, `
+		select (select count(*) from branch_commit_reads where repo = 'acme/widgets' and branch = $1),
+			(select count(*) from branch_commits where repo = 'acme/widgets' and branch = $1)
+	`, base).Scan(&reads, &legacy); err != nil {
+		t.Fatalf("count the answers stored about %s: %v", base, err)
+	}
+	if reads != 1 || legacy != 0 {
+		t.Fatalf("answers about %s: %d in branch_commit_reads and %d in branch_commits, want the merge's own yes in branch_commit_reads alone",
+			base, reads, legacy)
+	}
+}
+
+func TestABranchTipNeverMovesBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, branch = "acme/widgets", "main"
+		older        = "3131313131313131313131313131313131313131"
+		newer        = "3232323232323232323232323232323232323232"
+		newest       = "3333333333333333333333333333333333333333"
+	)
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	stored := func() string {
+		t.Helper()
+		var tip string
+		if err := pool.QueryRow(ctx, `select tip from branch_tips where repo = $1 and branch = $2`, repo, branch).Scan(&tip); err != nil {
+			t.Fatalf("read the stored tip: %v", err)
+		}
+		return tip
+	}
+	mustRecordTip(t, ctx, pool, "Acme/Widgets", branch, newer, at.Add(time.Minute))
+	mustRecordTip(t, ctx, pool, repo, branch, older, at)
+	if tip := stored(); tip != newer {
+		t.Fatalf("the tip after a late older push = %.7s, want %.7s", tip, newer)
+	}
+	mustRecordTip(t, ctx, pool, repo, branch, newest, at.Add(2*time.Minute))
+	if tip := stored(); tip != newest {
+		t.Fatalf("the tip after a newer push = %.7s, want %.7s", tip, newest)
+	}
+}
+
+func TestRecordBranchTipReportsTheStoredTip(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, branch = "acme/widgets", "main"
+		older        = "3434343434343434343434343434343434343434"
+		newer        = "3535353535353535353535353535353535353535"
+	)
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	if current, accepted, err := RecordBranchTip(ctx, pool, repo, branch, newer, at.Add(time.Minute)); err != nil || current != newer || !accepted {
+		t.Fatalf("the first push = %.7s, %t, %v; want %.7s accepted", current, accepted, err, newer)
+	}
+	if current, accepted, err := RecordBranchTip(ctx, pool, repo, branch, older, at); err != nil || current != newer || accepted {
+		t.Fatalf("an older push = %.7s, %t, %v; want the stored %.7s and not accepted", current, accepted, err, newer)
+	}
+}
+
+func TestStoreUnreadWritesEachKindsHome(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	facts := []MissingFact{
+		{Kind: FactDefaultBranch, Repo: "acme/widgets"},
+		{Kind: FactCommitPulls, Repo: "acme/widgets", Commit: "4141414141414141414141414141414141414141"},
+		{Kind: FactOnBranch, Repo: "acme/widgets", Branch: "main", Commit: "4242424242424242424242424242424242424242", Tip: "4343434343434343434343434343434343434343"},
+		{Kind: FactHolds, Repo: "acme/widgets", Commit: "4444444444444444444444444444444444444444", Merge: "4545454545454545454545454545454545454545"},
+	}
+	for _, fact := range facts {
+		mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-3", nil)
+	}
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, facts) {
+		t.Fatalf("the unread results facts = %v, want %v, oldest first", listed, facts)
+	}
+
+	const number = 46
+	seedReadMergedHead(t, ctx, pool, number)
+	mustStoreUnread(t, ctx, pool, MissingFact{Kind: FactPullRequest, Repo: "acme/widgets", Number: number}, UnreadReadBound, "delivery-3", nil)
+	if !staleHeadListed(t, ctx, pool, number) {
+		t.Fatalf("the stale heads do not list #%d, want its merge state left unread for the stale heads pass", number)
+	}
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, facts) {
+		t.Fatalf("the unread results facts after a pull request's = %v, want %v: its home is the stale heads pass's", listed, facts)
+	}
+}
+
+func TestStoreUnreadKeepsItsReason(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		commit, merge, tip = "4646464646464646464646464646464646464646", "4747474747474747474747474747474747474747", "4848484848484848484848484848484848484848"
+	)
+	for _, reason := range []UnreadReason{UnreadReadBound, UnreadReadFailed} {
+		var cause error
+		if reason == UnreadReadFailed {
+			cause = errors.New("GitHub answered 502 Bad Gateway")
+		}
+		repo, failedBy := "acme/"+strings.ReplaceAll(string(reason), "_", "-"), "delivery-"+string(reason)
+		for _, fact := range []MissingFact{
+			{Kind: FactDefaultBranch, Repo: repo},
+			{Kind: FactCommitPulls, Repo: repo, Commit: commit},
+			{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip},
+			{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge},
+		} {
+			mustStoreUnread(t, ctx, pool, fact, reason, failedBy, cause)
+		}
+		kept := func(home string, read EarlierRead) {
+			t.Helper()
+			wantCause := reason == UnreadReadFailed
+			if read.Reason != reason || read.By != failedBy || (read.Cause != "") != wantCause || wantCause && !strings.Contains(read.Cause, "502") {
+				t.Errorf("%s of %s kept %+v, want %s by %s, with the failure only where the read failed", home, repo, read, reason, failedBy)
+			}
+		}
+		branch, found, err := StoredDefaultBranch(ctx, pool, repo)
+		if err != nil || !found {
+			t.Fatalf("read the default branch row of %s: %v, %v", repo, found, err)
+		}
+		kept("repository_default_branches", branch.Unread)
+		_, onBranch, err := StoredOnBranch(ctx, pool, repo, "main", commit)
+		if err != nil {
+			t.Fatalf("read the branch row of %s: %v", repo, err)
+		}
+		kept("branch_commit_reads", onBranch)
+		coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit})
+		if err != nil {
+			t.Fatalf("read the coverage of %s: %v", repo, err)
+		}
+		kept("commit_pull_coverage", coverage[commit].Unread)
+		var stored, by string
+		var failure *string
+		if err := pool.QueryRow(ctx, `
+			select unread_reason, failure, failed_by from commit_holds_unread where repo = $1 and commit_sha = $2 and merge_sha = $3
+		`, repo, commit, merge).Scan(&stored, &failure, &by); err != nil {
+			t.Fatalf("read the unread pair of %s: %v", repo, err)
+		}
+		kept("commit_holds_unread", EarlierRead{Reason: UnreadReason(stored), By: by, Cause: valueOf(failure)})
+	}
+
+	fact := MissingFact{Kind: FactDefaultBranch, Repo: "acme/mismatched"}
+	if err := StoreUnread(ctx, pool, fact, UnreadReadFailed, "delivery-9", nil); err == nil {
+		t.Error("a failed read stored with no cause, want it refused")
+	}
+	if err := StoreUnread(ctx, pool, fact, UnreadReadBound, "delivery-9", errors.New("GitHub answered 502 Bad Gateway")); err == nil {
+		t.Error("a read past the bound stored with a cause, want it refused")
+	}
+}
+
+func TestAFailedMergeStateReadIsLeftToTheStaleHeadsPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 47
+	seedReadMergedHead(t, ctx, pool, number)
+	if err := MarkPullRequestHeadUnread(ctx, pool, "Acme/Widgets", number); err != nil {
+		t.Fatalf("leave #%d unread: %v", number, err)
+	}
+	if !staleHeadListed(t, ctx, pool, number) {
+		t.Fatalf("the stale heads do not list #%d after its read failed, want the stale heads pass to read it again", number)
+	}
+}
+
+func TestResolveWritesEachMissingFact(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	t.Run("default branch", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "trunk"})
+		})
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		if err := reads.Resolve(ctx, MissingFact{Kind: FactDefaultBranch, Repo: repo}); err != nil {
+			t.Fatalf("resolve the default branch: %v", err)
+		}
+		if stored, found, err := StoredDefaultBranch(ctx, pool, repo); err != nil || !found || stored.Branch != "trunk" {
+			t.Fatalf("the stored default branch = %+v, %v, %v; want trunk", stored, found, err)
+		}
+	})
+	t.Run("commit pull requests", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		const commit = "5252525252525252525252525252525252525252"
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, []any{})
+		})
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		if err := reads.Resolve(ctx, MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}); err != nil {
+			t.Fatalf("resolve the commit's pull requests: %v", err)
+		}
+		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || !coverage[commit].Read {
+			t.Fatalf("the stored coverage of %.7s = %+v, %v; want read", commit, coverage, err)
+		}
+	})
+	t.Run("pull request", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issue := seedHeadIssue(t, ctx, pool, 66)
+		const (
+			number = 66
+			head   = "5353535353535353535353535353535353535353"
+			merged = "5454545454545454545454545454545454545454"
+		)
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		}); err != nil {
+			t.Fatalf("store the open head whose merge the store missed: %v", err)
+		}
+		pull := map[string]any{
+			"number": number, "title": issue + " the work", "body": "",
+			"html_url": "https://github.com/acme/widgets/pull/66",
+			"state":    "closed", "merged": true, "merged_at": "2026-12-01T00:00:00Z", "merge_commit_sha": merged,
+			"updated_at": "2026-12-01T00:00:00Z",
+			"head":       map[string]any{"ref": "legion/" + issue, "sha": head, "repo": map[string]any{"full_name": repo}},
+			"base":       map[string]any{"ref": "main"},
+		}
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/pulls/66", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+		fake.handle("GET /repos/acme/widgets/pulls/66/commits", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, headCommitJSON(head))
+		})
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		if err := reads.Resolve(ctx, MissingFact{Kind: FactPullRequest, Repo: repo, Number: number}); err != nil {
+			t.Fatalf("resolve the merge state of #%d: %v", number, err)
+		}
+		if stored, found, err := MergedPullRequestOf(ctx, pool, repo, number, HeadAnswers{}); err != nil || !found || stored.MergeCommitSHA != merged {
+			t.Fatalf("the stored merge of #%d = %+v, %v, %v; want merged as %.7s", number, stored, found, err, merged)
+		}
+	})
+	t.Run("on branch", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		const (
+			tip  = "5555555555555555555555555555555555555555"
+			held = "5656565656565656565656565656565656565656"
+			away = "5757575757575757575757575757575757575757"
+		)
+		var tipReads atomic.Int32
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			tipReads.Add(1)
+			mustEncode(t, w, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": tip}})
+		})
+		fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+			switch r.PathValue("basehead") {
+			case tip + "..." + held:
+				mustEncode(t, w, map[string]any{"status": "behind"})
+			case tip + "..." + away:
+				mustEncode(t, w, map[string]any{"status": "diverged"})
+			default:
+				t.Errorf("an unexpected comparison: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		for _, commit := range []string{held, away} {
+			if err := reads.Resolve(ctx, MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}); err != nil {
+				t.Fatalf("resolve whether main holds %.7s: %v", commit, err)
+			}
+		}
+		requireOnBranch(t, ctx, pool, repo, "main", held, OnBranchYes)
+		requireOnBranch(t, ctx, pool, repo, "main", away, OnBranchNo)
+		if got := tipReads.Load(); got != 1 {
+			t.Fatalf("reads of main's tip = %d, want one: the second fact reads the tip the first stored", got)
+		}
+	})
+	t.Run("holds", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		const (
+			commit = "5858585858585858585858585858585858585858"
+			merge  = "5959595959595959595959595959595959595959"
+		)
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{"status": "behind"})
+		})
+		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		if err := reads.Resolve(ctx, MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}); err != nil {
+			t.Fatalf("resolve whether %.7s holds %.7s: %v", commit, merge, err)
+		}
+		if answer, found, err := StoredCommitHolds(ctx, pool, repo, commit, merge); err != nil || !found || answer != Holds {
+			t.Fatalf("the stored answer = %v, %v, %v; want holds", answer, found, err)
+		}
+	})
+}
+
+func TestResolveStoresARefusalAndNoUnreadRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	if err := reads.Resolve(ctx, MissingFact{Kind: FactDefaultBranch, Repo: "acme/widgets"}); !errors.Is(err, ErrFactRefused) {
+		t.Fatalf("resolve the default branch GitHub answers 404 for = %v, want %v", err, ErrFactRefused)
+	}
+	stored, found, err := StoredDefaultBranch(ctx, pool, "acme/widgets")
+	if err != nil || !found || stored.RefusedCause == "" || stored.Branch != "" || stored.Unread.Reason != "" {
+		t.Fatalf("the stored default branch = %+v, %v, %v; want GitHub's refusal and nothing else", stored, found, err)
+	}
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("the unread results facts = %v, want none: a refusal is an answer", listed)
+	}
+}
+
+func TestASuccessfulReadMovesTheUnreadPairIntoCommitHolds(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo   = "acme/widgets"
+		commit = "6060606060606060606060606060606060606060"
+		merge  = "6161616161616161616161616161616161616161"
+	)
+	pair := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	mustStoreUnread(t, ctx, pool, pair, UnreadReadBound, "delivery-4", nil)
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{pair}) {
+		t.Fatalf("the unread results facts = %v, want the pair", listed)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	if answer, err := ReadCommitHolds(ctx, pool, fake.newTestClient(), repo, commit, merge, time.Now()); err != nil || answer != Holds {
+		t.Fatalf("ReadCommitHolds = %v, %v; want holds", answer, err)
+	}
+	if answer, found, err := StoredCommitHolds(ctx, pool, repo, commit, merge); err != nil || !found || answer != Holds {
+		t.Fatalf("the stored answer = %v, %v, %v; want holds", answer, found, err)
+	}
+	if count := unreadPairs(t, ctx, pool, repo, commit, merge); count != 0 {
+		t.Fatalf("commit_holds_unread holds %d rows of the pair after its read, want none", count)
+	}
+}
+
+func unreadPairs(t *testing.T, ctx context.Context, pool *store.Pool, repo, commit, merge string) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from commit_holds_unread where repo = $1 and commit_sha = $2 and merge_sha = $3
+	`, repo, commit, merge).Scan(&count); err != nil {
+		t.Fatalf("count the unread rows of the pair: %v", err)
+	}
+	return count
+}
+
+func TestAFailedMoveLeavesTheUnreadPair(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const (
+		repo   = "acme/widgets"
+		commit = "6262626262626262626262626262626262626262"
+		merge  = "6363636363636363636363636363636363636363"
+	)
+	mustStoreUnread(t, ctx, database.Pool, MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}, UnreadReadBound, "delivery-5", nil)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	bounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["lock_timeout"] = "200ms"
+	})
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the conflicting writer: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `
+		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, false, now())
+	`, repo, commit, merge); err != nil {
+		t.Fatalf("hold a conflicting answer: %v", err)
+	}
+	_, err = ReadCommitHolds(ctx, bounded.Pool, fake.newTestClient(), repo, commit, merge, time.Now())
+	var timedOut *pgconn.PgError
+	if !errors.As(err, &timedOut) || timedOut.Code != pgerrcode.LockNotAvailable {
+		t.Fatalf("ReadCommitHolds behind a held answer = %v, want its store to give up on the lock timeout", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the conflicting writer: %v", err)
+	}
+	if _, found, err := StoredCommitHolds(ctx, database.Pool, repo, commit, merge); err != nil || found {
+		t.Fatalf("a stored answer after the failed move = %v, %v; want none", found, err)
+	}
+	if count := unreadPairs(t, ctx, database.Pool, repo, commit, merge); count != 1 {
+		t.Fatalf("commit_holds_unread holds %d rows of the pair after the failed move, want its one row", count)
+	}
+}
+
+func TestAReadCapStopsAtItsBoundAndSaysSo(t *testing.T) {
+	t.Parallel()
+	reads := NewReadCap(2)
+	if reads.Reached() {
+		t.Fatal("a fresh cap reports its bound reached")
+	}
+	for take := range 2 {
+		if !reads.Take() {
+			t.Fatalf("take %d of a cap of 2 refused", take+1)
+		}
+	}
+	if reads.Reached() {
+		t.Fatal("a cap whose reads are all taken reports its bound reached before a take was refused")
+	}
+	if reads.Take() || !reads.Reached() {
+		t.Fatal("the third take of a cap of 2 was not refused and reported")
+	}
+	unbounded := NewReadCap(0)
+	for take := range 100 {
+		if !unbounded.Take() {
+			t.Fatalf("take %d of a cap of 0, no cap, refused", take+1)
+		}
+	}
+	if unbounded.Reached() {
+		t.Fatal("a cap of 0, no cap, reports its bound reached")
+	}
+}
+
+func TestTheWriterBoundCounterIsOnePerRegistry(t *testing.T) {
+	t.Parallel()
+	registry := &metrics.Registry{}
+	if first, again := ResultsWriterBound(registry), ResultsWriterBound(registry); first == nil || first != again {
+		t.Fatalf("the writer bound counter of one registry = %p and %p, want one counter", first, again)
+	}
+	if other := ResultsWriterBound(&metrics.Registry{}); other == ResultsWriterBound(registry) {
+		t.Fatal("two registries share one writer bound counter")
+	}
+	if none := ResultsWriterBound(nil); none != nil {
+		t.Fatalf("the writer bound counter of no registry = %p, want nil", none)
+	}
+}

@@ -191,49 +191,84 @@ func (a HoldAnswer) String() string {
 	}
 }
 
-// CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
-// commit. A stored answer answers first; else GitHub's compare of commit with merge
-// (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
-// commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
-// as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
-// build, is such a no, which CommitOnBranch answers as it answers `ahead`. A read that fails is
-// stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
-// App cannot read the repository, or the repository does not hold one of the commits) as a rate
-// limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
-// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under. The error is why the answer is
-// HoldUnknown: GitHub's failure, the token mint's, a name GitHub's names do not allow, the GitHub
-// deadline's or the caller's end. It is nil beside every other answer; pairFailure reads from it
-// whether the failure is the pair's. The compare is one call (askCommitHolds), after the token
-// mint, which takes no call slot.
+// CommitHolds is ReadCommitHolds for the results read: a failure to read the stored answer or to
+// store GitHub's is logged and the answer stands, and a read-only caller (readOnly) stores
+// nothing.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	var holds bool
-	err := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
+	answer, found, err := StoredCommitHolds(ctx, pool, repoFull, commit, merge)
 	switch {
-	case err == nil:
-		return holdAnswerOf(holds), nil
-	case !errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+	case found:
+		return answer, nil
 	}
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
-	if err == nil {
-		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
-	}
+	holds, err := askHolds(ctx, client, repoFull, commit, merge)
 	if err != nil {
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 		}
 		return HoldUnknown, err
 	}
-	if readOnly {
-		return holdAnswerOf(holds), nil
+	if !readOnly {
+		if err := storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now); err != nil {
+			slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
+		}
 	}
-	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
+}
+
+// StoredCommitHolds is the stored answer whether commit's history holds merge in repo
+// (commit_holds), and false where none is stored. repo is compared without case.
+func StoredCommitHolds(ctx context.Context, q store.Queryer, repo, commit, merge string) (HoldAnswer, bool, error) {
+	var holds bool
+	err := q.QueryRow(ctx, `
+		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
+	`, repo, commit, merge).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HoldUnknown, false, nil
+	}
+	if err != nil {
+		return HoldUnknown, false, fmt.Errorf("read whether %s@%s holds %s: %w", repo, commit, merge, err)
+	}
+	return holdAnswerOf(holds), true, nil
+}
+
+// ReadCommitHolds answers whether commit's history holds merge, in repo, the repository of the
+// commit. A stored answer answers first (StoredCommitHolds); else GitHub's compare of commit with
+// merge (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say
+// the commit holds the merge) is asked, one call after the token mint, which takes no call slot.
+// GitHub's answer is kept for good, a no as a yes is, since two commits never change: one
+// transaction inserts it into commit_holds and deletes the pair's commit_holds_unread row. GitHub's
+// 422 `not_available`, a diff it cannot build, is such a no, which CommitOnBranch answers as it
+// answers `ahead`. The repository is lowercased in the key, since one repository reaches here under
+// GitHub's spelling and under the lowercased one an issue's repository is stored under.
+//
+// A read that fails stores nothing and answers HoldUnknown with its error, so the next read asks
+// GitHub again: a 403 or a 404 (the App cannot read the repository, or the repository does not
+// hold one of the commits), a rate limit, a 5xx, a timeout, the token mint's failure, a name
+// GitHub's names do not allow, the GitHub deadline or the caller's end; pairFailure reads from it
+// whether the failure is the pair's. A store that fails answers GitHub's answer with the store's
+// error, and leaves both tables as they were.
+func ReadCommitHolds(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, commit, merge string, now time.Time) (HoldAnswer, error) {
+	answer, found, err := StoredCommitHolds(ctx, pool, repo, commit, merge)
+	if err != nil || found {
+		return answer, err
+	}
+	holds, err := askHolds(ctx, client, repo, commit, merge)
+	if err != nil {
+		return HoldUnknown, err
+	}
+	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repo, commit, merge, holds, now)
+}
+
+func askHolds(ctx context.Context, client *githubapp.Client, repoFull, commit, merge string) (bool, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return false, err
+	}
+	return askCommitHolds(ctx, client, token, owner, repo, commit, merge)
 }
 
 func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
@@ -246,14 +281,28 @@ func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
-func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
-	if _, err := pool.Exec(ctx, `
+func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
+		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
 	}
+	if _, err := tx.Exec(ctx, `
+		delete from commit_holds_unread where repo = lower($1) and commit_sha = $2 and merge_sha = $3
+	`, repoFull, commit, merge); err != nil {
+		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
+	}
+	return nil
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {

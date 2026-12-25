@@ -9,11 +9,14 @@ import (
 
 // EarlierRead is a read an answer believes, made before the read that answers: the id it carried
 // (By, ReadIDOf, "" where it carried none), when it was made (At), and why it failed (Cause, cut
-// to githubreads.CauseLimit bytes).
+// to githubreads.CauseLimit bytes). A fact a writer stored unread (StoreUnread) also carries why
+// (Reason): UnreadReadFailed, whose Cause is the failure, or UnreadReadBound, which has none.
+// Reason is "" for every other read.
 type EarlierRead struct {
-	By    string
-	At    time.Time
-	Cause string
+	By     string
+	At     time.Time
+	Cause  string
+	Reason UnreadReason
 }
 
 func (r EarlierRead) moment() *time.Time {

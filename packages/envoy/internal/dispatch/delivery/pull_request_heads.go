@@ -245,17 +245,17 @@ func markHeadNotStored(err error) error {
 // one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
-// this row is written: GitHub completing the merge is itself the proof that the branch held
-// that commit, and branch_commits keeps a yes for good (branch.go). A later compare may be
-// impossible if the branch was rewritten or the App can no longer read the repository. An open
-// pull request's test-merge commit proves nothing about branch membership.
+// this row is written (RecordCommitOnBranch, in branch_commit_reads): GitHub completing the merge
+// is itself the proof that the branch held that commit, and a yes holds for good. A later compare
+// may be impossible if the branch was rewritten or the App can no longer read the repository. An
+// open pull request's test-merge commit proves nothing about branch membership.
 //
 // The row is written whether or not the `where` guard above applied this write's facts. The
 // guard is about which event's facts the row keeps, not about whether the merge happened, and
 // GitHub's merge proves the fact whatever order the events arrive in. The time recorded is
 // time.Now() rather than a clock threaded through every caller of this function, which would
-// buy nothing: a yes never goes stale, so checked_at only records when the fact was learned
-// and no reader measures a yes against it.
+// buy nothing: a yes never goes stale, so read_at only records when the fact was learned and no
+// reader measures a yes against it.
 //
 // The head row and that seed are written in one transaction, so the two land together or
 // neither does and the caller is told. branch.go logs its own failed writes and carries on,
@@ -464,7 +464,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	if seedsBranch {
-		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
+		if err := RecordCommitOnBranch(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, "", time.Now()); err != nil {
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
@@ -2003,6 +2003,21 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 // AttributionRuleVersion starts, which nothing live waits on, so the pass's own batch stays with
 // the rows a reader meets now.
 const RejudgedHeadsPerPass = 50
+
+// MarkPullRequestHeadUnread leaves the row of pull request number of repo unread (checked_at
+// null), as a read of its merge state that failed, or that a writer's bound of reads left unmade,
+// leaves it: the reconcile's stale heads pass reads it again (ListStalePullRequestHeads). repo is
+// compared without case. A row that is neither open nor merged, or already unread, is left as it
+// is.
+func MarkPullRequestHeadUnread(ctx context.Context, db refs.Execer, repo string, number int) error {
+	if _, err := db.Exec(ctx, `
+		update pull_request_heads set checked_at = null
+		where lower(repo) = lower($1) and number = $2 and state in ('open', 'merged') and checked_at is not null
+	`, repo, number); err != nil {
+		return fmt.Errorf("leave %s#%d unread: %w", repo, number, err)
+	}
+	return nil
+}
 
 func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ...any) ([]PullRequestHead, error) {
 	rows, err := pool.Query(ctx, query, args...)

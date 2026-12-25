@@ -493,7 +493,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"block_grammar_owed.kind": {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"branch_commit_reads": {
+		meets: "branch_commit_reads_check, branch_commit_reads_check1 and branch_commit_reads_check2: a yes compared at a tip, and a fact a writer's bound left unread",
+		rows: []map[string]string{
+			{"unread_reason": "null", "failure": "null"},
+			{"unread_reason": "'read_bound'"},
+		},
+	},
 	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
 	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
 	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
@@ -528,6 +535,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"artifact_id": "null", "turn": "'human'"},
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+		},
+	},
+	"commit_holds_unread": {
+		meets: "commit_holds_unread_unread_reason_check and commit_holds_unread_check: a failed read with its failure, and a pair a writer's bound left unread",
+		rows:  []map[string]string{{"unread_reason": "'read_failed'"}, {"unread_reason": "'read_bound'"}},
+	},
+	"commit_pull_coverage": {
+		meets: "commit_pull_coverage_source_check, commit_pull_coverage_unread_reason_check and commit_pull_coverage_check: a read, and a failed read with its failure",
+		rows: []map[string]string{
+			{"source": "'read'", "unread_reason": "null", "failure": "null", "failed_at": "null"},
+			{"unread_reason": "'read_failed'", "failure": "'seed failure'"},
 		},
 	},
 	"component_depends": {
@@ -749,6 +767,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source_kind": "'issue'", "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null",
 				"outcome": "'found'", "search": "'keywords_only'", "reason": "null"},
 			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'"},
+		},
+	},
+	"repository_default_branches": {
+		meets: "repository_default_branches_check, one of a branch, a refusal and an unread read; repository_default_branches_source_check, " +
+			"repository_default_branches_unread_reason_check and repository_default_branches_check1: a named branch, and a failed read with its failure",
+		rows: []map[string]string{
+			{"refused_cause": "null", "unread_reason": "null", "failure": "null", "source": "'push'"},
+			{"unread_reason": "'read_failed'", "failure": "'seed failure'", "source": "'repository_read'"},
 		},
 	},
 	"request_keys": {

@@ -28,7 +28,7 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	withoutBranchCommits(t, ctx, pool)
+	withoutBranchCommitReads(t, ctx, pool)
 
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
@@ -59,7 +59,7 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 		t.Fatalf("read the head rows: %v", err)
 	}
 	if stored != 0 {
-		t.Fatalf("head rows stored while branch_commits is away = %d, want none", stored)
+		t.Fatalf("head rows stored while branch_commit_reads is away = %d, want none", stored)
 	}
 }
 
@@ -155,7 +155,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	restoreBranchCommits := withoutBranchCommits(t, ctx, pool)
+	restoreBranchCommitReads := withoutBranchCommitReads(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
@@ -199,9 +199,9 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 		return "the holder has not let the durable go: " + consumerState(publisher)
 	})
 	waitFor(t, func() bool { return keyedRunnerIdle(holder.intake) }, func() string {
-		return "the holder's handler has not returned with branch_commits absent: " + consumerState(publisher)
+		return "the holder's handler has not returned with branch_commit_reads absent: " + consumerState(publisher)
 	})
-	restoreBranchCommits()
+	restoreBranchCommitReads()
 
 	lapseHoldRow(t, pool, holder.intake.holder)
 	awaitDurableTakenOver(t, holder.intake, keeper.intake, publisher, tries)

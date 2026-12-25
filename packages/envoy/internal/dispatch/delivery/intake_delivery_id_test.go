@@ -203,9 +203,9 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restore := withoutBranchCommits(t, ctx, pool)
+	restore := withoutBranchCommitReads(t, ctx, pool)
 	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err == nil {
-		t.Fatal("the head write succeeded with no branch_commits table to seed")
+		t.Fatal("the head write succeeded with no branch_commit_reads table to seed")
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); len(effects) != 0 {
 		t.Fatalf("a failed apply recorded the effects %v", effects)

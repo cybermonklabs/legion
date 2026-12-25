@@ -160,7 +160,13 @@ func (r *Reconcile) firstHoldingDeploy(
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
+			answer, failure = ReadCommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now())
+			switch {
+			case answer != HoldUnknown && failure != nil:
+				slog.Warn("dispatch: record whether a commit holds a merge", "repo", pr.repo, "commit", candidate.commit, "merge", pr.merge, "error", failure)
+			case answer == HoldUnknown && !cannotSeeRepository(failure):
+				slog.Warn("dispatch: ask whether a commit holds a merge", "repo", pr.repo, "commit", candidate.commit, "merge", pr.merge, "error", failure)
+			}
 			budget.settle(1, 1)
 		}
 		if answer == HoldUnknown {
@@ -183,7 +189,9 @@ func (r *Reconcile) firstHoldingDeploy(
 			case deployCommitUnread:
 				return 0, passUnanswered, nil
 			}
-			storeCommitHolds(ctx, r.pool, pr.repo, candidate.commit, pr.merge, false, time.Now())
+			if err := storeCommitHolds(ctx, r.pool, pr.repo, candidate.commit, pr.merge, false, time.Now()); err != nil {
+				slog.Warn("dispatch: record whether a commit holds a merge", "repo", pr.repo, "commit", candidate.commit, "merge", pr.merge, "holds", false, "error", err)
+			}
 			answer = DoesNotHold
 		}
 		asked[candidate.commit] = answer
