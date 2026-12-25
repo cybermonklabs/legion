@@ -4,8 +4,11 @@ body: |-
   carries an info string no longer closes a block, and a heading inside the block is not read as a
   section. The load test's `cluster.sh` takes an issue key and a project key only as Dispatch writes
   them, so it refuses `CORE-0`, `INFRA-007` and a project key longer than ten characters.
-  Issue-tree reads include each node's display tree only with `Dispatch-Trees: 1`, in its source's
-  display mode, with the trees counted inside each page's byte limit.
+  Issue-tree reads include each node's display tree and known prose attribute trees only with
+  `Dispatch-Trees: 1`, using one indexed document revision for block text and rendering context.
+  A check appears under one selected parent, permanently unprojectable block addresses do not
+  cause endless index retries, and generated status comments conceal private-child details.
+  All serialized trees and continuation cursors count inside each page's byte limit.
 time: 2026-12-25T14:00:00Z
 custom:
   Issue: INFRA-7366

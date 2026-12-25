@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The v2 issue-tree response declares optional `attribute_trees` beside known stored prose in a
+  node's `attributes`. The map is present only with `Dispatch-Trees: 1`; its values use the same
+  display-tree shape as `text_tree`.
+time: 2026-12-25T19:00:00Z

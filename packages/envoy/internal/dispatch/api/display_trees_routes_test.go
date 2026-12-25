@@ -37,6 +37,7 @@ const (
 	treeUpSibling
 	treeHandoffFields
 	treeEventEnvelope
+	treeAttributeFields
 )
 
 type storedTextField struct {
@@ -165,6 +166,7 @@ var storedTextRegistry = []storedTextField{
 	{displaymodel.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
 	{displaymodel.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
 	{displaymodel.IssueTreeNode{}, "Text", treeSibling, kindMode, "GET /api/v2/issues/{key}/tree", nil},
+	{displaymodel.IssueTreeNode{}, "Attributes", treeAttributeFields, nil, "GET /api/v2/issues/{key}/tree", nil},
 	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
 	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
 	{model.GraphExcerpt{}, "Text", treeSibling, edgeExcerptMode, "the references reads", nil},
@@ -318,6 +320,8 @@ func (p storedTextPath) treeMember() string {
 		return "field_trees"
 	case treeEventEnvelope:
 		return "trees"
+	case treeAttributeFields:
+		return "attribute_trees"
 	}
 	return last + "_tree"
 }
@@ -342,7 +346,7 @@ func (p storedTextPath) schemaPath() string {
 	switch p.entry.form {
 	case treeSiblingList:
 		steps = append(steps, "0")
-	case treeHandoffFields:
+	case treeHandoffFields, treeAttributeFields:
 		steps = append(steps, "value")
 	}
 	return strings.Join(steps, ".")
@@ -864,7 +868,7 @@ func snippetMarkdown(snippet string) string {
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
-	case treeHandoffFields, treeEventEnvelope:
+	case treeHandoffFields, treeEventEnvelope, treeAttributeFields:
 		if !reflect.DeepEqual(place.trees, place.want) {
 			t.Errorf("%s %s %s =\n\t%v\nwant the tree of each stored text it holds\n\t%v",
 				read, place.where, path.treeMember(), place.trees, place.want)
@@ -943,6 +947,32 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			}
 			places = append(places, storedTextPlace{
 				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body, mode), where: path.at(),
+			})
+		case treeAttributeFields:
+			attributes, _ := value.(map[string]any)
+			want := map[string]json.RawMessage{}
+			var fields []string
+			switch memberString(holder, "kind") {
+			case "constraint":
+				fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+			case "risk":
+				fields = []string{"heading", "early_warning", "prevention"}
+			case "lens":
+				fields = []string{"verdict"}
+			case "lens_kind", "interaction":
+				fields = []string{"words"}
+			}
+			for _, field := range fields {
+				if text := memberString(attributes, field); text != "" {
+					want[field] = sameShape(t, pmdoc.DisplayJSON(text, mode))
+				}
+			}
+			trees := treesIn(t, holder[path.treeMember()])
+			if len(want) == 0 && len(trees) == 0 {
+				return
+			}
+			places = append(places, storedTextPlace{
+				trees: trees, want: want, where: path.at() + " of " + memberString(holder, "kind"),
 			})
 		case treeEventEnvelope:
 			want := expectedEventTrees(t, holder)

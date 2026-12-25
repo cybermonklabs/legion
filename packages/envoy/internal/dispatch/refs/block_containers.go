@@ -40,7 +40,9 @@ func OutermostContainers(ctx context.Context, q store.Queryer, blocks []Document
 		)
 		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id, (
 			select t.text from document_block_texts t
+			join document_block_versions v on v.artifact_id = t.artifact_id
 			where t.artifact_id = outermost.artifact_id and t.block_id = outermost.block_id
+			  and t.version <= v.version
 			order by t.version desc limit 1
 		)
 		from outermost

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -60,15 +61,14 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	// Reserve the page cursor and the growth of the root row's count and cursor.
-	used := len(frame) + 2*cursorSize(cursor, branch) + 64
+	used := len(frame) + 1
 	row := -1
 	if root != nil {
 		encoded, err := json.Marshal(root)
 		if err != nil {
 			return displaymodel.IssueTreeRead{}, err
 		}
-		used += len(encoded) + 1
+		used += len(encoded)
 		if used > MaxBytes {
 			return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
 		}
@@ -101,9 +101,25 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 				}
 				start := p.position.After
 				remaining := set.Remaining
+				previousSize := 0
 				if p.row >= 0 {
-					answer.Nodes[p.row].ChildCount = set.Total
+					node := &answer.Nodes[p.row]
+					previousSize += continuationSize(node.ChildrenCursor, 0, true, false)
+					used += integerSize(set.Total) - integerSize(node.ChildCount)
+					node.ChildCount = set.Total
 				}
+				if first {
+					previousSize += cursorSize(answer.Cursor) + len("null")
+					if answer.Remaining != nil {
+						previousSize += integerSize(*answer.Remaining) - len("null")
+					}
+				}
+				var next *string
+				if remaining > 0 {
+					next = cursor(p.position)
+				}
+				currentSize := continuationSize(next, remaining, p.row >= 0, first)
+				used += currentSize - previousSize
 				for _, item := range set.Rows {
 					node := item.Node
 					key := [2]string{node.Kind, node.ID}
@@ -118,15 +134,22 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 					if err != nil {
 						return displaymodel.IssueTreeRead{}, err
 					}
-					// Reserve the widest continuation this parent would hold after this row.
 					checkpoint := p.position
 					checkpoint.After = item.Order
-					extra := cursorSize(cursor, checkpoint)
-					if used+len(encoded)+extra+1 > MaxBytes || len(answer.Nodes) == MaxNodes {
+					var after *string
+					if remaining > 1 {
+						after = cursor(checkpoint)
+					}
+					afterSize := continuationSize(after, remaining-1, p.row >= 0, first)
+					candidate := used + len(encoded) + afterSize - currentSize
+					if len(answer.Nodes) > 0 {
+						candidate++
+					}
+					if candidate > MaxBytes || len(answer.Nodes) == MaxNodes {
 						exhausted = true
 						break
 					}
-					used += len(encoded) + extra + 1
+					used, next, currentSize = candidate, after, afterSize
 					seen[key] = true
 					if node.ChildCount > 0 {
 						queue = append(queue, pending{position: child, row: len(answer.Nodes)})
@@ -135,19 +158,20 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 					p.position.After = item.Order
 					remaining--
 				}
-				var next *string
-				if remaining > 0 {
-					if first && p.position.After == start {
-						return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
-					}
-					next = cursor(p.position)
+				if first && remaining > 0 && p.position.After == start {
+					return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
 				}
 				if p.row >= 0 {
 					answer.Nodes[p.row].ChildrenCursor = next
 				}
-				if first && remaining > 0 {
-					answer.Cursor = next
-					answer.Remaining = &remaining
+				if first {
+					answer.Cursor, answer.Remaining = next, nil
+					if remaining > 0 {
+						answer.Remaining = &remaining
+					}
+				}
+				if used > MaxBytes {
+					return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
 				}
 			}
 			if exhausted {
@@ -162,9 +186,30 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 	return answer, nil
 }
 
-func cursorSize(cursor Cursor, position Position) int {
-	if value := cursor(position); value != nil {
-		return len(*value)
+func cursorSize(value *string) int {
+	if value == nil {
+		return len("null")
 	}
-	return 0
+	encoded, _ := json.Marshal(value)
+	return len(encoded)
+}
+
+func continuationSize(next *string, remaining int, node, page bool) int {
+	size := 0
+	encoded := cursorSize(next)
+	if node && next != nil {
+		size += len(`,"children_cursor":`) + encoded
+	}
+	if page {
+		size += encoded + len("null")
+		if remaining > 0 {
+			size += integerSize(remaining) - len("null")
+		}
+	}
+	return size
+}
+
+func integerSize(value int) int {
+	var digits [20]byte
+	return len(strconv.AppendInt(digits[:0], int64(value), 10))
 }

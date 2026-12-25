@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -17,6 +21,7 @@ type issueTreeTextSource struct {
 	issuetree.Source
 	server *server
 	query  store.Queryer
+	trees  bool
 }
 
 func (s *issueTreeTextSource) Children(ctx context.Context, positions []issuetree.Position, limit int) ([]issuetree.Children, error) {
@@ -24,11 +29,20 @@ func (s *issueTreeTextSource) Children(ctx context.Context, positions []issuetre
 	if err != nil {
 		return nil, err
 	}
-	reader := s.server.readDisplayTrees(ctx, true)
+	reader := s.server.readDisplayTrees(ctx, s.trees)
 	var blocks []*displaymodel.IssueTreeNode
 	for i := range children {
 		for j := range children[i].Rows {
 			node := &children[i].Rows[j].Node
+			if node.Kind == "comment" {
+				for _, author := range node.Author {
+					node.Text = projectStatusComment(ctx, author, node.Text)
+				}
+			}
+			if reader == nil {
+				continue
+			}
+			registerIssueTreeAttributes(reader, node)
 			if node.Text == "" {
 				continue
 			}
@@ -44,6 +58,28 @@ func (s *issueTreeTextSource) Children(ctx context.Context, positions []issuetre
 	}
 	reader.resolve()
 	return children, nil
+}
+
+func registerIssueTreeAttributes(reader *displayTreeReader, node *displaymodel.IssueTreeNode) {
+	var fields []string
+	switch node.Kind {
+	case "constraint":
+		fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+	case "risk":
+		fields = []string{"heading", "early_warning", "prevention"}
+	case "lens":
+		fields = []string{"verdict"}
+	case "lens_kind", "interaction":
+		fields = []string{"words"}
+	}
+	for _, field := range fields {
+		reader.textInto(func(tree json.RawMessage) {
+			if node.AttributeTrees == nil {
+				node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
+			}
+			node.AttributeTrees[field] = displaymodel.DisplayTree(tree)
+		}, node.Attributes[field])
+	}
 }
 
 func (s *issueTreeTextSource) blockTrees(ctx context.Context, reader *displayTreeReader, nodes []*displaymodel.IssueTreeNode) error {
@@ -87,27 +123,22 @@ func (s *issueTreeTextSource) blockTrees(ctx context.Context, reader *displayTre
 	}
 	var called map[int]blockTreeSource
 	for _, artifactID := range documents {
-		_, stored, _, err := versions.Newest(ctx, s.query, artifactID)
+		stored, err := s.indexedDocument(ctx, artifactID)
 		if err != nil {
-			return fmt.Errorf("read a tree block's document: %w", err)
-		}
-		if err := stored.Admit(); err != nil {
 			return err
 		}
-		parse := footnoteParseOf(stored.Text, artifactID, true)
+		sources, placed, err := documentFootnoteContext(stored, drawn[artifactID], true)
+		if err != nil {
+			return err
+		}
 		if called == nil {
 			called = map[int]blockTreeSource{}
 		}
-		for index, source := range footnotesCalledIn(parse, drawn[artifactID]) {
+		for index, source := range sources {
 			called[index] = source
 		}
-		for index, text := range drawn[artifactID] {
-			if !text.ambiguous && !text.unplaced {
-				continue
-			}
-			if prefix, found := rangedPrefix(stored.Text, parse.Nested, text.text); found {
-				placements[index].prefix = prefix
-			}
+		for index, prefix := range placed {
+			placements[index].prefix = prefix
 		}
 	}
 	for index, node := range nodes {
@@ -117,4 +148,16 @@ func (s *issueTreeTextSource) blockTrees(ctx context.Context, reader *displayTre
 			withoutPrefix(node.Text, placements[index].prefix), source)
 	}
 	return nil
+}
+
+func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID string) (versions.Stored, error) {
+	var version *int
+	err := s.query.QueryRow(ctx, `select version from document_block_versions where artifact_id=$1::uuid`, artifactID).Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && version == nil {
+		return versions.Stored{}, issuetree.ErrDocumentOrderOwed
+	}
+	if err != nil {
+		return versions.Stored{}, fmt.Errorf("read a tree block's indexed revision: %w", err)
+	}
+	return documentVersionIn(ctx, s.query, artifactID, *version)
 }

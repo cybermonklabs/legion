@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -124,9 +125,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			order = append(order, artifactID)
 			calling[artifactID] = map[K]drawnText{}
 		}
-		if calls {
-			calling[artifactID][key] = text
-		}
+		calling[artifactID][key] = text
 		if parsed {
 			ranged[artifactID] = append(ranged[artifactID], key)
 		}
@@ -157,16 +156,14 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", err)
 			continue
 		}
-		markdown := stored.Text
-		parse := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
-		if wanted := calling[artifactID]; len(wanted) > 0 {
-			maps.Copy(called, footnotesCalledIn(parse, wanted))
-		}
-		for _, key := range ranged[artifactID] {
-			if prefix, found := rangedPrefix(markdown, parse.Nested, texts[key].text); found {
-				placed[key] = prefix
+		parse := footnoteParseOf(stored.Text, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		sources, prefixes := footnoteContext(parse, stored.Text, calling[artifactID])
+		for key, source := range sources {
+			if strings.Contains(texts[key].text, "[^") {
+				called[key] = source
 			}
 		}
+		maps.Copy(placed, prefixes)
 	}
 	return called, placed
 }
@@ -175,7 +172,11 @@ func (s *server) documentVersionAt(ctx context.Context, artifactID string, versi
 	if version == 0 {
 		return s.deps.Docs.TextWithSchemaVersion(ctx, artifactID)
 	}
-	stored, err := versions.Text(ctx, s.deps.Store.Pool, artifactID, version)
+	return documentVersionIn(ctx, s.deps.Store.Pool, artifactID, version)
+}
+
+func documentVersionIn(ctx context.Context, query store.Queryer, artifactID string, version int) (versions.Stored, error) {
+	stored, err := versions.Text(ctx, query, artifactID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return versions.Stored{}, fmt.Errorf("the document holds no version %d", version)
 	}
@@ -186,6 +187,35 @@ func (s *server) documentVersionAt(ctx context.Context, artifactID string, versi
 		return versions.Stored{}, fmt.Errorf("version %d of the document stores no Markdown", version)
 	}
 	return stored, nil
+}
+
+func documentFootnoteContext[K comparable](stored versions.Stored, texts map[K]drawnText, ranged bool) (map[K]blockTreeSource, map[K]string, error) {
+	if err := stored.Admit(); err != nil {
+		return nil, nil, err
+	}
+	parse, err := readFootnoteParse(stored.Text, ranged, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	called, placed := footnoteContext(parse, stored.Text, texts)
+	return called, placed, nil
+}
+
+func footnoteContext[K comparable](parse footnoteParse, markdown string, texts map[K]drawnText) (map[K]blockTreeSource, map[K]string) {
+	called := footnotesCalledIn(parse, texts)
+	var placed map[K]string
+	for key, text := range texts {
+		if !text.ambiguous && !text.unplaced {
+			continue
+		}
+		if prefix, found := rangedPrefix(markdown, parse.Nested, text.text); found {
+			if placed == nil {
+				placed = make(map[K]string)
+			}
+			placed[key] = prefix
+		}
+	}
+	return called, placed
 }
 
 type drawnText struct {
@@ -226,6 +256,14 @@ type footnoteParse struct {
 }
 
 func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := readFootnoteParse(markdown, ranged, false)
+	if err != nil {
+		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
+	}
+	return parse
+}
+
+func readFootnoteParse(markdown string, ranged, strict bool) (footnoteParse, error) {
 	sum, schema := pmdoc.TextSum(markdown), pmdoc.SchemaVersion()
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
@@ -233,32 +271,38 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	}
 	if ok {
 		var parse footnoteParse
-		_ = json.Unmarshal(held, &parse)
-		return parse
-	}
-	var parse footnoteParse
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
-	} else {
-		parse = footnoteParse{Read: true, Called: map[string][]string{}, Defined: pmdoc.FootnoteDefinitionLabels(tree)}
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if !pmdoc.IsTypedBlock(node.Type) {
-				return true
-			}
-			id := node.ID()
-			if _, found := parse.Called[id]; id != "" && !found {
-				parse.Called[id] = pmdoc.CalledFootnoteLabels(node)
-			}
-			return true
-		})
-		if ranged {
-			parse.Nested = nestedBlocks(markdown, tree)
+		if err := json.Unmarshal(held, &parse); err != nil {
+			return footnoteParse{}, err
+		}
+		if parse.Read || !strict {
+			return parse, nil
 		}
 	}
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		if !strict {
+			encoded, _ := json.Marshal(footnoteParse{})
+			footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: true}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+		}
+		return footnoteParse{}, err
+	}
+	parse := footnoteParse{Read: true, Called: map[string][]string{}, Defined: pmdoc.FootnoteDefinitionLabels(tree)}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if !pmdoc.IsTypedBlock(node.Type) {
+			return true
+		}
+		id := node.ID()
+		if _, found := parse.Called[id]; id != "" && !found {
+			parse.Called[id] = pmdoc.CalledFootnoteLabels(node)
+		}
+		return true
+	})
+	if ranged {
+		parse.Nested = nestedBlocks(markdown, tree)
+	}
 	encoded, _ := json.Marshal(parse)
-	footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
-	return parse
+	footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+	return parse, nil
 }
 
 func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {

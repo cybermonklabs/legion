@@ -133,7 +133,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
 	rows, err := s.q.Query(ctx, `select a.id::text,a.slug,a.is_primary,coalesce(a.role,''),
-		case when `+roleDocument+` then 0 else (select count(*) from document_blocks d where d.artifact_id=a.id and `+refs.VisibleKind("block", "d.node_id", "$2")+`) end
+		case when `+roleDocument+` then 0 else (select count(*) from document_blocks d where d.artifact_id=a.id and `+eligibleBlock("d", "$2")+`) end
 		from artifacts a where a.issue_key=$1 and a.kind='doc' and `+visibleDocumentWith("a", "$2", "$3")+`
 		order by a.created_at,a.id`, s.issue, s.actor, s.viewer)
 	if err != nil {
@@ -168,12 +168,25 @@ func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }
 
+func eligibleBlock(alias, actor string) string {
+	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +
+		refs.VisibleKind("block", alias+".node_id", actor)
+}
+
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
 const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
-// Each arm resolves a single parent's immediate children using that source's
-// parent key. The page query hydrates only its limited key selection; the
-// count query reads the same keys without reading their bodies.
+var selectedRequirementParent = `(select min(eligible.node_id)
+	from block_refs same
+	join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
+	join artifacts governing on governing.id=eligible.artifact_id
+	where d.type='check' and d.parent_block_id is null
+		and same.artifact_id=d.artifact_id and same.block_id=d.block_id
+		and same.kind='serves' and same.to_kind='block'
+		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
+		and ` + eligibleBlock("eligible", "$4") + `
+	having count(distinct eligible.node_id)=1)`
+
 var candidates = `
 	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
@@ -207,36 +220,26 @@ var candidates = `
 	select 'block',d.node_id,'2/' || (case when a.is_primary then '0' when a.role='verification' then '1' when a.role='plan' then '2' else '3' end) || '/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from artifacts a join document_blocks d on d.artifact_id=a.id
 	where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and ` + roleDocument + ` and d.parent_block_id is null
-	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
-	and (d.type<>'check' or 1<>(
-		select count(distinct target.node_id) from block_refs r join document_blocks target on target.node_id=r.to_id and target.type='requirement'
-		join artifacts spec on spec.id=target.artifact_id
-		where r.artifact_id=d.artifact_id and r.block_id=d.block_id and r.kind='serves' and r.to_kind='block'
-		and spec.issue_key=$6 and ` + visibleDocument("spec") + ` and ` + visible("block", "target.node_id") + `
-	))
+	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and ` + selectedRequirementParent + ` is null
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from artifacts a join document_blocks d on d.artifact_id=a.id
 	where p.kind='artifact' and a.ref_key=p.id and a.issue_key=$6 and d.parent_block_id is null
-	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
+	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and ` + selectedRequirementParent + ` is null
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from document_blocks parent join document_blocks d on d.artifact_id=parent.artifact_id and d.parent_block_id=parent.block_id
 	join artifacts a on a.id=d.artifact_id
 	where p.kind='block' and parent.node_id=p.id and a.issue_key=$6 and d.type in ` + typedBlock + `
-	and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
+	and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	union all
 	select 'block',d.node_id,'2/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from block_refs r join document_blocks d on d.artifact_id=r.artifact_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
 	where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and d.type='check'
-	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
-	and p.id=(select min(eligible.node_id)
-		from block_refs same
-		join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
-		join artifacts governing on governing.id=eligible.artifact_id
-		where same.artifact_id=d.artifact_id and same.block_id=d.block_id and same.kind='serves' and same.to_kind='block'
-			and governing.issue_key=$6 and ` + visibleDocument("governing") + ` and ` + visible("block", "eligible.node_id") + `
-		having count(distinct eligible.node_id)=1)
+	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and p.id=` + selectedRequirementParent + `
 	union all
 	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
@@ -257,7 +260,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position
+	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -266,8 +269,13 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join asks ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
+	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_texts t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
+	left join lateral (
+		select t.text from document_block_texts t
+		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=indexed.version
+		order by t.version desc limit 1
+	) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {
@@ -324,10 +332,10 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var child Child
 		var actor, attrs []byte
 		var block, document, slug *string
-		var position *int
+		var position, indexedVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		p := positions[i-1]
@@ -359,7 +367,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			n.Attributes[key] = text
 		}
 		if block != nil && document != nil && slug != nil {
-			if position == nil {
+			if position == nil || indexedVersion == nil {
 				return nil, ErrDocumentOrderOwed
 			}
 			n.BlockID = *block

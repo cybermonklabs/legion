@@ -80,6 +80,8 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 				from amount a cross join lateral generate_series(1,a.count) n`, shape.spec, shape.plan, shape.verification, shape.blocks, divisor)
 				exec(`insert into document_block_texts (artifact_id,block_id,version,text)
 					select d.artifact_id,d.block_id,1,d.excerpt from document_blocks d join artifacts a on a.id=d.artifact_id where a.issue_key='TREE-1'`)
+				exec(`insert into document_block_versions (artifact_id,version,store_version)
+					select a.id,1,1 from artifacts a where a.issue_key='TREE-1' and a.kind='doc'`)
 			}
 			got := []int{0, 0, 0, 0, 0, 0}
 			if err := tx.QueryRow(ctx, `select (select count(*) from comments where issue_key='TREE-1'),

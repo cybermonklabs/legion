@@ -98,36 +98,41 @@ type IssueTreeDocumentNode struct {
 // issue's title, an ask's question, conversation prose, or a typed block's Markdown. Context uses
 // an edge's words, except for a source whose own read supplies complete text. TextTree is present
 // only for `Dispatch-Trees: 1` and uses the source read's display mode and footnote definitions.
+// AttributeTrees is present under the same header for known non-empty prose attributes alone:
+// constraints' standard, reference, measurement, value and taken_where; risks' heading,
+// early_warning and prevention; lenses' verdict; and lens_kind and interaction words. These
+// attributes use the latest display mode their own source reads use.
 //
 // Document is where a typed block stands. The branch reads the node's own text;
 // the ask and decisions reads supply the option and decision details.
 // Converted and Documents are the issue's, on the issue's own node alone.
 type IssueTreeNode struct {
-	ChildCount     int                 `json:"child_count"`
-	ChildrenCursor *string             `json:"children_cursor,omitempty"`
-	Child          *model.IssueChild   `json:"child,omitempty"`
-	Kind           string              `json:"kind"`
-	ID             string              `json:"id"`
-	BlockID        string              `json:"block_id,omitempty"`
-	Supertag       string              `json:"supertag"`
-	Role           string              `json:"role" enum:"tree,context"`
-	Parent         *IssueTreeParent    `json:"parent"`
-	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
-	Rank           *string             `json:"rank"`
-	Author         []model.Actor       `json:"author" nullable:"false"`
-	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string              `json:"visibility" enum:"project,author"`
-	MadeAt         *time.Time          `json:"made_at"`
-	PlacementSeq   *int64              `json:"placement_seq,omitempty"`
-	EditedAt       *time.Time          `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time          `json:"deleted_at,omitempty"`
-	DeletedBy      *model.Actor        `json:"deleted_by,omitempty"`
-	Attributes     map[string]string   `json:"attributes" nullable:"false"`
-	Text           string              `json:"text"`
-	TextTree       DisplayTree         `json:"text_tree,omitempty"`
-	Document       *IssueTreeDocument  `json:"document,omitempty"`
-	Converted      *bool               `json:"converted,omitempty"`
-	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
+	ChildCount     int                    `json:"child_count"`
+	ChildrenCursor *string                `json:"children_cursor,omitempty"`
+	Child          *model.IssueChild      `json:"child,omitempty"`
+	Kind           string                 `json:"kind"`
+	ID             string                 `json:"id"`
+	BlockID        string                 `json:"block_id,omitempty"`
+	Supertag       string                 `json:"supertag"`
+	Role           string                 `json:"role" enum:"tree,context"`
+	Parent         *IssueTreeParent       `json:"parent"`
+	RepliesToBlock *IssueTreeEnd          `json:"replies_to_block,omitempty"`
+	Rank           *string                `json:"rank"`
+	Author         []model.Actor          `json:"author" nullable:"false"`
+	State          string                 `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string                 `json:"visibility" enum:"project,author"`
+	MadeAt         *time.Time             `json:"made_at"`
+	PlacementSeq   *int64                 `json:"placement_seq,omitempty"`
+	EditedAt       *time.Time             `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time             `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor           `json:"deleted_by,omitempty"`
+	Attributes     map[string]string      `json:"attributes" nullable:"false"`
+	AttributeTrees map[string]DisplayTree `json:"attribute_trees,omitempty"`
+	Text           string                 `json:"text"`
+	TextTree       DisplayTree            `json:"text_tree,omitempty"`
+	Document       *IssueTreeDocument     `json:"document,omitempty"`
+	Converted      *bool                  `json:"converted,omitempty"`
+	Documents      *IssueTreeDocuments    `json:"documents,omitempty"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
