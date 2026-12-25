@@ -45,7 +45,8 @@ issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[
 issue_worker_at_rest() {
   daemon_state | jq -e --arg issue "$1" --arg role "$2" '
     (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
-    | $claim.state == "running" and $claim.inTurn == false'
+    | ($claim.state == "running" and $claim.inTurn == false)
+      or ($claim.state == "starting" and $claim.lastReady != null and $claim.registrationDeadline == null and $claim.locator != null)'
 }
 issue_worker_session() {
   daemon_state | jq -er --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].claim.session'
@@ -55,7 +56,9 @@ issue_worker_live() {
   local issue=$1 role=$2 not_pane=${3:-}
   daemon_state | jq -e --arg issue "$issue" --arg role "$role" --arg not_pane "$not_pane" '
     (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
-    | ($claim.session // "") != "" and $claim.state == "running"
+    | ($claim.session // "") != ""
+      and ($claim.state == "running"
+        or ($claim.state == "starting" and $claim.lastReady != null and $claim.registrationDeadline == null and $claim.locator != null))
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }

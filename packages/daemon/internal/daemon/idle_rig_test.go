@@ -962,6 +962,15 @@ func idleRigWorking(c api.OperatorClaim) bool {
 
 func idleRigRunningWord(state string) bool { return state == string(api.ClaimRunning) }
 
+func idleRigSaidReady(state string, lastReady *time.Time, registeredAt time.Time) bool {
+	return idleRigRunningWord(state) ||
+		(state == string(api.ClaimStarting) && lastReady != nil && !registeredAt.IsZero() && !lastReady.Before(registeredAt))
+}
+
+func (r *idleWakeRig) saidReady(c api.OperatorClaim) bool {
+	return idleRigSaidReady(c.State, c.LastReady, r.agents.role(agentKey(c), string(c.Role)).RegisteredAt)
+}
+
 func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 	r.t.Helper()
 	return r.roleToken(issue, issue.role)

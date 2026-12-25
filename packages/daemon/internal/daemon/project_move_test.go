@@ -124,7 +124,7 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, refusedImage bool
 			continue
 		}
 		c := stored[line.Token]
-		if line.Session != was.session || (line.Session == "" && idleRigRunningWord(was.state)) ||
+		if line.Session != was.session || (line.Session == "" && was.saidReady()) ||
 			line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 			t.Errorf("the %s release's line of %s is %+v, want its session %q, ended project_release, which the boot starts", rd.name, line.Token, line, was.session)
 		}
@@ -226,7 +226,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 		now := m.claimsNow()
 		for _, token := range rd.stopped {
 			c := now[token]
-			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
+			if !c.saidReady() || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
 				return false
 			}
 		}
@@ -481,7 +481,7 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 	token := r.token(issue)
 	c := m.claimsNow()[token]
 	seen := r.agents.role(issue.key, string(issue.role))
-	if want := rd.before[token].registered + 1; !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) ||
+	if want := rd.before[token].registered + 1; !c.saidReady() || !strings.HasPrefix(c.pod, cluster.prefix) ||
 		seen.Registered != want || seen.RegisteredAt.Before(rd.restarted) {
 		t.Errorf("the claim of %s, whose launch the %s release cut short, stands %+v, its role process registered %d times, last at %s; want it running in the cluster %s on registration %d, made after the restart at %s",
 			issue.name, rd.name, c, seen.Registered, seen.RegisteredAt, cluster.prefix, want, rd.restarted)
@@ -575,7 +575,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	now := m.claimsNow()
 	for _, issue := range []idleRigIssue{m.silent, m.turn} {
 		token := r.token(issue)
-		if !idleRigRunningWord(now[token].state) || r.kube.sandbox(issue.pod) == nil {
+		if !now[token].saidReady() || r.kube.sandbox(issue.pod) == nil {
 			t.Fatalf("the pod of %s is not still running under the release: %+v", issue.name, now[token])
 		}
 	}
@@ -585,7 +585,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		switch c := now[token]; {
 		case c.state == string(api.ClaimQueued) && c.releaseStopped:
 			stopped = append(stopped, token)
-		case idleRigRunningWord(c.state):
+		case c.saidReady():
 			unreached[token] = c
 		default:
 			t.Fatalf("the claim %s stands %s (release mark %t) under the unfinished release, neither stopped by it nor running", token, c.state, c.releaseStopped)
@@ -615,13 +615,13 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
 		now := m.claimsNow()
 		for token, was := range unreached {
-			if c := now[token]; !idleRigRunningWord(c.state) || c.pod != was.pod {
+			if c := now[token]; !c.saidReady() || c.pod != was.pod {
 				return false
 			}
 		}
 		for _, token := range stopped {
 			c := now[token]
-			if !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
+			if !c.saidReady() || c.registered <= rd.before[token].registered {
 				return false
 			}
 		}
@@ -666,7 +666,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	moveEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
 		live, ok := r.work.running(m.silent.pod)
 		c := m.claimsNow()[token]
-		return ok && live.cluster == r.second.prefix && idleRigRunningWord(c.state) && strings.HasPrefix(c.pod, r.second.prefix)
+		return ok && live.cluster == r.second.prefix && c.saidReady() && strings.HasPrefix(c.pod, r.second.prefix)
 	})
 	if r.work.holds(t, m.silent.pod, "silent-hand.txt") {
 		t.Errorf("the workspace of %s holds its unpushed commit after the hand deletion, which no move made so keeps", m.silent.name)
@@ -718,7 +718,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		now := m.claimsNow()
 		for _, line := range printed {
 			c := now[line.Token]
-			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
+			if !c.saidReady() || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
 				return false
 			}
 		}

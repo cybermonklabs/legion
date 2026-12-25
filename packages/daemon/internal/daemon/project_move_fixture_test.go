@@ -312,7 +312,10 @@ type moveClaim struct {
 	launchFailures, deaths                           int
 	registered, prompts                              int
 	registeredAt                                     time.Time
+	lastReady                                        *time.Time
 }
+
+func (c moveClaim) saidReady() bool { return idleRigSaidReady(c.state, c.lastReady, c.registeredAt) }
 
 func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 	r := m.rig
@@ -343,7 +346,7 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 		}
 		now[token] = moveClaim{issue: c.Issue, state: c.State, releaseStopped: marked[token], session: c.Session, pod: podOf(c.Locator),
 			pending: pending, pendingTask: pendingTask, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
-			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt}
+			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt, lastReady: c.LastReady}
 	}
 	return now
 }
@@ -373,7 +376,7 @@ func sameRoles(got, want []claim.Role) bool {
 func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
 	var running []claim.Role
 	for _, role := range issue.roles {
-		if c := claims[m.rig.roleToken(issue, role)]; idleRigRunningWord(c.state) {
+		if c := claims[m.rig.roleToken(issue, role)]; c.saidReady() {
 			running = append(running, role)
 		}
 	}
