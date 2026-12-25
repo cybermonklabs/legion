@@ -103,7 +103,7 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
-const PRIORITY_SCHEDULING =
+export const PRIORITY_SCHEDULING =
   "Numeric levels do not order delivery rank. " +
   "The admission line, the merge window and the next issue follow board rank. " +
   "The following P0 effects remain until a later change retires them: " +
