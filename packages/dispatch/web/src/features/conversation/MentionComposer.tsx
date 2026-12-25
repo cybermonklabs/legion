@@ -256,14 +256,16 @@ function ComposerDiscardQuestion({
 function ComposerSendHint({
   footId,
   footTone,
+  hideReason,
   submitReason,
 }: {
   readonly footId: string;
   readonly footTone: string;
+  readonly hideReason: boolean;
   readonly submitReason: string | undefined;
 }): ReactNode {
   return (
-    <p className={`min-h-[1lh] text-xs ${footTone}`} id={footId}>
+    <p className={hideReason ? "sr-only" : `min-h-[1lh] text-xs ${footTone}`} id={footId}>
       {submitReason}
     </p>
   );
@@ -533,6 +535,7 @@ interface MentionComposerProps {
   readonly box: DispatchWritingBox;
   readonly closed?: boolean;
   readonly docked?: boolean;
+  readonly draftName?: string | undefined;
   readonly finishing?: boolean;
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
@@ -571,6 +574,7 @@ export function MentionComposer({
   box,
   closed = false,
   docked = false,
+  draftName,
   finishing = false,
   frame,
   edit: hostEdit,
@@ -632,7 +636,8 @@ export function MentionComposer({
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
-  const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
+  const { composerName, keptName: defaultKeptName } = composerNamesOf(mutationKey, hosted);
+  const keptName = draftName ?? defaultKeptName;
   const unsent = useUnsentDrafts();
   const [initial] = useState<MountDraft & { readonly seeds: readonly SeededMention[] }>(() => {
     const mounted = mountDraft({
@@ -1017,9 +1022,10 @@ export function MentionComposer({
     upload.pending
   );
   const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);
+  const deferReplyRefusal = box === "threads-reply" && replyTo?.parentKind === "ask" && !standing;
   const { pressedReason, pressedReasonId, refusedPress } = usePressedReason(
     { anchor, edit: edit ?? outline?.editing, kind, owner, replyTo, statement },
-    outlined,
+    outlined || deferReplyRefusal,
     submitReason,
     outlineReason
   );
@@ -1348,6 +1354,11 @@ export function MentionComposer({
           optionLabelFields={optionLabelFields}
           pills={pills}
           pillsHold={pillsHold}
+          replyRefusal={
+            deferReplyRefusal
+              ? { hidden: pressedReason === undefined, reveal: refusedPress }
+              : undefined
+          }
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -1866,6 +1877,7 @@ function ComposerControls({
   pillsHold,
   replacement,
   replacementField,
+  replyRefusal,
   replyQuote,
   setConfirmingDiscard,
   setReplacement,
@@ -1888,6 +1900,7 @@ function ComposerControls({
   readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
+  readonly replyRefusal?: { readonly hidden: boolean; readonly reveal: () => void } | undefined;
   readonly replyQuote: ReactElement | false;
   readonly setConfirmingDiscard: (value: boolean) => void;
   readonly setReplacement: (value: string) => void;
@@ -1996,9 +2009,11 @@ function ComposerControls({
           <ComposerSendHint
             footId={controls.footId}
             footTone={tones.foot}
+            hideReason={replyRefusal?.hidden === true && submitReason !== undefined}
             submitReason={submitReason}
           />
         }
+        onRefusedPress={replyRefusal?.reveal}
         pills={pills}
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
