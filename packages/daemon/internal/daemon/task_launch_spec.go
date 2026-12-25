@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -31,6 +32,19 @@ func withTaskLaunch(ctx context.Context, launch taskLaunchSpec) context.Context 
 func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	task, ok := ctx.Value(taskLaunchSpecKey{}).(taskLaunchSpec)
 	return task, ok
+}
+
+// taskPlace reads the place from the launch binding rather than the plan, so every launch of an
+// attempt starts where its first launch did. The branch of a task's own copy fixes its path, which
+// is the path a role's own copy of that branch takes.
+func taskPlace(p report.Placement, task string, definition dispatch.WorkflowTask, issue string) (runtime.Place, error) {
+	switch kind := runtime.PlaceKind(p.Workspace); kind {
+	case runtime.PlaceIssue:
+		return runtime.Place{Kind: kind}, nil
+	case runtime.PlaceWorktree, runtime.PlacePod:
+		return runtime.Place{Kind: kind, Task: task, Branch: claim.TaskBranch(issue, stepplan.TaskSlug(definition.ID)), At: p.Revision}, nil
+	}
+	return runtime.Place{}, fmt.Errorf("the launch binding of task %s names the place %q, which is none of issue, worktree or pod", task, p.Workspace)
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {

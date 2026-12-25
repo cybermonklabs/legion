@@ -363,6 +363,9 @@ func taskLaunchText(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Workflo
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
+	if place, err := taskPlace(p, launch.Task, attempt.Definition, launch.Issue); err == nil && place.OwnCopy() {
+		fmt.Fprintf(&text, "\n\nWorking copy: your own, on branch %s; your process starts in it.", place.Branch)
+	}
 	if p.PullRequest != 0 {
 		fmt.Fprintf(&text, "\n\nAssigned pull request: %s#%d.", p.Repository, p.PullRequest)
 	}
