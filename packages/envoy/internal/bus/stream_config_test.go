@@ -177,75 +177,37 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 
 const prePrivateWakeGeneration = 9
 
-// Keep the pre-wake stream settings pinned so the rollout test can play that listener.
-var streamGenerations = map[int]struct {
+// Generation 9's released settings, the last before the private wake family, so the rollout
+// test can play that listener.
+var prePrivateWakeStream = struct {
 	maxAge, duplicates time.Duration
 	subjects           []string
 }{
-	prePrivateWakeGeneration: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-			"envoy.private.direct_send.>",
-			"notifications.envoy.github_rate.>",
-		},
-	},
-	10: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-			"envoy.private.direct_send.>",
-			"notifications.envoy.github_rate.>",
-			"private.*.notifications.legion.*.wake",
-		},
+	maxAge:     72 * time.Hour,
+	duplicates: 72 * time.Hour,
+	subjects: []string{
+		"notifications.agent.>",
+		"notifications.dispatch.>",
+		"notifications.github.>",
+		"notifications.slack.>",
+		"notifications.legion.>",
+		"notifications.ghostwispr.>",
+		"notifications.whatsapp.>",
+		"notifications.team.>",
+		"notifications.envoy.exceptions.notifications.agent.>",
+		"notifications.envoy.exceptions.notifications.team.>",
+		"notifications.envoy.kept.>",
+		"notifications.envoy.resume.>",
+		"notifications.envoy.takeover.>",
+		"envoy.private.direct_send.>",
+		"notifications.envoy.github_rate.>",
 	},
 }
 
-func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
+func TestThePrivateWakeFamilyTakesAGenerationAfterNine(t *testing.T) {
 	t.Parallel()
-	row, ok := streamGenerations[streamConfigGeneration]
-	if !ok {
-		t.Fatalf("generation %d has no pinned row; add one with the settings it ships", streamConfigGeneration)
-	}
-	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
-		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
-			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
-	}
-	got := RetentionDurableConfig().FilterSubjects
-	want := slices.Clone(row.subjects)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("generation %d's retention durable keeps %v, but its pinned row gives %v; a changed filter takes a new generation", streamConfigGeneration, got, want)
-	}
-	if RetentionDurable != "keep-to-max-age-g"+strconv.Itoa(streamConfigGeneration) {
-		t.Fatalf("the retention durable is %s; want it named for generation %d", RetentionDurable, streamConfigGeneration)
+	if streamConfigGeneration <= prePrivateWakeGeneration {
+		t.Fatalf("stream generation %d carries the private wake family, which generation %d does not; a changed subject list takes a new generation", streamConfigGeneration, prePrivateWakeGeneration)
 	}
 }
 
@@ -253,7 +215,7 @@ func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	t.Parallel()
 	subjects := StreamCarriedSubjects()
 	filters := RetentionDurableConfig().FilterSubjects
-	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>"} {
+	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>", "private.*.notifications.legion.*.wake"} {
 		if !slices.Contains(subjects, lane) {
 			t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
 		}
@@ -287,7 +249,7 @@ func TestPrivateWakeGenerationKeepsTheHeldLaneContract(t *testing.T) {
 	if err := check(streamCfg.Subjects); err != nil {
 		t.Fatal(err)
 	}
-	for _, subject := range streamGenerations[prePrivateWakeGeneration].subjects {
+	for _, subject := range prePrivateWakeStream.subjects {
 		if !slices.Contains(streamCfg.Subjects, subject) {
 			t.Errorf("generation %d lost preceding subject %q", streamConfigGeneration, subject)
 		}

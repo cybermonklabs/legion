@@ -857,8 +857,8 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-The release route uses `dispatch_twobuild_previous_test`.
-It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
+`dispatch_twobuild_previous_test` uses a declared build of the checked-in previous release.
+To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
@@ -883,7 +883,8 @@ Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds 
 Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
 Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-Generation 10 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g10` keeps it. Project daemons may read that family; listener consumers do not.
+Generation 10 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g10` keeps it.
+Project daemons may read that family; listener consumers do not.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

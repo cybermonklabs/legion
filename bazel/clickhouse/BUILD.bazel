@@ -1,6 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":state.bzl", "clickhouse_state")
 
 alias(
     name = "clickhouse",
@@ -46,6 +47,11 @@ sh_binary(
     srcs = ["keeper-ready.sh"],
 )
 
+sh_binary(
+    name = "clickhouse_ready",
+    srcs = ["clickhouse-ready.sh"],
+)
+
 itest_service(
     name = "keeper",
     data = [
@@ -70,10 +76,19 @@ itest_service(
     so_reuseport_aware = False,
 )
 
+clickhouse_state(
+    name = "state_migrated",
+)
+
+clickhouse_state(
+    name = "state_before_starting_state",
+    before = "20261224013000",
+)
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA,
+        data = _SERVER_DATA + ([state] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -102,15 +117,17 @@ itest_service(
                 ":" + name,
                 "raft",
             ),
+            "CLICKHOUSE_STATE": "$(rlocationpath %s)" % state if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
         exe = ":run_clickhouse",
-        health_check_timeout = "90s",
-        http_health_check_address = "http://127.0.0.1:%s/ping" % named_port(
+        health_check = ":clickhouse_ready",
+        health_check_args = [named_port(
             ":" + name,
             "http",
-        ),
+        )],
+        health_check_timeout = "90s",
         hygienic = False,
         named_ports = [
             "http",
@@ -125,12 +142,14 @@ itest_service(
         visibility = ["//visibility:public"],
         deps = [":keeper"] if replica else [],
     )
-    for name, memory, replica in [
-        ("server", "858993459", ""),
-        ("server_volume", "1717986918", ""),
-        ("server_claims", "3435973836", ""),
-        ("replica_1", "858993459", "clickhouse-1"),
-        ("replica_2", "858993459", "clickhouse-2"),
+    for name, memory, replica, state in [
+        ("server", "858993459", "", ""),
+        ("server_volume", "1717986918", "", ""),
+        ("server_claims", "3435973836", "", ""),
+        ("server_migrated", "858993459", "", ":state_migrated"),
+        ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
+        ("replica_1", "858993459", "clickhouse-1", ""),
+        ("replica_2", "858993459", "clickhouse-2", ""),
     ]
 ]
 
