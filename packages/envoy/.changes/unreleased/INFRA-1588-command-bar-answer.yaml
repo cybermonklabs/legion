@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  With a command bar model configured, Ctrl-K or Cmd-K streams a read-only answer above the search hits. Stop cancels the answer, and Enter still opens the highlighted result. The card uses the v2 answer request, stream, and cancellation routes.
+time: 2026-12-21T06:45:28Z
+custom:
+    Issue: INFRA-1588

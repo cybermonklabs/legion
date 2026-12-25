@@ -43,6 +43,13 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+export const goingCapabilityQuery = () =>
+  queryOptions({
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
+  });
+
 const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
 const inboxRowTimes = new WeakMap<InboxRow, number>();
 

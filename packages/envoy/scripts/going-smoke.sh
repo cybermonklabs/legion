@@ -412,14 +412,14 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$findable" ]] || refuse "the search of ${project} did not find ${issue_key} within 20 s of its POST"
 
-run="$(api -X POST "${base}/api/v1/going/requests" \
+run="$(api -X POST "${base}/api/v2/going-requests" \
   -d "$(jq -nc --arg words "$question" --arg project "$project" '{words: $words, project: $project}')")" ||
   refuse 'the question could not be asked'
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
 if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
-  "${base}/api/v1/going/requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
+  "${base}/api/v2/going-requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"
 fi
 
