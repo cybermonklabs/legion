@@ -33,17 +33,19 @@ body: |-
   A neighbour window starts at a selected minute of the replayed hour and keeps that hour's
   labels in its schedule, readings and comparison; only its measured minutes decide its sent
   share and CPU and block ratios. Calibration still measures the whole hour.
-  The neighbour load reads agent-infra's catalog snapshots (`neighbour-profile -catalog-snapshots`),
-  refusing one that holds a field outside its form, and takes the newest usable snapshot and the
-  newest usable one 50 to 70 minutes before it, both at most 7 days old when the profile starts.
-  The newer snapshot gives the neighbour databases, their sizes and, as DDL `neighbour-schema`
-  builds from it, the schema of a database no repository holds; the two snapshots' counts of
-  `pg_stat_user_tables` divide each database's writes across its tables, and a count that falls is
-  refused. The profile records each snapshot's time and hash, and `-check` refuses another pair.
+  The neighbour load reads agent-infra's published catalog snapshots
+  (`neighbour-profile -catalog-snapshots`), skipping and naming one that does not decode or breaks
+  the form, and takes the newest usable snapshot with a usable one 50 to 70 minutes before it and
+  no counter fallen between them, passing over and naming a pair whose counter fell, as after a
+  restart; both must be at most 7 days old when the profile starts. The newer snapshot gives the
+  neighbour databases, their sizes and, as DDL `neighbour-schema` builds from it, the schema of a
+  database no repository holds, a materialized view as a plain table; the two snapshots' counts
+  divide each database's writes across its tables. The profile records each snapshot's time and
+  hash, and `-check` refuses another pair.
   A database whose series write no tuple and run at most 1.1 times `postgres`'s statements in the
   hour is idle: it carries no load and no target and posts its own series beside it, so `ledger`
-  runs no fitted mix. A database the snapshot cannot read is built as an empty database where it
-  is idle and refused where it is not.
+  runs no fitted mix. A database the snapshot cannot read for want of CONNECT is built as an empty
+  database where it is idle; any other it cannot read is built empty and held, with why.
   `loadgen campaign -schedule FILE` replays the hour minute by minute in every run's measured step,
   from the minute that puts the busiest one eighth in its window, with the neighbour load from the
   same minute; the other steps run at the hour's mean rate, and shape.json names the schedule. A
@@ -55,15 +57,15 @@ body: |-
   `-catalog-snapshots DIR`, and keeps only the pair in its state, from which `neighbour-schema`
   builds the neighbour schema in the pod. A counted campaign starts nothing with no usable pair or
   a pair more than 7 days old, and refuses a profile made from another pair, or from seed sizes
-  beside a usable pair, and a profile that sizes a database from seed sizes; a dry run with no
-  usable pair runs on seed sizes.
+  beside a usable pair; a dry run with no usable pair runs on seed sizes.
   The campaign reads each production database's transactions, statements and written tuples over
   the hour to the first dump's snapshot from Cloud Monitoring itself and stores the pages, lists
   the databases of the pair's newer snapshot, judges each by the profile's idle rule, and holds
   counted runs until that read holds and, where a database not idle then had no series in the
-  replayed hour, until `-load-ruling` (a run late for the ruling counting toward no stop and no
-  hold). Its result posts the pair's times, completeness and hashes, the sizes and write shares the
-  profile took from it, each idle database with its series and each database's load in that hour.
+  replayed hour or the profile holds a database, until `-load-ruling` (a run late for the ruling
+  counting toward no stop and no hold). Its result posts the pair's times, completeness and hashes,
+  the sizes and write shares the profile took from it, each idle database with its series, each
+  held database with why, and each database's load in that hour.
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen

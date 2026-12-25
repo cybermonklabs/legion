@@ -294,9 +294,6 @@ func (f *fakeCampaignCluster) SwapAnswer(_ context.Context, name, answer string)
 	return nil
 }
 
-// Yield records the step a run was told to end early, the prewarm step its runner is in: its shape's
-// in steps where given there ("" for none), else its first; none before its measured step ended or
-// while it pauses after it.
 func (f *fakeCampaignCluster) Yield(_ context.Context, name string) (string, error) {
 	j, ok := f.jobs[name]
 	if !ok || j.ended {
@@ -320,7 +317,6 @@ func (f *fakeCampaignCluster) Yield(_ context.Context, name string) (string, err
 	return step, nil
 }
 
-// FixRoom records the step a run was told to end for a named fix's room, as Yield records its own.
 func (f *fakeCampaignCluster) FixRoom(ctx context.Context, name string) (string, error) {
 	step, err := f.Yield(ctx, name)
 	if step != "" {
@@ -342,8 +338,6 @@ func (f *fakeCampaignCluster) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Room answers the ResourceQuota's storage and claims less the other claims and every Job's hub
-// claims made so far, and the claims of each Job of runs.
 func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRoom, error) {
 	room := campaignRoom{From: "the ResourceQuota example-quota", Bound: map[string]campaignClaims{}}
 	used, count := f.otherUsed, 0
@@ -934,7 +928,6 @@ func (f *fakeCampaignTools) MergeBase(_ context.Context, repo, commit string) (s
 	return testBaseCommit, nil
 }
 
-// ImageDigest answers the registry's image of every commit.
 func (f *fakeCampaignTools) ImageDigest(_ context.Context, image, tag string) (string, error) {
 	return image + "-" + tag + testDigest, nil
 }
@@ -943,8 +936,6 @@ func (f *fakeCampaignTools) UnruledTables(context.Context, string) ([]string, er
 	return f.unruled, nil
 }
 
-// MeaningBounds answers testMeaningBounds' bounds at every commit, with each named constant at the
-// commit's depth.
 func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string, constants []string) (string, error) {
 	values := map[string]any{}
 	for _, name := range constants {
@@ -960,7 +951,6 @@ func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string
 	return first + "\n" + string(b) + "\n", err
 }
 
-// ListInstances answers one scratch instance left behind.
 func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) ([]json.RawMessage, error) {
 	return []json.RawMessage{json.RawMessage(`{"name": "` + prefix + `left-behind"}`)}, nil
 }
@@ -969,7 +959,6 @@ func (f *fakeCampaignTools) MemoryMax(context.Context, string, string, time.Time
 	return 150 << 30, true, nil
 }
 
-// Catalog writes an empty SKU list as cluster.sh catalog would, and counts each fetch.
 func (f *fakeCampaignTools) Catalog(_ context.Context, _, namespace, image, out string) error {
 	if namespace != "example-namespace" || image != "example.invalid/loadtest"+testDigest {
 		f.cluster.t.Errorf("cluster.sh catalog ran in namespace %q with image %q, not the campaign's", namespace, image)
@@ -1137,11 +1126,11 @@ const (
 )
 
 func testCatalogSnapshotAt(at time.Time, inserts int64) catalogSnapshot {
-	requests := catalogTestTable("public", "requests", 16384, inserts, 0, 0)
+	requests := catalogTestRelation("public", "requests", 16384, inserts, 0, 0)
 	requests.Columns = []catalogSnapshotColumn{{Name: testCatalogColumn, Type: "text", NotNull: true}}
 	broker := catalogTestRead("broker", requests)
-	broker.Indexes = []catalogSnapshotIndex{{Schema: "public", Name: "requests_hidden_idx", Table: "requests", Bytes: 8192, Definition: testCatalogIndex}}
-	broker.Constraints = []catalogSnapshotConstraint{{Schema: "public", Table: "requests", Name: "requests_state_check", Definition: testCatalogConstraint}}
+	broker.Indexes = []catalogSnapshotIndex{catalogTestIndex("public", "requests_hidden_idx", "requests", 8192, testCatalogIndex)}
+	broker.Constraints = []catalogSnapshotConstraint{catalogTestConstraint("public", "requests_state_check", "requests", testCatalogConstraint)}
 	return catalogTestSnapshot(at, catalogTestRead("dispatch"), broker, catalogTestRead("legion_infra"), catalogTestRead("legion_sandbox"),
 		catalogTestUnreadable("ledger", "no_connect"), catalogTestRead("postgres"))
 }

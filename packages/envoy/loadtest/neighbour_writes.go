@@ -18,13 +18,13 @@ import (
 )
 
 var neighbourWriteOperations = []struct{ op, column string }{
-	{"INSERT", "n_tup_ins"}, {"UPDATE", "n_tup_upd"}, {"DELETE", "n_tup_del"},
+	{"INSERT", "inserts"}, {"UPDATE", "updates"}, {"DELETE", "deletes"},
 }
 
 const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statements and tuples in each minute are its own " +
 	"statements_executed_count and tuples_processed_count of that operation in the replayed hour, at the multiple; " +
-	"the catalog snapshot pair sets only how each operation divides across its tables (each table's n_tup_ins, n_tup_upd or n_tup_del " +
-	"in the newer snapshot less the older, a table the older lacks counting from 0), never a total; where an operation's tuples have no statements " +
+	"the catalog snapshot pair sets only how each operation divides across its tables (each relation's inserts, updates or deletes " +
+	"in the newer snapshot less the older, a relation the older lacks counting from 0), never a total; where an operation's tuples have no statements " +
 	"in a minute, tuples decide: the integer tuple target is divided by largest remainder across those shares, " +
 	"with one additional synthetic statement per table receiving tuples and the zero measured statement count preserved"
 

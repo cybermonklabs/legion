@@ -204,17 +204,16 @@ func neighbourTestSnapshots(t *testing.T, edit func(older, newer *catalogSnapsho
 	t.Helper()
 	newerAt := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
 	olderAt := newerAt.Add(-time.Hour)
-	withIndex := func(d catalogSnapshotDatabase, table, index string, bytes int64) catalogSnapshotDatabase {
-		d.Indexes = append(d.Indexes, catalogSnapshotIndex{Schema: "public", Name: index, Table: table, Bytes: bytes,
-			Definition: "CREATE UNIQUE INDEX " + index + " ON public." + table + " USING btree (id)"})
+	withIndex := func(d catalogSnapshotDatabase, table, index string, size int64) catalogSnapshotDatabase {
+		d.Indexes = append(d.Indexes, catalogTestIndex("public", index, table, size, "CREATE UNIQUE INDEX "+index+" ON public."+table+" USING btree (id)"))
 		return d
 	}
 	snapshot := func(at time.Time, infra, k8s catalogSnapshotDatabase) catalogSnapshot {
 		return catalogTestSnapshot(at,
-			withIndex(catalogTestRead("broker", catalogTestTable("public", "requests", 3000000, 0, 0, 0)), "requests", "requests_pkey", 1000000),
-			catalogTestUnreadable("cloudsqladmin", "cloudsql_owned"),
-			catalogTestRead("dispatch", catalogTestTable("public", "issues", 6000000000, 0, 0, 0)),
-			withIndex(catalogTestRead("dispatch_stg", catalogTestTable("public", "issues", 2000000, 0, 0, 0)), "issues", "issues_pkey", 500000),
+			withIndex(catalogTestRead("broker", catalogTestRelation("public", "requests", 3000000, 0, 0, 0)), "requests", "requests_pkey", 1000000),
+			catalogTestUnreadable("cloudsqladmin", "cloud_sql_own"),
+			catalogTestRead("dispatch", catalogTestRelation("public", "issues", 6000000000, 0, 0, 0)),
+			withIndex(catalogTestRead("dispatch_stg", catalogTestRelation("public", "issues", 2000000, 0, 0, 0)), "issues", "issues_pkey", 500000),
 			catalogTestUnreadable("ledger", "no_connect"),
 			catalogTestUnreadable("legion_bet_v2", "no_connect"),
 			infra, k8s,
@@ -223,13 +222,13 @@ func neighbourTestSnapshots(t *testing.T, edit func(older, newer *catalogSnapsho
 			catalogTestRead("template0"))
 	}
 	newer := snapshot(newerAt,
-		withIndex(catalogTestRead("legion_infra", catalogTestTable("public", "claims", 4000000, 400, 250, 30),
-			catalogTestTable("public", "pending_task_deliveries", 0, 110, 0, 10), catalogTestTable("public", "unread", 0, 0, 0, 0)), "claims", "claims_pkey", 1000000),
-		catalogTestRead("legion_linux_k8s", catalogTestTable("public", "processed_events", 500000, 1050, 0, 520), catalogTestTable("public", "claims", 200000, 5, 140, 0)))
+		withIndex(catalogTestRead("legion_infra", catalogTestRelation("public", "claims", 4000000, 400, 250, 30),
+			catalogTestRelation("public", "pending_task_deliveries", 0, 110, 0, 10), catalogTestRelation("public", "unread", 0, 0, 0, 0)), "claims", "claims_pkey", 1000000),
+		catalogTestRead("legion_linux_k8s", catalogTestRelation("public", "processed_events", 500000, 1050, 0, 520), catalogTestRelation("public", "claims", 200000, 5, 140, 0)))
 	older := snapshot(olderAt,
-		catalogTestRead("legion_infra", catalogTestTable("public", "claims", 3000000, 100, 50, 0), catalogTestTable("public", "pending_task_deliveries", 0, 10, 0, 0),
-			catalogTestTable("public", "unread", 0, 0, 0, 0), catalogTestTable("public", "retired", 8192, 900, 0, 0)),
-		catalogTestRead("legion_linux_k8s", catalogTestTable("public", "processed_events", 400000, 1000, 0, 500), catalogTestTable("public", "claims", 200000, 5, 100, 0)))
+		catalogTestRead("legion_infra", catalogTestRelation("public", "claims", 3000000, 100, 50, 0), catalogTestRelation("public", "pending_task_deliveries", 0, 10, 0, 0),
+			catalogTestRelation("public", "unread", 0, 0, 0, 0), catalogTestRelation("public", "retired", 8192, 900, 0, 0)),
+		catalogTestRead("legion_linux_k8s", catalogTestRelation("public", "processed_events", 400000, 1000, 0, 500), catalogTestRelation("public", "claims", 200000, 5, 100, 0)))
 	if edit != nil {
 		edit(&older, &newer)
 	}
@@ -305,19 +304,6 @@ func profileWriteOp(t *testing.T, d neighbourDatabase, op string) neighbourWrite
 
 func nearRel(a, b float64) bool { return math.Abs(a-b) <= 1e-6*max(1, math.Abs(b)) }
 
-// TestTheNeighbourProfileScalesEachMixToItsDatabasesWork: each group's CPU target in each minute
-// is its databases' share of the instance's work times the instance's CPU seconds, at ten times,
-// with its databases' own work beside it; its block targets are its databases' blocks a second by
-// source at ten times; each database of the newer catalog snapshot but dispatch and the system
-// databases takes its source by the stand-in rule, its own targets at ten times, the share of its
-// work its own statements hold and its sizes with their source: a database the snapshot reads
-// takes its relations' sizes from it, one it cannot read that carries load the dry run's seed
-// sizes, and one it cannot read that is idle none, built empty; and each mix runs at ten times its
-// statements' base calls in each minute times the database's work over the base calls' work: in a
-// minute the mix measured its mean work in, its measured calls and work; in one it measured under
-// a tenth of that (a handful of cheap calls, or none), each statement's mean calls a minute and
-// the mix's mean work, so a sparse minute is not scaled on its own handful of calls; and a
-// borrowed mix by its lender's statements against the borrower's own work.
 func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 	p, _, err := runNeighbourTestProfile(t, writeNeighbourTestSeries(t, nil), storedTestHour)
 	if err != nil {
@@ -419,11 +405,6 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 	}
 }
 
-// TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource: a legion database whose own statements
-// hold under a tenth of its work borrows legion_infra's mix, and the broker, whose schema no other
-// database runs and which is not idle, is fitted: it reads at ten times its own SELECT statements,
-// each fetching its tuples fetched a read, and names its statements of no fitted kind; each
-// records the share and why.
 func TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, func(f *storedTestFixture) {
 		f.files[neighbourSeriesQueryExec] = slices.DeleteFunc(f.files[neighbourSeriesQueryExec], func(s map[string]any) bool {
@@ -455,13 +436,6 @@ func TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource(t *testing.T) {
 	}
 }
 
-// TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare: each operation's statements and
-// tuples in each minute are the database's own series at ten times, whatever the catalog snapshots
-// count; each table takes its share of its own database's operation between the older snapshot and
-// the newer, a table the older lacks counting from 0 and one the newer lacks carrying nothing;
-// tuples in a minute with no statement are named; an idle database writes nothing; a database the
-// older snapshot does not read has its writes named and divided across no table; and a counter
-// that fell between the snapshots is refused, naming the database, the table and the counter.
 func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	snapshots, olderAt, newerAt := neighbourTestSnapshots(t, nil)
@@ -530,7 +504,7 @@ func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing
 
 	added, _, _ := neighbourTestSnapshots(t, func(_, newer *catalogSnapshot) {
 		k8s := neighbourTestSnapshotDatabase(newer, "legion_linux_k8s")
-		k8s.Tables = append(k8s.Tables, catalogTestTable("public", "events", 8192, 25, 0, 0))
+		k8s.Relations = append(k8s.Relations, catalogTestRelation("public", "events", 8192, 25, 0, 0))
 	})
 	p, _, err = runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", added)
 	if err != nil {
@@ -551,11 +525,11 @@ func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing
 		t.Errorf("legion_linux_k8s, which the older snapshot does not read, writes %+v with gaps %v, want its inserts on no table, said why", k8s.Writes, k8s.Gaps)
 	}
 	fell, _, _ := neighbourTestSnapshots(t, func(_, newer *catalogSnapshot) {
-		neighbourTestSnapshotDatabase(newer, "legion_infra").Tables[0].Updates = 40
+		neighbourTestSnapshotDatabase(newer, "legion_infra").Relations[0].Updates = new(int64(40))
 	})
 	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", fell); err == nil || !strings.Contains(err.Error(), "legion_infra") ||
-		!strings.Contains(err.Error(), "claims") || !strings.Contains(err.Error(), "n_tup_upd") {
-		t.Errorf("claims' n_tup_upd falling from 50 to 40 answered %v, want it refused naming legion_infra, claims and n_tup_upd", err)
+		!strings.Contains(err.Error(), "claims") || !strings.Contains(err.Error(), "updates fell") {
+		t.Errorf("claims' updates falling from 50 to 40 answered %v, want no pair, the refusal naming legion_infra, claims and its updates", err)
 	}
 }
 
@@ -571,10 +545,6 @@ func neighbourTestWritesRun(t *testing.T, writesOnly bool, hour time.Time, multi
 	return path
 }
 
-// TestTheWritesAloneWorkFeedsTheFactorAtItsMultiple: the work a run of the writes alone measured
-// (neighbour-cpu of a -writes-only run, 2 s a minute of legion_infra's at ten times) is W10, posted
-// per minute, and legion_infra's factor takes W10 over ten from its 2 s of work: (2 - 0.2) / 1.5;
-// the work of a run of the whole load, or of another hour or multiple, is refused by name.
 func TestTheWritesAloneWorkFeedsTheFactorAtItsMultiple(t *testing.T) {
 	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
 	t.Cleanup(srv.Close)
@@ -612,14 +582,6 @@ func TestTheWritesAloneWorkFeedsTheFactorAtItsMultiple(t *testing.T) {
 	}
 }
 
-// TestTheNeighbourProfileCheckRecomputesItFromTheSeries: a profile recomputed from the series of
-// its hour at ten times, with its catalog snapshot pair, its seed sizes and the W10 it posts,
-// holds; one stored at one times, one of another hour of the stored window, one whose borrowed mix
-// runs at its lender's own calls, one whose own statements run unscaled, one whose factor takes
-// W10 out unscaled or not at all, one that scales a sparse minute on its own handful of calls or
-// holds no sparse minute, one that leaves legion_bet_v2 on its own statement, and one whose writes
-// or table shares differ each fail, naming what differs; so does the check given another pair,
-// naming both hashes, or no pair; and -writes-work is refused beside -check.
 func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	snapshots, _, newerAt := neighbourTestSnapshots(t, nil)
@@ -646,7 +608,7 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		t.Errorf("a check given -writes-work answered %v, want it refused", err)
 	}
 	other, _, otherNewerAt := neighbourTestSnapshots(t, func(_, newer *catalogSnapshot) {
-		neighbourTestSnapshotDatabase(newer, "broker").Tables[0].Bytes = 3100000
+		neighbourTestSnapshotDatabase(newer, "broker").Relations[0].Size = new(int64(3100000))
 	})
 	recorded, err := os.ReadFile(filepath.Join(snapshots, catalogTestFileName(newerAt)))
 	if err != nil {
@@ -727,6 +689,7 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		}, "legion_infra's statement s1's base calls"},
 		{"no sparse minutes", func(p *neighbourProfile) { database(p, "legion_infra").Mix.SparseMinutes = nil }, "legion_infra's base calls are the hour's mean"},
 		{"legion_bet_v2 left on its own statement", func(p *neighbourProfile) { database(p, "legion_bet_v2").Source = neighbourSourceOwn }, "legion_bet_v2's source"},
+		{"legion_bet_v2 no longer held", func(p *neighbourProfile) { database(p, "legion_bet_v2").Held = "" }, "legion_bet_v2 is held"},
 		{"another share of its work in its own statements", func(p *neighbourProfile) { database(p, "legion_bet_v2").OwnMixWorkShare = 0.2 }, "legion_bet_v2's own statements hold"},
 		{"inserts at one times", func(p *neighbourProfile) { database(p, "legion_infra").Writes.Operations[0].Statements[3] = 30 }, "legion_infra's INSERT statements"},
 		{"a tuple-only minute with no synthetic statement", func(p *neighbourProfile) {
@@ -755,9 +718,6 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 	}
 }
 
-// TestTheNeighbourProfileCheckRecomputesTheTier: the tier a neighbour-cpu.json posts holds against
-// the check where the profile's target and the CPU its tier runs measured give it, and is refused,
-// named, where it is one step dearer or of another profile.
 func TestTheNeighbourProfileCheckRecomputesTheTier(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	snapshots, _, _ := neighbourTestSnapshots(t, nil)
@@ -813,12 +773,6 @@ func everyNeighbourMinute(v float64) neighbourMinutes {
 	return out
 }
 
-// TestTheNeighboursTierIsTheCheapestThatHoldsThenOneStepAtATime: the tier is the cheapest of 32, 48,
-// 64 and 96 vCPUs whose 65% holds the target's p95 and 85% its highest minute; where no run of the
-// load alone measured that tier it names the run to make; a run that misses there moves it one
-// step, to the next tier and no further while that one holds; a run on a cheaper tier than the
-// target's counts for nothing; and a target past 96 vCPUs, or a load that misses on every tier,
-// names no tier.
 func TestTheNeighboursTierIsTheCheapestThatHoldsThenOneStepAtATime(t *testing.T) {
 	target := everyNeighbourMinute(25)
 	for m := range 3 {
@@ -856,9 +810,6 @@ func TestTheNeighboursTierIsTheCheapestThatHoldsThenOneStepAtATime(t *testing.T)
 	}
 }
 
-// TestTheNeighbourProfileRefusesSeriesThatDoNotCoverTheHour: an hour outside the stored window, a
-// minute the instance's CPU lacks, and a seed sizes file it cannot take are each refused by name,
-// and none writes a profile.
 func TestTheNeighbourProfileRefusesSeriesThatDoNotCoverTheHour(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	if _, _, err := runNeighbourTestProfile(t, dir, storedTestStart.Add(3*time.Hour)); err == nil || !strings.Contains(err.Error(), "does not hold the hour") {
@@ -883,12 +834,6 @@ func TestTheNeighbourProfileRefusesSeriesThatDoNotCoverTheHour(t *testing.T) {
 	}
 }
 
-// TestTheIdleRuleWeighsADatabasesWritesAndStatementsAgainstPostgres: a database is idle in the hour
-// when its series count no tuple inserted, updated or deleted and its statements are at most 1.1
-// times postgres's: 66 statements beside postgres's 60 are idle, 67 are not, and 66 with one tuple
-// written are not; an idle database names its statements beside postgres's, one with no series in
-// the hour says so, and each records whether its series exist in the hour; and series that hold no
-// statement of postgres in the hour are refused, naming postgres.
 func TestTheIdleRuleWeighsADatabasesWritesAndStatementsAgainstPostgres(t *testing.T) {
 	sixtySix := everyMinute(1).with(2, 0, 1, 2, 3, 4, 5)
 	for _, c := range []struct {
@@ -944,11 +889,6 @@ func TestTheIdleRuleWeighsADatabasesWritesAndStatementsAgainstPostgres(t *testin
 	}
 }
 
-// TestAnIdleNeighbourCarriesNoLoadAndNoTarget: ledger, idle by the rule though Query Insights gives
-// it work, a statement of its own and block reads, takes no mix, statements, fitted reads, writes,
-// factor or target, posts its own series at one times beside it, and is left out of its group's
-// databases, of each group target (CPU, own work, disk and buffer cache blocks) and of every
-// source's share of the work.
 func TestAnIdleNeighbourCarriesNoLoadAndNoTarget(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, func(f *storedTestFixture) {
 		f.insights(neighbourSeriesAggExec, "ledger", map[string]string{"user": "ledger"}, everyMinute(1e6))
@@ -1001,20 +941,14 @@ func TestAnIdleNeighbourCarriesNoLoadAndNoTarget(t *testing.T) {
 	}
 }
 
-// TestANeighbourTheCatalogSnapshotCannotReadIsBuiltEmptyWhenIdleAndRefusedWhenNot: with a pair, the
-// profile records each snapshot's time and hash beside its rule; ledger, which the snapshot cannot
-// read and which is idle, takes no relation and is named as built empty; legion_bet_v2, which it
-// cannot read and which carries load, takes the dry run's seed sizes where they hold it and is
-// refused, naming it and the snapshot's reason, where they do not; a database the series name and
-// the snapshot does not hold is excluded as such, and -sources naming it is refused; with seed
-// sizes alone the profile records no pair, says its sizes are the seed's and carries the databases
-// of the series and the seed sizes; and with neither it is refused.
-func TestANeighbourTheCatalogSnapshotCannotReadIsBuiltEmptyWhenIdleAndRefusedWhenNot(t *testing.T) {
+func TestANeighbourTheCatalogSnapshotCannotReadIsBuiltEmptyOrHeld(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, func(f *storedTestFixture) {
 		f.database(neighbourSeriesTransactions, "legion_retired", map[string]string{"transaction_type": "commit"}, everyMinute(5))
 	})
 	hour := storedTestHour.Format(time.RFC3339)
-	snapshots, olderAt, newerAt := neighbourTestSnapshots(t, nil)
+	snapshots, olderAt, newerAt := neighbourTestSnapshots(t, func(_, newer *catalogSnapshot) {
+		*neighbourTestSnapshotDatabase(newer, "legion_vlx") = catalogTestUnreadable("legion_vlx", "private")
+	})
 	seed := neighbourTestFile(t, "seed.csv", neighbourTestSeedSizesCSV)
 	p, _, err := runNeighbourTestProfileOf(t, "-series", dir, "-hour", hour, "-catalog-snapshots", snapshots, "-seed-sizes", seed)
 	if err != nil {
@@ -1037,21 +971,29 @@ func TestANeighbourTheCatalogSnapshotCannotReadIsBuiltEmptyWhenIdleAndRefusedWhe
 	gap := func(d neighbourDatabase, text string) bool {
 		return slices.ContainsFunc(d.Gaps, func(g string) bool { return strings.Contains(g, text) })
 	}
-	if ledger := profileDatabase(t, p, "ledger"); ledger.SizeSource != neighbourSizeEmpty || len(ledger.Relations) != 0 ||
+	if ledger := profileDatabase(t, p, "ledger"); ledger.SizeSource != neighbourSizeEmpty || len(ledger.Relations) != 0 || ledger.Held != "" ||
 		!gap(ledger, "not readable in the catalog snapshot (no_connect): built as an empty database") {
-		t.Errorf("ledger's sizes are %s, %+v with gaps %v; want it built empty, said why", ledger.SizeSource, ledger.Relations, ledger.Gaps)
+		t.Errorf("ledger's sizes are %s, %+v with gaps %v, held %q; want it built empty, said why, holding nothing", ledger.SizeSource, ledger.Relations, ledger.Gaps, ledger.Held)
 	}
-	if bet := profileDatabase(t, p, "legion_bet_v2"); bet.SizeSource != neighbourSizeSeed || !gap(bet, "no_connect") || !gap(bet, "-seed-sizes") {
-		t.Errorf("legion_bet_v2's sizes are %s with gaps %v; want the seed's, said why", bet.SizeSource, bet.Gaps)
+	if bet := profileDatabase(t, p, "legion_bet_v2"); bet.SizeSource != neighbourSizeSeed || !gap(bet, "-seed-sizes") ||
+		!strings.Contains(bet.Held, "(no_connect)") || !strings.Contains(bet.Held, "not idle") {
+		t.Errorf("legion_bet_v2's sizes are %s with gaps %v, held %q; want the seed's, held as no_connect and not idle", bet.SizeSource, bet.Gaps, bet.Held)
+	}
+	if vlx := profileDatabase(t, p, "legion_vlx"); vlx.SizeSource != neighbourSizeUnreadable || len(vlx.Relations) != 0 ||
+		!strings.Contains(vlx.Held, "(private)") || !strings.Contains(vlx.Held, "and idle") {
+		t.Errorf("legion_vlx's sizes are %s, %+v, held %q; want no relation, unreadable, held as private though idle", vlx.SizeSource, vlx.Relations, vlx.Held)
 	}
 	if !slices.ContainsFunc(p.Excluded, func(e neighbourExcluded) bool {
 		return e.Name == "legion_retired" && e.Reason == "not in the catalog snapshot"
 	}) {
 		t.Errorf("the profile excludes %+v, want legion_retired, not in the catalog snapshot", p.Excluded)
 	}
-	if _, _, err := runNeighbourTestProfileOf(t, "-series", dir, "-hour", hour, "-catalog-snapshots", snapshots); err == nil ||
-		!strings.Contains(err.Error(), "legion_bet_v2") || !strings.Contains(err.Error(), "no_connect") {
-		t.Errorf("legion_bet_v2, not readable and carrying load, with no seed sizes answered %v, want it refused naming it and why", err)
+	p, _, err = runNeighbourTestProfileOf(t, "-series", dir, "-hour", hour, "-catalog-snapshots", snapshots)
+	if err != nil {
+		t.Fatalf("neighbour-profile with no seed sizes for legion_bet_v2, not readable and carrying load: %v", err)
+	}
+	if bet := profileDatabase(t, p, "legion_bet_v2"); bet.SizeSource != neighbourSizeUnreadable || len(bet.Relations) != 0 || !strings.Contains(bet.Held, "(no_connect)") {
+		t.Errorf("legion_bet_v2 with no seed sizes takes %s, %+v, held %q; want no relation, unreadable, held", bet.SizeSource, bet.Relations, bet.Held)
 	}
 	sources := neighbourTestFile(t, "sources.csv", "database,source\nlegion_retired,idle\n")
 	if _, _, err := runNeighbourTestProfileOf(t, "-series", dir, "-hour", hour, "-catalog-snapshots", snapshots, "-seed-sizes", seed, "-sources", sources); err == nil ||
@@ -1075,5 +1017,20 @@ func TestANeighbourTheCatalogSnapshotCannotReadIsBuiltEmptyWhenIdleAndRefusedWhe
 	}
 	if _, _, err := runNeighbourTestProfileOf(t, "-series", dir, "-hour", hour); err == nil || !strings.Contains(err.Error(), "-catalog-snapshots") {
 		t.Errorf("a profile with neither a pair nor seed sizes answered %v, want it refused", err)
+	}
+}
+
+func TestAnIdleSourceOverrideDoesNotReleaseUnreadableLoad(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	snapshots, _, _ := neighbourTestSnapshots(t, nil)
+	sources := neighbourTestFile(t, "sources.csv", "database,source\nlegion_bet_v2,idle\n")
+	p, _, err := runNeighbourTestProfileOf(t, "-series", dir, "-hour", storedTestHour.Format(time.RFC3339),
+		"-catalog-snapshots", snapshots, "-sources", sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bet := profileDatabase(t, p, "legion_bet_v2")
+	if bet.SizeSource != neighbourSizeUnreadable || !strings.Contains(bet.Held, "not idle") {
+		t.Errorf("an idle source override gives unreadable legion_bet_v2 sizes %s, held %q; want it still held for its replayed load", bet.SizeSource, bet.Held)
 	}
 }

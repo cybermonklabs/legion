@@ -289,6 +289,7 @@ type neighbourDatabase struct {
 	Writes          *neighbourWrites        `json:"writes,omitempty"`
 	SizeSource      string                  `json:"size_source"`
 	Relations       []neighbourRelation     `json:"relations"`
+	Held            string                  `json:"held,omitempty"`
 	Distribution    neighbourDistribution   `json:"distribution"`
 	Gaps            []string                `json:"gaps,omitempty"`
 }

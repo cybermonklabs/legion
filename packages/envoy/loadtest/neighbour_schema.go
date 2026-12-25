@@ -87,14 +87,19 @@ database:
   dispatch    the replay's database's siblings (dispatch_stg): `+neighbourSchemaSources[neighbourSchemaDispatch].dir+`
   catalog     any other database (ledger): the DDL the newer snapshot of the catalog snapshot pair
               in -catalog-snapshots (chosen as neighbour-profile chooses it) gives for it, as one
-              migration: its schemas other than public; its tables, each with its columns' names,
-              types and not-null, and a partitioned table's partition key; each partition after its
+              migration: its schemas other than public; its tables and materialized views, each with
+              its columns' names, types and not-null, a materialized view a plain table of its
+              columns since the snapshot holds no view's definition, and a partitioned table's
+              partition key; each partition after its
               parent, with its bound; each constraint, keys and unique constraints before foreign
               keys, one whose table already holds a constraint of its name (a partition its
               parent's, a column its not-null) not added again; and each index but one a constraint
               of its table makes. A column type the database does not know fails the apply,
-              naming the type. A database the snapshot names as not readable takes a set of no
-              migration, which neighbour-seed makes as an empty database.
+              naming the type.
+A database the newer snapshot names as not readable takes a set of no migration, which
+neighbour-seed makes as an empty database, held where the profile holds it. The exception is a
+repository-backed database sized from a dry run's seed sizes (size_source seed): it takes its
+repository's migrations and neighbour-seed fills it to those sizes, without clearing its hold.
 Each set is read at -schema-at, or at -release SET=COMMIT where given; -release DATABASE=COMMIT
 reads one database's set at its own commit, as a set named SET@COMMIT, where that database's
 service ran another release than the set's (the daemons of different projects). Migrations are read as
@@ -165,13 +170,17 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases map[stri
 	}
 	for _, d := range p.Databases {
 		name := d.Schema
-		if name == neighbourSchemaCatalog {
+		var snapshot catalogSnapshotDatabase
+		var inSnapshot bool
+		if pair != nil {
+			snapshot, inSnapshot = pair.newer.snapshot.database(d.Name)
+		}
+		if name == neighbourSchemaCatalog || (inSnapshot && snapshot.State == catalogStateNotReadable && d.SizeSource != neighbourSizeSeed) {
 			if pair == nil {
 				f.Gaps[d.Name] = "its schema is in no repository and no -catalog-snapshots gives it"
 				continue
 			}
-			snapshot, ok := pair.newer.snapshot.database(d.Name)
-			if !ok {
+			if !inSnapshot {
 				f.Gaps[d.Name] = fmt.Sprintf("its schema is in no repository and the newer catalog snapshot %s does not hold it", pair.newer.name())
 				continue
 			}

@@ -241,6 +241,7 @@ type campaignDatabaseLoad struct {
 	OutsidePair    bool    `json:"outside_pair,omitempty"`
 	Neighbour      bool    `json:"neighbour,omitempty"`
 	ReplayedSeries bool    `json:"replayed_series,omitempty"`
+	Held           string  `json:"held,omitempty"`
 	Holds          bool    `json:"holds,omitempty"`
 }
 
@@ -390,6 +391,7 @@ func (c *campaign) readInstanceLoad(ctx context.Context) error {
 type campaignLoadBasis struct {
 	pair       []string
 	replayed   map[string]bool
+	held       map[string]string
 	dispatchDB string
 }
 
@@ -398,9 +400,12 @@ func (c *campaign) loadBasis() (campaignLoadBasis, error) {
 	if err != nil {
 		return campaignLoadBasis{}, err
 	}
-	b := campaignLoadBasis{replayed: map[string]bool{}, dispatchDB: p.Instance.DispatchDatabase}
+	b := campaignLoadBasis{replayed: map[string]bool{}, held: map[string]string{}, dispatchDB: p.Instance.DispatchDatabase}
 	for _, d := range p.Databases {
 		b.replayed[d.Name] = d.ReplayedSeries
+		if d.Held != "" {
+			b.held[d.Name] = d.Held
+		}
 	}
 	if pair := c.st.CatalogPair; pair != nil {
 		for _, d := range pair.Databases {
@@ -467,7 +472,7 @@ func (l *campaignInstanceLoad) measure(dir string, basis campaignLoadBasis) erro
 	delete(series, "")
 	load := func(name string) campaignDatabaseLoad {
 		db := campaignDatabaseLoad{Name: name, Load: campaignLoadHas, Transactions: f.transactions[name].sum(), Statements: f.statements[name].sum(),
-			Neighbour: neighbourGroupOf(name, basis.dispatchDB) != "", ReplayedSeries: basis.replayed[name]}
+			Neighbour: neighbourGroupOf(name, basis.dispatchDB) != "", ReplayedSeries: basis.replayed[name], Held: basis.held[name]}
 		for _, w := range neighbourWriteOperations {
 			db.Tuples += f.tuplesByOperation[name][w.op].sum()
 		}
@@ -478,7 +483,7 @@ func (l *campaignInstanceLoad) measure(dir string, basis campaignLoadBasis) erro
 		case idle:
 			db.Load = neighbourSourceIdle
 		}
-		db.Holds = db.Neighbour && !idle && !db.ReplayedSeries
+		db.Holds = db.Neighbour && (db.Held != "" || (!idle && !db.ReplayedSeries))
 		return db
 	}
 	var dbs []campaignDatabaseLoad
@@ -506,16 +511,26 @@ func (l *campaignInstanceLoad) held() []string {
 	return out
 }
 
-func (l *campaignInstanceLoad) heldText() string {
-	var dbs []string
+func (l *campaignInstanceLoad) heldWhy() string {
+	var hour, parts []string
 	for _, db := range l.Databases {
-		if db.Holds {
-			dbs = append(dbs, fmt.Sprintf("%s (%.0f transactions, %.0f statements, %.0f tuples written)", db.Name, db.Transactions, db.Statements, db.Tuples))
+		switch {
+		case !db.Holds:
+		case db.Held != "":
+			parts = append(parts, fmt.Sprintf("%s, held by the neighbour profile: %s", db.Name, db.Held))
+		default:
+			hour = append(hour, fmt.Sprintf("%s (%.0f transactions, %.0f statements, %.0f tuples written)", db.Name, db.Transactions, db.Statements, db.Tuples))
 		}
 	}
-	return fmt.Sprintf("in the hour from %s to %s, which ends at the first dump's snapshot, %s, each not idle beside %s's %.0f statements, had no series in the replayed hour: "+
-		"no counted run starts until INFRA-7170's architect rules on them (-resume -load-ruling REFERENCE)",
-		stampUTC(l.Start), stampUTC(l.End), strings.Join(dbs, ", "), neighbourIdleBaseline, l.Baseline)
+	if len(hour) > 0 {
+		parts = append([]string{fmt.Sprintf("in the hour from %s to %s, which ends at the first dump's snapshot, %s, each not idle beside %s's %.0f statements, had no series in the replayed hour",
+			stampUTC(l.Start), stampUTC(l.End), strings.Join(hour, ", "), neighbourIdleBaseline, l.Baseline)}, parts...)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (l *campaignInstanceLoad) heldText() string {
+	return l.heldWhy() + ": no counted run starts until INFRA-7170's architect rules on them (-resume -load-ruling REFERENCE)"
 }
 
 func (l *campaignInstanceLoad) summary() string {
@@ -524,6 +539,9 @@ func (l *campaignInstanceLoad) summary() string {
 		parts[i] = fmt.Sprintf("%s %s (%.0f transactions, %.0f statements, %.0f tuples written)", db.Name, db.Load, db.Transactions, db.Statements, db.Tuples)
 		if db.OutsidePair {
 			parts[i] += ", not in the newer catalog snapshot"
+		}
+		if db.Held != "" {
+			parts[i] += ", held by the neighbour profile"
 		}
 		if db.Holds {
 			parts[i] += ", holding the counted runs"
@@ -572,7 +590,7 @@ func (c *campaign) catalogText() string {
 		return b.String()
 	}
 	fmt.Fprintf(&b, "\nThe sizes the neighbour profile took (%s):\n\n| Database | Sizes | Bytes |\n| --- | --- | ---: |\n", profile.Sizes.Rule)
-	var writes, idle []string
+	var writes, idle, held []string
 	for _, d := range profile.Databases {
 		var bytes int64
 		for _, r := range d.Relations {
@@ -589,6 +607,9 @@ func (c *campaign) catalogText() string {
 		if s := d.IdleSeries; s != nil {
 			idle = append(idle, fmt.Sprintf("| %s | %s | %.0f | %.0f | %.0f | %.0f |\n", d.Name, d.SourceWhy, s.Transactions.sum(), s.Statements.sum(), s.Disk.sum(), s.BufferCache.sum()))
 		}
+		if d.Held != "" {
+			held = append(held, fmt.Sprintf("| %s | %s |\n", d.Name, d.Held))
+		}
 	}
 	if len(writes) > 0 {
 		b.WriteString("\nEach operation's writes, divided across its tables by the pair's pg_stat_user_tables counts, each table's tuples between the two snapshots and its share:\n\n" +
@@ -597,6 +618,11 @@ func (c *campaign) catalogText() string {
 	if len(idle) > 0 {
 		b.WriteString("\nEach idle database, which carries no load and no target, with its series over the replayed hour at one times:\n\n" +
 			"| Database | Why | Transactions | Statements | Disk blocks | Buffer cache blocks |\n| --- | --- | ---: | ---: | ---: | ---: |\n" + strings.Join(idle, ""))
+	}
+	if len(held) > 0 {
+		b.WriteString("\nEach database the neighbour profile holds, built as an empty database or on the dry run's seed sizes: in a counted campaign it holds every counted run " +
+			"until INFRA-7170's architect rules on it (-resume -load-ruling REFERENCE, the ruling the first dump's hour takes), and it holds no dry run:\n\n" +
+			"| Database | Why |\n| --- | --- |\n" + strings.Join(held, ""))
 	}
 	return b.String()
 }
@@ -611,12 +637,11 @@ func (c *campaign) loadLine() string {
 		}
 		return fmt.Sprintf("Production's databases' load in the hour is not read yet (%s): no counted run starts until it is, and each advance reads it again.", why)
 	case len(l.held()) == 0:
-		return "Each neighbour database that is not idle in the hour had series in the replayed hour, so no counted run waits for a ruling on its load."
+		return "Each neighbour database that is not idle in the hour had series in the replayed hour, and the neighbour profile holds none, so no counted run waits for a ruling."
 	case l.Ruling == "":
-		return fmt.Sprintf("%s, not idle in the hour, had no series in the replayed hour: no counted run starts until INFRA-7170's architect rules on them (-resume -load-ruling REFERENCE).",
-			strings.Join(l.held(), ", "))
+		return fmt.Sprintf("%s hold every counted run until INFRA-7170's architect rules on them (-resume -load-ruling REFERENCE). Why each is held: %s.", strings.Join(l.held(), ", "), l.heldWhy())
 	}
-	return fmt.Sprintf("%s, not idle in the hour, had no series in the replayed hour; INFRA-7170's architect ruled on them at %s: %s.", strings.Join(l.Ruled, ", "), stampUTC(*l.RuledAt), l.Ruling)
+	return fmt.Sprintf("%s held every counted run until INFRA-7170's architect ruled on them at %s: %s. Why each was held: %s.", strings.Join(l.Ruled, ", "), stampUTC(*l.RuledAt), l.Ruling, l.heldWhy())
 }
 
 func (c *campaign) loadWaits() bool {
@@ -1213,8 +1238,8 @@ func (c *campaign) loadRulingWait() error {
 		return err
 	}
 	l := c.st.InstanceLoad
-	return fmt.Errorf("%w: %s, not idle from %s to %s, the hour that ends at the first dump's snapshot, had no series in the replayed hour: INFRA-7170's architect's ruling on them, -load-ruling REFERENCE, before any counted run starts",
-		errCampaignWaits, strings.Join(l.held(), ", "), stampUTC(l.Start), stampUTC(l.End))
+	return fmt.Errorf("%w: %s hold every counted run (%s): INFRA-7170's architect's ruling on them, -load-ruling REFERENCE, before any counted run starts",
+		errCampaignWaits, strings.Join(l.held(), ", "), l.heldWhy())
 }
 
 func (c *campaign) recallOnly(ctx context.Context, d *campaignDump) error {
@@ -2015,7 +2040,7 @@ func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string, bo
 			return runLateOwnSteps, fmt.Sprintf("late from its own steps: production's databases' load, which no counted run starts before, was not read by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready",
 				stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), true
 		case runLateForLoadRuling:
-			return runLateForLoadRuling, fmt.Sprintf("late for INFRA-7170's architect's ruling on the load of %s at the first dump's hour: no counted run started until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
+			return runLateForLoadRuling, fmt.Sprintf("late for INFRA-7170's architect's ruling on %s, which hold the counted runs: no counted run started until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
 				strings.Join(c.st.InstanceLoad.held(), ", "), stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), true
 		}
 	}
@@ -6159,7 +6184,7 @@ func (c *campaign) writeResults() error {
 			fmt.Fprintf(&b, "\nEach database the newer catalog snapshot names, then each other one that Cloud Monitoring's series by database name, with its transactions, statements "+
 				"and tuples inserted, updated and deleted over the hour (%s, %s and %s): idle where it wrote no tuple and ran at most %g times %s's %.0f statements, "+
 				"no series where it has none, load otherwise. A neighbour database (neither the replay's database nor a system database) that is not idle and had no series "+
-				"in the replayed hour, as the neighbour profile records it, holds every counted run until INFRA-7170's architect rules.\n\n",
+				"in the replayed hour, as the neighbour profile records it, and each database the profile holds, holds every counted run until INFRA-7170's architect rules.\n\n",
 				campaignTransactionsMetric, campaignStatementsMetric, campaignTuplesMetric, neighbourIdleStatementRatio, neighbourIdleBaseline, l.Baseline)
 			b.WriteString("| Database | In the newer snapshot | Load | Transactions | Statements | Tuples written | Series in the replayed hour | Holds |\n" +
 				"| --- | --- | --- | ---: | ---: | ---: | --- | --- |\n")
@@ -6426,8 +6451,9 @@ carry. In order:
   1. At its start, the catalog snapshot pair, from -catalog-store gs://BUCKET[/PREFIX] with this
      pod's own Google identity (Cloud Storage's JSON API: the objects snapshots/<start>.json under
      it, read from the newest backwards until the pair is read) or from -catalog-snapshots DIR, one
-     of the two: the newest usable snapshot and the newest usable one started 50 to 70 minutes
-     before it, as neighbour-profile chooses them, each snapshot not usable skipped with why. Only
+     of the two: the newest usable snapshot with a usable one started 50 to 70 minutes before it
+     and no counter fallen between them, and the newest such one, as neighbour-profile chooses
+     them, each snapshot not usable skipped and each pair whose counter fell passed over, with why. Only
      the pair's two files are kept, in -state's inputs/catalog-snapshots, and state.json keeps the
      source and each snapshot's time, completeness and hash; no Job and no file to attach takes the
      pair. A counted campaign whose store or directory holds no usable pair, or a pair either of
@@ -6436,9 +6462,8 @@ carry. In order:
      pair is there. A dry run with no usable pair runs on the profile's seed sizes, and its result
      says so. -neighbour-profile must record the pair the campaign holds (sizes.older and
      sizes.newer), or seed sizes in a dry run with none: a profile of another pair, or of seed
-     sizes beside a usable pair, is refused naming both, to be made again with neighbour-profile;
-     a counted campaign also refuses a profile with a database whose size_source is seed, naming
-     each with the newer snapshot's reason FOR INFRA-9502'S ARCHITECT. neighbour-schema runs once in
+     sizes beside a usable pair, is refused naming both, to be made again with neighbour-profile.
+     neighbour-schema runs once in
      the pod with -catalog-snapshots the kept pair. -resume keeps the pair, however old it is by
      then. Before the first create: production's instance must not start with -instance-prefix;
      -harness-loadgen's stub-embed -h must list -query-delays (the Jobs' stub draws production's
@@ -6472,15 +6497,18 @@ carry. In order:
      no series where it has none, load otherwise; state.json keeps each with its transactions,
      statements and tuples written. A neighbour database (neither the profile's dispatch_database
      nor a system database) that is not idle and had no series in the replayed hour (the profile
-     records no replayed_series for it, or does not hold it) holds every counted run until -resume
-     -load-ruling REFERENCE brings INFRA-7170's architect's ruling, one for every such database,
-     which state.json keeps with each database it covers. Each is posted FOR INFRA-7170'S ARCHITECT
-     with its transactions, statements and tuples written beside postgres's statements, and a
+     records no replayed_series for it, or does not hold it), and each database the profile holds
+     (held: one the newer snapshot cannot read, except one idle and not readable for want of CONNECT), holds every
+     counted run until -resume -load-ruling REFERENCE brings INFRA-7170's architect's ruling, one
+     for every such database, which state.json keeps with each database it covers; nothing holds a
+     dry run. Each is posted FOR INFRA-7170'S ARCHITECT, one of the hour with its transactions,
+     statements and tuples written beside postgres's statements, one the profile holds with why, and a
      queued run whose copy was ready in time and that the ruling's wait made late goes to the next
      dump late for that ruling (late_cause for_load_ruling in the plan), counting toward no stop and
      no hold. The result posts the pair (its source, each snapshot's time, completeness and hash,
      and each database the newer snapshot names with its state and reason), the sizes and per-table
-     write shares the profile took from it, each idle database with its series, and each database
+     write shares the profile took from it, each idle database with its series, each database the
+     profile holds with why, and each database
      of the hour with its load, posting no catalog definition; it and post-database.md name the
      stored pages and fetch.json to attach to the issue. cluster.sh catalog --namespace --image
      --out writes Cloud SQL's SKU list into
@@ -6777,7 +6805,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
 	catalogStore := fs.String("catalog-store", "", "gs://BUCKET[/PREFIX], the store of agent-infra's catalog snapshots, each an object snapshots/<start>.json under it, which the campaign lists and reads at its start with this pod's own Google identity, from the newest backwards until it holds the pair, and keeps only the pair in -state's inputs/catalog-snapshots (one of it and -catalog-snapshots is required to start)")
 	catalogSnapshots := fs.String("catalog-snapshots", "", "a directory of catalog snapshots, one .json file a CronJob run, in place of -catalog-store, for a test or a pair fetched by hand")
-	loadRuling := fs.String("load-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on each database that is not idle in the hour that ends at the first dump's snapshot and had no series in the replayed hour, without which no counted run starts; one ruling answers every such database")
+	loadRuling := fs.String("load-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on each database that holds the counted runs: each not idle in the hour that ends at the first dump's snapshot that had no series in the replayed hour, and each the neighbour profile holds, without which no counted run starts; one ruling answers every such database")
 	dryRunSteps := fs.String("dry-run-steps", "", "the dry run's prepared copy's prepare.json, each step's start and end at multiple 1, posted beside each question for the window's ruling (required but with -dry-run, whose own prepared copy's are)")
 	tenTimesSteps := fs.String("ten-times-steps", "", "the record of a copy made at ten times, its steps as prepare.json gives them, such as the harness's own ten-times copy's where it has run, posted beside each question for the window's ruling (default: the dump's prepared copy's own)")
 	dryRun := fs.Bool("dry-run", false, "this campaign is the dry run: its runs' hub claims are sized from every byte sent, and each run that replays must measure the hub store's growth by stream, posted in hub-growth.json")
@@ -7132,9 +7160,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 			case l == nil || l.ReadAt == nil:
 				return errors.New("-load-ruling answers no wait: production's databases' load at the first dump's hour is not read yet")
 			case len(l.held()) == 0:
-				return errors.New("-load-ruling answers no wait: each neighbour database that is not idle in the hour that ends at the first dump's snapshot had series in the replayed hour")
+				return errors.New("-load-ruling answers no wait: each neighbour database that is not idle in the hour that ends at the first dump's snapshot had series in the replayed hour, and the neighbour profile holds none")
 			case l.Ruling != "":
-				return fmt.Errorf("-load-ruling answers no wait: INFRA-7170's architect ruled on the load of %s already: %s", strings.Join(l.Ruled, ", "), l.Ruling)
+				return fmt.Errorf("-load-ruling answers no wait: INFRA-7170's architect ruled on %s already: %s", strings.Join(l.Ruled, ", "), l.Ruling)
 			}
 			at := c.now()
 			l.Ruling, l.RuledAt, l.Ruled = *loadRuling, &at, l.held()
@@ -7809,7 +7837,7 @@ func (c *campaign) takeCatalogPair(ctx context.Context, in campaignStart, cfg ca
 			if err := os.WriteFile(kept, bodies[f.name()], 0o644); err != nil {
 				return nil, err
 			}
-			held.Snapshots = append(held.Snapshots, campaignCatalogSnapshot{Role: []string{"newer", "older"}[i], File: kept, StartedAt: f.snapshot.StartedAt,
+			held.Snapshots = append(held.Snapshots, campaignCatalogSnapshot{Role: []string{"newer", "older"}[i], File: kept, StartedAt: f.snapshot.Started,
 				Complete: f.snapshot.Complete, SHA256: f.sha256})
 		}
 		for _, d := range pair.newer.snapshot.Databases {
@@ -7826,25 +7854,6 @@ func (c *campaign) takeCatalogPair(ctx context.Context, in campaignStart, cfg ca
 	}
 	if err := checkCampaignProfile(profile, pair, held.None); err != nil {
 		return nil, err
-	}
-	if cfg.DryRun {
-		return held, nil
-	}
-	var seeded []string
-	for _, d := range profile.Databases {
-		if d.SizeSource != neighbourSizeSeed {
-			continue
-		}
-		why := "not in the newer catalog snapshot"
-		if s, ok := pair.newer.snapshot.database(d.Name); ok {
-			why = "not readable in the newer catalog snapshot: " + s.Reason
-		}
-		seeded = append(seeded, fmt.Sprintf("%s (%s)", d.Name, why))
-	}
-	if len(seeded) > 0 {
-		c.say("FOR INFRA-9502'S ARCHITECT: the counted campaign starts no wave: -neighbour-profile sizes %s from the dry run's seed sizes, and the spec has no way to size "+
-			"a database that carries load where the catalog snapshot cannot read it", strings.Join(seeded, ", "))
-		return nil, fmt.Errorf("-neighbour-profile sizes %s from the dry run's seed sizes, on which only a dry run runs", strings.Join(seeded, ", "))
 	}
 	return held, nil
 }

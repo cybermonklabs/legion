@@ -1493,7 +1493,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 				case gone:
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps: n4-48's Hyperdisk copy %s died before its clone, planned in wave %d for %s", copyName, w.Wave, stamp(r.CloneStart))
 				case r.LateCause == runLateForLoadRuling:
-					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7170's architect's ruling on the load of a database at the first dump's hour, which no counted run started before, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
+					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7170's architect's ruling on a neighbour database that holds the counted runs, either one not idle at the first dump's hour with no series in the replayed hour or one the neighbour profile holds because the catalog snapshot cannot read it, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.LateCause == runLateForSearchIndexFix:
 					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7302's fix of its copy's search index build, until which its copy makes no clone, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.RecallWait:
@@ -2875,7 +2875,7 @@ that a run, a -derived move or a -plan names:
     and patch its clone); a planned run with no run directory of a copy that died (-copy-died) goes
     there too, counting toward no stop and no hold, but one of n4-48's Hyperdisk copy (a -plan copy
     that is moved) late from its own steps; one the campaign marked late_cause for_load_ruling
-    is late for INFRA-7170's architect's ruling on a database's load at the first dump's hour,
+    is late for INFRA-7170's architect's ruling on a database not idle at the first dump's hour with no replayed series, or one the neighbour profile holds because the catalog snapshot cannot read it,
     and one it marked for_search_index_fix late for INFRA-7302's fix of its copy's search index
     build, each counting toward no stop and no hold;
   - every other late run, of any kind and for any cause, goes to the next dump; a second run and

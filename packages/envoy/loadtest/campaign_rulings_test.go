@@ -39,14 +39,6 @@ func testLoadedDatabases(tc *testCampaign) {
 	}
 }
 
-// The campaign reads each database's transaction_count, statements_executed_count and
-// tuples_processed_count of production's instance from Cloud Monitoring over exactly the hour that
-// ends at the first dump's snapshot, every page of them, and stores the pages and that window in
-// its inputs. It lists each database the newer catalog snapshot names, then each other one the
-// series name, and judges each by the profile's idle rule: idle where it wrote no tuple and ran at
-// most 1.1 times postgres's statements, no series where it has none, load otherwise; it records
-// whether the profile holds series of it in the replayed hour, and whether it is a neighbour
-// database (not dispatch or a system database).
 func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
@@ -93,8 +85,6 @@ func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing
 	}
 }
 
-// A read of Cloud Monitoring that fails holds the counted runs but not the copies; each later
-// advance reads again and says why each read failed, and the read that holds stores its pages once.
 func TestCampaignHoldsItsRunsNotItsCopiesUntilTheLoadIsRead(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	tc.monitoring.fails[testStatementsMetric] = 6
@@ -132,8 +122,6 @@ func TestCampaignHoldsItsRunsNotItsCopiesUntilTheLoadIsRead(t *testing.T) {
 	}
 }
 
-// A campaign that starts within 165 s of the first dump's snapshot, before Cloud Monitoring shows
-// the hour's last points, reads nothing until then and reads the hour once after it.
 func TestCampaignReadsTheLoadOnceCloudMonitoringHoldsTheHour(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	tc.clock.at = testCampaignSnapshot.Add(time.Minute)
@@ -148,14 +136,6 @@ func TestCampaignReadsTheLoadOnceCloudMonitoringHoldsTheHour(t *testing.T) {
 	}
 }
 
-// A neighbour database that is not idle in the hour to the first dump's snapshot and had no series
-// in the replayed hour, legion_sandbox writing tuples where its profile records no series and
-// legion_new, which the profile does not hold, running more than 1.1 times postgres's statements,
-// holds every counted run: the copies are made but no run, and the campaign posts each for
-// INFRA-7170's architect with its transactions, statements and written tuples beside postgres's
-// statements; legion_infra, not idle but with series in the replayed hour, holds none. One
-// -resume -load-ruling REFERENCE answers both, the state recording each database it covers and the
-// result posting it; a -resume before it reads nothing again, and an empty ruling is refused.
 func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadTheReplayedHourDidNotHave(t *testing.T) {
 	const ruling = "dispatch://example/comment/load-ruling"
 	tc := newTestCampaign(t, nil)
@@ -207,8 +187,52 @@ func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadTheReplayedHourDidNotHa
 	}
 }
 
-// -resume keeps the pair the campaign started with, however old it is by then: it reads neither
-// the directory nor the store again and refuses nothing for the pair's age.
+func TestCampaignHoldsItsCountedRunsWhileTheProfileHoldsADatabaseUntilTheRuling(t *testing.T) {
+	const (
+		ruling = "dispatch://example/comment/load-ruling"
+		why    = "not readable in the newer catalog snapshot (no_connect) and not idle in the replayed hour"
+	)
+	held := func(tc *testCampaign) {
+		p := testNeighbourProfile(testCatalogPairRefs(t, argAfter(tc.start, "-catalog-snapshots")))
+		ledger := &p.Databases[slices.IndexFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == "ledger" })]
+		ledger.Source, ledger.Load, ledger.SizeSource, ledger.IdleSeries, ledger.Held = neighbourSourceFitted, true, neighbourSizeUnreadable, nil, why
+		writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), p)
+	}
+	tc := newTestCampaign(t, nil)
+	held(tc)
+	err := tc.run(tc.start...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-load-ruling") || testShapeRunsMade(tc) != 0 || len(tc.cluster.creates) == 0 {
+		t.Fatalf("with ledger held the campaign ended with %v and made %v, want its copies made, no run, and a wait for -load-ruling; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	line := ""
+	for l := range strings.Lines(tc.out.String()) {
+		if strings.Contains(l, "FOR INFRA-7170'S ARCHITECT:") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "ledger") || !strings.Contains(line, why) || !strings.Contains(line, "-load-ruling") {
+		t.Errorf("the line for INFRA-7170's architect %q does not name ledger with %q and the ruling it waits for; it printed:\n%s", line, why, &tc.out)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, "ledger") || !strings.Contains(result, why) {
+		t.Errorf("the result does not post ledger, held, with its reason:\n%s", result)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-load-ruling", ruling); err != nil || testShapeRunsMade(tc) == 0 {
+		t.Fatalf("with the ruling the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	if l := tc.stateNow().InstanceLoad; l == nil || l.Ruling != ruling || !slices.Equal(l.Ruled, []string{"ledger"}) {
+		t.Errorf("the state keeps %+v, want the ruling %s covering ledger", l, ruling)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, ruling) || !strings.Contains(result, why) {
+		t.Errorf("the result does not post the ruling %s on ledger, held:\n%s", ruling, result)
+	}
+	dry := newTestCampaign(t, nil)
+	held(dry)
+	if err := dry.run(testDryRunStart(dry.start)...); err != nil || testShapeRunsMade(dry) == 0 {
+		t.Errorf("the dry run on a profile that holds ledger ended with %v and made %v, want it held by nothing; it printed:\n%s", err, dry.cluster.creates, &dry.out)
+	}
+}
+
 func TestCampaignKeepsItsPairOnResumeHoweverOldItIs(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	testLoadedDatabases(tc)
@@ -230,14 +254,6 @@ func TestCampaignKeepsItsPairOnResumeHoweverOldItIs(t *testing.T) {
 	}
 }
 
-// A copy prepare made, the prepared copy or the A' copy, whose search index build breaks the rule
-// (the build failed, search_items_search is not the head's USING gin (project_key, kind, search)
-// WITH (fastupdate=off), or search_items_search_next or search_items_search_old is left) makes no
-// clone: no derive and no run of it is made, while the other copy, which keeps the rule, is cloned
-// with its own prepare.json alone. The campaign posts the copy with its read for INFRA-7302's and
-// INFRA-7170's architects, in its output and its result, and waits for -resume -search-index-fix
-// COPY@SNAPSHOT=REFERENCE, which comes with -resume alone and names a copy that waits; with the fix
-// its derive and its runs clone it, each given its prepare.json and the fix.
 func TestCampaignMakesNoCloneOfACopyWhoseSearchIndexBuildBreaksTheRule(t *testing.T) {
 	const fix = "dispatch://example/comment/search-index-fix"
 	for _, c := range []struct{ copy, shape, outcome, breaks string }{
@@ -328,10 +344,6 @@ func testClonesOf(tc *testCampaign, instance string) []string {
 	return out
 }
 
-// No run waits for a ruling where each neighbour database that is not idle in the hour had series
-// in the replayed hour: legion_sandbox idle by the rule at 66 statements beside postgres's 60 and no
-// tuple, or writing tuples where its profile records series in the replayed hour. -load-ruling then
-// answers no wait.
 func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -373,9 +385,6 @@ func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T
 	}
 }
 
-// The hour's databases are judged idle against postgres's statements, so a reading whose series
-// hold no statement of postgres is refused as the profile refuses it: no database is judged, the
-// campaign says why, no counted run starts, and each advance reads again.
 func TestCampaignRefusesTheHoursReadingWithNoStatementOfPostgres(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	delete(tc.monitoring.series[testStatementsMetric], "postgres")
@@ -395,13 +404,6 @@ func TestCampaignRefusesTheHoursReadingWithNoStatementOfPostgres(t *testing.T) {
 	}
 }
 
-// The result posts the pair (its source, each snapshot's time, completeness and hash, and each
-// database the newer names with its state and reason), what the profile took from it (each
-// database's bytes with their source and each operation's per-table shares), each idle database
-// with its series over the replayed hour, and each database at the first dump's hour with its load
-// and whether it is idle; production's databases and the neighbour comparison wait for no listing,
-// post-database.md names the pages to attach, and no column, index or constraint definition of the
-// catalog is posted.
 func TestCampaignPostsThePairAndWhatTheProfileTookFromItWithNoCatalogText(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
@@ -438,8 +440,6 @@ func TestCampaignPostsThePairAndWhatTheProfileTookFromItWithNoCatalogText(t *tes
 	}
 }
 
-// The dry run and a rehearsal start no counted run, so neither reads Cloud Monitoring for
-// production's databases or holds a run for them.
 func TestCampaignReadsNoLoadInTheDryRunOrARehearsal(t *testing.T) {
 	for name, change := range map[string]func([]string) []string{
 		"the dry run": testDryRunStart,
@@ -463,9 +463,6 @@ func TestCampaignReadsNoLoadInTheDryRunOrARehearsal(t *testing.T) {
 	}
 }
 
-// A held shape's window sent to the window's ruling takes its basis at ten times from
-// -ten-times-steps' record where given, beside the dry run's at multiple 1, and posts each step's
-// start and end beside the question.
 func TestCampaignPostsTheWindowsQuestionWithItsStepsAtOneAndTenTimes(t *testing.T) {
 	tenTimes := []campaignStep{{Step: "restore", StartedAt: "2026-12-10T06:00:00Z", EndedAt: "2026-12-10T14:00:00Z"},
 		{Step: "graph_build", StartedAt: "2026-12-10T14:00:00Z", EndedAt: "2026-12-11T02:00:00Z"}}
@@ -496,10 +493,6 @@ func TestCampaignPostsTheWindowsQuestionWithItsStepsAtOneAndTenTimes(t *testing.
 	}
 }
 
-// The database owner sends a held shape's window to the window's ruling: the question is posted
-// with its basis, and -window-ruling answers it, one for each hold sent there; a window sent for a
-// shape the last report holds not, a window's ruling with no hold waiting for it, and a person's
-// answer are refused, and none of them is kept.
 func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
 	tc := testHeldCampaign(t, nil)
 	resume := func(args ...string) error { return tc.run(append([]string{"-state", tc.state, "-resume"}, args...)...) }
@@ -543,9 +536,6 @@ func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
 	}
 }
 
-// A real hold, large-48 late from its own steps on two dumps in a row, sent by the database owner to
-// the window's ruling, then ruled first there: shapes-report takes both rulings, and the report owes
-// large-48's run to the next dump first.
 func TestCampaignCarriesAHeldShapesWindowRulingThroughShapesReport(t *testing.T) {
 	tc := testHeldCampaign(t, nil)
 	const held, window = "large-48=window:dispatch://example/comment/to-the-window", "large-48=first:dispatch://example/comment/window-first"
@@ -564,9 +554,6 @@ func TestCampaignCarriesAHeldShapesWindowRulingThroughShapesReport(t *testing.T)
 	}
 }
 
-// A run that shape stopped past its start-by, before any load, is a late run: shapes-report takes it
-// with its run directory, never as a Job that ended after its measured step, and its failed Job counts
-// toward no stop.
 func TestCampaignTakesARunStoppedPastItsStartByAsLate(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"late-at-start"}})
 	err := tc.run(tc.start...)

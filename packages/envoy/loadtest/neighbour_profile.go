@@ -17,9 +17,10 @@ import (
 
 var neighbourSizesHeader = []string{"database", "relation", "kind", "bytes"}
 
-const neighbourSizesRule = "each table's pg_table_size and each index's pg_relation_size from the newer catalog snapshot of the pair; " +
-	"a database that snapshot names as not readable takes none where it is idle, built as an empty database, else the dry run's -seed-sizes where they hold it, " +
-	"and is refused where they do not"
+const neighbourSizesRule = "each table's, partitioned table's and materialized view's size and each index's from the newer catalog snapshot of the pair, " +
+	"a materialized view sized as a table; a database that snapshot names as not readable for want of CONNECT (no_connect) and that is idle takes none, " +
+	"built as an empty database; every other database it names as not readable takes none too, built empty, and is held, which holds every counted run " +
+	"until INFRA-7170's architect rules on it, a dry run's -seed-sizes standing for its sizes where they hold it"
 
 const neighbourSeedSizesRule = "the dry run's -seed-sizes, with no catalog snapshot pair: a database they hold takes their sizes, every other none"
 
@@ -180,23 +181,31 @@ its mean work a minute), W10 being the work its writes did in m of a run of the 
 the mix and the writes at -multiple make -multiple times the database's work;
 its writes: `+neighbourWritesRule+`;
 each source's share of the work of every database not idle; and its relations' sizes, with their
-source (measured, empty, seed or none): `+neighbourSizesRule+`; with seed
-sizes alone, `+neighbourSeedSizesRule+`. The profile records the pair:
-each snapshot's started_at and SHA-256 (sizes.older, sizes.newer), beside the rule.
+source (measured, empty, unreadable, seed or none): `+neighbourSizesRule+`; with seed
+sizes alone, `+neighbourSeedSizesRule+`. A held database records why in held: the snapshot's
+reason and whether it is idle; the profile is never refused for one. The profile records the pair:
+each snapshot's start (started_at) and SHA-256 (sizes.older, sizes.newer), beside the rule.
 -catalog-snapshots DIR: the catalog snapshots agent-infra's tenancy CronJob publishes, each a .json
-file of one JSON object (started_at; complete; databases, each with its name, its state read,
-not_readable or missed, its reason, total_bytes, and where read its tables, indexes, constraints
-and the relations it could not read, misses), refused where it holds any other field. A snapshot is
-usable where it is complete, no database is missed and no database read has a miss; the pair is
-the newest usable snapshot and the newest usable one started `+catalogPairWindow()+` before it, and
-a profile is written only where both are at most 7 days old.
+file of one JSON object in INFRA-9516's form (started, ended, complete, statement_ms; databases,
+each with its name, its state read, not_readable or missed, its reason (cloud_sql_own, private or
+no_connect where not readable; read_failed where missed), size, statement_ms,
+sqlstate and exit_status, and where read its relations (each a table, partitioned table or
+materialized view with its size, inserts, updates, deletes, columns and partition key, parent and
+bound), indexes and constraints), a field the run did not read absent. A snapshot that does not
+decode, holds any other field or value, or breaks the form is not usable; nor is one that is not
+complete, misses a database, or holds a relation of a database read with no size or counter, or
+an index with no size. Each is named with why. The pair is the newest usable snapshot with a
+usable one started `+catalogPairWindow()+` before it and no counter (inserts, updates or deletes of a
+relation both read) fallen between them, as a restart or a statistics reset makes one fall, and
+the newest such one; each pair passed over is named with the counter. A profile is written only
+where both are at most 7 days old.
 The series must cover each minute of the hour: the instance's CPU, Query Insights' aggregate
 execution time and blocks_read_count each hold every minute, or the profile is refused.
 With -check, nothing is written: the profile -check names is recomputed from -series for -hour at
 -multiple with the same -catalog-snapshots and -seed-sizes, each factor from the W10 the profile
 posts, and refused where the pair -catalog-snapshots gives is not the one the profile records,
 naming both hashes, or naming each difference, where its hour, its multiple, a group's target, a
-database's share of its work its own statements hold, its source, target, idle series, factor or
+database's share of its work its own statements hold, its hold, its source, target, idle series, factor or
 writes (each operation's measured statements, synthetic statements and tuples, each table's
 share and synthetic statements), or a statement's calls differ in any minute; with -tier, the
 neighbour-cpu.json that posts the neighbours' instance tier is refused where its tier is not the
@@ -208,7 +217,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	multiple := fs.Float64("multiple", 10, "the multiple of each database's measured load the run carries")
 	dispatchDB := fs.String("dispatch-database", "dispatch", "the database the replay carries, which the load does not")
 	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, from which the pair is chosen (required to write, but in a dry run of -seed-sizes alone)")
-	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a database's the pair names as not readable that carries load")
+	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a held database's: one the pair names as not readable, except one that is idle and not readable for want of CONNECT (no_connect)")
 	sourcesPath := fs.String("sources", "", "CSV database,source naming a database's source where the stand-in rule's does not stand")
 	writesWorkPath := fs.String("writes-work", "", "the "+neighbourCPUFileName+" of a run of the writes alone (neighbour-drive -writes-only) of this profile's hour and multiple, whose work each factor leaves out")
 	dists := neighbourDistributions{}
@@ -346,7 +355,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 }
 
 func neighbourSnapshotRefOf(f catalogSnapshotFile) *neighbourSnapshotRef {
-	return &neighbourSnapshotRef{StartedAt: f.snapshot.StartedAt, SHA256: f.sha256}
+	return &neighbourSnapshotRef{StartedAt: f.snapshot.Started, SHA256: f.sha256}
 }
 
 func checkNeighbourPair(profile string, recorded neighbourSizesSource, pair *catalogSnapshotPair) error {
@@ -705,9 +714,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			d.Target = neighbourTargetOf(f, db, in.multiple)
 			tw, missing := (*neighbourTableWrites)(nil), "no catalog snapshot pair: nothing divides its writes across its tables, so none runs"
 			if in.pair != nil {
-				if tw, missing, err = in.pair.tableWrites(db); err != nil {
-					return neighbourProfile{}, err
-				}
+				tw, missing = in.pair.tableWrites(db)
 			}
 			var gaps []string
 			d.Writes, gaps = neighbourWritesOf(f, db, in.multiple, tw, missing)
@@ -742,9 +749,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			workAll += work
 			workBySource[kind] += work
 		}
-		if d.SizeSource, d.Relations, d.Gaps, err = neighbourRelationsOf(db, kind == neighbourSourceIdle, in, d.Gaps); err != nil {
-			return neighbourProfile{}, err
-		}
+		d.SizeSource, d.Relations, d.Gaps, d.Held = neighbourRelationsOf(db, fact.idle, in, d.Gaps)
 		dbsBySource[kind] = append(dbsBySource[kind], db)
 		p.Databases = append(p.Databases, d)
 	}
@@ -858,31 +863,37 @@ func fittedSchedule(f neighbourHourFigures, db string, multiple float64) *neighb
 }
 
 const (
-	neighbourSizeMeasured = "measured"
-	neighbourSizeEmpty    = "empty"
-	neighbourSizeSeed     = "seed"
-	neighbourSizeNone     = "none"
+	neighbourSizeMeasured   = "measured"
+	neighbourSizeEmpty      = "empty"
+	neighbourSizeUnreadable = "unreadable"
+	neighbourSizeSeed       = "seed"
+	neighbourSizeNone       = "none"
 )
 
-func neighbourRelationsOf(db string, idle bool, in neighbourProfileInputs, gaps []string) (string, []neighbourRelation, []string, error) {
+func neighbourRelationsOf(db string, idle bool, in neighbourProfileInputs, gaps []string) (string, []neighbourRelation, []string, string) {
 	if in.pair != nil {
 		d, _ := in.pair.newer.snapshot.database(db)
 		switch {
 		case d.State == catalogStateRead:
-			return neighbourSizeMeasured, in.pair.relations(db), gaps, nil
-		case idle:
-			return neighbourSizeEmpty, nil, append(gaps, fmt.Sprintf("not readable in the catalog snapshot (%s): built as an empty database", d.Reason)), nil
+			return neighbourSizeMeasured, in.pair.relations(db), gaps, ""
+		case idle && d.Reason == catalogReasonNoConnect:
+			return neighbourSizeEmpty, nil, append(gaps, fmt.Sprintf("not readable in the catalog snapshot (%s): built as an empty database", d.Reason)), ""
 		}
+		idleness := "and idle"
+		if !idle {
+			idleness = "and not idle"
+		}
+		held := fmt.Sprintf("not readable in the newer catalog snapshot %s (%s) %s in the replayed hour, so no size of it is known: "+
+			"every counted run waits for INFRA-7170's architect's ruling on it", in.pair.newer.name(), d.Reason, idleness)
 		if rels, ok := in.seedSizes[db]; ok {
-			return neighbourSizeSeed, rels, append(gaps, fmt.Sprintf("not readable in the catalog snapshot (%s) and carrying load, so the dry run's -seed-sizes stand for its sizes", d.Reason)), nil
+			return neighbourSizeSeed, rels, append(gaps, "held, and the dry run's -seed-sizes stand for its sizes"), held
 		}
-		return "", nil, nil, fmt.Errorf("%s is not readable in the newer catalog snapshot %s (%s) and is not idle in the replayed hour, so no size of it can be built: "+
-			"the snapshot must read it, or a dry run give its -seed-sizes", db, in.pair.newer.name(), d.Reason)
+		return neighbourSizeUnreadable, nil, append(gaps, "held, and built as an empty database"), held
 	}
 	if rels, ok := in.seedSizes[db]; ok {
-		return neighbourSizeSeed, rels, append(gaps, "seed sizes: no catalog snapshot pair, so the dry run's -seed-sizes stand for its sizes"), nil
+		return neighbourSizeSeed, rels, append(gaps, "seed sizes: no catalog snapshot pair, so the dry run's -seed-sizes stand for its sizes"), ""
 	}
-	return neighbourSizeNone, nil, append(gaps, "no sizes: neither a catalog snapshot pair nor -seed-sizes holds its relations, so each table takes the least size its statements need"), nil
+	return neighbourSizeNone, nil, append(gaps, "no sizes: neither a catalog snapshot pair nor -seed-sizes holds its relations, so each table takes the least size its statements need"), ""
 }
 
 func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
@@ -931,6 +942,9 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 		}
 		if math.Abs(got.OwnMixWorkShare-want.OwnMixWorkShare) > 1e-9 {
 			diffs = append(diffs, fmt.Sprintf("%s's own statements hold %g of its work, recomputed %g", want.Name, got.OwnMixWorkShare, want.OwnMixWorkShare))
+		}
+		if got.Held != want.Held {
+			diffs = append(diffs, fmt.Sprintf("%s is held %q, recomputed %q", want.Name, got.Held, want.Held))
 		}
 		if got.Source != want.Source {
 			diffs = append(diffs, fmt.Sprintf("%s's source is %s, recomputed %s (%s)", want.Name, got.Source, want.Source, want.SourceWhy))
