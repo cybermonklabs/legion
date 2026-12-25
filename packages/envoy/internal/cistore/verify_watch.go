@@ -104,6 +104,24 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	return requests, nil
 }
 
+func (v *VerifyWatch) held(key string) (contracts.CIVerifyRequest, bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ended {
+		return contracts.CIVerifyRequest{}, false, errVerifyWatchEnded
+	}
+	if v.watcher == nil || !v.watcher.Following() {
+		return contracts.CIVerifyRequest{}, false, errVerifyWatchDown
+	}
+	entry, ok := v.requests.Get(key)
+	if !ok || v.maxAge > 0 && v.clock().Sub(entry.created) > v.maxAge {
+		return contracts.CIVerifyRequest{}, false, nil
+	}
+	request := entry.request
+	request.Stream = v.stream.UnixNano()
+	return request, true, nil
+}
+
 func (v *VerifyWatch) clock() time.Time {
 	if v.now != nil {
 		return v.now()

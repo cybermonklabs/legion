@@ -714,7 +714,7 @@ func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, pat
 	body, err := f.cached(ctx, rel, route, path)
 	var se *httpStatusError
 	if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
-		return nil, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"))
+		return nil, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"), 0o644)
 	}
 	return body, err == nil, err
 }

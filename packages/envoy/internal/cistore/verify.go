@@ -174,6 +174,10 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 	return w.requests.list(ctx, w.store.kv())
 }
 
+func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerifyRequest, held bool, err error) {
+	return w.requests.held(verifyKey(head.Owner, head.Repo, head.Number, head.SHA))
+}
+
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
 func IsStreamChanged(err error) bool {

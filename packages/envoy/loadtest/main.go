@@ -13,6 +13,15 @@ const usage = `usage: loadgen <command> [flags]
 
 commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
+  ci-requested     Verification v28's two-fault arm: two real Dispatch processes and a real listener on
+                   disposable Postgres/NATS, signed CI webhooks and real request observation; the
+                   minute-60 ci-verify holder kill and a warm census frozen at W and copied out of
+                   the pod, then the cold kill of the surviving original and one fresh replacement
+  ci-requested-judge
+                   recompute a ci-requested result from its saved per-request evidence
+  ci-requested-seal
+                   write the final seal of a ci-requested evidence directory whose loadgen exited
+                   without a seal at that exit, at -at, loadgen's exit as the caller saw it
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
@@ -99,6 +108,12 @@ func main() {
 	switch os.Args[1] {
 	case "proxy":
 		err = runProxy(os.Args[2:])
+	case "ci-requested":
+		err = runCIRequested(os.Args[2:])
+	case "ci-requested-judge":
+		err = runCIRequestedJudge(os.Args[2:])
+	case "ci-requested-seal":
+		err = runCIRequestedSeal(os.Args[2:])
 	case "seed":
 		err = runSeed(os.Args[2:])
 	case "seed-refs":

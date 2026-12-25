@@ -1380,7 +1380,7 @@ func (l *countingLeases) count() int {
 	return l.asked
 }
 
-func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
+func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaitsOrItsReadListingIsDue(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
@@ -1388,8 +1388,16 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	h.reconciler.VerifyLeases = leases
 
 	h.verifyPass()
-	if asked := leases.count(); asked != 0 {
-		t.Fatalf("a verify pass with no request asked for the lease %d times", asked)
+	h.verifyPass()
+	if asked := leases.count(); asked != 2 {
+		t.Fatalf("two verify passes whose read listing was due, the lease refused to each, asked for it %d times, want twice", asked)
+	}
+	h.reconciler.VerifyLeases = nil
+	h.verifyPass()
+	h.reconciler.VerifyLeases = leases
+	h.verifyPass()
+	if asked := leases.count(); asked != 2 {
+		t.Fatalf("a verify pass with no request and no read listing due asked for the lease %d more times, want none", asked-2)
 	}
 
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
@@ -1397,8 +1405,8 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	h.waitForRequest(0)
 	h.verifyPass()
-	if asked := leases.count(); asked != 1 {
-		t.Fatalf("a verify pass with a request asked for the lease %d times, want once", asked)
+	if asked := leases.count(); asked != 3 {
+		t.Fatalf("a verify pass with a request asked for the lease %d more times, want once", asked-2)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("a verify pass that held no lease answered: VerifiedRev %d", state.VerifiedRev)
@@ -1469,8 +1477,21 @@ func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
 	value := fmt.Sprintf(`{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`, head.Owner, head.Repo, head.Number, head.SHA)
-	if _, err := kv.Create("read."+cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), []byte(value)); err != nil {
+	if _, err := kv.Create(readRequestKey(head), []byte(value)); err != nil {
 		h.t.Fatalf("write the read request of %s/%s#%s: %v", head.Owner, head.Repo, head.Number, err)
+	}
+}
+
+func readRequestKey(head contracts.CIHead) string {
+	return "read." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+}
+
+func (h *harness) askRead(pulls ...fakePull) {
+	h.t.Helper()
+	for _, pull := range pulls {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-12-01T00:05:00Z"))
+		h.writeReadRequest(pull)
 	}
 }
 

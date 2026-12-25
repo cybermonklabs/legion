@@ -29,6 +29,7 @@ type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
+	afterLookup   func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
 	afterCarries  func(cistore.Carriage)
@@ -49,6 +50,14 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 		w.afterRequests()
 	}
 	return requests, err
+}
+
+func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
+	request, held, err := w.Writer.VerifyRequest(head)
+	if err == nil && w.afterLookup != nil {
+		w.afterLookup()
+	}
+	return request, held, err
 }
 
 func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {

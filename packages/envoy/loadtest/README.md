@@ -18,7 +18,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `ci-requested`, `ci-requested-judge`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -32,6 +32,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
 | `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
+| `ci_requested*.go` | `loadgen ci-requested` and `ci-requested-judge`: a real listener, two real Dispatch processes started cold at measured T0 and one fresh replacement after the appended cold signal, NATS and disposable Postgres; listener-only and appended preparation, signed CI and pull-request webhooks, a GitHub HTTP fake with background cohorts and planned 502s, revision-aware request evidence, the reconcile's pass lines, the hour-one `ci-verify` holder kill, the frozen warm census retained outside the pod, the cold kill of the surviving original, and the seals that commit each boundary and that the judge reads every source through (Requested CI heads, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -142,6 +143,474 @@ part fails. The subshell keeps its `exit` from ending your shell.
 ```sh
 cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc")
 ```
+
+## Requested CI heads
+
+`ci-requested` exercises the listener's actual verify and read protocols against Dispatch processes through two fault events in one continuing arm.
+Only GitHub is an HTTP fake.
+The listener, Dispatch, NATS and Postgres are real processes.
+It never patches tested source or changes production scheduling, quiet periods, claim lifetimes, request rewrites or episode limits.
+
+Run the builds, the probe and the full scenario in a builds Job, not an issue pod.
+The parent submits the Job through the MultiKueue manager and preserves its output before the worker pod disappears.
+The commands below are the Job's container commands, not a command to submit a Job.
+The fixed scenario is 230 minutes: 9 minutes of listener-only preparation, 120 of warm traffic, a 31-minute warm drain, 9 minutes of appended preparation, 30 of cold traffic and a 31-minute cold drain.
+The warm census's finalization and retention, the setup, the builds and the final evidence writing add to it.
+Give every full proof Job at least 300 minutes, plus twice any configured `-drain` above 31 minutes, as its deadline (`activeDeadlineSeconds`), and set that deadline before the run starts.
+Set `backoffLimit: 0` beside it, so nothing retries the Job and no second run replaces a failure of the first.
+Run `loadgen ci-requested` under a wrapper that outlives it and publishes `out/` (Seals, the source table and the reader, below):
+
+- The wrapper waits on `loadgen`'s exit in its own thread, with a bounded drain of `loadgen`'s output pipe, so a surviving descendant cannot hold the publish.
+- Every 60 seconds it makes a partial upload: it copies all of `seals/` first, then each source cut to the newest copied seal's byte lengths. Partial uploads stop before the exit sealer runs, and a publish outranks every partial upload.
+- On SIGTERM the wrapper forwards the signal to `loadgen` first. `loadgen` catches up its observers as at W and O, writes a seal of kind `exit`, and exits; the wrapper then publishes `out/`. If `loadgen` has not exited within the wrapper's time bound, the wrapper SIGKILLs it, waits for its exit, and seals and publishes within the pod's grace period of 300 seconds (`terminationGracePeriodSeconds: 300`).
+- After any exit of `loadgen` whose newest seal is not of kind `exit` (a SIGKILL, a panic, or a SIGTERM whose seal was not written in time), the wrapper runs `loadgen ci-requested-seal -out <out> -at <time>` once, with `<time>` loadgen's exit as the wrapper saw it in RFC 3339, before it publishes. That sealer writes a seal of kind `final` that hashes each source from byte 0.
+- After a lost pod or container, the run's record is the newest partial upload: each failure that stands in its seals stays final, only evidence written after that upload is lost, and the run runs again. Before judging that upload, fetch the retained warm archive (`warm-census-<sha256>.tar`, the digest the `retain` seal names) into it as `warm-census.tar`, with its digest as `warm-census.sha256`: the frozen warm census, a frozen `open_at_end` failure included, comes only from that archive.
+
+A phase cut short by the deadline is `INVALID`, not a shortened proof; a final warm failure and a head-run failure that stands stay final whatever follows them.
+
+### Processes and prerequisites
+
+Use Linux with `/proc`, readable cgroup CPU/memory limits, and at least 1 GiB of free scratch disk at startup.
+Postgres must run as a non-root user.
+Use the Go version in `packages/envoy/go.mod`, and the prerequisites of `stack.sh setup`, among them an installed PostgreSQL 18 with vector, `btree_gin` and `pg_textsearch` 1.5.1 (`LOADTEST_PG_BINDIR` selects one outside `/usr/lib/postgresql/18/bin`).
+All builds, caches, generated credentials and run paths belong under the Job's `TMPDIR`.
+No production credential, endpoint or account is needed.
+The driver gives every child a clean environment and creates its RSA App key, webhook HMAC secret, API tokens and shared Dispatch signing key for this run alone.
+The GitHub fake verifies the real RS256 App JWTs and grants only installation permissions the client requests.
+
+Reuse `stack.sh setup` to build its pinned NATS, to record the PostgreSQL installation it selected (`stack.json` `pg_bindir`, the default of `-pg-bin`), and to allocate its below-ephemeral port block.
+Do **not** run `stack.sh start`, `seed` or `reset`.
+The command uses eight ports from `stack.json` (the replacement Dispatch takes `envoy_proxy`), starts its own fresh Postgres cluster and NATS store below its result directory, and waits on each child it starts.
+The cluster preloads `pg_textsearch`, whose library Dispatch's migrations need, with its segment compression off, as `stack.sh start` starts the stack's.
+Before the listener starts, the command creates on its NATS each bucket a listener copies (`bus.CopiedBuckets`), as `stack.sh start` does with `fixturebuckets`: no listener creates one.
+Its database is the fresh cluster's `postgres` database, with JIT off; it never opens an existing stack database.
+Before measured T0 and with no Dispatch process, `loadgen` itself brings that database to Dispatch's schema with the store's own non-serving migration, `store.Open` and `(*store.Store).Migrate`, as `cmd/dispatch-seed` and Dispatch's database subcommands migrate, and closes that pool before anything else runs.
+It applies the migrations embedded in the harness's own source tree, so the tested Dispatch binaries must carry the same migrations: the harness changes none, and a binary that carries more applies them at its own boot, after T0, as a release does.
+`run.json` `schema` records the helper, the time and the versions `schema_migrations` then holds.
+Dispatch A, B and the replacement C (`ci-requested-dispatch-c`) get distinct `DATABASE_URL` `application_name` values.
+The command needs separate `-dispatch-bin` and `-listener-bin` paths; every Dispatch process runs the one declared Dispatch binary.
+An exported base source can be built separately and passed this way.
+Binary hashes, declared source commits, and embedded VCS revisions when present are recorded.
+A conflicting embedded revision or `vcs.modified=true` is refused.
+
+The command reuses the loadtest CLI, its `parseArgs` and wall-clock waiting helpers, `stack.sh`'s dependency installation and ports, the e2e-local HMAC/payload contract, the Dispatch store's migration, the bus's creation of the buckets a listener copies, and cistore's record decoder and bucket/key contracts.
+It does not reuse the stack's detached single-Dispatch supervisor: the scenario needs three owned child PIDs, early-exit detection and an independently selected listener binary.
+It needs no `stack.sh` changes.
+The existing Bun GitHub fake cannot be reused unchanged because it lacks check-suite and commit-status listings.
+
+### Inputs
+
+Each workload input is a flag and is printed with its default and source in both summaries.
+Values changed by flags are marked as overrides, not presented as the original measurement.
+The default fixture is:
+
+| Flag | Default | Meaning and source |
+| --- | --- | --- |
+| `-open-heads` | `1747` | Open `pull_request_heads` rows in the read-only census at 2026-12-06T09:42:03Z |
+| `-unread-heads` | `694` | Rows whose `ci_read_sha` differs from `head_sha`; seeded with a null stamp |
+| `-stamped-heads` | `1053` | Rows whose stamp equals `head_sha`; unread plus stamped must equal open |
+| `-held-heads-reference-min`, `-held-heads-reference-max` | `469`, `719` | Two separate samples of reconcile `heads_held` in production pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, 469 on the new process at 2026-12-06T08:23:13.887215094Z; a reported reference only |
+| `-verify-heads-per-hour` | `3780` | A stress workload of 63 new heads a minute, above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 at once serves (Judgment, below); **not** a measured production arrival rate |
+| `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
+| `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
+| `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite and status answer, including 304 |
+| `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: three one-page REST reads per head, matching production's `requests=3` shape; the statuses route is read even when empty |
+| `-withheld-complete-after` | `1m` | Fixture choice: after its last webhook, GitHub completes that head's run without sending the completion webhook |
+| `-prepared-heads` | `9` | Fixture choice, not measured: the first stamped seeded rows, one a minute, whose real unfinished-run webhooks reach the listener alone from T0−9m to T0−1m |
+| `-empty-seeded-heads`, `-failing-seeded-heads` | `32`, `32` | Background cohort choice, not measured: the first unread seeded rows; GitHub holds no check run or suite of either and one pending commit status, which keeps the reconcile reading them, and the failing heads' three CI listings answer 502 inside the injected-failure window |
+| `-empty-pushed-heads-per-hour`, `-failing-pushed-heads-per-hour` | `12`, `12` | Background cohort choice, not measured: new pull requests from T0, each pushed by one real signed `pull_request` webhook and no CI webhook, of the same two kinds |
+| `-injected-failure-window` | `90m` | Background cohort choice, not measured: how long from measured T0 the failing heads' CI listings answer 502; at least 75 minutes, past the ten minutes after the hour-one kill; the injection ends at that minute and never restarts in the appended phase |
+
+Neither reference is a listener waiting-record count, and the two do not describe one moment: each is one process's own reconcile retry waits at its sample's time.
+No listener census is assumed or seeded.
+The seeded unread rows have successful CI on GitHub but no webhook mark.
+The actual reconcile reads them, leaves them unread and holds them on its production retry schedule.
+No counter, in-memory retry map or NATS CI record is fabricated.
+
+The background cohorts give the reconcile held and waiting heads of its own making, through real reads, with the same inputs in both arms.
+An empty head's read records nothing, so no record carries the head, and the reconcile waits on it and reads it again after its own doubling wait; a failing head's read fails with the 502 and waits the read's retry, and once the window ends its read records nothing, as an empty head's does.
+A pushed cohort head reaches Dispatch only as its `pull_request` event, from which Dispatch writes its unread row; the listener records nothing of it and asks no read or verify of it.
+No prepared, settled or withheld head is in a cohort: the cohorts are drawn from the unread rows and the pushed pull requests, the prepared heads from the stamped rows.
+Each injected 502 is marked `injected` in `github-requests.jsonl` and counted apart.
+
+Measured T0 is the start of the two tested Dispatch processes; no Dispatch process runs before it, so no reconcile pass reads a seeded row before T0.
+Before T0 the listener alone takes the preparation's real signed webhooks, as production's listener had served before a Dispatch rollout.
+Each prepared head arrives with its last run in progress, and GitHub finishes it one minute later with no webhook, so the listener's own read request of it falls due ten quiet minutes after its last webhook, inside the first measured ten minutes.
+Preparation is no Dispatch warm-up, and it proves no request: the first window must still observe one.
+Measured traffic begins at T0, before either Dispatch process answers `/healthz`, so their start-up is inside measured time.
+
+For a full run, not a probe or a preflight, `-latency-input` names the caller's measured JSON file.
+`-github-latency` must equal a sample in that file; the harness never increases it automatically.
+The file is copied unchanged into the result directory and its SHA-256, source and measurement are recorded.
+Extra sample fields such as timestamp, status, `elapsed_ms` and `db_ms` are accepted.
+The input shape is:
+
+```json
+{
+  "source": "production check-run proxy reads, with the measurement window",
+  "measurement": "Dispatch elapsed_ms minus db_ms; includes non-database Dispatch overhead, not direct upstream-only RTT",
+  "samples": [
+    {"non_db_ms": 688},
+    {"non_db_ms": 544},
+    {"non_db_ms": 323},
+    {"non_db_ms": 520},
+    {"non_db_ms": 281},
+    {"non_db_ms": 552}
+  ]
+}
+```
+
+The 688 ms injection therefore overstates GitHub's own latency.
+Installation/token and ancillary PR/counter reads have no injected delay.
+The fake serves normal `page`/`per_page` listings, correct response ETags and bodyless 304s.
+It also serves the ordinary delivery reconciler's synthetic PR/commit reads and the rate reader's probes.
+Its rate-counter probes report an explicitly synthetic, unbounded budget; no primary or secondary limit is injected or claimed as a production quota.
+Every HTTP request and its timing, response code, injected delay, pagination and conditional-response result are saved.
+
+### Build and short probe in the Job
+
+The parent stages the harness checkout at `HEAD_SRC`, the already-built base binaries at `BASE_BIN_DIR`, and the latency JSON at `LATENCY_INPUT`.
+`BASE_BIN_DIR/source-commit` must contain the exact merge-base SHA.
+Verify the staged binaries against their pinned hashes before these commands.
+An immutable source export and a separate `go build ./cmd/dispatch` produce the same binary-path interface when prebuilt binaries are unavailable.
+Do not add overlays to that export.
+
+From the staged repository root:
+
+```bash
+export TMPDIR=/scratch/tmp
+mkdir -p "$TMPDIR"
+export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
+export LOADTEST_ROOT="$TMPDIR/ci-requested-stack" LOADTEST_SRC="$HEAD_SRC"
+export GOWORK=off
+bash "$HEAD_SRC/packages/envoy/loadtest/stack.sh" setup
+BASE_COMMIT=$(cat "$BASE_BIN_DIR/source-commit")
+```
+
+`setup` already builds the helper, `loadgen`.
+The exact standalone helper build and narrow judge tests, also in the Job, are:
+
+```bash
+(cd "$HEAD_SRC/packages/envoy" && go build -o "$LOADTEST_ROOT/bin/loadgen" ./loadtest)
+(cd "$HEAD_SRC/packages/envoy" && go test ./loadtest -run '^TestCIRequested|^TestTheWarmCatchUp|^TestAWarmCatchUp' -count=1)
+```
+
+The short probe boots the real prerequisites and drives one actual verify request through a current answer, listener settlement log and notification.
+It does not wait for a read request or exercise the two-hour scenario.
+It seeds no row and sends no preparation; its T0 is still the start of both Dispatch processes, after the schema's migration, as a full run's is.
+Even a successful probe prints `PROBE_OK_NOT_A_SCENARIO_PASS`, never `FIXED_PASS` or `BASELINE_REPRODUCED`, and its exit is non-zero, as a preflight's is: the printed verdict, not the exit, says whether the machinery held.
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -probe \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-probe" \
+  -dispatch-bin "$BASE_BIN_DIR/envoy-dispatch-base" \
+  -listener-bin "$BASE_BIN_DIR/envoy-listener-base" \
+  -dispatch-commit "$BASE_COMMIT" -listener-commit "$BASE_COMMIT"
+```
+
+Use a new `-out` directory for every invocation.
+No command resumes a partial scenario.
+`-scratch-root` must exist and `-out` must be below it; its parent must exist too.
+The default output path is a timestamped child of that root.
+`-nats-bin` and `-pg-bin` can select already-installed dependency binaries instead of their `stack.sh setup` defaults.
+
+### Preflight
+
+`-preflight` runs the whole two-fault chronology, real exits and a fresh replacement, unreset NATS, Postgres and listener, continuous observation and the retention command included, on harness offsets 20 times shorter: 27 s to 3 s of listener-only preparation, 6 minutes of warm traffic with the kill at minute 3 and the 502 injection to minute 4.5, the drain divided by 20 (93 s for 31 minutes), appended preparation 3 s apart, the cold signal at F + 27 s and 90 s of cold traffic.
+The harness's own bounds stay as they are: 10 s for an exit, 5 s for the replacement's start, 30 s for each observer's catch-up at W and at O, and 10 minutes for the retention command; production's quiet periods, request rewrites and episode limits are never changed.
+A smaller workload comes from the workload flags (`-verify-heads-per-hour` and the others), which only `-probe` and `-preflight` accept at other values: a scored run refuses them (Judgment, below).
+It needs `-mode` and `-retain-command`, so the copy out of the pod runs for real; `-latency-input` is optional, as for `-probe`, and `-github-latency` still applies.
+`-probe -preflight` is refused.
+`run.json` records `preflight: true` and the shortened `timing`, and the judge's verdict is `PREFLIGHT_OK_NOT_A_PROOF` or `PREFLIGHT_INVALID`, never a pass or a negative control, and its exit is non-zero for both: it decides only the machinery (process identities, signals and their bounds, the replacement, the catch-ups, the retention, the observers, the identities, the injected and unplanned GitHub errors), not the windows, floors, reconcile passes or retry-state samples that the full timing needs: a process's first reconcile pass starts five minutes after it does and outlasts the shortened warm phase.
+A record on the shortened offsets without `preflight` is `INVALID`.
+
+### Full baseline and fixed invocations in the Job
+
+The original Dispatch processes and the replacement must all be built at the merge base, and the harness requires the baseline's `-dispatch-commit` to equal `-base-commit`.
+The baseline uses the same workload, observer, kill, retention and replacement logic as the fixed mode.
+`-retain-command` is the deployment's copy out of the pod; the remote-test route passes `"$RT_STORE" put "$1" "$2"`.
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -mode baseline \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-baseline" \
+  -dispatch-bin "$BASE_BIN_DIR/envoy-dispatch-base" \
+  -listener-bin "$BASE_BIN_DIR/envoy-listener-base" \
+  -base-commit "$BASE_COMMIT" -dispatch-commit "$BASE_COMMIT" \
+  -listener-commit "$BASE_COMMIT" -latency-input "$LATENCY_INPUT" \
+  -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
+  -held-heads-reference-min 469 -held-heads-reference-max 719 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
+  -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
+  -empty-seeded-heads 32 -failing-seeded-heads 32 \
+  -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
+  -injected-failure-window 90m -retain-command '"$RT_STORE" put "$1" "$2"'
+```
+
+A valid baseline reports `BASELINE_REPRODUCED` only when, in either phase, at least one judged verify request waited past the ten-minute answer bound: Dispatch answered it more than ten minutes after its write, or its episode ended with no answer at least ten minutes after its write, superseded by the head's next episode, given up, or still open at its phase's end.
+`reproduction.json` preserves the first such request's episode, its head's fake history, all its request/verified revisions and listener events.
+If no judged verify request did, it reports `BASELINE_NOT_REPRODUCED`: the base does not reproduce the defect, and the fixed run does not count.
+Listener give-ups are reported, and decide no baseline.
+A baseline is valid only when both phases and the arm are: an `INVALID` base never counts as the negative control, even when a phase holds a qualifying failure (Judgment, below).
+Do not manufacture a failure by changing tested scheduling or quietly raising latency or counts.
+
+Build fixed Dispatch and the listener separately from the clean head source export at `FIXED_SRC`, set its full `FIXED_COMMIT`, and run:
+
+```bash
+(cd "$FIXED_SRC/packages/envoy" && go build -o "$TMPDIR/envoy-dispatch-fixed" ./cmd/dispatch)
+(cd "$FIXED_SRC/packages/envoy" && go build -o "$TMPDIR/envoy-listener-fixed" ./cmd/listener)
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -mode fixed \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-fixed" \
+  -dispatch-bin "$TMPDIR/envoy-dispatch-fixed" \
+  -listener-bin "$TMPDIR/envoy-listener-fixed" \
+  -dispatch-commit "$FIXED_COMMIT" -listener-commit "$FIXED_COMMIT" \
+  -latency-input "$LATENCY_INPUT" \
+  -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
+  -held-heads-reference-min 469 -held-heads-reference-max 719 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
+  -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
+  -empty-seeded-heads 32 -failing-seeded-heads 32 \
+  -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
+  -injected-failure-window 90m -retain-command '"$RT_STORE" put "$1" "$2"'
+```
+
+A pair head run that inherits the control's per-pass retry-state conditions adds `-inherit-retry-state`, and `run.json` records `inherits_retry_state: true`; the verify-loop pull request's own head run leaves it off and its retry-state samples are reported only.
+
+The fixed invocation runs both tested programs from the head; the baseline uses their base builds.
+Both arms take the same inputs, the background cohorts included.
+A baseline or fixed run takes Verification v28's values of `-open-heads`, `-unread-heads`, `-stamped-heads`, `-verify-heads-per-hour`, `-min-distinct-verify-heads-per-hour`, `-prepared-heads` and `-injected-failure-window`, the ones above, and of `-withheld-complete-after`, its default `1m`; `-empty-seeded-heads`, `-failing-seeded-heads`, `-empty-pushed-heads-per-hour` and `-failing-pushed-heads-per-hour` must each be above 0, at any size: the command refuses any other value, and only `-probe` and `-preflight` accept them.
+The chronology is the same in both, and every service, the listener, the fake GitHub, Postgres, NATS and both observers keep running from setup to O; only the two Dispatch kills and the one replacement change the processes:
+
+1. Postgres, the schema and the seeded rows, NATS, the listener and the observers, then the listener-only preparation from T0−9m to T0−1m.
+2. At T0, both original Dispatch processes and the warm traffic at once, for 120 minutes (`measured_end`), new heads numbered from 1,000,000.
+3. At minute 60, the observed `ci-verify` holder's kill (below).
+4. The warm drain of `-drain` (31 minutes by default) to W (`warm_end`); the survivor is not killed at minute 120.
+5. At W, the catch-up of both observers, the W seal, the warm view and its judgment, the archive, the seal of its digest and its retention, which returns at F (`retained`); a retention that fails or does not return within 10 minutes stops the run here.
+6. From F, the appended preparation: `-prepared-heads` new withheld heads (9), one at F and one each minute after it, numbered from 2,000,000, through the existing withheld-head fixture and its CI webhooks only, with no pull-request or push webhook and no seeded row (`cold-preparation.jsonl`).
+7. At F + 9 minutes (`cold.scheduled`), the cold signal K (below) and, from K, 30 minutes of cold traffic at the warm rate and shape, numbered from 3,000,000 (`cold-arrivals.jsonl`, `cold_traffic_end`).
+8. The cold drain of `-drain` to O (`observation_end`), the catch-up of both observers at O and the O seal, and the end-of-run catch-up of both observers after the processes stop.
+
+`run.json` `identities` records the four disjoint number ranges: `warm_preparation`, `warm`, `cold_preparation` and `cold`, each `[first, last]`.
+Withheld heads receive real unfinished-run webhooks; GitHub later finishes their runs but no completion webhook is sent.
+Only the listener can create `verify.*` and `read.*` requests.
+There is no Dispatch warm-up, and nothing is reset or reseeded at either fault: every pending request keeps its write time.
+The timing is always the one above; only `-preflight` shortens it, and that run is never a proof.
+The default drain is 31 minutes and cannot be shortened below that, allowing a final arrival's quiet wait, read and verification to finish; the judge makes a record whose own `-drain` is under 31 minutes `INVALID`.
+
+At minute 60 the harness queries `pg_locks` joined to `pg_stat_activity.application_name` for the actual `ci-verify` holder.
+It waits at most one minute to observe a holder, records the backend and owned OS PID, sends SIGKILL to exactly that Dispatch PID, reaps it, and leaves the other running.
+`kill.exit_within_bound` records whether the exit was confirmed within 10 s of the signal; a later confirmation is a missed harness bound, recorded, not an abort.
+The surviving process's lease takeover is watched beside the run for ten minutes and recorded in `kill.takeover`; a baseline requires it within ten minutes, and a head run judges it only through its requests' outcomes.
+
+At W the harness reads each observed stream's last sequence once and keeps that target fixed: the KV stream's last revision, and for the notification observer the last sequence its filter selects, so an observer whose filter selects nothing after its last match before W still finishes. It reads both targets after it stamps W, so each target holds every revision stored by W; revisions stored after W are cut by their stored time, and a gap whose last revision before it was stored after W is cut the same way, so it decides nothing.
+Each observer reads its target and catches up on its own, at the same time as the other, under a deadline of W + 30 s that the run's own cancellation does not shorten.
+Each then has to have written, by W + 30 s, every selected message stored by W.
+The seal keeps the facts established by W + 30 s: each observer's come from the state of its own output's writer (`kv.jsonl`, `notifications.jsonl`) that the W seal's entry for that file holds, the last state reached by W + 30 s (Seals, the source table and the reader, below). An observer shows it one of two ways: its written position reaches its target, or the next message it holds, in flight in that state (a write that stalls, or one that failed), was stored after W and it had written every message before that one.
+The KV observer shows it a third way: the row at its written position was stored at or after W, since stream order is store order, so every revision stored before it comes before it and was written; that row stays out of the census, which is cut at W. The notification observer shows it a third way too, through its last written row (`written_stored`) stored strictly after W, since its ordered consumer delivers the messages its filter selects in stream order; a row stored exactly at W does not show it, because a later selected message can be stored at that same instant. The one test (`covers`) decides the W and O catch-ups, and a seal cut at W or O at its cut.
+The W seal's `observers` record `stream`, `filter`, `target_seq`, `written_seq` (the last sequence of that writer state), `written_stored` (the stored time of that last row; zero when none), `caught_up` (`written_seq` reached the target; the judge reads it only for the notification observer, and derives the KV observer's from its position), `held_seq` and `held_stored` (the sequence in flight in that writer state and its stored time; zero when none), `missed` (its facts do not cover W) and `error` for a target it could not read; each gap and note an observer detects is also a row of `record.jsonl` with its time, and the W seal holds the notes up to W and the gaps among the sequences up to its cut: the KV observer's only as the holes of the W seal's `kv.jsonl` (Seals, the source table and the reader, below), so a gap whose row failed to write is still seen, and the notification observer's as `gap` rows, of which it writes none, since its stream is filtered.
+An observer's written position moves only when its output writes a row; after a failed write it writes nothing more, and the seal's entry for its file records that failure and its time.
+A miss (facts in the state reached by W + 30 s that do not cover W) and a target read that fails are each evidence no later than W that makes the warm phase `INVALID`.
+An observer is cut at its target, or at its written position when that is lower or its target read failed; a failure whose ten minutes it wrote with no gap still stands, and the requests whose ten minutes reach past what it wrote are not judged.
+At O the harness takes the same snapshot of both observers, bounded by O + 30 s, and writes it in the O seal; an O seal with no observers makes the cold phase `INVALID`.
+Right after the catch-up at W, before it cuts any file, the harness writes the W seal.
+The harness then writes `warm/` from the W seal with the one reader (Seals, the source table and the reader, below): each source's rows inside the W seal's bytes, cut at W (KV revisions and notifications by sequence at most the observer's cut, the other rows by their record time; a record with no time is never inside a cut), a warm `run.json` (the W seal's record, whose `observation_end` is W), `summary.json` (the warm phase's judgment), `census.json` (every request, revision, episode, read and give-up of the warm census with its classification, answer time and verdict contribution) and `manifest.json` (each file's cutoff, observer cut, size and sha256, and for each source the W seal's byte length, line count and sha256 of the prefix it was cut from).
+No evidence after W reaches a warm episode, read, outcome or exclusion; the appended census is read through the O seal by the same reader, before any episode, read, fault or sample is built.
+It packs `warm/` into `warm-census.tar`, writes its sha256 to `warm-census.sha256` beside it, writes a seal of kind `retain` that records that sha256 (`archive_sha256`), and only then runs `-retain-command` once as `/bin/sh -c "$cmd" sh <archive path> <copy name>`, where the copy name is `warm-census-<sha256>.tar` (`warm_census.retain.name`), so the copy outside the pod carries its digest in its name.
+So a Job killed during the copy leaves a seal that names the archive's digest, and the judge still takes the frozen warm verdict from the archive.
+Each seal, `run.json`, the files of `warm/` that the judgment writes (`run.json`, `summary.json`, `census.json`, `reproduction.json` and `manifest.json`), the archive, its digest, `latency-input.json` and each result file of the judge are written to a temporary file in the same directory and then renamed into place, so a Job killed during one of these saves leaves the previous complete file.
+The cut evidence files of `warm/` are written in place: a Job killed during the cut leaves `warm/` partly written, no archive and no seal of its digest, so the judge judges the warm phase from the seals up to W over the run's files, as below.
+`warm_census.retain` records the command, its start, end, exit and output lines; F is its return with exit 0 within 10 minutes.
+A copy that fails, or that the harness kills with its process group at 10 minutes, stops the run before the first appended preparation webhook and the cold signal: `run.json` `errors` says why, the arm is `INVALID`, and the warm judgment from the archive in the pod stands.
+
+At K the harness samples the `ci-verify` holder (`cold.sample`), sends SIGKILL to the surviving original process whatever lease it holds, starts the cold traffic on its K-based schedule at once, confirms the exit (`cold.exit_within_bound` for 10 s), and starts one fresh process of the same binary, `ci-requested-dispatch-c`, with its own port, empty state and the originals' environment (`replacement`, `started_within_bound` for 5 s after the confirmed exit).
+`no_dispatch` records the interval from that exit to the replacement's start, and `replacement.ready` its first healthy answer; slow readiness never aborts the run.
+All cleanup signals and waits use only children this harness started.
+The local database, NATS store and generated signing material are removed after the children are reaped; evidence files remain.
+
+### Seals, the source table and the reader
+
+The harness commits each boundary of the run as a seal: one file, `seals/NNNN-<kind>.json`, written to a temporary file and renamed, and never rewritten.
+Seals are numbered in write order.
+The harness writes one at each tick of its one-minute ticker from T0 to O, the warm phase included (`tick`), one at W after the warm catch-up (`warm`), one that records the warm census archive's sha256 before its copy starts (`retain`), one at O after the cold catch-up (`cold`), and one at its own end after a catch-up (`exit`): on SIGTERM, on a fault or an error, and at the normal end after O.
+Ticks run on their own goroutine, so a tick seal is written while the holder is found and killed, during the archive and its retention, and while the replacement starts. One sealer method (`crSealer.boundary`) makes every seal `loadgen` writes, ticks and the `retain` seal included, under one lock it takes before it stamps `at` and holds until that seal is written, so seal numbers follow stamp order and no source's prefix is shorter in a later-numbered seal. It stamps `at` first, then holds one deadline, `at` + 30 s, for the observers' targets, for the catch-up and the record row (stamped `at`) of a `warm`, `cold` or `exit` seal, and for the sources.
+After an exit of `loadgen` that left no `exit` seal, `loadgen ci-requested-seal -out <out> -at <RFC 3339 time>` writes one more seal of kind `final` at `at`, `loadgen`'s exit as its caller saw it: it hashes each source from byte 0 and cuts it to its last newline, and takes each observer's written sequence from the last row of its file stamped by `at`. It prints the seal's path, exits 1 when it writes no seal and 2 on a flag it does not know or an `-at` it cannot parse.
+Each seal holds:
+
+- its moment, `at`;
+- for each source, the byte length of the complete lines of one prefix, their line count and the sha256 of that prefix, the time and error of its writer's failure, if any, and, for an in-process writer, the moment the writer reached that state (`sources`); a `warm`, `cold` or `exit` seal is taken after its catch-up, so its prefix can hold rows stamped after `at`, which the reader's cut at `at` drops;
+- each observer's target, read once after `at`, and its target-read error, and its written sequence with that row's stored time (`written_stored`) and the sequence in flight with its stored time, taken from the same state of its output's writer (`kv.jsonl`, `notifications.jsonl`) as the seal's entry for that file (`observers`); a tick reads its targets once after its stamp and does not wait, and the `final` seal reads no target: it records only its written sequence, with no stored time and `error` saying it has no live observer.
+
+The KV observer's position comes from one state of the `kv.jsonl` writer, the state whose bytes the seal holds, never from samples taken at different instants.
+Its written position is that state's last revision, verified against the `kv.jsonl` prefix the seal holds: the lesser of `written_seq` and the last revision of the verified prefix, rows stored after `at` included. The two are equal in a seal `loadgen` writes; the `final` seal's `written_seq` is its last row stamped by `at`.
+It caught up when that written position reaches its target, with no target-read error; the seal's own KV `caught_up` is not read.
+The position carries the stored time of its own row: the row of the verified prefix at that revision (none when the prefix does not hold it or does not verify), never the seal's KV `written_stored`; `loadgen`'s own readings (its catch-up and each seal's `missed`) read no prefix and take that time from the state's `written_stored`.
+The revision in flight in that state counts as held only when it is exactly one revision past that written position: one further on comes after a revision the writer never wrote, so it proves nothing.
+Stored times set the KV horizon; the write stamp of the row in flight times only a stall.
+The KV gaps are the holes in that prefix's revision sequence, in every seal, the `final` seal included: two successive rows with revisions a and b, where b > a + 1, make the gap from a + 1 to b − 1, whose `after_stored` is the stored time of revision a; there is none before the prefix's first row or after its last, and a KV `gap` row of `record.jsonl` decides nothing.
+The notification stream is filtered, so holes in its sequence are no gaps: its position is its state's last sequence as written, with that row's stored time (`written_stored`), and the sequence in flight in that state counts as held at any distance from it; its gaps are its `gap` rows of `record.jsonl`, and the notification observer writes none.
+One function answers up to when a seal's record of a stream is whole, from that one position: through `at` when it caught up, strictly before `held_stored` when it held a message that counts, and otherwise through the stored time of the KV position's own row (nothing when that row is not in the prefix), or strictly before the stored time of the notification observer's last written row (nothing when it has none), since a later message its filter selects can be stored at that same instant; the W and O catch-ups, ticks, the `final` seal and a seal cut at W or O all use it, the cut and the W and O problems read the same position, and the unwritten-KV tail opens where it ends.
+A KV row at the written position stored at or after a moment thus covers that moment, and so does a last written notification stored strictly after it, since the observer writes the messages its filter selects in stream order, while the census still holds only the rows up to the cut, and a gap still opens its own interval.
+
+The run record is not in the seal.
+`loadgen` writes each run-record change, each child's start and exit, each fault and error, and each observer gap and note as a row of the run-record source `record.jsonl` when it detects it, each with that time.
+A seal holds the run record as it stood at `at` only as the sealed prefix of that source: the last snapshot row stamped by `at`, with the child records, faults and notes stamped by `at`, and the notification observer's gaps among the sequences up to its cut.
+A record with no end seal is judged from its seals alone, never from a `run.json` saved at another moment.
+
+Hashes are incremental.
+An in-process writer stamps each row's time and adds the row to its length, line count and running sha256 under its own output lock, the GitHub fake's `done` included, so every row stamped by `at` is inside the seal or reported as a stall. A child's start and exit, with the fault of an unexpected exit, and every fault and error are stamped under the run-record writer's lock in one row. A writer's failure is reported when it is detected, as a fault in `record.jsonl`, and stops the run.
+Each in-process writer publishes versioned states, each with the moment it was reached: one when a row's write starts, holding that row's stamp and, for `kv.jsonl` and `notifications.jsonl`, its stream sequence and stored time; one when that write's flush returns, holding the new prefix and, for those two, the sequence of its last row and that row's stored time; and one when the writer fails, holding the failure and its time.
+Each seal holds one state of each writer: the last one reached by its deadline, `at` + 30 s. A seal that looks at a writer before its deadline while a row stamped by `at` is in flight waits for that row; one that looks past its deadline takes the last state reached by the deadline, whenever it looks, so a write whose flush returned inside the bound is held and one that returned after it is not.
+The writer keeps every state from the one current when a seal stamps its `at` until that seal has taken its sources, and the files are append-only, so an earlier state's length and sha256 still name a prefix of the file.
+A row stamped by `at` and still in flight in the state the seal takes does not hold the seal: the seal holds that source up to its last whole write and records the stall as its failure at the stalled row's stamp, marked `stalled`, since the writer has not failed and a later seal can hold the rows after it. An observer writes no `record.jsonl` row while it holds its own state.
+A child's log is hashed on from the last sealed offset and cut back to its last newline, so each hash names a whole-line prefix.
+The W and O seals take each prefix, each child's exit and each fault after their catch-up, up to its 30-second bound, and keep those whose own time is no later than `at`: a line a child logged before `at` and flushed during the catch-up, or an exit before `at` detected during it, is inside its seal.
+A tick seal has no such grace; the next seal holds such a line.
+A seal's `at`, the harness's row stamps, child log times and NATS stored times are all read on the Job's host clock.
+
+The source table (`crSources` in `ci_requested_seal.go`) lists each source once, with its reader and the request kinds it decides; the cut, the reader, the damage rule and the link from a request to its sources all read it:
+
+| Source | Decides |
+| --- | --- |
+| `kv.jsonl`, `github-requests.jsonl` | verify requests, read requests and give-ups |
+| `github-heads.jsonl` | read requests |
+| `logs/listener.log` | verify requests and give-ups |
+| `logs/ci-requested-dispatch-a.log`, `logs/ci-requested-dispatch-b.log`, `logs/ci-requested-dispatch-c.log` | read requests |
+| `record.jsonl` | verify requests, read requests and give-ups |
+| `notifications.jsonl`, `arrivals.jsonl`, `webhooks.jsonl`, `preparation.jsonl`, `cold-preparation.jsonl`, `cold-arrivals.jsonl`, `lease.jsonl` | no request: validity only |
+
+Every other file of `out/` is on the fixed list of non-sources (`crNonSources`): `run.json`, `latency-input.json`, `seals/`, `warm/`, `warm-census.tar`, `warm-census.sha256`, `runtime/`, `logs/initdb.log`, `logs/postgres.log`, `logs/nats.log` and the judge's result files.
+
+The judge reads a source only through a seal: its rows are the complete lines inside the seal's bytes, with their sha256 checked, cut at the seal's `at` by the one cut rule.
+Bytes after a seal's prefix, such as a torn last line or a row written after the seal, decide nothing.
+A source the seal holds at length 0, or that did not exist yet (the cold files in an early seal), is not missing; a source is missing only when the seal holds bytes of it and the file is gone.
+A missing source, a prefix whose sha256 is not the seal's (the file changed after the seal) or a line inside the prefix that does not decode makes the phase `INVALID`.
+A source whose writer failed before the seal holds its rows up to that failure: the phase is `INVALID`, and no request of a kind it decides whose ten minutes reach the failure is judged.
+
+Each request is judged from the latest seal, at or before its phase's end seal, whose hashes match for every source that decides its kind.
+A warm request is never judged from a seal after W.
+When the end seal does not match for a kind, the requests of that kind are judged from the latest earlier seal that matches for it, and the phase is `INVALID`; a request that no matching seal holds is not judged.
+Each exclusion a later seal of the same phase records, where that seal matches for the exclusion's own source, is applied to such a request: a KV observer gap (where the run-record and KV sources match), a missed harness bound (where the run-record source matches) and a harness-made GitHub error (where the GitHub request source matches).
+For a seal with no catch-up, the 30 seconds bound only whether a failure stands: such a seal makes a request's failure stand only when its ten-minute deadline is at least 30 seconds before that seal's `at`, since every kind is decided by a child's log, whose last lines may not be flushed yet. Exclusions use the seal's whole moment: a harness-made GitHub error on a head excludes its requests whatever the error's time, one in those last 30 seconds included.
+A kind judged from an earlier seal takes its whole census from that seal: its requests, episodes, reads, give-ups, reports and window totals, each judged against that seal's end and margin. A seal holds a source for this choice only when its prefix's sha256 matches and every line in it decodes.
+Dependency is per kind, an accepted limit: a source that does not match moves every request of its kinds to an earlier seal, even one whose outcome it could not change.
+
+The warm phase is judged from the retained archive when its sha256 is the one the `retain` seal records and, when a W seal exists, every source it holds is byte for byte the prefix the W seal holds; otherwise the archive decides nothing, its standing failures included, and the warm phase is judged from the seals up to W, bounded by the W seal's number and time, over the run's files. The frozen warm judgment in the archive was itself made by that rule at W, and `warm/` holds each source's whole prefix of the W seal.
+When W or O is recorded and its seal is absent (a hard kill during that boundary's catch-up), the newest seal after it is cut at W or O with the 30-second margin of a seal with no catch-up, for that phase's census and for the exclusions later seals record, so a failure that came to stand after the last tick and before the boundary stays final, an `open_at_end` at the boundary stays one, and no evidence after the boundary decides the phase. One chooser picks each phase's seals this way and, for each kind, the latest of them whose sources of that kind the reader found whole.
+Its KV observer covers the cut by the same test as a catch-up, on the one position above, which that seal's own state of the `kv.jsonl` writer, reached by its own `at` + 30 s, gives: its written position reached a target read after the cut, the revision in flight one past that position was stored after the cut, or the row at that position was stored at or after the cut; how long after the cut its catch-up or capture ended decides nothing.
+The cold phase is judged from the seals up to the O seal.
+A record with no O seal is judged the same way from the seals it holds, picked by number, never by file time: the arm is `INVALID`, and each failure that stands in them stays final, beside each final failure of the frozen warm census.
+The arm's run record is the one in the latest seal, up to O, whose run-record source matches.
+When no seal holds one that matches and the retained warm census decides the warm phase, the arm takes its mode, preflight flag and inputs from that census's `run.json`, so a preflight stays a preflight, inputs that are not v28's still make the arm `INVALID`, and each final failure of the frozen warm census stays final.
+A directory with no `run.json` is judged as an arm from its seals.
+A base arm with no O seal is `INVALID` and never counts as the negative control, and no arm without both a W seal and an O seal counts.
+The exit sealer checks each source against the newest earlier seal with the same reader: a source shorter than that seal's prefix, changed inside it, gone, or not decoding is sealed with that earlier prefix, so the reader finds the mismatch and the judge takes that source's kinds from the newest seal that still matches; a writer failure an earlier seal recorded is carried on, and so is a stall it recorded (`stalled`) unless the file holds at least one more complete line past that prefix, the stalled row itself (a torn last line does not count): then that source is hashed on past it, so the rows written after the stall cleared are inside the `final` seal. A child log that cannot be read at a seal is recorded as failed at that seal's `at`.
+
+One limit is accepted: evidence written after the newest upload of a pod that is lost is not recorded, and that run runs again.
+Seals outlive a SIGKILL of `loadgen` through the wrapper's exit seal and publish, and outlive a lost pod or container through the newest partial upload (Requested CI heads, above).
+
+### Judgment, evidence and exit status
+
+Both summaries report requests by kind in half-open windows: the first ten minutes, the rest of the first hour up to the actual kill, ten minutes after the kill and the rest of the warm traffic, then the appended preparation, ten minutes from the cold signal (`10m-after-cold`), the rest of the cold traffic and the cold drain.
+The preparation before T0 and the warm drain are counted separately.
+The first ten minutes, the rest of the first hour, the ten minutes after the kill and `10m-after-cold` must each contain at least one actual listener verify request and one actual listener read request, else the run is `INVALID`.
+The other windows are also reported, without adding a coverage criterion.
+Verify rewrites are counted separately from episodes.
+The achieved hourly and per-window distinct-head counts deduplicate actual listener KV requests by measured head, separately for verify and read: its canonical repository (`owner/repo`, lower-cased) and its lower-cased head SHA.
+The pull-request number is not part of a measured head, so one commit requested on two pull requests is one head.
+Request, record and settlement correlation keep the number, since cistore keeps one record per pull request.
+Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
+The target, 63 new verify-request heads a minute with at least 3,615 distinct in each warm hour, is a stress workload, not a measured production arrival rate.
+It lies above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 heads at once serves.
+One head at a time, about 2.1 s a head at the 688 ms latency, is about 28 heads a minute.
+The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, so about 100 heads a minute at three reads a head.
+Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
+A stress failure alone does not establish production's cause.
+The appended half-hour, at the same rate, requires 1,808 distinct new verify-request heads, counting only cold-arrival heads whose verify request was written in [K, K + 30 minutes): no warm or preparation head counts, even one with a new request after K.
+A scored verdict, `FIXED_PASS`, `FIXED_FAIL`, `BASELINE_REPRODUCED` or `BASELINE_NOT_REPRODUCED`, needs Verification v28's numbers as recorded inputs and as achieved counts.
+A record whose `-open-heads`, `-unread-heads`, `-stamped-heads`, `-verify-heads-per-hour`, `-min-distinct-verify-heads-per-hour`, `-prepared-heads`, `-injected-failure-window` or `-withheld-complete-after` is not v28's, or whose `-empty-seeded-heads`, `-failing-seeded-heads`, `-empty-pushed-heads-per-hour` or `-failing-pushed-heads-per-hour` is not above 0, is `INVALID`, with a reason naming the input, even when a failure stands.
+Fewer than 3,615 distinct verify-request heads in either warm hour, fewer than 1,808 in the appended half-hour, or an appended preparation of other than nine heads makes the run `INVALID`; a failure that stands is still final.
+The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
+A stale V0 answer arriving after a rewrite is not an accepted answer.
+Every successful verify episode must answer within ten minutes of its first request and have both a settlement publication log and a real notification.
+A read must delete within ten minutes of its creation, have the Dispatch successful-read log, complete GitHub listing evidence, and matching successful record observations stored before the delete.
+A give-up is never a head pass.
+For each kind, the summaries post the longest time from a request's write to its answer.
+They also post the verify requests past the bound, those answered late and those unanswered by how their episode ended, with the longest of their waits; the verify requests unanswered at their phase's end, at any age; and the read requests still undeleted when the listener wrote the head's next read request, a count that decides no outcome.
+
+The arm has two censuses, each judged with the original episode, read and end-of-run predicates.
+The warm census is every request the original judge counts up to W, the drain's included, and is judged from the seals up to W, with end W.
+The arm's judge reads and checks `warm-census.tar` first, before it reads any appended evidence, and takes the frozen warm judgment from it only when its sha256 is the one the `retain` seal records and its sources are the W seal's prefixes; it never reads the pod's copy of `warm/`.
+When the archive is missing, unreadable or not the sealed one, nothing in the archive counts, the warm phase is `INVALID`, and the judge judges it from the seals up to W over the run's files with the same reader, in which only the failures that stand are final.
+A Job killed before W leaves no W seal: its warm phase is judged from the seals it holds, is `INVALID`, and keeps final each failure that stands in them.
+The appended census at O is every request written after W, a new request on a warm head included, a rewrite of a pending warm episode's own generation included from its write, and each give-up logged after W of an episode written before W; a pending warm episode keeps its frozen entry.
+It is judged from the seals up to O, each request from the latest one that matches for its kind (Seals, the source table and the reader, above); the warm verdict still comes from the archive.
+A request is not judged, and the arm is `INVALID`, when its head received an injected or unplanned GitHub error from the fake, when no seal it can be judged from holds a source of its kind whole, or when a KV observer gap (spanning the stored times of its neighbouring records), the KV observer's unwritten tail (from where the seal it is judged from stops holding the KV record whole, by the one function above, when that is at or before the phase's end), or a missed harness bound (from 10 s after a signal until that exit is confirmed, from 5 s after the confirmed cold exit until the replacement starts) falls in its first ten minutes; a give-up of such a request is reported, never passing.
+The fake names the head on each error it answers a head's listing with, a paging refusal included, so that head's requests are not judged.
+A warm request is judged only from evidence no later than W, and an appended one from evidence no later than O: a request answered or deleted just after O is `open_at_end` at O, and a settlement logged after O does not extend its episode.
+In a head run, a request not answered within its first ten minutes whose ten minutes the evidence holds and nothing excludes is a failure that stands: it is final for that head even when the arm is `INVALID`, and no rerun replaces it.
+Every other failure of the frozen warm census, an `open_at_end` at W included, is final unless evidence no later than W excludes it or makes the warm phase `INVALID`; after a missed catch-up only failures that stand are final.
+Every other failure of the appended census is final only when the whole arm is valid.
+`FIXED_FAIL` reports any final failure; otherwise `INVALID` reports any reason of either phase or the arm; `FIXED_PASS` needs both phases to pass and every validity condition to hold.
+Each phase keeps its own verdict in `summary.json` `warm` and `cold`, and each census entry its classification and contribution.
+
+The judge posts each actual reconcile pass line of every Dispatch process, with its time, process, window, `heads_held`, `heads_waiting`, `heads_failed`, `heads_unread` and `heads`, and each window's pass count and highest `heads_held` and `heads_waiting`.
+A completed pass is any pass that logged its line, one its bound ended included; its start is its line time less its duration.
+It selects each retry-state sample from the pass log, never by `ci-verify` ownership, since the two leases are independent: a pass in the rest of the first hour and a pass starting within ten minutes of the hour-one signal, each with `heads_held` and `heads_waiting` above 0 and a listener verify request and read request written between its start and its line; the surviving original's last completed pass before K, with both counters above 0 and no older pass substituting; the replacement's first completed pass, posted whatever its counts; and a replacement pass with both counters above 0 and both request kinds inside it, logged before K + 30 minutes.
+Each sample is a pass within its own process's recorded lifetime: logged under that process's name, starting no earlier than its recorded start and ending no later than its recorded exit (for the replacement, its start in `replacement`).
+These samples, and the need for any completed pass at all, decide validity in a baseline and in a pair head run with `-inherit-retry-state`; in an own-head fixed run they are reported only.
+In a baseline the surviving original process, the one the hour-one kill left, must also take `ci-verify` within ten minutes of the hour-one signal.
+A planned 502 counts apart, and only as a background-failing head's CI listing inside the injected-failure window, of a head the listener never asked about.
+Any other answer of 400 or more on a modelled route, a cohort head that becomes a listener request target, or an injected answer outside that plan makes the run `INVALID`.
+So do a missing process identity, a signal not sent, an exit not confirmed within 10 s, a replacement not started within 5 s of the cold exit or reusing an original's identity, a cold signal to any process but the surviving original, a retention failure, a warm-census archive whose sha256 is not the one its seal records, a chronology other than the scenario's, and a phase truncated before its end.
+A version 1 record, made before the appended phase, is `INVALID` for its absent cold event and replacement, and its version 1 verdict and reasons are reported beside that (`version_1_verdict`).
+`ci-requested-judge` also judges a directory that holds only `seals/` and the sources each seal holds, as the newest partial upload of a lost pod leaves it, with or without `run.json`, `warm/` and `warm-census.tar`.
+Given a warm view itself, `-out <dir>/warm`, it reports `WARM_VIEW_NOT_AN_ARM` beside the warm phase's verdict from the view's own `summary.json`, exits non-zero, and writes nothing into the view, whose `summary.json` stays the frozen one.
+
+The warm judgment also holds the chronology cold: the schema migrated and the rows seeded before T0, both original Dispatch processes started within ten seconds after T0, no other process of the tested Dispatch binary up to W, no Dispatch log line before T0, the observers attached before the first webhook, and every webhook before T0 a prepared head's, each ended before T0.
+It posts each prepared head's webhook times, its finish on GitHub and each read request the listener then wrote, with the window of the first.
+A warm Dispatch makes the run `INVALID`.
+
+Missing resources, absent request kinds, a wrong holder, an early child exit up to O (an exit after O is not judged in the cold phase), lost observer revisions, a source a seal does not hold whole or a truncated interval prevent a full-scenario pass.
+Each fault and error of the run is recorded with the time it was detected, and each child's exit with its time, as rows of `record.jsonl`; a seal holds those stamped by its `at`, so a fault after O, such as a child that exits during the catch-up at O, is in no seal the judge reads and decides nothing.
+The KV observer attaches to the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
+The bucket uses JetStream's default history of 1, so a new write removes the preceding revision of that key.
+Consecutive writes to the same key can replace a revision before a stream consumer reads it.
+The observer subscribes to a harness-only core subject, then adds RePublish to the existing bucket stream without changing its history.
+RePublish sends every stored message in revision order, including its original key subject, revision and stored time in headers.
+A Dispatch process's open of the bucket preserves RePublish.
+No added unit test substitutes for this process run.
+
+| Result file | Contents |
+| --- | --- |
+| `run.json` | Inputs and sources, binary hashes and source identity, resource limits, ports, the schema's migration and the seed's time, the preparation's start, measured T0 and each original Dispatch process's first healthy answer, child PIDs, starts and exits, real elapsed time from T0, stream identity, the `timing`, the hour-one `kill` and takeover, `warm_end`, `warm_census`, `retained`, `cold_preparation_start`, `cold`, `replacement`, `no_dispatch`, `cold_traffic_end`, `observation_end`, `identities`, observer completeness and `errors`, each with its time; the judge reads it only for its version, view and probe flag |
+| `record.jsonl` | The run-record source: each run-record snapshot, each child's start and exit, each fault and error, and each observer gap and note, one row each with the time it was detected |
+| `seals/` | The seals, `NNNN-<kind>.json`: each holds its moment, each source's sealed prefix and the observers at that moment (Seals, the source table and the reader, above) |
+| `latency-input.json` | Unchanged measured input copied into a full run |
+| `kv.jsonl` | Every CI KV operation, as the stream's RePublish sent it when the server stored it: stored timestamp, revision, kind, raw JSON value and decoded record observations |
+| `github-requests.jsonl`, `github-heads.jsonl` | Every HTTP request/answer timing and each fake head's registration/completion history |
+| `webhooks.jsonl`, `arrivals.jsonl`, `preparation.jsonl`, `cold-preparation.jsonl`, `cold-arrivals.jsonl` | Signed delivery results, and the warm, the listener-only preparation's, the appended preparation's and the cold arrival schedules and lateness; secrets are not written |
+| `notifications.jsonl`, `lease.jsonl` | Actual published checks envelopes and lease-holder changes/heartbeats |
+| `logs/` | Unmodified stdout/stderr of every child |
+| `warm/` | The warm view: every evidence file cut at W, its `run.json`, `summary.json`, `census.json`, `manifest.json` and, when a request waited past the bound, `reproduction.json` |
+| `warm-census.tar`, `warm-census.sha256` | `warm/` packed in name order, as the retain command copied it out of the pod, and its sha256 |
+| `requests.json`, `cold-census.json` | Per-episode verify revisions, stamps, accepted answers, settlements, notifications and deletes and per-read matching observations and deletion times of both censuses; the appended census's entries with their classification and contribution |
+| `listener-events.json`, `dispatch-events.json` | Relevant structured/text log events decoded for the judge |
+| `summary.json`, `summary.txt` | Deterministic arm verdict, `warm` and `cold` phase judgments, the chronology, each prepared head's webhooks and read requests, per-kind/window counts with each window's reconcile coverage (`10m-after-cold` among them), achieved distinct verify/read request heads for each warm hour and the appended half-hour, failures and latency maxima, injected 502 answers, the retry-state samples, each reconcile pass line and the observed retry counts |
+| `reproduction.json` | First verify request past the ten-minute answer bound, with its episode and its head's complete retained timeline |
+
+Recompute the result without starting a process:
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested-judge -out "$TMPDIR/ci-requested-baseline"
+```
+
+Exit `0` means `FIXED_PASS` or `BASELINE_REPRODUCED`.
+Help also exits `0`.
+Exit `1` means non-reproduction, a failed criterion, invalid/missing evidence, a failed prerequisite, a probe (`PROBE_OK_NOT_A_SCENARIO_PASS` included), a preflight (`PREFLIGHT_OK_NOT_A_PROOF` included), a warm view, or another reported command error.
+Malformed or unknown flags exit `2`, following the loadtest CLI's `flag.ExitOnError` convention.
+On an error, preserve `seals/`, `run.json`, every result file that exists, and `logs/`; missing files are errors, never an empty passing result.
 
 ## Requirements
 
