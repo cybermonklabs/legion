@@ -92,6 +92,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
+        "//:.github/workflows/ci.yaml",
     ],
     embed = [":merge-bot-check_lib"],
     deps = [
