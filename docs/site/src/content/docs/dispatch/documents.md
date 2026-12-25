@@ -96,17 +96,18 @@ the 1 MiB limit without opening it.
 **Delete** is in the document header and on the document's row in the issue's Artifacts tab.
 A document owned directly by a project shows **Delete** in its header only when the project allows recoverable deletion.
 The issue's spec and documents that play a role, such as `plan.md`, show no **Delete**.
-The confirmation asks `Delete <name>?` and says whether you can restore the document.
-**Cancel** keeps the document.
+If Dispatch shows a confirmation, it asks `Delete <name>?` and says whether the delete is recoverable.
+Choose **Cancel** instead of confirming to leave without sending a new delete request.
+Closing the dialog cannot take back a delete request that the page already sent.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
-Where the flag allows it, **Delete** marks eligible documents as deleted, even if they hold writing or belong to a closed issue.
+For a new delete request where the flag allows it, Dispatch marks eligible documents as deleted, even if they hold writing or belong to a closed issue.
 Dispatch keeps the document and its history and increases its `delete_count`.
 Dispatch confirms the delete without waiting for open editors to close.
 The delete route returns `204` with no body when the caller does not ask for recipient details.
 The command line asks for those details and receives `200` instead.
-The spec, documents with a role, and documents waiting for the decisions step to move them into the spec get `409 ARTIFACT_NOT_DELETABLE`.
+On the marked-delete path, the spec, documents with a role, and documents waiting for the decisions step to move them into the spec get `409 ARTIFACT_NOT_DELETABLE`.
 Files and images get `400 ARTIFACT_KIND_MISMATCH` on marked delete or restore.
 
 Outside the allowed projects, **Delete** still permanently removes only an untouched document of an open issue.
@@ -116,11 +117,11 @@ Restore cannot undo a permanent removal.
 
 - `409 ARTIFACT_NOT_UNTOUCHED` refuses removal when a document fails the version or history checks above.
   In those cases the refusal names `document_delete` and the project.
-  A spec, role document, file or image gets the same code without the flag explanation.
+  On an open issue, a spec, role document, file or image gets the same code without the flag explanation.
 
-- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of a document owned directly by the project and names the flag and project.
+- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of an otherwise eligible document owned directly by the project and names the flag and project.
 
-- `409 ISSUE_CLOSED` requires you to reopen the issue before a permanent removal.
+- `409 ISSUE_CLOSED` requires you to reopen the issue before permanent removal, even if the document would fail another removal check.
 
 - `409 RESTORE_NOT_AVAILABLE` refuses restore outside the allowed projects and names the flag and project.
 
@@ -131,14 +132,20 @@ Where the flag allows it, **Restore** clears the mark and returns `200`.
 The document keeps its `delete_count` and all stored edits, including edits not yet in a numbered version.
 Restore does not apply [edits that only the browser kept](#edits-that-could-not-be-sent).
 
-Delete and restore use a five-second transaction limit.
+The delete and restore routes use a five-second transaction limit.
 After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
-You can send the same request again.
+An HTTP client can send the same request again.
+The page can stop a saved delete instead of sending it again.
+If the page asks for fresh confirmation, open the document again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
-Reload the document's page or read its current text by document ID before retrying.
-A `410 ARTIFACT_DELETED` text response means the mark is present, and a successful text read means the document is live.
-Retry only if the action is still needed.
-A second marked delete or restore makes no second change if no other delete or restore intervened.
+Before trying again, reload the page or read the document's text by its full ID.
+A `410 ARTIFACT_DELETED` text response means the mark is present.
+A successful text read means the document is live.
+A `404 ARTIFACT_TEXT_NOT_FOUND` can mean permanent removal or that you no longer have access.
+Check your access to the owning issue or project and read the same ID again.
+If you cannot verify access, ask someone who can read that issue or project to check.
+Try the action again only if it is still needed.
+A repeat request on a marked delete or a restore makes no second change if no other delete or restore intervened.
 
 An agent with write access to the project can use `dispatch artifact-delete` and `dispatch artifact-restore` where the flag allows them.
 A project writer without the `person` scope gets `403 OAUTH_SCOPE_REQUIRED` on permanent removal.

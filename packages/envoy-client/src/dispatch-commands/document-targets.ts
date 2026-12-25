@@ -48,13 +48,22 @@ async function liveOrDeletedByReference(
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
   withDeleted: () => Promise<readonly Artifact[]>
 ): Promise<Artifact> {
+  let listed: readonly Artifact[] | undefined;
+  if (!canonical && normalizeUUID(reference) === reference) {
+    const live = artifacts.find(({ id }) => id === reference);
+    if (live !== undefined) return live;
+    listed = await withDeleted();
+    const exact = listed.find(({ id }) => id === reference);
+    if (exact !== undefined) {
+      return deleted || exact.deleted_at === undefined ? exact : client.getArtifact(exact.id, read);
+    }
+  }
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {
     if (!(error instanceof DocumentNotFoundError)) throw error;
-    let listed: readonly Artifact[];
     try {
-      listed = await withDeleted();
+      listed ??= await withDeleted();
     } catch (failed) {
       throw deleted ? failed : error;
     }
@@ -217,8 +226,21 @@ export async function resolveArtifact(
     const routed = await readOneDocument(
       (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
       read
-    ).catch((error: unknown) => {
-      if (deleted && dispatchAnswered(error, 410)) return undefined;
+    ).catch(async (error: unknown) => {
+      if (!dispatchAnswered(error, 410)) throw error;
+      if (deleted) return undefined;
+      if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
+        const exact = (await listWithDeleted(client, owner, read)).find(
+          ({ id }) => id === artifactReference
+        );
+        if (exact?.deleted_at !== undefined) {
+          return readOneDocument(
+            (documentRead) => client.getArtifact(exact.id, documentRead),
+            read
+          );
+        }
+        if (exact !== undefined) return listedDocument(exact);
+      }
       throw error;
     });
     if (

@@ -2928,11 +2928,14 @@ export const dispatchToolSpecs = [
       "Delete succeeds without waiting for open editors to close. A text read returns 410 ARTIFACT_DELETED until restore. " +
       "Run dispatch artifact-restore to bring the document back when the flag allows it. No upload can reuse its name or slug while it is deleted. " +
       "Deleting an already-deleted document changes nothing. " +
-      "Dispatch refuses the issue's spec or a protected role document with 409 ARTIFACT_NOT_DELETABLE, and a file or image with 400 ARTIFACT_KIND_MISMATCH. " +
+      "On the marked-delete path, the issue's spec, a role document or a decisions document awaiting conversion is refused with 409 ARTIFACT_NOT_DELETABLE. " +
+      "On that path, a file or image is refused with 400 ARTIFACT_KIND_MISMATCH. " +
       "When the flag is off for the project, only a credential with the person scope can permanently remove an untouched document of an open issue. " +
       "Without that scope, Dispatch returns 403 OAUTH_SCOPE_REQUIRED. " +
-      "When writing or document history prevents permanent removal, Dispatch returns 409 ARTIFACT_NOT_UNTOUCHED and names the flag and project. " +
-      "A project document gets 400 ARTIFACT_PROJECT_DOCUMENT, also naming the flag and project. A closed issue's document gets 409 ISSUE_CLOSED. " +
+      "When the flag is off for a live document on a closed issue, Dispatch returns 409 ISSUE_CLOSED before it checks the document. " +
+      "For permanent removal of a document on an open issue, the issue's spec, a role document, file or image gets 409 ARTIFACT_NOT_UNTOUCHED. " +
+      "The same code names the flag and project when writing or document history prevents permanent removal. " +
+      "An otherwise eligible project document gets 400 ARTIFACT_PROJECT_DOCUMENT, also naming the flag and project. " +
       "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
       "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the delete took effect. " +
       OWNER_REFERENCE,

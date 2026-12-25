@@ -371,7 +371,11 @@
           "body": null
         }
       ],
-      "outcome": "result"
+      "outcome": "result",
+      "text": [
+        "design.md (design-md) of DSP-1 is deleted by session session-1 at 2026-01-02T03:04:05Z. Dispatch keeps its versions, comments, asks, reviews, check results and links. If the document_delete flag enables restore for this project, run:",
+        "dispatch artifact-restore --issue DSP-1 --artifact 01234567-0000-4000-8000-000000000002"
+      ]
     },
     {
       "tool": "dispatch_artifact_rename",
@@ -472,7 +476,11 @@
           }
         }
       ],
-      "outcome": "result"
+      "outcome": "result",
+      "text": [
+        "design.md (design-md) of DSP-1 is live. Read it with:",
+        "dispatch doc-read --issue DSP-1 --artifact 01234567-0000-4000-8000-000000000002"
+      ]
     },
     {
       "tool": "dispatch_ask",
