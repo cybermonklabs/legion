@@ -39,8 +39,35 @@ func TestZZDiagSecondOwnerCopy(t *testing.T) {
 			if row.owner == gone {
 				owner = goneOwner
 			}
-			answer, err := owner.Suspend(ctx, row.sid, 1, 1)
-			t.Logf("%s: suspend answered %+v, %v; agent %s", row.sid, answer, err, owner.Agent(row.sid))
+			type suspended struct {
+				answer native.MarkAnswer
+				err    error
+			}
+			done := make(chan suspended, 1)
+			began := time.Now()
+			go func() {
+				answer, err := owner.Suspend(ctx, row.sid, 1, 1)
+				done <- suspended{answer, err}
+			}()
+			seen := 0
+		waiting:
+			for {
+				select {
+				case got := <-done:
+					t.Logf("%s: suspend answered %+v, %v after %s; agent %s", row.sid, got.answer, got.err, time.Since(began), owner.Agent(row.sid))
+					break waiting
+				case <-time.After(time.Second):
+				}
+				answers := r.AnswersOf(t, row.owner, row.sid)
+				for _, a := range answers[seen:] {
+					t.Logf("%s: answer at %d stored %s: echo %+v applied %+v refused %+v stale %+v ended %+v; mailbox %v", row.sid, a.Seq, a.Time.Format("15:04:05.000"), a.Echo, a.Applied, a.Refused, a.Stale, a.Ended, r.Items(t, c))
+				}
+				seen = len(answers)
+				if time.Since(began) > 4*time.Minute {
+					t.Errorf("%s: suspend still waiting after 4 min; mailbox %v", row.sid, r.Items(t, c))
+					break
+				}
+			}
 		}
 		mail, err := r.Senders.Daemon(ctx, row.sid, []byte(`{"test":"diag"}`))
 		if err != nil {
