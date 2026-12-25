@@ -34,32 +34,45 @@ list_tests() (
 )
 
 # Each case's events reach the log as test2json writes them, led by prefix, so a run the deadline
-# cuts shows what the running cases wrote up to the cut. A case still running quit_lead seconds past
-# the end of deadline.sh's budget, when testwait's watchdog prints a binary's stacks, 3 s before
-# deadline.sh's TERM, gets SIGQUIT, on which Go prints every goroutine's stack; that leaves the dump
-# time to reach the log before Bazel's own TERM, which comes as much earlier as deadline.sh took to
-# start. timeout's notice of the signal becomes the runner's line that names the case. The binary
+# cuts shows what the running cases wrote up to the cut. A case still running quit_lead_ms past the
+# end of deadline.sh's budget, 1 to 2 s before its TERM, gets SIGQUIT, on which Go prints every
+# goroutine's stack. That is as late as leaves the dump, a quarter of a second at most under load,
+# about four times its length before the TERM; Bazel's own TERM comes as much earlier as deadline.sh
+# took to start. quit_launcher, test2json's child, reads the clock to the microsecond just before it
+# execs timeout, since whole seconds, or the start-up of test2json under load, would move the quit
+# up to a second later. A case that starts past the moment gets 0.2 s, time for Go to take the
+# signal. timeout's notice of the signal becomes the runner's line that names the case. The binary
 # keeps go test's alarm at GO_TEST_TIMEOUT and never sees LEGION_DEADLINE_END: testwait counts each
 # wait's bound back from that alarm, so an alarm at the budget would end these cases' waits early.
-quit_lead=2
+quit_lead_ms=4000
+# shellcheck disable=SC2016 # the launcher's bash expands these
+quit_launcher='left=$(($1 - ${EPOCHREALTIME//[!0-9]/}))
+((left > 200000)) || left=200000
+printf -v left "%d.%06ds" $((left / 1000000)) $((left % 1000000))
+shift
+exec timeout --foreground --verbose --signal=QUIT "$left" "$@"'
 run_case() {
-  local path=$1 binary=$2 name=$3 prefix=$4 events quit status=0
+  local path=$1 binary=$2 name=$3 prefix=$4 events status statuses=(0 0 0)
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
-  quit=$((deadline_end + quit_lead - $(date +%s)))
   (
     cd "$root/$module/$path" || exit
     exec env -u LEGION_DEADLINE_END "$test2json" -t -p "$import_prefix/$path" \
-      timeout --foreground --verbose --signal=QUIT "$((quit > 0 ? quit : 1))s" "$binary" \
+      bash -c "$quit_launcher" forced-order-quit "$((deadline_end * 1000000 + quit_lead_ms * 1000))" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 \
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
-  ) | tee "$events" | jq --unbuffered -j --arg prefix "$prefix" --arg name "$name" --arg lead "$quit_lead" '
+  ) | tee "$events" | jq --unbuffered -j --arg prefix "$prefix" --arg name "$name" --argjson lead_ms "$quit_lead_ms" --arg end "$deadline_end" '
     def clock: (floor | strftime("%H:%M:%S.")) + ((. * 1000 | floor) % 1000 + 1000 | tostring | .[1:]) + "Z";
     .Output // empty
     | if startswith("timeout: sending signal QUIT") then
-        "forced-order-run.sh: \($name) still runs at \(now | clock), \($lead) s past the end of the deadline budget and before its TERM: it is sent SIGQUIT, so Go prints the stack of every goroutine\n"
+        "forced-order-run.sh: \($name) still runs at \(now | clock), \($lead_ms / 1000) s past the end of the deadline budget (\($end | tonumber | strftime("%H:%M:%SZ"))) and before its TERM: it is sent SIGQUIT, so Go prints the stack of every goroutine\n"
       else . end
     | $prefix + .
-  ' || status=${PIPESTATUS[0]}
+  ' || statuses=("${PIPESTATUS[@]}")
+  status=${statuses[0]}
+  if (( statuses[1] != 0 || statuses[2] != 0 )); then
+    echo "${prefix}FAIL $import_prefix/$path ($name's events did not all reach the log: tee exited ${statuses[1]}, jq ${statuses[2]})" >&2
+    return 1
+  fi
   if (( status != 0 )); then
     if jq -es 'any(.[]; (.Output // "") | startswith("timeout: sending signal QUIT"))' "$events" >/dev/null; then
       echo "${prefix}FAIL $import_prefix/$path ($name was sent SIGQUIT past the end of the deadline budget; its stacks above ended by $(date -u +%H:%M:%S.%3NZ))" >&2

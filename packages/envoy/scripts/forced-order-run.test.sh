@@ -17,7 +17,7 @@ ln -s "$test2json" "$srcdir/_main/test2json"
 
 # A stand-in for a package's test binary: it lists FAKE_TESTS, writes the -test.timeout it was
 # given and the LEGION_DEADLINE_END it sees, and a case FAKE_HELD names waits for its release file
-# before it ends. On SIGQUIT it writes the second it came and prints a stack, as Go does.
+# before it ends. On SIGQUIT it writes the time it came and prints a stack, as Go does.
 cat >"$srcdir/_main/bin/pkg.test" <<'FAKE'
 #!/usr/bin/env bash
 if [ "$1" = -test.list ]; then
@@ -34,7 +34,7 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' "$timeout" >"$FAKE_DIR/timeout-$name"
 printf '%s\n' "${LEGION_DEADLINE_END-unset}" >"$FAKE_DIR/deadline-$name"
-trap 'date +%s >"$FAKE_DIR/quit-$name"; echo "SIGQUIT: quit"; echo "goroutine 1 [running]:"; exit 2' QUIT
+trap 'date +%s.%N >"$FAKE_DIR/quit-$name"; echo "SIGQUIT: quit"; echo "goroutine 1 [running]:"; exit 2' QUIT
 echo "=== RUN   $name"
 echo "    fake_test.go:1: $name began"
 case " ${FAKE_HELD:-} " in
@@ -54,6 +54,17 @@ echo "--- PASS: $name (0.00s)"
 echo PASS
 FAKE
 chmod +x "$srcdir/_main/bin/pkg.test"
+
+# A timeout that writes when it started, the duration it was given and the case it runs, then
+# runs the real one.
+mkdir -p "$work/shim"
+cat >"$work/shim/timeout" <<SHIM
+#!/usr/bin/env bash
+name=\${!#} name=\${name#^} name=\${name%\\\$}
+printf '%s %s %s\n' "\$(date +%s.%N)" "\$4" "\$name" >>"\$FAKE_DIR/timeout-calls"
+exec $(command -v timeout) "\$@"
+SHIM
+chmod +x "$work/shim/timeout"
 
 # start <matrix> <LEGION_DEADLINE_END, or - for none> [<variable>=<value>...]: the runner in the
 # background, on the one package ./pkg, its output in $work/out.
@@ -99,7 +110,7 @@ in_a_minute() { echo $(($(date +%s) + 60)); }
 quit_after() {
   local at
   at=$(cat "$work/fake/quit-$1" 2>/dev/null) || { echo none; return; }
-  echo $((at - began))
+  awk -v at="$at" -v began="$began" 'BEGIN { printf "%.3f\n", at - began }'
 }
 
 echo "case: a case's output reaches the log while the case still runs"
@@ -130,6 +141,16 @@ check "the failure names the failed case" \
 check "the failed case's own output is in the log" "$(contains "$out" '^TestForcedOrderB: --- FAIL: TestForcedOrderB')"
 check "the other case passes" "$(contains "$out" '^TestForcedOrderA: ok example.com/mod/pkg$')"
 
+echo "case: a case whose events do not all reach the log fails, naming the writer that failed"
+mkdir -p "$work/badtee"
+printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 3\n' >"$work/badtee/tee"
+chmod +x "$work/badtee/tee"
+start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA PATH="$work/badtee:$PATH"
+finish
+check "it exits 1" "$(is "$status" 1)"
+check "the failure names tee's status" \
+  "$(contains "$out" "^TestForcedOrderA: FAIL example.com/mod/pkg (TestForcedOrderA's events did not all reach the log: tee exited 3, jq 0)$")"
+
 echo "case: cases a matrix shard runs one after another keep Go's own lines"
 start TestForcedOrderB "$(in_a_minute)" FAKE_TESTS="TestForcedOrderA TestForcedOrderB"
 finish
@@ -147,15 +168,20 @@ start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA GO_TEST_TIMEOUT=3m
 finish
 check "GO_TEST_TIMEOUT sets the alarm" "$(is "$(cat "$work/fake/timeout-TestForcedOrderA")" 3m)"
 
-echo "case: a case still running 2 s past the end of the budget is named, then sent SIGQUIT"
+echo "case: a case still running 4 s past the end of the budget is named, then sent SIGQUIT at that moment"
+until [ "$(date +%N)" -gt 600000000 ]; do sleep 0.02; done
 began=$(date +%s)
-start - "$began" FAKE_TESTS="TestForcedOrderA TestForcedOrderHeld" FAKE_HELD=TestForcedOrderHeld
+start - "$began" FAKE_TESTS="TestForcedOrderA TestForcedOrderHeld" FAKE_HELD=TestForcedOrderHeld PATH="$work/shim:$PATH"
 finish
 quit=$(quit_after TestForcedOrderHeld)
 check "it exits 1" "$(is "$status" 1)"
-check "the quit came 2 or 3 s after the budget's end ($quit s)" "$(contains "$quit" '^[23]$')"
+check "the held case got SIGQUIT 4 to 5 s after the budget's end ($quit s)" \
+  "$(awk -v q="$quit" 'BEGIN { print ((q != "none" && q >= 4 && q < 5) ? "true" : "false") }')"
+aimed=$(grep ' TestForcedOrderHeld$' "$work/fake/timeout-calls" | awk -v began="$began" '{ sub(/s$/, "", $2); printf "%.3f", $1 + $2 - began }')
+check "timeout aims the quit at 4 s past the budget's end, not at the end of the second the case began in ($aimed s)" \
+  "$(awk -v a="${aimed:-none}" 'BEGIN { print ((a != "none" && a >= 3.99 && a < 4.2) ? "true" : "false") }')"
 check "the runner names the held case" \
-  "$(contains "$out" '^TestForcedOrderHeld: forced-order-run.sh: TestForcedOrderHeld still runs at [0-9:.]*Z, 2 s past the end of the deadline budget and before its TERM: it is sent SIGQUIT')"
+  "$(contains "$out" '^TestForcedOrderHeld: forced-order-run.sh: TestForcedOrderHeld still runs at [0-9:.]*Z, 4 s past the end of the deadline budget ([0-9:]*Z) and before its TERM: it is sent SIGQUIT')"
 check "the held case's stack follows, under its name" "$(contains "$out" '^TestForcedOrderHeld: SIGQUIT: quit$')"
 named=$(grep -n 'forced-order-run.sh: TestForcedOrderHeld still runs' <<<"$out" | cut -d: -f1)
 stack=$(grep -n '^TestForcedOrderHeld: SIGQUIT: quit$' <<<"$out" | cut -d: -f1)
@@ -164,13 +190,12 @@ check "the failure names the case and the quit" \
   "$(contains "$out" '^TestForcedOrderHeld: FAIL example.com/mod/pkg (TestForcedOrderHeld was sent SIGQUIT past the end of the deadline budget; its stacks above ended by [0-9:.]*Z)$')"
 check "the case that ended in time passes" "$(contains "$out" '^TestForcedOrderA: ok example.com/mod/pkg$')"
 
-echo "case: a case that starts past the budget's end is sent SIGQUIT after 1 s"
-began=$(date +%s)
-start TestForcedOrderHeld "$((began - 10))" FAKE_TESTS=TestForcedOrderHeld FAKE_HELD=TestForcedOrderHeld
+echo "case: a case that starts past the quit's moment is sent SIGQUIT 0.2 s after it starts"
+began=$(date +%s.%N)
+start TestForcedOrderHeld "$((${began%.*} - 10))" FAKE_TESTS=TestForcedOrderHeld FAKE_HELD=TestForcedOrderHeld PATH="$work/shim:$PATH"
 finish
-quit=$(quit_after TestForcedOrderHeld)
 check "it exits 1" "$(is "$status" 1)"
-check "the quit came 1 or 2 s after the case began ($quit s)" "$(contains "$quit" '^[12]$')"
+check "timeout is given 0.2 s" "$(is "$(awk '{ print $2 }' "$work/fake/timeout-calls")" 0.200000s)"
 check "a matrix shard's line names the case without a prefix" \
   "$(contains "$out" '^forced-order-run.sh: TestForcedOrderHeld still runs at ')"
 
