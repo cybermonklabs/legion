@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -471,6 +472,25 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			t.entry.setEvidence(found, logicNATS)
 			t.groups = t.entry.evidence(t.info, found)
 			t.refine = b.refines(found, len(t.groups) > 0, bodies, logicNATS)
+			if strings.HasSuffix(name, "daemon/internal/api.test") {
+				dbgMu.Lock()
+				switch {
+				case found.bubbles:
+					dbgCounts["bubbles"]++
+				case len(t.groups) > 0:
+					dbgCounts["finding"]++
+				case len(found.unresolved) > 0:
+					dbgCounts["unresolved"]++
+					if len(dbgSamples) < 12 {
+						dbgSamples = append(dbgSamples, t.key.name+": "+strings.Join(sortedKeys(found.unresolved)[:min(3, len(found.unresolved))], " | "))
+					}
+				case t.refine:
+					dbgCounts["own"]++
+				default:
+					dbgCounts["none"]++
+				}
+				dbgMu.Unlock()
+			}
 			if t.refine {
 				t.groups = nil
 			}
@@ -483,6 +503,12 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			refine = append(refine, i)
 		}
 	}
+	if strings.HasSuffix(name, "daemon/internal/api.test") {
+		r.progress("DEBUG refine reasons of %s: %v", name, dbgCounts)
+		for _, s := range dbgSamples {
+			r.progress("DEBUG unresolved sample: %.600s", s)
+		}
+	}
 	if len(refine) > 0 {
 		started := time.Now()
 		b.prepareTestFixpoints()
@@ -492,6 +518,16 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		}
 		order := b.layer(nodes)
 		activity := r.activity("refinement", unit, len(order))
+		var profiled atomic.Int64
+		var stop sync.Once
+		if strings.HasSuffix(name, "daemon/internal/api.test") {
+			if f, err := os.Create(filepath.Join(r.out, "api-refinement.cpu.pprof")); err == nil {
+				if err := pprof.StartCPUProfile(f); err == nil {
+					r.progress("DEBUG cpu profile of %s's refinement started", name)
+					defer stop.Do(func() { pprof.StopCPUProfile(); f.Close() })
+				}
+			}
+		}
 		parallel(len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
 			t := &reads[refine[order[i]]]
 			began := time.Now()
@@ -500,6 +536,12 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			t.entry.setEvidence(found, t.info.logic && linksNATS)
 			t.groups = t.entry.evidence(t.info, found)
 			r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
+			if strings.HasSuffix(name, "daemon/internal/api.test") && profiled.Add(1) == 24 {
+				stop.Do(func() {
+					pprof.StopCPUProfile()
+					r.progress("DEBUG cpu profile of %s's refinement written after 24 tests", name)
+				})
+			}
 		})
 		if summary := b.layerSummary(len(refine)); summary != "" {
 			r.progress("binary %s: %s", name, summary)
@@ -978,3 +1020,9 @@ func specKey(vs *ast.ValueSpec) string {
 type litText struct {
 	at, text string
 }
+
+var (
+	dbgMu      sync.Mutex
+	dbgCounts  = map[string]int{}
+	dbgSamples []string
+)
