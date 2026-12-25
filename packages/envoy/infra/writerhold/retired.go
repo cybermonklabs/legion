@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -18,6 +19,8 @@ import (
 // retiredPrefix begins the key by which a held command's journal entries name a retired stream: its
 // intent, that the run is about to delete it, and its done entry, that the hub did.
 const retiredPrefix = "retired."
+
+var mutation = os.Getenv("RETIRED_CONTROL")
 
 // findRetired reads which streams of the retired list the hub holds and this run is to delete (due),
 // each by its name with what it stores. It leaves out, and prints, one whose place a row has taken: a
@@ -43,7 +46,7 @@ func (c HeldCommand) findRetired(ctx context.Context, nc *nats.Conn, d holdrecor
 		switch {
 		case slices.Contains(names, stream.Name):
 			present = append(present, stream.Name)
-		case deleteUnrecorded(d, stream.Name):
+		case mutation != "unrecorded" && deleteUnrecorded(d, stream.Name):
 			gone[stream.Name] = "by an earlier run of this hold, which was cut before it recorded that"
 		}
 	}
@@ -92,6 +95,9 @@ func deleteUnrecorded(d holdrecord.Done, stream string) bool {
 // successor is the row that takes the place of the stream config describes, and why it does, and
 // empty for none.
 func successor(rows []topology.Store, config nats.StreamConfig) string {
+	if mutation == "successor" {
+		return ""
+	}
 	for _, row := range rows {
 		if row.Name() == config.Name {
 			return "the table declares " + row.Name() + " again"

@@ -7,10 +7,13 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
+
+var mutation = os.Getenv("RETIRED_CONTROL")
 
 type listing struct {
 	Version   string          `json:"version"`
@@ -94,11 +97,14 @@ func ListingDigest() (string, error) {
 func listingJSON(rows []topology.Store, retired []topology.RetiredStream) ([]byte, error) {
 	out := listing{
 		Version:   topology.Version,
-		FileStore: reconcile.FileStore(rows, retired),
+		FileStore: reconcile.FileStore(rows, map[bool][]topology.RetiredStream{false: retired}[mutation == "filestore"]),
 		Retired:   make([]listedRetired, 0, len(retired)),
 		Stores:    make([]listedStore, 0, len(rows)),
 	}
 	for _, stream := range retired {
+		if mutation == "noretired" {
+			break
+		}
 		out.Retired = append(out.Retired, listedRetired{
 			Name: stream.Name, MaxBytes: stream.MaxBytes, Replicas: stream.Replicas,
 			Consumers: append([]string{}, stream.Consumers...),

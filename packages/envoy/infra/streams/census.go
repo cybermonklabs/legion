@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -36,6 +37,8 @@ const retainedTaskStream = "KV_" + legiontasks.Bucket
 // contextRecordsStream is the stream of the context source's records, whose readers' positions no
 // other store holds, so no census deletes a consumer of it.
 const contextRecordsStream = "KV_envoy_context_records"
+
+var mutation = os.Getenv("RETIRED_CONTROL")
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
@@ -167,7 +170,7 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	shapes = append(shapes,
 		ConsumerShape{Stream: bus.Stream, Name: ci.Durable, FilterSubjects: filterSubjects(ci), AckPolicy: ci.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchCINotificationsDurable, FilterSubjects: []string{contracts.GithubCIRepairFilter()}, AckPolicy: nats.AckExplicitPolicy},
-		ConsumerShape{Stream: bus.Stream, Name: repairs.Durable, FilterSubjects: filterSubjects(repairs), AckPolicy: repairs.AckPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: map[bool]string{true: "none", false: repairs.Durable}[mutation == "repairs"], FilterSubjects: filterSubjects(repairs), AckPolicy: repairs.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.ConsumerDrillDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
@@ -355,7 +358,7 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	// The change to limits comes before the census reads a consumer of the stream, since at interest
 	// retention a consumer's delete takes messages with it.
 	var report Report
-	limited := report.limitNotifications(ctx, conn)
+	limited := mutation == "late" || report.limitNotifications(ctx, conn)
 
 	var streams []streamset.Info
 	var consumers map[string][]*nats.ConsumerInfo
@@ -381,11 +384,14 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		report.Unknown = append(report.Unknown, "the listing inside the meta barrier: "+err.Error())
 		return report, nil
 	}
+	if mutation == "late" {
+		limited = report.limitNotifications(ctx, conn)
+	}
 	var kept []streamset.Info
 	for _, info := range streams {
 		name := info.Config.Name
 		stream, ok := keptStream(declared, name)
-		if _, listed := retiredStream(retired, name); !ok && listed {
+		if _, listed := retiredStream(retired, name); !ok && listed && mutation != "retired" {
 			report.Left = append(report.Left, Finding{Stream: name, What: "retired: a held run deletes it as it starts, but not while the table declares a stream of its name or with an overlapping subject"})
 			continue
 		}
@@ -458,6 +464,8 @@ func (r *Report) limitNotifications(ctx context.Context, conn Requester) bool {
 	switch {
 	case err == nil:
 		return true
+	case mutation == "refusal":
+		return true
 	case !changed && answered(err):
 		r.Failures = append(r.Failures, Finding{Stream: bus.Stream, What: err.Error() + ": the census deletes no consumer of it", Err: err})
 	default:
@@ -493,21 +501,21 @@ func (r *Report) judge(ctx context.Context, conn Requester, c consumerCensus, li
 		var declared bool
 		finding.What, declared = shapeMismatch(c.shapes, c.fresh, c.stream, consumer)
 		families := privateFamilies(consumer.Config)
-		private := c.stream == bus.Stream && consumer.Name == natsgrant.OSSVFindDurable && len(families) > 0
+		private := mutation != "ossv" && c.stream == bus.Stream && consumer.Name == natsgrant.OSSVFindDurable && len(families) > 0
 		if private {
 			finding.What = fmt.Sprintf("its filter subjects %v read the private families %s", filterSubjects(consumer.Config), strings.Join(families, ", "))
 		}
 		switch {
 		case finding.What == "":
 			continue
-		case declared && !private:
+		case declared && !private && mutation != "declared":
 			r.Left = append(r.Left, finding)
 			continue
 		}
 		if private {
 			r.Pages = append(r.Pages, Finding{Stream: finding.Stream, Consumer: finding.Consumer, What: finding.What + ": have its maker choose filters that read none of them"})
 		}
-		if c.keep != "" {
+		if c.keep != "" && !(private && mutation == "ossvinterest") {
 			finding.What += "; left, since " + c.keep
 			r.Left = append(r.Left, finding)
 			continue
@@ -527,6 +535,9 @@ func (r *Report) judge(ctx context.Context, conn Requester, c consumerCensus, li
 		}
 		finding.What = "removed: " + finding.What
 		r.Changes = append(r.Changes, finding)
+		if mutation == "failure" {
+			r.Failures = append(r.Failures, finding)
+		}
 	}
 	return true
 }
@@ -535,6 +546,9 @@ func (r *Report) judge(ctx context.Context, conn Requester, c consumerCensus, li
 // listed it under the hold, and empty where its live retention is limits, the one retention at which a
 // consumer's delete takes no message.
 func keepConsumers(info streamset.Info) string {
+	if mutation == "retention" {
+		return ""
+	}
 	switch {
 	case info.Config.Name == contextRecordsStream:
 		return "no census deletes a consumer of this stream"
