@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -305,6 +306,51 @@ func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
 	}
 	if got := issue(t, db, rmReopened); got.Generation <= before.Generation || got.Phase != phase.Admitted {
 		t.Fatalf("reentered member: got generation %d in %s, want newer than %d in admitted", got.Generation, got.Phase, before.Generation)
+	}
+}
+
+func TestFlowHandedOverRootContinuesItsRunAtTheLimit(t *testing.T) {
+	t.Parallel()
+	db, a, _, continued := flowReadmittedTree(t, rmMerging, true)
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
+		t.Fatal(err)
+	}
+	var earlier int64
+	if err := db.QueryRow(ctx, `insert into flow_runs(project,issue,began_at,began_by) values ($1,$2,$3,'admission') returning id`,
+		testProject, rmRoot, fixedNow).Scan(&earlier); err != nil {
+		t.Fatal(err)
+	}
+	root := issue(t, db, rmRoot)
+	root.Phase, root.Status, root.DispatchStatus, root.HandedOverFrom = phase.Implementing, "in_progress", "in_progress", testProject+"-700"
+	putIssue(t, db, root)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, rmRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, db, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rmRoot, Role: claim.RoleImplementer, Claim: token}); err != nil {
+			t.Fatalf("seed the implementer's row of %s: %v", rmRoot, err)
+		}
+	})
+	putClaimRow(t, db, rmRoot, rmRoot, token, claim.RoleImplementer, int(root.Generation), "suspended")
+	if got := issue(t, db, rmRoot); record.StandsAt(got) != phase.Implementing || got.HandedOverFrom == "" || !got.MembersOwed {
+		t.Fatalf("handed-over root before the pass: got %s, handed over from %q, members owed %t; want implementing, handed over, members owed",
+			record.StandsAt(got), got.HandedOverFrom, got.MembersOwed)
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	registerApprovedSpec(t, db, a, "root-gate")
+	if got := openMemberFlowRun(t, db, rmAccepting); got != continued || len(memberStarts(t, db, rmAccepting)) == 0 {
+		t.Fatalf("member with an open run: got run %d and starts %v, want run %d and a worker start", got, memberStarts(t, db, rmAccepting), continued)
+	}
+	restarted := slices.ContainsFunc(memberStarts(t, db, rmRoot), func(start memberStart) bool { return start.role == claim.RoleImplementer })
+	if run := openMemberFlowRun(t, db, rmRoot); run != earlier || !restarted {
+		t.Fatalf("root continuing its open run %d at the limit: got run %d and starts %v, want the same run and its implementer restarted",
+			earlier, run, memberStarts(t, db, rmRoot))
 	}
 }
 
