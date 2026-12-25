@@ -21,7 +21,7 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 		if c.Reads == "prose" {
 			opener := strings.TrimSpace(line)
 			switch {
-			case opener == ":::":
+			case closesTypedBlock(opener):
 			case strings.HasPrefix(opener, ":::"):
 				probed := append(slices.Clone(lines[:c.Line+1]), append([]string{"", "# Probe"}, lines[c.Line+1:]...)...)
 				probe := end + len("\n\n")

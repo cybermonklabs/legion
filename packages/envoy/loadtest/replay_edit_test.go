@@ -175,3 +175,15 @@ func TestSubstituteAnchorMatchesOnce(t *testing.T) {
 		t.Fatalf("anchorQuote kept a logged quote matching twice: %q %v", q, sub)
 	}
 }
+
+// TestScanMarkdownClosesATypedBlockAtAFenceOfFourColons: a typed block that holds another opens and
+// closes with four colons, as the server writes it, so the lines inside it stay ones an edit cannot
+// change and the paragraph after its close is one it can.
+func TestScanMarkdownClosesATypedBlockAtAFenceOfFourColons(t *testing.T) {
+	t.Parallel()
+	d := scanMarkdown("::::callout{#outer}\nThe outer note.\n\n:::callout{#inner}\nThe inner note.\n:::\n::::\n\nThe service reads the queue.\n")
+	if d.lines[1].editable || d.lines[4].editable || !d.lines[8].editable {
+		t.Errorf("scanMarkdown reads the outer note editable %t, the inner note %t and the paragraph after the block %t, want false, false and true",
+			d.lines[1].editable, d.lines[4].editable, d.lines[8].editable)
+	}
+}

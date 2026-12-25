@@ -244,9 +244,6 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64) (*copyPrivateIDs, error) {
-	if len(privateProjects) == 0 {
-		return &copyPrivateIDs{seed: seed, words: map[string]string{}, keys: map[string]string{}}, nil
-	}
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -264,8 +261,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			x.keep[word] = true
 		}
 	}
-	// A meaning_vectors partition's project check names its project's key, a value of the rows, not
-	// a word of the schema (store's attachMeaningVectorPartitionInTx), so it keeps no private key.
 	rows, err := pool.Query(ctx, `
 		select pg_get_constraintdef(c.oid) from pg_constraint c
 		 where c.contype = 'c' and c.connamespace = 'public'::regnamespace
@@ -407,8 +402,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	if len(keyRenames) > 0 {
-		// A renamed key's copies wait in meaning_vectors_default once its old partition is dropped:
-		// the partition the server would make for it is made now, so the multiply's copies route to it.
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			return nil, fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
 		}

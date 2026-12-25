@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -17,13 +19,13 @@ const (
 	openDocsListsPerRow   = 4
 )
 
-const openDocsLiveDocuments = `from artifacts a where a.kind = 'doc'
-	and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id)
-	and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
+func openDocsReadDocuments(viewerParam string) string {
+	return `from artifacts a where ` + liveDocumentSQL("a") + ` and ` + access.DocumentClause("a", viewerParam)
+}
 
-const openDocsNearSizes = `with newest as (
+var openDocsNearSizes = `with newest as (
 		select distinct on (v.artifact_id) v.artifact_id, octet_length(v.markdown) as bytes
-		from artifact_versions v where v.markdown is not null and v.artifact_id in (select a.id ` + openDocsLiveDocuments + `)
+		from artifact_versions v where v.markdown is not null and v.artifact_id in (select a.id ` + openDocsReadDocuments("$3") + `)
 		order by v.artifact_id, v.number desc
 	), r as (
 		select bytes, i from unnest($1::bigint[]) with ordinality u (bytes, i)
@@ -35,7 +37,7 @@ const openDocsNearSizes = `with newest as (
 	)
 	select distinct artifact_id::text from near where k <= $2 * sharing order by 1`
 
-const openDocsMentionsOrAsks = `select a.id::text ` + openDocsLiveDocuments + `
+var openDocsMentionsOrAsks = `select a.id::text ` + openDocsReadDocuments("$2") + `
 	and (exists (select 1 from refs m where m.from_kind = 'artifact' and m.from_id = a.id::text)
 	  or exists (select 1 from document_blocks b where b.artifact_id = a.id and b.type = 'ask'))
 	order by a.id limit $1`
@@ -48,8 +50,10 @@ is within 10% and 64 bytes of a row of the reading, for each row the nearest `+f
 within its band (so rows of one size share no short list), whose stored size the drive reads and picks
 within max(64 B, 2%); and `+openDocsListsFallback+`, the live documents that hold a mention (refs from the
 document) or an ask block, M × the reading's rows of them in order of their id, which take the
-documents the size match leaves short. A deleted or retired document is in neither. Each is one
-artifact id a line.`)
+documents the size match leaves short. A document is in either only when Dispatch serves it live,
+neither deleted nor retired (a restored document is live), and the drive's agent bearer, the
+deployment's shared token, reads it: that token reads no private project's document, and the drive
+stops at the first size it cannot read. Each is one artifact id a line.`)
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
@@ -99,11 +103,17 @@ artifact id a line.`)
 	for i, row := range mix.Rows {
 		sizes[i] = row.Bytes
 	}
-	near, err := openDocsListIDs(ctx, conn, openDocsNearSizes, sizes, openDocsListsPerRow**multiple)
+	sharedToken := model.Actor{Credential: &model.Credential{}}
+	seen, err := access.Resolve(ctx, conn, sharedToken)
+	if err != nil {
+		return fmt.Errorf("read which projects the drive's agent bearer sees: %w", err)
+	}
+	bearer := access.VisibilityArgument(seen)
+	near, err := openDocsListIDs(ctx, conn, openDocsNearSizes, sizes, openDocsListsPerRow**multiple, bearer)
 	if err != nil {
 		return fmt.Errorf("list the copy's documents near the reading's sizes: %w", err)
 	}
-	fallback, err := openDocsListIDs(ctx, conn, openDocsMentionsOrAsks, len(mix.Rows)**multiple)
+	fallback, err := openDocsListIDs(ctx, conn, openDocsMentionsOrAsks, len(mix.Rows)**multiple, bearer)
 	if err != nil {
 		return fmt.Errorf("list the copy's documents that hold a mention or an ask block: %w", err)
 	}

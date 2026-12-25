@@ -19,8 +19,13 @@ type mixHoleDraw struct {
 	top      []string
 	cum      []float64
 	rest     []string
+	// poolRest marks a hole whose rest is the tail of a route's pool of the copy (planHoles).
+	poolRest bool
 }
 
+// draw takes a top key at its recorded weight, or the rest of the spread: an item of its rest,
+// pooled. Where the hole holds no rest, a pool's hole draws none (""), for the caller to take an
+// item of its pool, and any other hole its last top key, since an empty value names no item.
 func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
@@ -31,10 +36,10 @@ func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	if len(h.rest) > 0 {
 		return h.rest[r.IntN(len(h.rest))], true
 	}
-	if len(h.top) > 0 {
-		return h.top[len(h.top)-1], false
+	if h.poolRest || len(h.top) == 0 {
+		return "", h.poolRest
 	}
-	return "", false
+	return h.top[len(h.top)-1], false
 }
 
 func (s *mixSetup) planHoles() {
@@ -53,9 +58,25 @@ func (s *mixSetup) planHoles() {
 		e.searchKeys = sortedKeys(e.source.SearchShapes)
 		e.correlation = entryCorrelationOf(e.Method, e.Route)
 		for _, hole := range e.routeHoles {
-			s.holes[e.Name] = append(s.holes[e.Name], s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole)))
+			h := s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole))
+			if pool := s.pools.targets[e.Method+" "+e.Route]; pool != nil && hole == correlatedPoolHole(e) {
+				h.rest, h.poolRest = pool.sources.tail, true
+			}
+			s.holes[e.Name] = append(s.holes[e.Name], h)
 		}
 	}
+}
+
+// correlatedPoolHole is the hole whose items a route's pool of the copy holds (s.pools.targets),
+// so the pool's tail is the rest of that hole's spread.
+func correlatedPoolHole(e *mixEntry) string {
+	switch e.correlation {
+	case correlateTarget:
+		return mixTargetSpecs[e.Method+" "+e.Route].hole
+	case correlateVersion:
+		return "id"
+	}
+	return ""
 }
 
 func holeSpread(keys []mixKeySpread, hole string) mixKeySpread {
@@ -246,8 +267,7 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 	case correlatePhase:
 		return d.correlatePhase(r, e)
 	case correlateVersion:
-		id, num := s.drawVersion(r)
-		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
+		return d.correlateVersion(r, e)
 	case correlateHandoffs:
 		return d.correlateHandoffs(r, e)
 	case correlateChange:
@@ -443,8 +463,48 @@ func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string
 		return nil, nil, 0, ""
 	}
 	key, _ := s.replicaKey(src, r)
+	if open, moved := s.openKey(e, key, r); moved {
+		key = open
+		remapped++
+	}
 	phase := phases[r.IntN(len(phases))]
 	return map[string]string{"key": key, "phase": phase}, map[string]string{"key": src, "phase": phase}, remapped, key
+}
+
+// mixOpenIssueWrites are the writes of an issue the replay draws the key of, of those a closed
+// issue refuses 409 ISSUE_CLOSED: an ask, an upload and a handoff (api's refusedWhenClosed) and a
+// title change, which a closed issue's allow-list leaves out (fieldsOnClosedIssue). The writes
+// a target pool draws hold open issues of their own (mixTargetSpecs).
+var mixOpenIssueWrites = map[string]bool{
+	"POST /api/v1/issues/{key}/asks":             true,
+	"POST /api/v1/issues/{key}/artifacts":        true,
+	"POST /api/v1/issues/{key}/handoffs/{phase}": true,
+	"PATCH /api/v1/issues/{key}":                 true,
+}
+
+// openKey is key itself, or for a write a closed issue refuses, where key names no open issue of
+// the copy, an open issue of its project of the same replica in its place: the day's write landed
+// on an issue open then.
+func (s *mixSetup) openKey(e *mixEntry, key string, r *rand.Rand) (string, bool) {
+	if !mixOpenIssueWrites[e.Method+" "+e.Route] || s.pools.openIssues == nil || s.pools.openIssues[key] {
+		return key, false
+	}
+	project, number, err := splitIssueKey(key)
+	span := s.spans[project]
+	sources := s.pools.openSources[project]
+	if err != nil || span == 0 || len(sources) == 0 {
+		return key, false
+	}
+	replica := (number - 1) / span
+	start := r.IntN(len(sources))
+	for i := range sources {
+		source := sources[(start+i)%len(sources)]
+		_, n, _ := splitIssueKey(source)
+		if open := project + "-" + strconv.Itoa(n+replica*span); s.pools.openIssues[open] {
+			return open, true
+		}
+	}
+	return key, false
 }
 
 func (s *mixSetup) drawRepo(r *rand.Rand) (owner, repo string) {
@@ -463,10 +523,33 @@ func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
 	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), fmt.Sprintf("b%d", 1+r.IntN(50))
 }
 
-func (s *mixSetup) drawVersion(r *rand.Rand) (id, number string) {
-	if !s.pools.dry && len(s.pools.versionPairs) > 0 {
-		p := s.pools.versionPairs[r.IntN(len(s.pools.versionPairs))]
-		return p[0], p[1]
+const mixVersionsHeld = `select v.artifact_id::text, '', '', string_agg(v.number::text, ',' order by v.number)
+	from public.artifact_versions v group by v.artifact_id`
+
+// correlateVersion reads a version of a document the copy holds, the document taken by the day's
+// spread of the route's documents (a pool of the copy's documents, as a write's target is) and
+// the version evenly among the document's.
+func (d *mixDrawer) correlateVersion(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	pool := s.pools.targets[e.Method+" "+e.Route]
+	if s.pools.dry || pool == nil {
+		id, num := fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), strconv.Itoa(1+r.IntN(5))
+		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
 	}
-	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), strconv.Itoa(1 + r.IntN(5))
+	src, pooled := "", true
+	for _, h := range s.holes[e.Name] {
+		if h.hole == "id" {
+			src, pooled = h.draw(r)
+		}
+	}
+	pool.mu.Lock()
+	t, remapped, _ := pool.take(r, mixTargetSpec{}, src, pooled, s.drawReplica(r), false, s.pin > 0)
+	pool.mu.Unlock()
+	numbers := strings.Split(t.extra, ",")
+	num := numbers[r.IntN(len(numbers))]
+	n := 0
+	if remapped {
+		n = 1
+	}
+	return map[string]string{"id": t.id, "number": num}, map[string]string{"id": cmp.Or(src, t.source), "number": num}, n, ""
 }

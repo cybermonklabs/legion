@@ -89,6 +89,7 @@ go_library(
         "judge_standins.go",
         "legion_settings.go",
         "live.go",
+        "live_documents.go",
         "lockprobe.go",
         "locksampler.go",
         "logger.go",
@@ -232,6 +233,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
@@ -241,6 +243,7 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -257,6 +260,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/verify",
@@ -1017,6 +1021,31 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+# gazelle:exclude seed_test.go
+# keep
+go_test(
+    name = "loadtest_seed_test",
+    size = "small",
+    srcs = [
+        "seed_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/mix/mix-2026-11-30-routes.json",
+        "//packages/envoy:go_tree",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
