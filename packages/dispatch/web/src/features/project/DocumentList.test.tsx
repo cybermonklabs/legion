@@ -56,8 +56,51 @@ function uploadResponse() {
   return { artifact, version };
 }
 
+function asRow(artifact: Artifact) {
+  const latest = artifact.versions?.at(-1);
+  return {
+    ...artifact,
+    latest_version: latest?.number ?? null,
+    latest_version_at: latest?.created_at ?? null,
+    latest_version_size: latest?.size ?? null,
+    version_count: artifact.versions?.length ?? 0,
+  };
+}
+
+interface PageQuery {
+  readonly limit?: number;
+  readonly name?: string;
+  readonly offset?: number;
+  readonly slug?: string;
+}
+
+function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
+  const matching = artifacts.filter(
+    (artifact) =>
+      (query.slug === undefined ||
+        artifact.slug === query.slug ||
+        (artifact.kind === "doc" && artifact.name === query.slug)) &&
+      (query.name === undefined || artifact.name === query.name)
+  );
+  const offset = query.offset ?? 0;
+  const limit = query.limit ?? 50;
+  return {
+    items: matching.slice(offset, offset + limit).map(asRow),
+    limit,
+    offset,
+    total: matching.length,
+  };
+}
+
 function renderList(artifacts: Artifact[]) {
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: PageQuery
+  ) => {
+    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(artifacts, query ?? {});
+    throw new Error(`the test answers no read of ${path}`);
+  }) as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -70,7 +113,7 @@ function renderList(artifacts: Artifact[]) {
   return { listProjectArtifacts, queryClient, view };
 }
 
-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
+test("Documents reads the project's own documents a page at a time and links a document to its project page", async () => {
   const { listProjectArtifacts, view } = renderList([document()]);
 
   try {
@@ -81,7 +124,12 @@ test("Documents requests unlinked project artifacts and links a document to its 
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
+    expect(listProjectArtifacts).toHaveBeenCalledWith(
+      "/api/v2/projects/{key}/artifacts",
+      { key: "CORE" },
+      { issue: "none", limit: 50, offset: 0 },
+      expect.anything()
+    );
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();

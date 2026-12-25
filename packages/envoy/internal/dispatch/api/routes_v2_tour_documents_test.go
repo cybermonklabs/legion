@@ -1000,3 +1000,46 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 		t.Fatalf("the retry left the log %d versions and %d version events, want 2 and 1", versions, events)
 	}
 }
+
+func TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	stored := func(issueKey any, slug, name, kind string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, 'CORE', $2, $3, $4, '{"kind":"human","id":"alice"}') returning id::text`,
+			issueKey, slug, name, kind).Scan(&id); err != nil {
+			t.Fatalf("store the %s %s: %v", kind, slug, err)
+		}
+		return id
+	}
+	document := stored(nil, "plan-md", "Plan", "doc")
+	file := stored(nil, "plan-bin", "Plan", "file")
+	stored(nil, "other-md", "Other", "doc")
+	stored(issue.Key, "issue-plan-md", "Plan", "doc")
+
+	ids := func(target string) map[string]bool {
+		t.Helper()
+		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+		found := map[string]bool{}
+		for _, row := range listed.Items {
+			var id string
+			if err := json.Unmarshal(row["id"], &id); err != nil {
+				t.Fatalf("read a row's id: %v", err)
+			}
+			found[id] = true
+		}
+		return found
+	}
+	want := map[string]bool{document: true, file: true}
+	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=Plan"); !reflect.DeepEqual(got, want) {
+		t.Errorf("name=Plan keeps %v, want the project's document and file named Plan %v", got, want)
+	}
+	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=plan"); len(got) != 0 {
+		t.Errorf("name=plan keeps %v, want none: a name matches exactly", got)
+	}
+}

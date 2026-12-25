@@ -266,6 +266,7 @@ type projectArtifactsV2Query struct {
 	pageQuery
 	Issue          queryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
+	Name           string              `query:"name"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -409,6 +410,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.flag("include_deleted", query.IncludeDeleted)
 	shape.given("issue", query.Issue.Set)
 	shape.given("slug", query.Slug != "")
+	shape.given("name", query.Name != "")
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
@@ -426,6 +428,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
 	list.bySlugOrStanding(query.Slug)
+	if query.Name != "" {
+		list.where("name = " + list.argument(query.Name))
+	}
 	if !query.IncludeDeleted {
 		list.live()
 	}
