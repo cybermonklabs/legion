@@ -244,18 +244,28 @@ declare -A audited_sums=() audited_counts=()
 # permitted_audited <file> <line> <match>: whether this whole match of the proper-noun rule is the
 # next one listed for its line of an audited file whose bytes are the audited ones.
 permitted_audited() {
-  local name=${1#"$audited_package"/} key=${1#"$audited_package"/}:$2 sum count
+  local path=${1#./} name key occurrence=$1:$2 sum count
   local -a listed=()
-  [ "$name" != "$1" ] && [ -n "${audited_sha256[$name]:-}" ] || return 1
-  if [ -z "${audited_sums[$name]:-}" ]; then
+  case $path in
+    "$audited_package"/*) name=${path#"$audited_package"/} ;;
+    opt/legion/pi-legion/node_modules/compound-engineering/* | \
+      opt/legion/claude-envoy/legion/roles/*/compound-engineering/skills/*)
+      [ "$include_binary" = yes ] || return 1
+      name=${path#*/compound-engineering/}
+      ;;
+    *) return 1 ;;
+  esac
+  key=$name:$2
+  [ -n "${audited_sha256[$name]:-}" ] || return 1
+  if [ -z "${audited_sums[$path]:-}" ]; then
     sum=$(sha256sum < "$1") || sum=unread
-    audited_sums[$name]=${sum%% *}
+    audited_sums[$path]=${sum%% *}
   fi
-  [ "${audited_sums[$name]}" = "${audited_sha256[$name]}" ] && [ -n "${audited_matches[$key]:-}" ] ||
+  [ "${audited_sums[$path]}" = "${audited_sha256[$name]}" ] && [ -n "${audited_matches[$key]:-}" ] ||
     return 1
   mapfile -t listed <<< "${audited_matches[$key]}"
-  count=${audited_counts[$key]:-0}
-  audited_counts[$key]=$((count + 1))
+  count=${audited_counts[$occurrence]:-0}
+  audited_counts[$occurrence]=$((count + 1))
   [ "$count" -lt ${#listed[@]} ] && [ "${listed[count]}" = "$3" ]
 }
 
@@ -632,7 +642,16 @@ allowed() {
   [[ $match =~ ^($allowed_host)$ ]] && return
   [[ $match =~ ^($allowed_bare_host)$ ]] && return
   [[ $2 =~ ^$namespace_host || $2 =~ ^$lean_option$ ]] && return
-  [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
+  if [[ $match =~ ^$vendored_property$ ]]; then
+    case ${1#./} in
+      "$vendored_nats") return 0 ;;
+      opt/legion/claude-envoy/dist/envoy-channel.js | opt/legion/pi-envoy/dist/envoy.js)
+        [ "$include_binary" = yes ]
+        return
+        ;;
+    esac
+  fi
+  return 1
 }
 
 # search <label> <rule> <grep pattern option...>: appends one "line<TAB>label<TAB>path" record per

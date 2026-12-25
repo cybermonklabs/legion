@@ -56,7 +56,7 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
-FROM bun AS plugin-deps
+FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends jq \
@@ -87,6 +87,8 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+
+FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -118,7 +120,7 @@ RUN mkdir -p /out \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
 
-FROM plugin-deps AS plugin
+FROM plugin-runtime-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
@@ -917,6 +919,46 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
     esac; \
     echo "tar-control: $(cat /out/marker)"; \
     rm -rf "$scratch"
+
+# List the variable trees at their producers, independently of the COPYs into the payload.
+FROM plugin AS dist-plugins
+ARG LEGION_REVISION
+RUN set -eu; \
+    printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; \
+    for plugin in pi-envoy claude-envoy; do \
+      printf '%s\n' "$LEGION_REVISION" > "/out/$plugin/dist/build-commit"; \
+      chmod 0444 "/out/$plugin/dist/build-commit"; \
+    done; \
+    cd /out; \
+    find pi-envoy pi-legion claude-envoy ! -type d -printf 'opt/legion/%p\n' > /plugin-inventory
+
+FROM tools AS dist-runtime
+ARG LEAK_CHECK_TAG
+RUN set -eu; \
+    cd /; find opt/omp ! -type d -print > /omp-inventory; \
+    printf 'LEGION_LEAK_CHECK_TAG=%s\n' "${LEAK_CHECK_TAG:?}" > /release-env; \
+    mkdir /bun-links; ln -s bun /bun-links/bunx
+
+FROM scratch AS dist-input
+COPY --from=dist-plugins /plugin-inventory /
+COPY --from=dist-runtime /omp-inventory /
+COPY --from=dist-runtime /release-env /
+COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
+COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
+COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
+COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
+COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
+COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/legion-carry /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj packages/daemon/docker/kubectl/kubectl /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/githooks/pre-push packages/daemon/docker/githooks/prepush-check packages/daemon/docker/githooks/prepush-work /rootfs/opt/legion/githooks/
+COPY packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /rootfs/opt/legion/lib/kubectl-incluster/
+COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
+COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
+COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
+COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
 
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion

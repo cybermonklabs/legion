@@ -1,0 +1,19 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":oci.bzl", "distribution_image")
+
+distribution_image()
+
+harness_test(
+    name = "inventory_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/images/legion-dist",
+        "inventory_test",
+    ],
+    data = [
+        "inventory.py",
+        "inventory_test.py",
+    ],
+    tags = ["block-network"],
+)

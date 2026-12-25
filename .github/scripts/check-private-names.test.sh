@@ -260,6 +260,35 @@ git -C "$root" add bun.lock packages/x/go.sum docs/image.bin
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+echo "case: the image scan includes binary files and lockfiles"
+export PRIVATE_NAME_INCLUDE_BINARY=yes
+run_check "$root" docs packages/x bun.lock
+unset PRIVATE_NAME_INCLUDE_BINARY
+check "exits 1" "$(is "$status" 1)"
+check "finds the binary" "$(contains "$out" 'docs/image.bin:1:')"
+check "finds the lockfile" "$(contains "$out" 'packages/x/go.sum:1:')"
+
+root=$(fixture image-binary-scan)
+host="cache.$internal.$private_host_suffix"
+printf '\0%s\0' "$host" > "$root/docs/image.bin"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" docs
+check "a binary token that resembles a private host does not trigger the text heuristic" "$(is "$status" 0)"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_check_as push "$host" "$root" docs
+check "the same binary token fails when it is in the deployment list" "$(is "$status" 1)"
+printf '%s\n' "$host" > "$root/docs/host.txt"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" docs
+check "the private-host heuristic still applies to image text" "$(is "$status" 1)"
+
+root=$(fixture image-nats-bundle)
+bundle=opt/legion/pi-envoy/dist/envoy.js
+mkdir -p "$root/$(dirname "$bundle")"
+printf '        this.%s.push(sv);\n' "$internal" > "$root/$bundle"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" opt
+check "the NATS field is not a hostname in the image's Envoy bundle" "$(is "$status" 0)"
+cp "$root/$bundle" "$root/${bundle%/*}/other.js"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" opt
+check "the same field is refused in an unrecognized bundle" "$(is "$status" 1)"
+
 echo "case: named paths are scanned instead of the repository, ignored or not"
 root=$(fixture paths)
 printf 'dist/\n' > "$root/.gitignore"
