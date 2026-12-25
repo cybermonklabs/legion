@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  Dispatch can delete and restore written documents in projects allowed by the document-delete flag. A delete keeps the document's history; a restore brings back its stored edits. Where the flag is off, only the existing removal of untouched documents is available.

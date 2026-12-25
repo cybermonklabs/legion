@@ -40,7 +40,45 @@ var (
 	specFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
+var (
+	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
+	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
+)
+
+const artifactMarkActorDescription = "Any writer of the document's project may mark or restore a document. " +
+	"A session supplies actor when its credential does not identify it. " +
+	"A person acting with a browser cookie or a personal token with the person scope omits actor."
+
+const artifactWriteBoundDescription = "The transaction has a 5 s bound. " +
+	"If it reaches the bound before commit, it answers 503 TRANSACTION_TIMEOUT and writes nothing. " +
+	"If the bound ends during commit, it answers 503 TRANSACTION_OUTCOME_UNKNOWN. " +
+	"Read the document to see whether the write took effect. Retrying the request is safe."
+
+const artifactDeleteRouteDescription = "Delete a document {actor?}. When marked deletion is enabled for the project, " +
+	"this applies to project documents and to documents of open or closed issues, with or without written content. " +
+	artifactMarkActorDescription + " Dispatch keeps the document and its history, records who deleted it and when, " +
+	"increments delete_count and appends artifact.removed to the issue's history or the project document's events. " +
+	"Delete withdraws its open block asks and approval requests with resolution kind document_deleted. " +
+	"It also changes asks withdrawn when the issue closed to document_deleted without notifying anyone. " +
+	"An answered ask stays answered. A second delete answers 204 without changing the mark or appending an event. " +
+	"A text read of a marked document answers 410 ARTIFACT_DELETED. " +
+	"Issue and project artifact lists omit the document unless the request sets include_deleted=true. " +
+	"POST /api/v2/artifacts/{id}/restores clears the mark. " +
+	"The issue's primary document, a role document or a decisions document awaiting conversion gets 409 ARTIFACT_NOT_DELETABLE. " +
+	"A file, image or agent conversation attachment gets 400 ARTIFACT_KIND_MISMATCH.\n\n" +
+	"When marked deletion is disabled for the project, only a credential with the person scope can remove a document. " +
+	"A writer without that scope gets 403 OAUTH_SCOPE_REQUIRED. The body does not select the actor in this mode. " +
+	"Removal applies only to an untouched document of an open issue. It permanently removes the document and " +
+	"marks its lenses and their descendants gone in the same transaction. It appends artifact.removed to the issue. " +
+	"The document's name can be reused and restore cannot recover the document. " +
+	"Writing, later versions, unsettled edits, comments, asks, reviews, approval requests, check results, read marks " +
+	"or links prevent removal with 409 ARTIFACT_NOT_UNTOUCHED. The issue's spec, a role document and a non-document " +
+	"artifact get the same refusal. A project document gets 400 ARTIFACT_PROJECT_DOCUMENT. " +
+	"A closed issue's document gets 409 ISSUE_CLOSED. If the document is already marked deleted, removal changes nothing.\n\n" +
+	"A successful delete or removal answers 204 with no body. A read-only token gets 403 READ_ONLY_TOKEN. " +
+	"A token that does not cover the project gets 403 PROJECT_SCOPE. " +
+	"An artifact the caller cannot see or that does not exist answers 404 ARTIFACT_NOT_FOUND. " +
+	artifactWriteBoundDescription
 
 const artifactRowText = "Each artifact is one row: its own fields " +
 	"(kind doc, image or file), latest_version, the number of its newest " +

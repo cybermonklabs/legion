@@ -68,6 +68,13 @@ func commitUnderBound(ctx context.Context, tx committer) error {
 	return &commitPastBoundError{err: err}
 }
 
+// The ledger must distinguish a lost COMMIT reply from a failure in the writes it queues.
+type boundedCommitTx struct{ pgx.Tx }
+
+func (tx boundedCommitTx) Commit(ctx context.Context) error {
+	return commitUnderBound(ctx, tx.Tx)
+}
+
 func endedAtBound(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), errTransactionPastBound)
 }
