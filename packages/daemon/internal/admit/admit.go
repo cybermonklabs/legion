@@ -2547,7 +2547,7 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 		if hold, held := pending[key]; held && hold.stamp == proof.Stamp && hold.summary.Seq == proof.ListedSeq {
 			keys = append(keys, key)
 			checkedKeys[key] = struct{}{}
-			if proof.BacklogParent != nil {
+			if proof.NonWorkflowParent != nil {
 				checkedKeys[proof.RootParent] = struct{}{}
 			}
 		}
@@ -2594,16 +2594,16 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}
-		backlogParent := ""
-		if checked := proof.BacklogParent; checked != nil && row.RootParent == proof.RootParent {
+		nonWorkflowParent := ""
+		if checked := proof.NonWorkflowParent; checked != nil && row.RootParent == proof.RootParent {
 			parent, held := pending[row.RootParent]
 			parentProgress := progress[row.RootParent]
 			if held && parent.stamp == checked.Stamp && parentProgress.Unrecorded && parentProgress.KnownSeq <= checked.CheckedSeq {
-				backlogParent = row.RootParent
+				nonWorkflowParent = row.RootParent
 			}
 		}
 		for _, dependency := range dependencies {
-			if _, held := pending[dependency]; held && dependency != key && dependency != backlogParent {
+			if _, held := pending[dependency]; held && dependency != key && dependency != nonWorkflowParent {
 				dependents[dependency] = append(dependents[dependency], key)
 			}
 		}

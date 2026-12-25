@@ -605,7 +605,8 @@ the daemon's permission test (`internal/daemon/nats_permissions_test.go`) create
 Admission uses the same get to find pending events that could change a held issue's admission, including events stored after reconcile.
 The daemon reads the issue's Dispatch history and checks that it reaches the issue's current revision before releasing the hold.
 At boot, the daemon requires that same evidence for an issue whose local record is missing or behind its listing, even when the consumer is idle.
-A recorded independent root can release while its Dispatch parent stays held if the daemon verifies the relationship and confirms that the parent is an unrecorded backlog epic with no pending eligibility change.
+A recorded root can release while its Dispatch parent stays held if the daemon verifies the relationship.
+The parent must be top-level, unrecorded, unclaimed and without a handover. Its status must be a known status other than `todo`, with no pending change affecting admission.
 When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that report.
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
 If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.

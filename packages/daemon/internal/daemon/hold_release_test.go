@@ -2197,7 +2197,7 @@ func TestFirstBootUsesOnlyStoredEventsBeforeItsNewConsumerAndKeepsTheirReceipts(
 	boot(restarted)
 }
 
-func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
+func TestAProvedRootCanPassItsUnrecordedEpic(t *testing.T) {
 	t.Parallel()
 	const project, root, epic = "CAPTURE", "CAPTURE-1", "CAPTURE-2"
 	const listedRootSeq = 2

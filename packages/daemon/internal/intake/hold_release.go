@@ -20,23 +20,23 @@ import (
 )
 
 type DispatchHold struct {
-	Stamp           uint64
-	AppliedSeq      int64
-	WorkflowSeq     int64
-	ListedSeq       int64
-	CheckedSeq      int64
-	SnapshotSeq     int64
-	Unrecorded      bool
-	Child           *DispatchIssue
-	State           *DispatchIssue
-	InitialReceipts []string
-	Parent          string
-	Blockers        []string
-	RootParent      string
-	BacklogParent   *DispatchBacklogParent
+	Stamp             uint64
+	AppliedSeq        int64
+	WorkflowSeq       int64
+	ListedSeq         int64
+	CheckedSeq        int64
+	SnapshotSeq       int64
+	Unrecorded        bool
+	Child             *DispatchIssue
+	State             *DispatchIssue
+	InitialReceipts   []string
+	Parent            string
+	Blockers          []string
+	RootParent        string
+	NonWorkflowParent *DispatchNonWorkflowParent
 }
 
-type DispatchBacklogParent struct {
+type DispatchNonWorkflowParent struct {
 	Stamp      uint64
 	CheckedSeq int64
 }
@@ -124,7 +124,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if snapshot == 0 && hold.State == nil && parent.Unrecorded &&
 				hold.RootParent == observed.Parent && projectIssueKey(observed.Parent, c.spec.Project) &&
 				observed.Status == "todo" && observed.HandedOver && !slices.Contains(observed.Blockers, observed.Parent) {
-				parentSeq, parentErr = backlogParentRevision(worker, observed.Parent, parent.ListedSeq, issueRow)
+				parentSeq, parentErr = nonWorkflowParentRevision(worker, observed.Parent, parent.ListedSeq, issueRow)
 			}
 			granted, err := confirm(worker, key, through)
 			if err != nil {
@@ -135,9 +135,9 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			}
 			if parentSeq > 0 {
 				var grantedParent bool
-				grantedParent, parentErr = c.confirmBacklogParent(worker, floor, hold.RootParent, parentSeq, confirm)
+				grantedParent, parentErr = c.confirmNonWorkflowParent(worker, floor, hold.RootParent, parentSeq, confirm)
 				if grantedParent {
-					hold.BacklogParent = &DispatchBacklogParent{Stamp: parent.Stamp, CheckedSeq: parentSeq}
+					hold.NonWorkflowParent = &DispatchNonWorkflowParent{Stamp: parent.Stamp, CheckedSeq: parentSeq}
 				}
 			}
 			hold.CheckedSeq = through
@@ -147,7 +147,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			confirmed.Keys[key] = hold
 			mu.Unlock()
 			if parentErr != nil {
-				return fmt.Errorf("confirm backlog parent %s of %s: %w", hold.RootParent, key, parentErr)
+				return fmt.Errorf("confirm non-workflow parent %s of %s: %w", hold.RootParent, key, parentErr)
 			}
 			return nil
 		})
@@ -156,19 +156,19 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 	return confirmed, errors.Join(err, read.Err())
 }
 
-func backlogParentRevision(ctx context.Context, key string, listed int64, issueRow func(context.Context, string) (dispatch.Issue, error)) (int64, error) {
+func nonWorkflowParentRevision(ctx context.Context, key string, listed int64, issueRow func(context.Context, string) (dispatch.Issue, error)) (int64, error) {
 	parent, err := issueRow(ctx, key)
 	if err != nil {
 		return 0, err
 	}
-	if parent.Key != key || parent.LastSeq < listed || parent.Status != "backlog" ||
+	if parent.Key != key || parent.LastSeq < listed || parent.Status == "" || parent.Status == "todo" ||
 		parent.HandedOver || parent.Parent != nil || parent.Claim != nil || parent.ClaimUnread {
 		return 0, nil
 	}
 	return parent.LastSeq, nil
 }
 
-func (c *Consumers) confirmBacklogParent(ctx context.Context, floor int64, key string, seq int64,
+func (c *Consumers) confirmNonWorkflowParent(ctx context.Context, floor int64, key string, seq int64,
 	confirm func(context.Context, string, int64) (bool, error)) (bool, error) {
 	pending, err := c.holdEventsPending(ctx, key, uint64(floor))
 	if err != nil || pending {
