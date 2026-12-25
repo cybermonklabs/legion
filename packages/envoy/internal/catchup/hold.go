@@ -114,10 +114,6 @@ func (p *collectionPass) heldCollection(ctx context.Context, a *collection, conn
 		return ctx.Err()
 	case <-again.C:
 	}
-	conn, err = p.attempt()
-	if err != nil {
-		return err
-	}
 	current, revision, held, err := s.contextHold(ctx, conn, a.sid, a.cid)
 	if err != nil {
 		return err
@@ -263,7 +259,7 @@ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Cli
 		}
 		err = p.collectOn(ctx, conn, a)
 		var refused *collectionRecordError
-		if err == nil || !(errors.As(err, &refused) || errors.Is(err, errHeldHeadUnproved) || errors.Is(err, bus.ErrBucketFull)) {
+		if err == nil || !(errors.As(err, &refused) || errors.Is(err, errHeldHeadUnproved)) {
 			break
 		}
 		wait := time.NewTimer(time.Duration(randv2.IntN(50000001)))
@@ -279,11 +275,6 @@ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Cli
 	outcome := s.heldOutcome(conn, held, err, cause, down)
 	deleteCtx, stop := context.WithTimeout(context.WithoutCancel(parent), s.hooks.recordAttemptWait())
 	defer stop()
-	if deadline, ok := parent.Deadline(); ok {
-		var cancel context.CancelFunc
-		deleteCtx, cancel = context.WithDeadline(deleteCtx, deadline)
-		defer cancel()
-	}
 	s.hooks.bucketWrites(deleteCtx, held.subject)
 	if err := s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, held.revision); err == nil {
 		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", held.revision)

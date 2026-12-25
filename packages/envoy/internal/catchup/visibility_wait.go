@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -100,10 +99,11 @@ func (w *visibilityWaits) samples() []metrics.GaugeSample {
 }
 
 func (w *visibilityWaits) forgetThrough(sid, cid, identity, mailbox string, start, through uint64) {
+	own := native.SessionMailboxPrefix + sid + "."
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for key := range w.waits {
-		if key.sid == sid && key.cid == cid && key.identity == identity && (mailbox == "" || key.mailbox == mailbox) && (key.seq <= start || key.seq <= through) {
+		if key.sid == sid && key.cid == cid && key.identity == identity && (key.mailbox == mailbox || mailbox == "" && strings.HasPrefix(key.mailbox, own)) && (key.seq <= start || key.seq <= through) {
 			delete(w.waits, key)
 		}
 	}
@@ -158,35 +158,17 @@ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view pa
 					return false
 				}
 			}
+			return true
 		}
-		if wait.authority != "" {
-			set, restored, err := s.authoritySet(ctx, conn, view, notifications, wait.authority)
-			if err != nil || restored {
-				return false
-			}
-			msg, err := conn.MessageAt(ctx, native.MailboxStream, wait.key.seq)
-			if err != nil {
-				return false
-			}
-			subject := headerValue(msg.Header, native.HeaderOriginSubject)
-			owner, repo, named, err := githubevent.Repository(subject, msg.Data)
-			if err != nil || !named {
-				return true
-			}
-			_, scope, err := s.scopeOf(ctx, wait.key.sid, wait.key.cid)
-			if err != nil {
-				return false
-			}
-			for _, repository := range set.Repositories {
-				if !githubevent.Named([]string{repository.Owner + "/" + repository.Repo}, owner, repo) {
-					continue
-				}
-				verdict, _ := listedVerdict(repository.Projects, func(project string) (bool, error) {
-					return copyProjectPermitted(view, notifications, scope, project, subject)
-				})
-				return verdict != copyWait
-			}
+		msg, err := conn.MessageAt(ctx, native.MailboxStream, wait.key.seq)
+		if err != nil {
+			return false
 		}
-		return true
+		_, scope, err := s.scopeOf(ctx, wait.key.sid, wait.key.cid)
+		if err != nil {
+			return false
+		}
+		verdict, _, _ := s.githubCopyDecision(ctx, conn, view, notifications, scope, wait.authority, headerValue(msg.Header, native.HeaderOriginSubject), msg.Data)
+		return verdict != copyWait
 	})
 }

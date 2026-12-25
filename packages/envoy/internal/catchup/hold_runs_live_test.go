@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -298,4 +299,85 @@ func TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal(t *testing.T) {
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
 		t.Errorf("head %s after B's attempt = %+v, want B's collection record", head, h)
 	}
+}
+
+var asideHolder = listenerwire.CatchupContextHold{Replica: "aaaaaaaaaaaaaaaa", Attempt: "1111111111111111"}
+
+// A pass that set a context aside takes no hold on the pinned connection that replaced the one its
+// fourth step took for that context: that connection ended during the step's wait, so the step
+// ends at its second read, holds nothing on the replacement, and leaves the context to the next
+// pass, which collects it.
+func TestASetAsideContextWhoseConnectionEndedIsLeftToTheNextPass(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var refuse atomic.Bool
+	aside := make(chan struct{}, 1)
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{
+		CollectionRecordWriting: func(context.Context, string) error {
+			if refuse.Swap(false) {
+				return bus.ErrSubjectInFlight
+			}
+			return nil
+		},
+		ContextSetAside: func(context.Context, string, string) { aside <- struct{}{} },
+	}})
+	c := unfollowedContext(r, clock)
+	collector := passCollector(a)
+	pass := collectionAttempt(t, collector, c.ctx)
+	putContextHoldFor(t, r, c, asideHolder, 0, heldTimes.ttl)
+	refuse.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- pass.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the pass to set the held context aside", aside)
+	original := catchup.PinnedClientForTest(a.service)
+	original.Close()
+	testwait.Until(t, "the pinned connection's replacement", func() (*bus.Client, bool) {
+		client, err := catchup.PinnedForTest(a.service)
+		return client, err == nil && client != original
+	})
+	before := len(a.pinnedSubjects(t))
+	if err := testwait.Receive(t, "the set-aside step at its second read", done); !errors.Is(err, bus.ErrConnectionEnded) {
+		t.Fatalf("the set-aside step = %v, want its connection's end", err)
+	}
+	for _, subject := range a.pinnedSubjects(t)[before:] {
+		if strings.HasSuffix(subject, ".hold") {
+			t.Errorf("the set-aside step wrote %s on the replacement connection", subject)
+		}
+	}
+	holdsCounted(t, a.service, "")
+	collectionPass(t, collector)
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
+}
+
+// A held attempt that its context's bound ends, after its pass set the context aside and its second
+// read found no hold, still sends its hold's delete: the delete has a deadline of its own, so the
+// hold goes at the attempt's end and not by its TTL. The next pass collects the context.
+func TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold(t *testing.T) {
+	times := holdTimes{ttl: 6 * time.Second, renewal: 4 * time.Second, attempt: 8 * time.Second, readAgain: 10 * time.Second, bound: 16 * time.Second}
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var refuse atomic.Bool
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: times.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
+		if refuse.Load() {
+			return bus.ErrSubjectInFlight
+		}
+		return nil
+	}}})
+	c := unfollowedContext(r, clock)
+	collector := passCollector(a)
+	pass := collectionAttempt(t, collector, c.ctx)
+	putContextHoldFor(t, r, c, asideHolder, 0, times.ttl)
+	refuse.Store(true)
+	began := time.Now()
+	if err := pass.Collect(testnats.Context(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the held attempt = %v, want its context's bound", err)
+	}
+	if elapsed := time.Since(began); elapsed < times.bound || elapsed >= times.readAgain+times.attempt {
+		t.Errorf("the held attempt ended %s after the pass's first try, want its context's %s bound, before its T_a", elapsed, times.bound)
+	}
+	holdsCounted(t, a.service, "timed_out")
+	collectionDeleted(t, r, holdKey(t, c), times.ttl.String())
+	refuse.Store(false)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
 }

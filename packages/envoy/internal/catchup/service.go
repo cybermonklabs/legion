@@ -436,6 +436,7 @@ func New(cfg Config) (*Service, error) {
 	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
+	s.unfinishedPasses.Declare()
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
@@ -446,6 +447,7 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	s.contextCapRefusals = s.registry.NewCounter(ContextCapRefusalsSeries, "Registrations refused too_many_contexts: the session's slot record held no slot for the context.")
+	s.contextCapRefusals.Declare()
 	s.unavailableAnswers = s.registry.NewCounter(UnavailableAnswersSeries, "Unavailable answers whose error carries a reason.")
 	s.storedReadRefusals = s.registry.NewCounter(StoredReadRefusalsSeries, "Stored reads refused unavailable for admission, by caller kind (session, daemon) and reason: rate, where the replica had no admission left to give, and in_flight, where a read of the same context ran on it.")
 	s.admittedReads = s.registry.NewCounter(StoredReadsSeries, "Stored reads admitted, by caller kind: session and daemon.")

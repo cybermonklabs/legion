@@ -90,21 +90,33 @@ func (s *Service) githubCopyVerdict(ctx context.Context, conn *bus.Client, view 
 	if decides, cause := view.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
 		return copyWait, &copyWaitError{cause: cause, key: copyID, authority: key}
 	}
+	verdict, reason, err := s.githubCopyDecision(ctx, conn, view, notifications, scope, key, item.OriginSubject, data)
+	if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
+		wait.key = copyID
+		wait.authority = key
+	}
+	if verdict == copyWithhold {
+		s.withholdGitHub(reason)
+	}
+	return verdict, err
+}
+
+func (s *Service) githubCopyDecision(ctx context.Context, conn *bus.Client, view passView, notifications notificationsState, scope contextScope, key, subject string, data []byte) (copyVerdict, string, error) {
 	set, restored, err := s.authoritySet(ctx, conn, view, notifications, key)
 	if err != nil {
-		return copyWait, err
+		return copyWait, "", err
 	}
 	if restored {
-		return copyWait, &copyWaitError{cause: causeIdentity, key: copyID, authority: key}
+		return copyWait, "", &copyWaitError{cause: causeIdentity}
 	}
-	owner, repo, named, err := githubevent.Repository(item.OriginSubject, data)
+	owner, repo, named, err := githubevent.Repository(subject, data)
 	switch {
 	case errors.Is(err, githubevent.ErrPrototypeKey):
-		return s.withholdGitHub(withheldPrototypeKey), nil
+		return copyWithhold, withheldPrototypeKey, nil
 	case err != nil:
-		return s.withholdGitHub(withheldAmbiguousKey), nil
+		return copyWithhold, withheldAmbiguousKey, nil
 	case !named:
-		return s.withholdGitHub(withheldNotInProject), nil
+		return copyWithhold, withheldNotInProject, nil
 	}
 	var projects []string
 	for _, repository := range set.Repositories {
@@ -114,16 +126,9 @@ func (s *Service) githubCopyVerdict(ctx context.Context, conn *bus.Client, view 
 		}
 	}
 	verdict, err := listedVerdict(projects, func(project string) (bool, error) {
-		return copyProjectPermitted(view, notifications, scope, project, item.OriginSubject)
+		return copyProjectPermitted(view, notifications, scope, project, subject)
 	})
-	if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
-		wait.key = copyID
-		wait.authority = key
-	}
-	if verdict == copyWithhold {
-		s.withholdGitHub(withheldNotInProject)
-	}
-	return verdict, err
+	return verdict, withheldNotInProject, err
 }
 
 func (s *Service) withholdGitHub(reason string) copyVerdict {

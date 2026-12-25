@@ -122,7 +122,6 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 		return event, err
 	}
 	view := s.applied()
-	s.forgetHeldWaits(ctx, pinned, view)
 	if view.Identity != walk.identity && walk.newest.Seq != 0 || view.Identity == walk.identity && view.Seq < walk.newest.Seq {
 		return "witness_mismatch", fmt.Errorf("the walk did not apply every copy up to the witnessed copy %d: the replica's applied copy is %d of %s", walk.newest.Seq, view.Seq, view.Identity)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type heldWriteResult struct {
@@ -309,4 +310,47 @@ func TestARefusedHoldDeleteLeavesTheHoldUntilItsTTL(t *testing.T) {
 	if time.Since(held.Time) < heldTimes.ttl {
 		t.Errorf("a refused delete freed the hold before its %s TTL", heldTimes.ttl)
 	}
+}
+
+// A held attempt whose delete of a chosen key meets a full bucket ends there, counted failed, as an
+// attempt whose delete the server refuses does: it sends that delete once and its collection record
+// once, waits for no room, and the next pass starts the context again and deletes the key.
+func TestAHeldAttemptsKeyDeleteAtAFullBucketEndsTheAttempt(t *testing.T) {
+	r := newRig(t, rigConfig{store: limitedContextRecords})
+	clock := &collectionClock{}
+	var armed atomic.Bool
+	var records atomic.Int64
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
+		if armed.Load() && records.Add(1) == 1 {
+			return bus.ErrSubjectInFlight
+		}
+		return nil
+	}}})
+	c := unfollowedContext(r, clock)
+	collector := passCollector(a)
+	key := collectionTopic(t, c.ctx, alphaTopic)
+	var deletes atomic.Int64
+	free := func() {}
+	catchup.SetCollectorDeletesForTest(collector, func(_ context.Context, subject string) {
+		if armed.Load() && subject == "$KV."+native.ContextRecordsBucket+"."+key && deletes.Add(1) == 1 {
+			free = fillContextRecords(t, r)
+		}
+	})
+	pass := collectionAttempt(t, collector, c.ctx)
+	armed.Store(true)
+	err := pass.Collect(testnats.Context(t))
+	armed.Store(false)
+	free()
+	if !errors.Is(err, bus.ErrBucketFull) {
+		t.Fatalf("the held attempt = %v, want its key delete's full bucket", err)
+	}
+	if n := deletes.Load(); n != 1 {
+		t.Errorf("the held attempt sent its key delete %d times, want once", n)
+	}
+	if n := records.Load(); n != 2 {
+		t.Errorf("the pass wrote its collection record %d times, want the refused try and the held attempt's", n)
+	}
+	holdsCounted(t, a.service, "failed")
+	collectionPass(t, collector)
+	collectionDeleted(t, r, key, "72h")
 }

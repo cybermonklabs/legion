@@ -3,6 +3,8 @@ package catchup
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type waitTestClock struct{ at time.Duration }
@@ -40,6 +42,25 @@ func TestAWaitKeepsItsStartUntilOneOfItsEnds(t *testing.T) {
 	w.forgetThrough("N", "C", "stream", "mailbox", key.seq+1, 0)
 	if got := w.samples(); len(got) != 0 {
 		t.Fatalf("read starting past copy kept wait: %+v", got)
+	}
+}
+
+// A merged read that starts past both copies forgets the wait on its own session's mailbox and
+// keeps the inherited read's wait on a predecessor's mailbox of the same stream, which it never
+// reads.
+func TestAMergedReadKeepsAnInheritedReadsWait(t *testing.T) {
+	clock := &waitTestClock{}
+	w := visibilityWaits{clock: clock}
+	inherited := copyKey{mailbox: native.SessionMailboxPrefix + "P.C", identity: "stream", seq: 4}
+	own := copyKey{mailbox: native.SessionMailboxPrefix + "N.D", identity: "stream", seq: 5}
+	for _, at := range []time.Duration{0, 780 * time.Second} {
+		clock.at = at
+		w.record("N", "C", "inherited", inherited, &copyWaitError{cause: causeNoLine})
+		w.record("N", "C", "merged", own, &copyWaitError{cause: causeNoLine})
+	}
+	w.forgetThrough("N", "C", "stream", "", 6, 0)
+	if got := w.samples(); len(got) != 1 || got[0].Labels[0][1] != "inherited" || got[0].Value != 780 {
+		t.Fatalf("a merged read past both copies left %+v, want the inherited wait alone at 780", got)
 	}
 }
 

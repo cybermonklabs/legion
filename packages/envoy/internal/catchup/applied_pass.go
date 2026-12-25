@@ -346,7 +346,6 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 	if walk.applied, err = s.applyPasses(ctx, conn, walk.stream, walk.from, walk.chain, walk.arrivals); err != nil {
 		return copyWalk{}, err
 	}
-	s.forgetHeldWaits(ctx, conn, s.applied())
 	return walk, nil
 }
 
@@ -553,7 +552,6 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 				}
 			}
 		}
-		s.forgetHeldWaits(ctx, conn, view)
 		s.hooks.passAppliedTo(view.Identity, view.Seq)
 		applied = append(applied, view.Seq)
 	}
@@ -563,7 +561,8 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 // followPasses applies the copies of ENVOY_CONTROL's pass subject as they come (learnPass), on the
 // replica's reconnecting storage client, since it writes no context record and sends no message
 // content: at its start, at each publication on the pass subject that its wait hears, and every
-// passFollowEvery, until ctx ends. A read that fails is logged and made again, and a newest copy
+// passFollowEvery, until ctx ends. After each read it forgets the visibility waits that the copy it
+// applied decides (forgetHeldWaits). A read that fails is logged and made again, and a newest copy
 // that the position holds is logged once.
 func (s *Service) followPasses(ctx context.Context) {
 	s.mu.Lock()
@@ -585,6 +584,9 @@ func (s *Service) followPasses(ctx context.Context) {
 			}
 		}
 		walk, err := s.learnPass(ctx, store)
+		if err == nil {
+			s.forgetHeldWaits(ctx, store, s.applied())
+		}
 		switch view := s.applied(); {
 		case err != nil:
 			if ctx.Err() == nil {

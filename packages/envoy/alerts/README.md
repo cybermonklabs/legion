@@ -110,6 +110,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 Unowned rules use only the listener and probe served-series lists.
 Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `internal/cipher/natscallout/testdata/served-series.txt`, the contracts' `native.FanoutHoldSecondsSeries` and `native.FanoutHoldOldestAgeSeries`, and `kube_deployment_spec_replicas`, which kube-state-metrics serves.
+Catch-up's list also holds each counter and histogram sample that catch-up serves from its start, each at 0.
 
 - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters. Histograms contribute `_bucket`, `_sum` and `_count`, not the family name.
 
@@ -120,6 +121,8 @@ Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `interna
 - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
 
 - `TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList` checks every vector/vector operation except `or`, including nested absence operands. Scalar operations require no vector matching.
+
+- `TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart` requires each of catch-up's series that a catch-up rule reads through `increase()` to have a sample at 0 from catch-up's start that the rule's selector matches, the scrape's labels set aside: `increase()` sees no rise in a series whose first sample is already 1. `TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample` exercises it on fixtures.
 
 - `TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod`, `TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField`, `TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField` and `TestTheOneProgramCheckUsesTheOwnerField` exercise the checks on independent YAML fixtures.
 
@@ -283,7 +286,10 @@ A committing registration of a moved session wrote back the session's activation
 Only two restores take that latch: a restore of `envoy_context_records` that `envoy_transfers` did not share, and a restore of `envoy_transfers` to before the transfer key's end after the collector deleted the session's slot record.
 So the rule fires at the first write-back even when no follow was lost.
 The error log line names the session, the transfer and its place, and `confirmed=false` where the commit's answer was lost.
-Confirm which of the two restores ran, and its recovery records; the write-back has already repaired the latch, so later tail reads name the transfer in `session_transfer`.
+Confirm which of the two restores ran, and its recovery records.
+With `confirmed=true` the write-back repaired the latch, so later tail reads name the transfer in `session_transfer`.
+With `confirmed=false` the batch drew no answer and may not be stored: read the session's slot record at its stream's leader.
+Until it holds a latch at or above the transfer's place, tail reads do not name this transfer in `session_transfer`, and the session's next registration writes the latch back again and counts again.
 
 ### EnvoyCatchupTransferKeyMissing
 

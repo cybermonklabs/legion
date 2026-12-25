@@ -1888,10 +1888,12 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 }
 
 // deleteSessionKeys deletes session sid's read-fence key (native.ContextReadFenceKey) and slot
-// record (native.ContextSlotKey) once the session holds no head: it lists the session's head keys
-// at the leader and reads each one's last message, and only while none holds a value or a creation
-// record does it read each of the two keys and delete it, conditional on its revision (deleteKey).
-// A listed head key whose read answers "no message" keeps both, since the read proves no absence.
+// record (native.ContextSlotKey) once the session holds no head: it reads each of the two keys,
+// then lists the session's head keys at the leader and reads each one's last message, and only
+// while none holds a value or a creation record does it write each key, conditional on the
+// revision it read before that listing (deleteKey). A registration commits its head in the slot
+// record's batch, so one that commits after those reads refuses the slot record's write. A listed
+// head key whose read answers "no message" keeps both, since the read proves no absence.
 func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client, sid string) error {
 	fence, err := native.ContextReadFenceKey(sid)
 	if err != nil {
@@ -1900,6 +1902,20 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 	slot, err := native.ContextSlotKey(sid)
 	if err != nil {
 		return err
+	}
+	type sessionKey struct {
+		key string
+		msg bus.SubjectMessage
+	}
+	var found []sessionKey
+	for _, key := range []string{fence, slot} {
+		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+key, ReadMissKey)
+		if err != nil {
+			return err
+		}
+		if read == keyFound {
+			found = append(found, sessionKey{key: key, msg: msg})
+		}
 	}
 	heads, err := conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+native.ContextHeadKeyToken+"."+sid+".*")
 	if err != nil {
@@ -1917,17 +1933,9 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 			return nil
 		}
 	}
-	for _, key := range []string{fence, slot} {
-		subject := keyPrefix() + key
-		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
-		if err != nil {
-			return err
-		}
-		if read != keyFound {
-			continue
-		}
-		if key == slot {
-			slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+	for _, k := range found {
+		if k.key == slot {
+			slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](k.msg.Data)
 			if err != nil {
 				return err
 			}
@@ -1938,8 +1946,11 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 					return err
 				}
 				attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
-				_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, slot, body, msg.Sequence)
+				_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, slot, body, k.msg.Sequence)
 				cancel()
+				if errors.Is(err, bus.ErrWrongLastSequence) {
+					return nil
+				}
 				if err != nil {
 					return err
 				}
@@ -1952,14 +1963,14 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 				}
 			}
 		}
-		gone, err := p.deleteKey(ctx, conn, collectedKey{key: key, subject: subject, revision: msg.Sequence})
+		gone, err := p.deleteKey(ctx, conn, collectedKey{key: k.key, subject: keyPrefix() + k.key, revision: k.msg.Sequence})
 		if err != nil {
 			return err
 		}
 		if !gone {
 			return nil
 		}
-		if key == slot {
+		if k.key == slot {
 			p.c.s.collections.mu.Lock()
 			delete(p.c.s.collections.latches, sid)
 			p.c.s.collections.mu.Unlock()
