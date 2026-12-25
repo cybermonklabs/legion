@@ -256,6 +256,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 					rig := newRoleClaimRetryRig(t, proxy.URL(), claimant)
 					if fault.err == bus.ErrNoLeaderAnswer {
 						conn := testnats.Connect(t, url)
+						t.Cleanup(conn.Close)
 						if _, err := conn.Subscribe("leaderless.claim.guard", func(msg *natsgo.Msg) {
 							_ = msg.Respond([]byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`))
 						}); err != nil {
@@ -320,6 +321,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 						}
 					}
 					conn := testnats.Connect(t, url)
+					t.Cleanup(conn.Close)
 					refused := make(chan *natsgo.Msg, 1)
 					if _, err := conn.Subscribe("conditional.claim.refused", func(msg *natsgo.Msg) {
 						refused <- msg
@@ -419,6 +421,90 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestARefusedRoleClaimsCleanupKeepsAnUnreadableSameSessionWinnersTopic(t *testing.T) {
+	t.Parallel()
+	const claimant, role = "ses_unreadable_cleanup", "legion-unreadable-cleanup"
+	for _, fault := range []struct {
+		name, answer string
+	}{
+		{"listed but unreadable", `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`},
+		{"read error", `{"error":{"code":503,"err_code":10008,"description":"cleanup value read failed"}}`},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			messageSubject := "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
+			readProxy := testnats.StartUnansweredRelayOn(t, url, messageSubject)
+			writeProxy := testnats.StartUnansweredRelayOn(t, readProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
+			rig := newRoleClaimRetryRig(t, writeProxy.URL(), claimant)
+			if _, err := rig.outside.Upsert(store.Interest{SessionID: claimant, MachineID: "test-machine"}, nil); err != nil {
+				t.Fatalf("register the claimant's interests: %v", err)
+			}
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			committed := make(chan store.RoleClaim, 1)
+			refused := make(chan store.RoleClaim, 1)
+			if _, err := conn.Subscribe("cleanup.claim.unreadable", func(msg *natsgo.Msg) {
+				_ = msg.Respond([]byte(fault.answer))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Subscribe("cleanup.claim.refused", func(msg *natsgo.Msg) {
+				attempt, err := store.DecodeRoleClaim(msg.Data)
+				if err != nil {
+					t.Errorf("decode the refused claim: %v", err)
+				}
+				refused <- attempt
+				_, winner, err := rig.outside.SetRoleWithPrevious(t.Context(), store.RoleClaimRequest{
+					SessionID: claimant, MachineID: "test-machine", Role: role, ClientInstanceID: "ci_cleanup_winner",
+				})
+				if err != nil {
+					t.Errorf("commit the distinct same-session grant: %v", err)
+				}
+				committed <- winner
+				readProxy.Misdirect(0, 100, "cleanup.claim.unreadable")
+				_ = msg.Respond([]byte(`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			writeProxy.Misdirect(0, 1, "cleanup.claim.refused")
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+				strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"if_claim_revision":0,"client_instance_id":"ci_cleanup_refused"}`, claimant, role)))
+			request.Header.Set("Content-Type", "application/json")
+			rig.set.ServeHTTP(recorder, request)
+
+			winner := testwait.Receive(t, "the distinct stored same-session grant", committed)
+			attempt := testwait.Receive(t, "the refused claim", refused)
+			readProxy.Misdirect(0, 0, "")
+			if winner.Revision == 0 || winner.GrantID == "" || attempt.GrantID == "" || winner.GrantID == attempt.GrantID {
+				t.Fatalf("the attempted grant %+v and stored winner %+v must be distinct", attempt, winner)
+			}
+			var answer listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode the claim's answer: %v", err)
+			}
+			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+				answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, bus.ErrUnreadableSubject.Error()) {
+				t.Errorf("the refused claim answered status %d, Retry-After %q, %+v; want its original unavailable refusal",
+					recorder.Code, recorder.Header().Get("Retry-After"), answer)
+			}
+			standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
+			if err != nil || standing.HolderSessionID != claimant || standing.ClientInstanceID != "ci_cleanup_winner" ||
+				standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+				t.Fatalf("the grant after clearing the fault is %+v, %v; want %+v unchanged", standing, err, winner)
+			}
+			row, _, err := rig.outside.RefreshAt(t.Context(), claimant)
+			if err != nil || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+				t.Errorf("the same-session winner's role topic after clearing the fault is %+v, %v; want it preserved", row, err)
 			}
 		})
 	}

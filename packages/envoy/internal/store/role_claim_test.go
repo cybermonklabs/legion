@@ -240,3 +240,152 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		})
 	}
 }
+
+func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{"refused write", "rollback before write", "restoration after removal"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			for _, fault := range []string{"listed but unreadable", "listed value fetch missing", "read error"} {
+				t.Run(fault, func(t *testing.T) {
+					t.Parallel()
+					const role, claimant = "uncertain-cleanup", "ses_uncertain_cleanup"
+					stream, subject := claimSubject(role)
+					conn, cleanup := connectNATS(t)
+					t.Cleanup(cleanup)
+					reg := openRegistry(t, conn)
+					outside := openRegistry(t, conn)
+					registerBeforeClaim(t, reg, claimant, "example-host")
+					wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
+					reg.roleKV = withTwin(wrapped, reg.roleKV)
+					fixture := &claimGuardFixture{conn: conn, stream: stream, subject: subject, answers: map[string][]string{
+						claimMessageGet: {claimNoMessage},
+					}}
+					reg.subjectGuard.Requests = fixture
+					original := errors.New("the claim stopped before writing")
+					var winner RoleClaim
+					req := RoleClaimRequest{
+						SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance,
+						IfClaimRevision: new(uint64),
+						BeforeTry: func(ctx context.Context, read RoleClaim) error {
+							if read.HolderSessionID != "" || read.Revision != 0 {
+								t.Fatalf("the refused attempt initially read %+v, want absence", read)
+							}
+							commit := func() {
+								wrapped.after = nil
+								reg.subjectGuard.Requests = fixture
+								var err error
+								_, winner, err = outside.SetRoleWithPrevious(ctx, RoleClaimRequest{
+									SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimSecondInstance,
+								})
+								if err != nil {
+									t.Fatalf("commit the distinct same-session grant: %v", err)
+								}
+								wrapped.readErr = natsgo.ErrKeyNotFound
+								switch fault {
+								case "listed value fetch missing":
+									fixture.answers[claimMessageGet] = []string{claimToServer}
+								case "read error":
+									wrapped.readErr = errors.New("the cleanup value read failed")
+									fixture.answers[claimMessageGet] = []string{`{"error":{"code":503,"err_code":10008,"description":"cleanup read failed"}}`}
+								}
+							}
+							if entry == "restoration after removal" {
+								wrapped.after = commit
+								reg.subjectGuard.Requests = &afterClaimGuardAnswer{Requester: fixture, at: 1, after: commit}
+								return original
+							}
+							commit()
+							if entry == "refused write" {
+								original = bus.ErrUnreadableSubject
+								cleanupAnswers := fixture.answers[claimMessageGet]
+								fixture.answers[claimMessageGet] = []string{claimNoMessage, claimNoMessage}
+								reg.subjectGuard.Requests = &afterClaimGuardAnswer{Requester: fixture, at: 4, after: func() {
+									fixture.answers[claimMessageGet] = cleanupAnswers
+								}}
+								return nil
+							}
+							return original
+						},
+					}
+					_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), req)
+					if !errors.Is(err, original) || granted.HolderSessionID != "" || granted.GrantID != "" {
+						t.Errorf("the refused attempt answered %+v, %v; want no grant and its original refusal %v", granted, err, original)
+					}
+					wrapped.readErr = nil
+					fixture.answers[claimMessageGet] = []string{claimToServer}
+					standing, err := outside.RoleClaimFromLeader(testwait.Context(t), role)
+					if err != nil || standing.HolderSessionID != claimant || standing.ClientInstanceID != roleClaimSecondInstance ||
+						standing.GrantID == "" || standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+						t.Fatalf("the stored grant after clearing the fault is %+v, %v; want %+v unchanged", standing, err, winner)
+					}
+					if row := registeredRow(t, outside, claimant); !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+						t.Errorf("cleanup removed the possible same-session holder's role topic: %+v", row)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestARefusedClaimsCleanupRemovesOnlyAProvenNonholdersTopic(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{"refused write", "rollback before write"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			for _, holder := range []string{"", "ses_cleanup_claimant", "ses_cleanup_other"} {
+				t.Run("holder="+holder, func(t *testing.T) {
+					t.Parallel()
+					const role, claimant = "readable-cleanup", "ses_cleanup_claimant"
+					conn, cleanup := connectNATS(t)
+					t.Cleanup(cleanup)
+					reg := openRegistry(t, conn)
+					outside := openRegistry(t, conn)
+					for _, session := range []string{claimant, "ses_cleanup_other"} {
+						registerBeforeClaim(t, reg, session, "example-host")
+					}
+					refusal := errors.New("the failed claim wrote nothing")
+					var winner RoleClaim
+					commit := func() {
+						if holder != "" {
+							var err error
+							_, winner, err = outside.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+								SessionID: holder, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimSecondInstance,
+							})
+							if err != nil {
+								t.Fatalf("commit the readable winner: %v", err)
+							}
+						}
+					}
+					wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}
+					wrapped.update = func(string, []byte, uint64) (uint64, error) {
+						commit()
+						return 0, refusal
+					}
+					reg.roleKV = withTwin(wrapped, reg.roleKV)
+					_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+						SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance,
+						IfClaimRevision: new(uint64),
+						BeforeTry: func(context.Context, RoleClaim) error {
+							if entry == "rollback before write" {
+								commit()
+								return refusal
+							}
+							return nil
+						},
+					})
+					if !errors.Is(err, refusal) || granted.HolderSessionID != "" {
+						t.Errorf("the failed claim answered %+v, %v; want no grant and %v", granted, err, refusal)
+					}
+					standing, err := outside.RoleClaimFromLeader(testwait.Context(t), role)
+					if err != nil || standing.HolderSessionID != holder || standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+						t.Fatalf("the claim after cleanup is %+v, %v; want %+v unchanged", standing, err, winner)
+					}
+					if row := registeredRow(t, outside, claimant); slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) != (holder == claimant) {
+						t.Errorf("the refused claimant's role topic is %+v; want it present only for a same-session winner", row)
+					}
+				})
+			}
+		})
+	}
+}

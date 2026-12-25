@@ -43,6 +43,25 @@ func (kv *afterGetKeyValue) Update(key string, value []byte, revision uint64) (u
 	return kv.KeyValue.Update(key, value, revision)
 }
 
+type cleanupReadKeyValue struct {
+	*afterGetKeyValue
+	readErr error
+}
+
+func (kv *cleanupReadKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.readErr != nil {
+		return nil, kv.readErr
+	}
+	return kv.afterGetKeyValue.NewestFromLeader(ctx, key)
+}
+
+func (kv *cleanupReadKeyValue) RevisionFromLeader(ctx context.Context, key string, revision uint64) (natsgo.KeyValueEntry, error) {
+	if kv.readErr != nil {
+		return nil, kv.readErr
+	}
+	return kv.leader.GetRevisionFromLeader(ctx, key, revision)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhile(t *testing.T) {
 	t.Parallel()
