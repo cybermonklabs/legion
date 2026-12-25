@@ -293,6 +293,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
+    offset 0
   ) txt on true
 `
 
