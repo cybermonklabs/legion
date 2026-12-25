@@ -13,6 +13,7 @@ type MyAnswerReply struct {
 	EditedAt  *time.Time   `json:"edited_at,omitempty"`
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	model.NamedDocument
 }
 
 type MyAnswerItem struct {
@@ -29,6 +30,7 @@ type MyAnswerItem struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	model.NamedDocument
 }
 
 type MyAnswerRow struct {
