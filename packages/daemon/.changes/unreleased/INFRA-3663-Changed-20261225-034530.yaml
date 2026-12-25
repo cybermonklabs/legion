@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The pod role prompt tells every role how a run that is not its head's wakes it: a deploy on the default branch, a dispatched run or another pull request's CI is waited on through its Envoy topic (`workflow.<file>.completed`, `job.<run id>.completed`, `pr.<n>.checks`), and an order to watch or recheck a run asks for that subscription, never a loop of reads.
+  Its GitHub budget line and the CI block that every subagent brief carries now say to read Actions runs, jobs and steps with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`, and to ask GitHub only for a log, an artifact or a run older than the store.
+time: 2026-12-25T03:45:30Z
+custom:
+    Issue: INFRA-3663

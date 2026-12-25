@@ -52,6 +52,7 @@ Your report is the record of these steps.
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Do not loop or `sleep` around a CI read.
+  Read Actions runs, jobs and their steps with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`; ask GitHub only for a log, an artifact or a run older than 19 Dec 2026.
   Your caller waits for CI on Envoy events.
   The workflow's requirement to run and rerun checks applies to local checks, not to CI.
 - **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`.
