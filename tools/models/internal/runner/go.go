@@ -194,53 +194,69 @@ type declaredGoTest struct {
 	expected   []string
 }
 
+const goTestDeclarationKey = "MODELS_GO_TEST_BINARY"
+
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
-	const key = "MODELS_GO_TEST_BINARY"
-	raw := s.env[key]
-	if raw == "" || m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
+	raw := s.env[goTestDeclarationKey]
+	if raw == "" {
+		return nil, nil
+	}
+	var declared declaredGoTest
+	malformed := json.Unmarshal([]byte(raw), &declared)
+	if malformed == nil && declared.Faults != nil {
+		if err := declared.faultsError(m); err != nil {
+			return nil, err
+		}
+	}
+	if m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
 		return nil, nil
 	}
 	match := literalRun.FindStringSubmatch(test.Run)
 	if match == nil {
 		return nil, nil
 	}
-	var declared declaredGoTest
-	if err := json.Unmarshal([]byte(raw), &declared); err != nil {
-		return nil, fmt.Errorf("%s: %w", key, err)
+	if malformed != nil {
+		return nil, fmt.Errorf("%s: %w", goTestDeclarationKey, malformed)
 	}
 	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
-		return nil, fmt.Errorf("%s must name a model, module, package and import path", key)
+		return nil, fmt.Errorf("%s must name a model, module, package and import path", goTestDeclarationKey)
 	}
 	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) {
-		if declared.Faults != nil && (declared.Model != m.ID || !slices.ContainsFunc(m.GoTests, func(t manifest.GoTest) bool {
-			return t.Module == declared.Module && filepath.Clean(t.Package) == filepath.Clean(declared.Package)
-		})) {
-			return nil, fmt.Errorf("%s declares the model %q, the module %q and the package %q, which name no Go test of %s, so none of the executables its faults object maps would run", key, declared.Model, declared.Module, declared.Package, m.ID)
-		}
 		return nil, nil
 	}
 	root := s.env["TEST_SRCDIR"]
 	if !filepath.IsAbs(root) || !filepath.IsLocal(declared.Binary) || !filepath.IsLocal(declared.Test2JSON) {
-		return nil, fmt.Errorf("%s must name a test executable and test2json relative to the absolute TEST_SRCDIR", key)
+		return nil, fmt.Errorf("%s must name a test executable and test2json relative to the absolute TEST_SRCDIR", goTestDeclarationKey)
 	}
 	declared.Binary = filepath.Join(root, declared.Binary)
 	declared.Test2JSON = filepath.Join(root, declared.Test2JSON)
-	for _, name := range slices.Sorted(maps.Keys(declared.Faults)) {
-		if !goFaultOf(m, name, declared.Module, declared.Package) {
-			return nil, fmt.Errorf("%s maps the fault %q, but %s has no such fault on a property that a Go test of the package %s checks", key, name, m.ID, declared.Package)
-		}
-		if !filepath.IsLocal(declared.Faults[name]) {
-			return nil, fmt.Errorf("%s must name the test executable of the fault %q relative to the absolute TEST_SRCDIR", key, name)
-		}
-		declared.Faults[name] = filepath.Join(root, declared.Faults[name])
-	}
-	for _, f := range m.Faults {
-		if _, mapped := declared.Faults[f.Name]; declared.Faults != nil && !mapped && goFaultOf(m, f.Name, declared.Module, declared.Package) {
-			return nil, fmt.Errorf("%s has a faults object that leaves out the fault %q, on a property that a Go test of the package %s checks, so that fault would build its patched tree within the step's deadline", key, f.Name, declared.Package)
-		}
+	for name, path := range declared.Faults {
+		declared.Faults[name] = filepath.Join(root, path)
 	}
 	declared.expected = strings.Split(match[1]+match[2], "|")
 	return &declared, nil
+}
+
+func (d *declaredGoTest) faultsError(m manifest.Model) error {
+	if d.Model != m.ID || !slices.ContainsFunc(m.GoTests, func(t manifest.GoTest) bool {
+		return t.Module == d.Module && filepath.Clean(t.Package) == filepath.Clean(d.Package)
+	}) {
+		return fmt.Errorf("%s declares the model %q, the module %q and the package %q, which name no Go test of %s, so none of the executables its faults object maps would run", goTestDeclarationKey, d.Model, d.Module, d.Package, m.ID)
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Faults)) {
+		if !goFaultOf(m, name, d.Module, d.Package) {
+			return fmt.Errorf("%s maps the fault %q, but %s has no such fault on a property that a Go test of the package %s checks", goTestDeclarationKey, name, m.ID, d.Package)
+		}
+		if !filepath.IsLocal(d.Faults[name]) {
+			return fmt.Errorf("%s must name the test executable of the fault %q relative to the absolute TEST_SRCDIR", goTestDeclarationKey, name)
+		}
+	}
+	for _, f := range m.Faults {
+		if _, mapped := d.Faults[f.Name]; !mapped && goFaultOf(m, f.Name, d.Module, d.Package) {
+			return fmt.Errorf("%s has a faults object that leaves out the fault %q, on a property that a Go test of the package %s checks, so that fault would build its patched tree within the step's deadline", goTestDeclarationKey, f.Name, d.Package)
+		}
+	}
+	return nil
 }
 
 func goFaultOf(m manifest.Model, name, module, pkg string) bool {

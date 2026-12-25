@@ -164,7 +164,16 @@ func test2jsonPath(t *testing.T) string {
 	return path
 }
 
-func declaredFaultFixture(t *testing.T, faults string) (*session, manifest.Model, *[]checker.Command) {
+func goTestDeclaration(faults map[string]string) map[string]any {
+	declaration := map[string]any{"model": "fixture", "module": "mod", "package": "checks", "import_path": goPackage,
+		"binary": "_main/checks.test", "test2json": "_main/test2json"}
+	if faults != nil {
+		declaration["faults"] = faults
+	}
+	return declaration
+}
+
+func declaredFaultFixture(t *testing.T, declaration map[string]any) (*session, manifest.Model, *[]checker.Command) {
 	t.Helper()
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run, m.GoTests[0].Tags = "^TestDeclaredBinaryChild$", nil
@@ -184,13 +193,12 @@ func declaredFaultFixture(t *testing.T, faults string) (*session, manifest.Model
 			t.Fatal(err)
 		}
 	}
-	s.env["TEST_SRCDIR"], s.env[declaredChild], s.env["LEGION_TEST_CHECKOUT"] = s.work, "1", s.Root
-	declaration := `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks",` +
-		`"binary":"_main/checks.test","test2json":"_main/test2json"`
-	if faults != "" {
-		declaration += `,"faults":` + faults
+	data, err := json.Marshal(declaration)
+	if err != nil {
+		t.Fatal(err)
 	}
-	s.env["MODELS_GO_TEST_BINARY"] = declaration + "}"
+	s.env["TEST_SRCDIR"], s.env[declaredChild], s.env["LEGION_TEST_CHECKOUT"] = s.work, "1", s.Root
+	s.env["MODELS_GO_TEST_BINARY"] = string(data)
 	s.Packages = func(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
 		t.Errorf("a declared executable loaded the packages of %s", test.Name)
 		return nil, errors.New("refused by the test")
@@ -212,7 +220,7 @@ func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
 		{"control: the unpatched executable passes, so the fault escapes", "_main/checks.test", verdict.Fail, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, m, ran := declaredFaultFixture(t, `{"break-agreement":"`+tc.binary+`"}`)
+			s, m, ran := declaredFaultFixture(t, goTestDeclaration(map[string]string{"break-agreement": tc.binary}))
 			s.model(t.Context(), selected(m, "go-tests"), nil)
 			rows := s.results.Rows
 			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
@@ -233,16 +241,20 @@ func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
 
 func TestDeclaredFaultsRefuseAnUnknownFaultAndAPathOutsideTheRunfiles(t *testing.T) {
 	outside := `MODELS_GO_TEST_BINARY must name the test executable of the fault "break-agreement" relative to the absolute TEST_SRCDIR`
-	for _, tc := range []struct{ name, faults, detail string }{
-		{"unknown fault", `{"no-such-fault":"_main/fault.test"}`,
+	for _, tc := range []struct {
+		name   string
+		faults map[string]string
+		detail string
+	}{
+		{"unknown fault", map[string]string{"no-such-fault": "_main/fault.test"},
 			`MODELS_GO_TEST_BINARY maps the fault "no-such-fault", but fixture has no such fault on a property that a Go test of the package checks checks`},
-		{"fault of a property no Go test checks", `{"break-mutex":"_main/fault.test"}`,
+		{"fault of a property no Go test checks", map[string]string{"break-mutex": "_main/fault.test"},
 			`MODELS_GO_TEST_BINARY maps the fault "break-mutex", but fixture has no such fault on a property that a Go test of the package checks checks`},
-		{"path above the runfiles", `{"break-agreement":"../fault.test"}`, outside},
-		{"absolute path", `{"break-agreement":"/bin/true"}`, outside},
+		{"path above the runfiles", map[string]string{"break-agreement": "../fault.test"}, outside},
+		{"absolute path", map[string]string{"break-agreement": "/bin/true"}, outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, m, ran := declaredFaultFixture(t, tc.faults)
+			s, m, ran := declaredFaultFixture(t, goTestDeclaration(tc.faults))
 			m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
 			m.Faults = append(m.Faults, manifest.Fault{Name: "break-mutex", Violates: "mutex"})
 			s.model(t.Context(), selected(m, "go-tests"), nil)
@@ -258,8 +270,8 @@ func TestDeclaredFaultsRefuseAnUnknownFaultAndAPathOutsideTheRunfiles(t *testing
 }
 
 type sourceRuns struct {
-	declared, built []checker.Command
-	sources         []string
+	declared, listed, built []checker.Command
+	sources                 []string
 }
 
 func answerSourceBuilds(t *testing.T, s *session) *sourceRuns {
@@ -273,6 +285,9 @@ func answerSourceBuilds(t *testing.T, s *session) *sourceRuns {
 		switch {
 		case c.Args[0] == test2json:
 			runs.declared = append(runs.declared, c)
+		case c.Args[0] == "go" && c.Args[1] == "test" && slices.Contains(c.Args, "-list"):
+			runs.listed = append(runs.listed, c)
+			return checker.Output{Text: "TestDeclaredBinaryChild\nok  \t" + goPackage + "\t0.001s\n"}
 		case c.Args[0] == "go" && c.Args[1] == "list":
 			return checker.Output{Text: goPackage + "\n"}
 		case c.Args[0] == "go" && c.Args[1] == "test":
@@ -300,7 +315,7 @@ func withOtherGoFault(t *testing.T, s *session, m manifest.Model) manifest.Model
 }
 
 func TestWithNoFaultsObjectEachFaultBuildsItsPatchedTree(t *testing.T) {
-	s, m, _ := declaredFaultFixture(t, "")
+	s, m, _ := declaredFaultFixture(t, goTestDeclaration(nil))
 	m = withOtherGoFault(t, s, m)
 	runs := answerSourceBuilds(t, s)
 	s.model(t.Context(), selected(m, "go-tests"), nil)
@@ -312,8 +327,9 @@ func TestWithNoFaultsObjectEachFaultBuildsItsPatchedTree(t *testing.T) {
 	if len(runs.declared) != 1 || runs.declared[0].Args[4] != filepath.Join(s.work, "_main/checks.test") {
 		t.Fatalf("declared executables ran %+v, want the unpatched one alone", runs.declared)
 	}
-	if len(runs.built) != 2 || !slices.Equal(runs.sources, []string{"planted\n", "other\n"}) ||
-		!slices.Contains(runs.built[1].Args, "-json") || runs.built[1].Args[len(runs.built[1].Args)-1] != "./checks" {
+	if len(runs.built) != 2 || !slices.Equal(runs.sources, []string{"planted\n", "other\n"}) || slices.ContainsFunc(runs.built, func(c checker.Command) bool {
+		return !slices.Contains(c.Args, "-json") || c.Args[len(c.Args)-1] != "./checks"
+	}) {
 		t.Fatalf("go test ran %+v in trees whose sources are %q, want go test -json of ./checks in each fault's patched tree", runs.built, runs.sources)
 	}
 }
@@ -323,13 +339,17 @@ func TestDeclaredFaultsRefuseAGoFaultTheyLeaveOut(t *testing.T) {
 		return `MODELS_GO_TEST_BINARY has a faults object that leaves out the fault "` + fault +
 			`", on a property that a Go test of the package checks checks, so that fault would build its patched tree within the step's deadline`
 	}
-	for _, tc := range []struct{ name, faults, detail string }{
-		{"a Go fault the object leaves out", `{"break-agreement":"_main/fault.test"}`, leftOut("break-other")},
-		{"an empty object", `{}`, leftOut("break-agreement")},
-		{"control: the object maps every Go fault", `{"break-agreement":"_main/fault.test","break-other":"_main/fault.test"}`, ""},
+	for _, tc := range []struct {
+		name   string
+		faults map[string]string
+		detail string
+	}{
+		{"a Go fault the object leaves out", map[string]string{"break-agreement": "_main/fault.test"}, leftOut("break-other")},
+		{"an empty object", map[string]string{}, leftOut("break-agreement")},
+		{"control: the object maps every Go fault", map[string]string{"break-agreement": "_main/fault.test", "break-other": "_main/fault.test"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, m, ran := declaredFaultFixture(t, tc.faults)
+			s, m, ran := declaredFaultFixture(t, goTestDeclaration(tc.faults))
 			m = withOtherGoFault(t, s, m)
 			s.model(t.Context(), selected(m, "go-tests"), nil)
 			rows := s.results.Rows
@@ -353,16 +373,22 @@ func TestDeclaredFaultsMustNameAGoTestOfTheirModel(t *testing.T) {
 		return `MODELS_GO_TEST_BINARY declares the model "` + model + `", the module "` + module + `" and the package "` + pkg +
 			`", which name no Go test of fixture, so none of the executables its faults object maps would run`
 	}
-	for _, tc := range []struct{ name, from, to, faults, detail string }{
-		{"another model", `"model":"fixture"`, `"model":"other"`, `{"break-agreement":"_main/fault.test"}`, named("other", "mod", "checks")},
-		{"a module written otherwise", `"module":"mod"`, `"module":"mod/"`, `{"break-agreement":"_main/fault.test"}`, named("fixture", "mod/", "checks")},
-		{"another package", `"package":"checks"`, `"package":"library"`, `{}`, named("fixture", "mod", "library")},
-		{"control: the package cleans to the Go test's", `"package":"checks"`, `"package":"./checks/"`, `{"break-agreement":"_main/fault.test"}`, ""},
-		{"control: another model with no faults object builds from source", `"model":"fixture"`, `"model":"other"`, "", ""},
+	agreement := map[string]string{"break-agreement": "_main/fault.test"}
+	for _, tc := range []struct {
+		name, key, value string
+		faults           map[string]string
+		detail           string
+	}{
+		{"another model", "model", "other", agreement, named("other", "mod", "checks")},
+		{"a module written otherwise", "module", "mod/", agreement, named("fixture", "mod/", "checks")},
+		{"another package", "package", "library", map[string]string{}, named("fixture", "mod", "library")},
+		{"control: the package cleans to the Go test's", "package", "./checks/", agreement, ""},
+		{"control: another model with no faults object builds from source", "model", "other", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, m, _ := declaredFaultFixture(t, tc.faults)
-			s.env["MODELS_GO_TEST_BINARY"] = strings.Replace(s.env["MODELS_GO_TEST_BINARY"], tc.from, tc.to, 1)
+			declaration := goTestDeclaration(tc.faults)
+			declaration[tc.key] = tc.value
+			s, m, _ := declaredFaultFixture(t, declaration)
 			runs := answerSourceBuilds(t, s)
 			s.model(t.Context(), selected(m, "go-tests"), nil)
 			rows := s.results.Rows
@@ -378,11 +404,60 @@ func TestDeclaredFaultsMustNameAGoTestOfTheirModel(t *testing.T) {
 				t.Fatalf("ran %+v and %+v, rows %+v, want the unpatched PASS and the fault caught", runs.declared, runs.built, rows)
 			}
 			declared, built := 2, 0
-			if tc.faults == "" {
+			if tc.faults == nil {
 				declared, built = 0, 2
 			}
 			if len(runs.declared) != declared || len(runs.built) != built {
 				t.Fatalf("ran %+v and %+v, want %d runs of the declared executables and %d source builds", runs.declared, runs.built, declared, built)
+			}
+		})
+	}
+}
+
+func TestDeclaredFaultsAreRefusedForAGoTestThatBuildsFromSource(t *testing.T) {
+	agreement := map[string]string{"break-agreement": "_main/fault.test"}
+	for _, shape := range []struct {
+		name   string
+		goTest func(*manifest.GoTest)
+	}{
+		{"a tagged Go test", func(test *manifest.GoTest) { test.Tags = []string{"linux_model"} }},
+		{"a Go test whose run is not literal", func(test *manifest.GoTest) { test.Run = "^TestDeclaredBinary" }},
+		{"a fuzz target", func(test *manifest.GoTest) { test.Fuzz = "FuzzDeclaredBinaryChild" }},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, model string
+				faults      map[string]string
+				detail      string
+			}{
+				{"an unknown fault", "fixture", map[string]string{"no-such-fault": "_main/fault.test"},
+					`MODELS_GO_TEST_BINARY maps the fault "no-such-fault", but fixture has no such fault on a property that a Go test of the package checks checks`},
+				{"another model", "other", agreement,
+					`MODELS_GO_TEST_BINARY declares the model "other", the module "mod" and the package "checks", which name no Go test of fixture, so none of the executables its faults object maps would run`},
+				{"control: a valid faults object builds from source", "fixture", agreement, ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					declaration := goTestDeclaration(tc.faults)
+					declaration["model"] = tc.model
+					s, m, _ := declaredFaultFixture(t, declaration)
+					shape.goTest(&m.GoTests[0])
+					runs := answerSourceBuilds(t, s)
+					s.model(t.Context(), selected(m, "go-tests"), nil)
+					rows := s.results.Rows
+					if tc.detail != "" {
+						if len(runs.declared)+len(runs.listed)+len(runs.built) != 0 || len(rows) != 2 || rows[0].Verdict.Status != verdict.NoResult ||
+							rows[0].Verdict.Detail != tc.detail || rows[1].Verdict.Detail != unpatched || s.results.ExitCode() != 1 {
+							t.Fatalf("ran %+v, %+v and %+v, rows %+v, want no command, agrees NORESULT with detail %q and the fault NORESULT",
+								runs.declared, runs.listed, runs.built, rows, tc.detail)
+						}
+						return
+					}
+					if len(runs.declared) != 0 || len(runs.built) != 2 || len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass ||
+						rows[1].Verdict.Status != verdict.Pass || s.results.ExitCode() != 0 {
+						t.Fatalf("ran %+v and %+v, rows %+v, want no declared executable, the unpatched PASS and the fault caught by two source builds",
+							runs.declared, runs.built, rows)
+					}
+				})
 			}
 		})
 	}
