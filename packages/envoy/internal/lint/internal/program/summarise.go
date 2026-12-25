@@ -61,6 +61,7 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
+	fieldSQL map[*types.Var][]*ast.BasicLit
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -134,6 +135,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		encoder:  new(objectpath.Encoder),
 		fields:   map[*types.Package]map[*types.Var]string{},
 		writers:  map[*types.TypeName]bool{},
+		fieldSQL: map[*types.Var][]*ast.BasicLit{},
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -161,6 +163,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		}
 	}
 	b.declare()
+	b.readFieldSQL()
 	b.pkg.Declared = len(b.nodes)
 	first := slices.MinFunc(b.sources, func(x, y *ast.File) int {
 		return strings.Compare(pass.Fset.File(x.Pos()).Name(), pass.Fset.File(y.Pos()).Name())
@@ -220,6 +223,90 @@ func (b *builder) addLiterals(root ast.Node, declaring *node) {
 		}
 		return true
 	})
+}
+
+// readFieldSQL reads each string field of a struct type of this package that a composite literal
+// in a package-level variable fills, with the string literals of the values it is filled with, a
+// package-level constant's among them. A list of statements held so, as the copy of the moved posts
+// holds its steps, is sent by the function that reads the field, which readEffects gives them.
+func (b *builder) readFieldSQL() {
+	constants := map[*types.Const]ast.Expr{}
+	var values []ast.Expr
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				if general.Tok == token.VAR {
+					values = append(values, value.Values...)
+					continue
+				}
+				for index, name := range value.Names {
+					if object, ok := b.pass.TypesInfo.Defs[name].(*types.Const); ok && index < len(value.Values) {
+						constants[object] = value.Values[index]
+					}
+				}
+			}
+		}
+	}
+	for _, value := range values {
+		ast.Inspect(value, func(visited ast.Node) bool {
+			composite, ok := visited.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			named, ok := types.Unalias(b.pass.TypesInfo.TypeOf(composite)).(*types.Named)
+			if !ok || named.Obj().Pkg() != b.pass.Pkg {
+				return true
+			}
+			structure, ok := named.Underlying().(*types.Struct)
+			if !ok {
+				return true
+			}
+			for index, element := range composite.Elts {
+				field, filled := (*types.Var)(nil), element
+				if keyed, ok := element.(*ast.KeyValueExpr); ok {
+					if key, ok := keyed.Key.(*ast.Ident); ok {
+						field, _ = b.pass.TypesInfo.Uses[key].(*types.Var)
+					}
+					filled = keyed.Value
+				} else if index < structure.NumFields() {
+					field = structure.Field(index)
+				}
+				if field == nil {
+					continue
+				}
+				if basic, ok := field.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+					b.fieldSQL[field] = append(b.fieldSQL[field], b.fieldLiterals(filled, constants)...)
+				}
+			}
+			return true
+		})
+	}
+}
+
+func (b *builder) fieldLiterals(value ast.Expr, constants map[*types.Const]ast.Expr) []*ast.BasicLit {
+	var found []*ast.BasicLit
+	ast.Inspect(value, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.BasicLit:
+			if x.Kind == token.STRING {
+				found = append(found, x)
+			}
+		case *ast.Ident:
+			if object, ok := b.pass.TypesInfo.Uses[x].(*types.Const); ok && constants[object] != nil {
+				found = append(found, b.fieldLiterals(constants[object], constants)...)
+			}
+		}
+		return true
+	})
+	return found
 }
 
 func functionName(fn *types.Func) string {
@@ -451,14 +538,27 @@ func (b *builder) readEffects(n *node) {
 	})
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
+	sent := map[*types.Var]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.SelectorExpr:
-			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && selection.Obj().Pkg() != nil &&
+			selection, ok := b.pass.TypesInfo.Selections[x]
+			if ok && selection.Obj().Pkg() != nil &&
 				slices.Contains(rawQueryReads, selection.Obj().Pkg().Path()+"."+selection.Obj().Name()) {
 				fn.RawQueries = append(fn.RawQueries, Selector{At: b.pos(x.Pos()), Name: x.Sel.Name})
+			}
+			if !ok || !projections || selection.Kind() != types.FieldVal {
+				break
+			}
+			if field, isField := selection.Obj().(*types.Var); isField && !sent[field] {
+				sent[field] = true
+				for _, literal := range b.fieldSQL[field] {
+					if _, text, ok := stringLiteral(literal); ok && ProjectionWriteHead.MatchString(text) {
+						fn.Projections = append(fn.Projections, Literal{At: b.pos(literal.Pos()), Text: text, Raw: strings.HasPrefix(literal.Value, "`")})
+					}
+				}
 			}
 		case *ast.CompositeLit:
 			if name, ok := x.Type.(*ast.Ident); ok {

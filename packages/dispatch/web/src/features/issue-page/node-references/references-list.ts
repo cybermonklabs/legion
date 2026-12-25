@@ -4,7 +4,6 @@ import type {
   GraphEdge,
   GraphReferences,
   IssueAskRow,
-  MessageWithTrees,
   ReferenceTarget,
 } from "../../../api/types";
 import { LINE_FEED } from "../../decision-card/stored-reading";
@@ -46,12 +45,6 @@ export interface ReferenceRow {
 export interface IssueItemReads {
   readonly asks: readonly Pick<IssueAskRow, "id" | "question_tree">[] | undefined;
   readonly comments: readonly Pick<CommentWithTrees, "body_tree" | "id">[] | undefined;
-  readonly messages:
-    | readonly {
-        readonly message: Pick<MessageWithTrees, "body_tree" | "id">;
-        readonly replies: readonly Pick<MessageWithTrees, "body_tree" | "id">[] | null;
-      }[]
-    | undefined;
 }
 
 export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, string> {
@@ -61,10 +54,6 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
   };
   for (const ask of reads.asks ?? []) add(ask.id, ask.question_tree);
   for (const comment of reads.comments ?? []) add(comment.id, comment.body_tree);
-  for (const thread of reads.messages ?? []) {
-    add(thread.message.id, thread.message.body_tree);
-    for (const reply of thread.replies ?? []) add(reply.id, reply.body_tree);
-  }
   return words;
 }
 

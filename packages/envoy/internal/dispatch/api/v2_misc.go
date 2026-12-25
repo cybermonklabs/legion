@@ -69,10 +69,11 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 
 type sessionAnswersV2Query struct {
 	pageQuery
-	From            *time.Time `query:"from"`
-	To              *time.Time `query:"to"`
-	MaxChars        *int       `query:"max_chars" min:"1" max:"100000"`
-	CommandOutcomes bool       `query:"command_outcomes"`
+	From             *time.Time `query:"from"`
+	To               *time.Time `query:"to"`
+	MaxChars         *int       `query:"max_chars" min:"1" max:"100000"`
+	CommandOutcomes  bool       `query:"command_outcomes"`
+	TargetedComments bool       `query:"targeted_comments"`
 }
 
 type sessionAnswersV2 struct {
@@ -111,7 +112,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes, query.TargetedComments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -39,6 +39,7 @@ import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
 import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
@@ -116,6 +117,33 @@ export async function readCommand(
       text: messageSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
       details: {
         message: thread.message.id,
+        ...(issueKey === null ? {} : { issue: issueKey }),
+      },
+      ...showImages(pictures),
+    };
+  }
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const thread = await client
+      .getComment(comment, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id: comment });
+      });
+    const issueKey = thread.comment.issue_key;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      issueKey === null
+        ? []
+        : graphSections(
+            client,
+            dispatchChildRef(dispatchIssueRef(issueKey), "comment", thread.comment.id),
+            cut
+          ),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: {
+        comment: thread.comment.id,
         ...(issueKey === null ? {} : { issue: issueKey }),
       },
       ...showImages(pictures),

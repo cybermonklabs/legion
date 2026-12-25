@@ -217,28 +217,28 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 
 	history.requireVersion("the session's reply through the delivery callback", keywordItem{"comment", callbackReply.ID},
 		func(v keywordVersion) bool { return v.eventType == "comment.answered" }, "started by its comment.answered")
-	history.requireVersion("a reply to the issue message", keywordItem{"message", messageReply.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.answered" }, "started by its message.answered")
+	history.requireVersion("a reply to the issue message", keywordItem{"comment", messageReply.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.created" }, "started by its comment.created")
 	history.requireVersion("a comment longer than an event carries whole", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
 	history.requireVersion("the long comment's edit", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"message", longMessage.ID},
+	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"comment", longMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"message", editedLongMessage.ID},
+	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"comment", editedLongMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
-	history.requireVersion("the issue message's edit", keywordItem{"message", message.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.edited" }, "started by its message.edited")
+	history.requireVersion("the issue message's edit", keywordItem{"comment", message.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.edited" }, "started by its comment.edited")
 	history.requireVersion("the comment's delete", keywordItem{"comment", comment.ID},
 		func(v keywordVersion) bool {
 			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
 		"of the empty body, started by its comment.deleted")
-	history.requireVersion("the issue message's delete", keywordItem{"message", message.ID},
+	history.requireVersion("the issue message's delete", keywordItem{"comment", message.ID},
 		func(v keywordVersion) bool {
-			return v.eventType == "message.deleted" && v.body == "" && v.bodyFrom == "event"
+			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
-		"of the empty body, started by its message.deleted")
+		"of the empty body, started by its comment.deleted")
 	if rows := textversionstest.RowsOf(t, database, unchanging...); rows != 0 {
 		t.Errorf("the status-only issue.updated and the comment.resolved (events %v) have %d rows, want none", unchanging, rows)
 	}
@@ -327,7 +327,6 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC))
@@ -347,12 +346,12 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 
 	holder, _ := textversionstest.BeginTransaction(t, server.database)
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("lock message_deliveries: %v", err)
+	if _, err := holder.Exec(t.Context(), `lock table comment_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("lock comment_deliveries: %v", err)
 	}
 	held := make(chan *httptest.ResponseRecorder, 1)
 	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
-	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
+	testwait.Until(t, "the answers read to wait on comment_deliveries", func() (int, bool) {
 		queued, err := storetest.LockWaiters(t.Context(), holder)
 		if err != nil {
 			t.Fatal(err)
@@ -411,7 +410,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		requirePaused(fmt.Sprintf("at its ask %d while the answers read was held by the lock", step))
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatalf("release message_deliveries: %v", err)
+		t.Fatalf("release comment_deliveries: %v", err)
 	}
 	if response := testwait.Receive(t, "the held answers read to answer once the lock is released", held); response.Code != http.StatusOK {
 		t.Fatalf("the held answers read answered %d: %s", response.Code, response.Body.String())
@@ -939,7 +938,7 @@ func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n i
 		answered <- dispatchRequest(t, server.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": fmt.Sprintf("Note %d, written while the answers read waits.", n)}, "alice")
 	}()
-	if response := testwait.Receive(t, fmt.Sprintf("comment %d, written under the lock on message_deliveries, to answer", n), answered); response.Code != http.StatusCreated {
+	if response := testwait.Receive(t, fmt.Sprintf("comment %d, written under the lock on comment_deliveries, to answer", n), answered); response.Code != http.StatusCreated {
 		t.Fatalf("write comment %d under the lock: status=%d body=%s", n, response.Code, response.Body.String())
 	}
 }

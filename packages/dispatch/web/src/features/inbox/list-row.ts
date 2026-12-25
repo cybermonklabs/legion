@@ -6,14 +6,13 @@ import type {
   Ask,
   AskUrgency,
   InboxRow,
-  InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import type { DispatchReferenceRoute, InboxRowType } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -114,7 +113,7 @@ export function answeredWaitingOn(answered: AnsweredAsk): string | null {
   return person === undefined || person === "" ? null : person;
 }
 
-export function rowType(row: InboxListRow): InboxThreadType {
+export function rowType(row: InboxListRow): InboxRowType {
   if (row.kind === "thread") return threadType(row.thread);
   if (row.kind === "answered") {
     const { thread } = row.answered;
@@ -128,11 +127,11 @@ export function rowType(row: InboxListRow): InboxThreadType {
   return row.ask.kind === "approval" ? "approval" : "question";
 }
 
-export function threadType(thread: MyReplyRow): InboxThreadType {
+export function threadType(thread: MyReplyRow): InboxRowType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  return row.kind === "message" ? "message" : "comment";
+  return "comment";
 }
 
 export function threadKind(thread: MyReplyRow): InboxThreadKind {

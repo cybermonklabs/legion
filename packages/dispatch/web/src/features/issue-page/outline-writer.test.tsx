@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
+import type { Actor, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { framesByHand } from "./outline-fixtures";
@@ -29,7 +29,6 @@ interface WriterReads {
 
 function drawWriter(
   comments: readonly Comment[],
-  messages: readonly MessageRead[],
   reads: WriterReads = {}
 ): {
   readonly client: QueryClient;
@@ -43,7 +42,6 @@ function drawWriter(
   });
   if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);
   client.setQueryData(["comments", "CORE-1"], [...comments]);
-  client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
   const held: { writer?: OutlineWriter } = {};
   function Capture(): null {
     held.writer = useOutlineWriter();
@@ -80,7 +78,6 @@ test("a reader who moves to another field before the line's frame keeps the focu
   const reads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -114,7 +111,7 @@ test("a reader who moves to another field before the line's frame keeps the focu
 });
 
 test("unmounting the writer cancels a pending focus frame so a later box does not take the focus", async () => {
-  const page = drawWriter([], []);
+  const page = drawWriter([]);
   let second: RenderResult | undefined;
   try {
     if (page.writer() === undefined) throw new Error("the provider drew no writer");
@@ -142,7 +139,7 @@ test("a reply to a turn of an agents' comment thread tied to no text lands in th
   const head = { anchor: null, ask_id: null, author: planner, id: "c-agent", reply_to: null };
   const reviewer = { id: "reviewer", kind: "session" };
   const reply = { ...head, author: reviewer, id: "c-agent-reply", reply_to: head.id };
-  const page = drawWriter([head, reply] as Comment[], []);
+  const page = drawWriter([head, reply] as Comment[]);
   try {
     for (const turn of [head, reply]) {
       act(() => page.writer()?.land({ to: "newest", under: { id: turn.id, kind: "comment" } }));
@@ -165,7 +162,7 @@ test("a reply that takes an agents' comment thread out of the history is marked 
     reply_to: null,
   };
   const person = { ...agent, author: { id: "bob", kind: "user" }, id: "c-person" };
-  const page = drawWriter([agent, person] as Comment[], []);
+  const page = drawWriter([agent, person] as Comment[]);
   try {
     act(() => page.writer()?.land({ to: "newest", under: { id: agent.id, kind: "comment" } }));
     expect(
@@ -182,17 +179,24 @@ test("a reply that takes an agents' comment thread out of the history is marked 
   }
 });
 
-test("a reply to a turn of the Legion daemon's message thread lands in the history, which holds that thread whoever writes in it", () => {
-  const root = { author: { id: "legion-daemon:CORE", kind: "session" }, id: "m-daemon" };
-  const answer = { author: { id: "alice", kind: "user" }, id: "m-alice" };
-  const thread = {
-    message: root as MessageRead["message"],
-    replies: [answer as MessageRead["message"]],
+test("a reply to a turn of a thread the Legion daemon began lands in the history, which holds that thread whoever writes in it", () => {
+  const root = {
+    anchor: null,
+    ask_id: null,
+    author: { id: "legion-daemon:CORE", kind: "session" },
+    id: "m-daemon",
+    reply_to: null,
   };
-  const page = drawWriter([], [thread]);
+  const answer = {
+    ...root,
+    author: { id: "alice", kind: "user" },
+    id: "m-alice",
+    reply_to: root.id,
+  };
+  const page = drawWriter([root, answer] as Comment[]);
   try {
     for (const turn of [root, answer]) {
-      act(() => page.writer()?.land({ to: "newest", under: { id: turn.id, kind: "message" } }));
+      act(() => page.writer()?.land({ to: "newest", under: { id: turn.id, kind: "comment" } }));
       expect(
         page.writer()?.landing,
         `the reply to ${turn.id}, a turn of the daemon's thread, did not land in the history`
@@ -213,7 +217,7 @@ test("with the asks read out, a reply to an agent's comment under an open approv
     reply_to: null,
   } as Comment;
   const asksRead = spyOn(api, "listIssueAsks").mockImplementation(() => new Promise(() => {}));
-  const page = drawWriter([comment], [], {
+  const page = drawWriter([comment], {
     asks: undefined,
     openAsks: [approval] as unknown as IssueDetails["open_asks"],
   });
@@ -283,7 +287,7 @@ test("a landing's first look notes every node under it, and each later look take
 test.each(["reader act", "unrelated focus loss"] as const)(
   "a writer focus retry yields after a %s",
   async (after) => {
-    const page = drawWriter([], []);
+    const page = drawWriter([]);
     const frames = framesByHand();
     const controls = render(
       <div>
@@ -333,7 +337,7 @@ test.each(["reader act", "unrelated focus loss"] as const)(
 test.each(["focus", "reply", "statement", "edit", "write on issue"] as const)(
   "the writer's %s keeps its own-act caret landing while the reader stays",
   async (action) => {
-    const page = drawWriter([], []);
+    const page = drawWriter([]);
     const frames = framesByHand();
     let fieldView: RenderResult | undefined;
     try {

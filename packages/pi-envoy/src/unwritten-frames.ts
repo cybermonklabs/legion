@@ -16,6 +16,7 @@ interface UnwrittenCard extends Unwritten {
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly dispatchMessageId: string | undefined;
+  readonly takenPost: string | undefined;
   readonly handedAt: number | undefined;
 }
 
@@ -48,6 +49,7 @@ export interface UnwrittenFramesHost {
     dispatchMessageId: string | undefined
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
+  recordTake(sessionID: string, postID: string, message: unknown): void;
   handNotice(content: string): void;
   matchTurn(message: unknown): string | undefined;
   turnWithdrawn(sessionID: string, messageID: string): void;
@@ -86,7 +88,8 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    dispatchMessageId?: string
+    dispatchMessageId?: string,
+    takenPost?: string
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -106,6 +109,7 @@ export class UnwrittenFrames {
             content,
             deliverAs,
             dispatchMessageId,
+            takenPost,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -222,6 +226,9 @@ export class UnwrittenFrames {
       .find((found) => found !== undefined);
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
+      if (waiting.takenPost !== undefined) {
+        this.#host.recordTake(waiting.sessionID, waiting.takenPost, message);
+      }
       await this.#recordWritten(waiting);
     }
     if (this.#turns.size === 0) return;

@@ -311,11 +311,19 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 		Env: map[string]string{"ENVOY_URL": listener.URL},
 	})
 	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
 	type answer struct {
 		httpAnswer
 		err error
 	}
 	answered := make(chan answer, 1)
+	// The request begins after this moment, so its commit does too, and its wait for the relay's
+	// outcome runs a second from that commit (api's relayOutcomeBound).
+	began := time.Now()
 	go func() {
 		sent, err := process.trySend(http.MethodPost, "/api/v1/agents/"+sessionID+"/messages",
 			`{"body":"Ship it once the checks are green.","delivery":"steer"}`, asKeyed(dispatchTestLogin, "press-1"))
@@ -328,8 +336,8 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 
 	signalled := process.Terminate(t)
-	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
-		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
+	testwait.Quiet(t, "Dispatch's exit while the send's request waits for the relay's outcome", process.Exited, time.Until(began.Add(time.Second)),
+		"the request's wait runs on the server's clock from its commit, which no state the test reads marks, and the stopping holder gives the held send up unanswered, so no settle ends the wait sooner; synctest cannot reach the child process")
 	releaseOnce()
 	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
 	process.WaitExit(t, "the listener's answer")
@@ -360,8 +368,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	rows, err := database.Pool.Query(context.Background(), `
 		select d.attempt, d.state,
 		       coalesce((select i.state from delivery_intents i
-		                 where i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt), 'none')
-		from message_deliveries d where d.message_id = $1 order by d.attempt
+		                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+		                   and i.target = d.target and i.attempt = d.attempt), 'none')
+		from comment_deliveries d where d.comment_id = $1 order by d.attempt
 	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
@@ -393,9 +402,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	var status *int
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select status, coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'press-1'`,
+		`select status, coalesce(recovery ->> 'comment_id', '') from request_keys where idempotency_key = 'press-1'`,
 	).Scan(&status, &recovered); err != nil || status == nil || *status != http.StatusCreated || recovered != message.ID {
-		t.Fatalf("the send's key after exit: status %v, recovery %q (%v), want 201 holding message %s", status, recovered, err, message.ID)
+		t.Fatalf("the send's key after exit: status %v, recovery %q (%v), want 201 holding post %s", status, recovered, err, message.ID)
 	}
 }
 
@@ -450,6 +459,11 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 		Env: map[string]string{"ENVOY_URL": listener.URL},
 	})
 	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
 	if answer := process.send(t, http.MethodPost, "/api/v1/broadcasts",
 		`{"body":"Status before the deploy?","delivery":"btw","session_ids":["s1","s2","s3"]}`,
 		asKeyed(dispatchTestLogin, "press-1")); answer.status != http.StatusCreated {
@@ -471,12 +485,13 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 	}
 
 	rows, err := database.Pool.Query(context.Background(), `
-		select m.target, d.attempt, d.state,
+		select d.target, d.attempt, d.state,
 		       coalesce((select i.state from delivery_intents i
-		                 where i.post_kind = 'broadcast' and i.post_id = m.id and i.attempt = d.attempt), 'none')
-		from messages m join message_deliveries d on d.message_id = m.id
-		where m.broadcast_id is not null
-		order by m.target, d.attempt
+		                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+		                   and i.target = d.target and i.attempt = d.attempt), 'none')
+		from comments c join comment_deliveries d on d.comment_id = c.id
+		where c.broadcast_id is not null
+		order by d.target, d.attempt
 	`)
 	if err != nil {
 		t.Fatalf("read the broadcast's attempts: %v", err)

@@ -218,12 +218,15 @@ func (s *Store) readIssues(ctx context.Context, q Querier) error {
 	return nil
 }
 
+const sessionPost = `(c.direct_session_id is not null
+		or exists (select 1 from comment_mentions m where m.comment_id = c.id and m.target like 'session:%'))`
+
 func (s *Store) readComments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
-		select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, anchor->>'artifact_id', ''), coalesce(ask_id::text, ''),
-		  author, body, coalesce(anchor->>'quote', ''), coalesce(anchor->>'block_id', ''), suggestion, resolved
-		from comments
-	`)
+		select c.id::text, coalesce(c.issue_key, ''), coalesce(c.artifact_id::text, c.anchor->>'artifact_id', ''), coalesce(c.ask_id::text, ''),
+		  c.author, c.body, coalesce(c.anchor->>'quote', ''), coalesce(c.anchor->>'block_id', ''), c.suggestion, c.resolved
+		from comments c
+		where not `+sessionPost)
 	if err != nil {
 		return fmt.Errorf("eval: read the comments: %w", err)
 	}
@@ -254,7 +257,13 @@ func (s *Store) readComments(ctx context.Context, q Querier) error {
 }
 
 func (s *Store) readMessages(ctx context.Context, q Querier) error {
-	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(target, ''), author, body from messages`)
+	rows, err := q.Query(ctx, `
+		select c.id::text, coalesce(c.issue_key, ''),
+		  coalesce('session:' || c.direct_session_id,
+		    (select min(m.target) from comment_mentions m where m.comment_id = c.id and m.target like 'session:%'), ''),
+		  c.author, c.body
+		from comments c
+		where `+sessionPost)
 	if err != nil {
 		return fmt.Errorf("eval: read the messages: %w", err)
 	}

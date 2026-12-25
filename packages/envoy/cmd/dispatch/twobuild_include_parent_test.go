@@ -18,7 +18,7 @@ const includeParentRolloutKey = "rolling-include-parent"
 
 func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 	t.Parallel()
-	base := openPinnedBuild(t, "DISPATCH_INCLUDE_PARENT_BUILD", includeParentRolloutBase, "include-parent", "includeParentRolloutBase")
+	base := openPinnedBuild(t, "DISPATCH_INCLUDE_PARENT_BUILD", includeParentRolloutBase, dispatchBuild, "include-parent", "includeParentRolloutBase")
 	const beforeAnswer = "new-to-old-after-finish-before-answer-storage"
 	for _, name := range []string{"old-to-new-after-ancestor-step", beforeAnswer} {
 		t.Run(name, func(t *testing.T) {

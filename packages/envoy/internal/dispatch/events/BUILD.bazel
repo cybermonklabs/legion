@@ -35,6 +35,7 @@ go_test(
         "broker_test.go",
         "comment_delivery_test.go",
         "derived_test.go",
+        "direct_post_test.go",
         "horizon_lag_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",

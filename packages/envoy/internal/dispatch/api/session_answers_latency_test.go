@@ -50,8 +50,8 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 		t.Fatalf("begin the transaction that holds the read: %v", err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("lock message_deliveries: %v", err)
+	if _, err := holder.Exec(t.Context(), `lock table comment_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("lock comment_deliveries: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() { responses <- dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice") }()
@@ -63,7 +63,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 		t.Error("a read that has run 900 ms and not ended is no slow read")
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatalf("release message_deliveries: %v", err)
+		t.Fatalf("release comment_deliveries: %v", err)
 	}
 	if response := awaitResponse(t, responses); response.Code != http.StatusOK {
 		t.Fatalf("the held read answered %d: %s", response.Code, response.Body.String())

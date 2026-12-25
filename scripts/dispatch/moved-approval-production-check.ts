@@ -551,7 +551,7 @@ export function liveDispatch(config: DispatchConfig): DispatchWrites {
     edit: (artifactID, sentence) => client().docEdit(artifactID, insert(sentence)),
     close: async (key) => {
       await client()
-        .message(key, { actor, body: WRITTEN.reason })
+        .comment(key, { actor, body: WRITTEN.reason })
         .catch(() => undefined);
       return client().updateIssue(key, { actor, status: "done" });
     },

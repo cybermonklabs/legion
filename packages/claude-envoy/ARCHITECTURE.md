@@ -1,7 +1,7 @@
 # Claude Envoy architecture
 
 `@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch: for Claude Code, what pi-envoy and pi-legion are for Oh My Pi.
-It puts the session's Envoy messages into its conversation, makes a person's Dispatch message their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
+It puts the session's Envoy messages into its conversation, makes a person's Dispatch post their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
 The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built from this source.
 `AGENTS.md` has the rules, and `README.md` how each part behaves.
 
@@ -20,7 +20,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
-- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
 

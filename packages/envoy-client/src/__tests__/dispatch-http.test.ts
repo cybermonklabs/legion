@@ -406,7 +406,27 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
-  // If this test fails because it is brittle, delete it.
+  test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
+    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.sessionAnswers("session-1", { commandOutcomes: true, targetedComments: true });
+    await client.sessionAnswers("session-1", { targetedComments: false });
+
+    expect(requests.map((request) => [...new URL(request.url).searchParams])).toEqual([
+      [
+        ["command_outcomes", "true"],
+        ["targeted_comments", "true"],
+      ],
+      [["targeted_comments", "false"]],
+    ]);
+  });
+
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -1840,7 +1860,93 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
-// If this test fails because it is brittle, delete it.
+test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
+  const taken = {
+    comment_id: "comment-1",
+    attempt: 1,
+    body: "Ship it.",
+    delivery: "steer",
+    accepted_as: "user_turn",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    ),
+    jsonResponse(taken),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 7,
+  };
+
+  expect(await client.acceptCommentDelivery("comment-1", 1, { actor }, undefined, timing)).toEqual(
+    taken as never
+  );
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
+  }
+  expect(keysOf(requests)).toEqual([undefined, undefined]);
+});
+
+test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    ),
+    jsonResponse({ comment_id: "comment-1", body: "Ship it.", delivery: "steer", attempt: 1 }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const firstHandling = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+
+  await client.acceptCommentDelivery("comment-1", 1, { actor, firstHandling });
+
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  expect(keysOf(requests)).toEqual([firstHandling.key, firstHandling.key]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({
+      state: "accepted",
+      actor,
+      first_handling: firstHandling.token,
+    });
+  }
+});
+
+test("a take whose check before its first send throws sends nothing", async () => {
+  const { fetchImpl, requests } = fakeFetch([]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(
+    client.acceptCommentDelivery("comment-1", 1, { actor }, () => {
+      throw new Error("the recipient moved");
+    })
+  ).rejects.toThrow("the recipient moved");
+  expect(requests).toEqual([]);
+});
+
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
@@ -2822,6 +2928,32 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
+  });
+
+  // An older process answers an /api/v2 path it has no route for with its router's own code,
+  // `404 NO_ROUTE`, where an /api/v1 path gets `404 NOT_FOUND` (`writeNoRoute`): the same answer,
+  // so the read goes again the same way.
+  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/projects",
+          hint: "GET /api/v2 lists every route",
+        },
+        404
+      ),
+      jsonResponse([{ key: "CORE", name: "Core" }]),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+    expect(requests).toHaveLength(2);
   });
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {

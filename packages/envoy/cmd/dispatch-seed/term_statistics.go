@@ -29,9 +29,7 @@ union all
 select k.search from asks k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 var searchTermItemsBeforeSnapshotsTSStat = strings.ReplaceAll(searchTermItemsBeforeSnapshotsSQL, "{project}", "%1$L")
 

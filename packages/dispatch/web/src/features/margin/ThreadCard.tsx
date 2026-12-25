@@ -36,6 +36,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { agentThreadOf } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
@@ -548,7 +549,13 @@ export function ThreadCard({
           onSent={() => {}}
           owner={composerOwner(owner)}
           replyParent={root}
-          replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind: "comment",
+            thread: agentThreadOf(root),
+          }}
         />
       </div>
     ) : null;

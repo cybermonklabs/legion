@@ -1,10 +1,11 @@
-import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { expect, type Page, type Response, test } from "@playwright/test";
 
+import type { AgentCommentRow } from "../../web/src/api/types";
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { nextFrames } from "../frames";
-import { MESSAGE_REFUSED, refusePosts } from "../sends";
+import { DIRECT_POST_REFUSED, refusePosts } from "../sends";
 import { contextOptions, input, origin } from "./live-stack";
 
 test.use(contextOptions);
@@ -19,6 +20,11 @@ function isReadFrom(response: Response, path: string): boolean {
     response.request().method() === "GET" &&
     response.ok()
   );
+}
+
+async function conversationRows(response: Response): Promise<AgentCommentRow[]> {
+  const page = (await response.json()) as { readonly items?: AgentCommentRow[] };
+  return page.items ?? [];
 }
 
 async function observeSend(page: Page, text: string) {
@@ -211,15 +217,15 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
-    const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+    const path = `/api/v1/agents/${encodeURIComponent(session)}/comments`;
     const history = page.waitForResponse((response) => isReadFrom(response, path), {
       timeout: 30_000,
     });
     await page.goto(new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href);
-    const historyRows: AgentConversationRead[] = await (await history).json();
+    const historyRows = await conversationRows(await history);
     const viewport = page.getByTestId("agent-thread");
     await expect(viewport).toBeVisible({ timeout: 30_000 });
-    const lastRoot = historyRows.at(-1)?.message;
+    const lastRoot = historyRows.at(-1);
     if (lastRoot !== undefined) {
       await expect(viewport.locator(`[data-message-id="dispatch:${lastRoot.id}"]`)).toBeAttached();
     }
@@ -262,14 +268,14 @@ test("a live Send keeps its original row and text from the press to the stored m
           n === 1
             ? page.waitForResponse(async (response) => {
                 if (!isReadFrom(response, path)) return false;
-                const reads: AgentConversationRead[] = await response.json();
-                return reads.some(({ message }) => message.send_request_key === key);
+                const reads = await conversationRows(response);
+                return reads.some((row) => row.send_request_key === key);
               })
             : undefined;
         release();
         if (readBeforeAnswer !== undefined) {
-          const reads: AgentConversationRead[] = await (await readBeforeAnswer).json();
-          const id = reads.find(({ message }) => message.send_request_key === key)?.message.id;
+          const reads = await conversationRows(await readBeforeAnswer);
+          const id = reads.find((row) => row.send_request_key === key)?.id;
           if (id === undefined) throw new Error("The matched conversation read has no stored ID");
           await expect(held.filter({ hasText: body })).toHaveAttribute(
             "data-dispatch-turn",
@@ -309,18 +315,18 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
 
   const session = input("SEND_ROW_CLAUDE");
-  const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+  const path = `/api/v1/agents/${encodeURIComponent(session)}/comments`;
   const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
   const refusedText = `Refused Send row check. ${suffix}`;
-  const refuse = await refusePosts(page, matcher, MESSAGE_REFUSED);
+  const refuse = await refusePosts(page, matcher, DIRECT_POST_REFUSED);
   const refused = await observeSend(page, refusedText);
   await press(page, refusedText);
   await expect(held.getByText(refusedText, { exact: true })).toBeVisible();
   await refused.evaluate((watch) => watch.capture());
   refuse();
   await expect(held.getByTestId("agent-send-error")).toHaveText(
-    `Could not send: ${MESSAGE_REFUSED.error}`
+    `Could not send: ${DIRECT_POST_REFUSED.error}`
   );
   await expect(held.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(held.getByRole("button", { name: "Discard" })).toBeVisible();
@@ -332,7 +338,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   await page.unroute(matcher);
 
   const retryText = `Reply only OK. Refused Send that I retry. ${suffix}`;
-  const refuseRetry = await refusePosts(page, matcher, MESSAGE_REFUSED);
+  const refuseRetry = await refusePosts(page, matcher, DIRECT_POST_REFUSED);
   const retried = await observeSend(page, retryText);
   try {
     await press(page, retryText);
@@ -343,11 +349,11 @@ test("a live Send keeps its original row and text from the press to the stored m
     const refusal = page.waitForResponse((response) => isPostTo(response, path));
     refuseRetry();
     const refusedPost = await refusal;
-    expect(refusedPost.status()).toBe(MESSAGE_REFUSED.status);
+    expect(refusedPost.status()).toBe(DIRECT_POST_REFUSED.status);
     const refusedKey = await refusedPost.request().headerValue(IDEMPOTENCY_KEY_HEADER);
     expect(refusedKey, "the refused POST has an idempotency key").toBeTruthy();
     await expect(held.getByTestId("agent-send-error")).toHaveText(
-      `Could not send: ${MESSAGE_REFUSED.error}`
+      `Could not send: ${DIRECT_POST_REFUSED.error}`
     );
     const retry = held.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();

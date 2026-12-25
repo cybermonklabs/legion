@@ -52,9 +52,8 @@ import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
+import { CommentTurn, type IssueDocumentAddress } from "./ConversationCards";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -131,15 +130,11 @@ export const ConversationTab = memo(function ConversationTab({
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-  const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
   const handoffs = useQuery({
     queryKey: ["handoffs", issueKey],
     queryFn: () => api.listHandoffs(issueKey),
   });
-  const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
+  const loading = ![asks, comments, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   const unreadBoundary = useQuery({
@@ -157,17 +152,13 @@ export const ConversationTab = memo(function ConversationTab({
       buildConversations({
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, handoffs.data, messages.data]
+    [asks.data, commentRows, handoffs.data]
   );
   const listed = useMemo(
-    () =>
-      messages.data === undefined || comments.data === undefined || hasNextPage
-        ? undefined
-        : listedReplies(messages.data, commentRows),
-    [commentRows, comments.data, hasNextPage, messages.data]
+    () => (comments.data === undefined || hasNextPage ? undefined : listedReplies(commentRows)),
+    [commentRows, comments.data, hasNextPage]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -202,10 +193,9 @@ export const ConversationTab = memo(function ConversationTab({
       focusConversation(focusItemId, {
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
+    [asks.data, commentRows, focusItemId, handoffs.data]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -292,9 +282,6 @@ export const ConversationTab = memo(function ConversationTab({
     setReplyTo(reply);
     return reply.id === target.id;
   };
-  const quoteMessage: QuoteReply = (target, blocks) => {
-    if (beginReply(target)) quoteInto(sendKey, blocks);
-  };
   const phoneReplyTargetsThread =
     phoneThread !== undefined &&
     phone.replyTo?.id === phoneThread.root.id &&
@@ -327,7 +314,6 @@ export const ConversationTab = memo(function ConversationTab({
   const failures = [
     comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
     asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
     handoffs.isError ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
@@ -350,13 +336,12 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const deliveryTargets = useMemo(
     () =>
-      addressNames([
-        ...(messages.data ?? []).map((read) => read.message.target),
-        ...commentRows.flatMap((comment) =>
+      addressNames(
+        commentRows.flatMap((comment) =>
           (comment.deliveries ?? []).map((delivery) => delivery.target)
-        ),
-      ]),
-    [commentRows, messages.data]
+        )
+      ),
+    [commentRows]
   );
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
@@ -447,7 +432,6 @@ export const ConversationTab = memo(function ConversationTab({
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
-    quote: quoteMessage,
     reply: beginReply,
     retryCommentAction: commentActions.retryItem,
     setEditing,
@@ -463,7 +447,6 @@ export const ConversationTab = memo(function ConversationTab({
       openPhoneThread: (rootId) => actionsNow.current.openPhoneThread(rootId),
       phoneReply: (target) => actionsNow.current.phoneReply(target),
       pin: (id) => actionsNow.current.pin(id),
-      quote: (target, blocks) => actionsNow.current.quote(target, blocks),
       reply: (target) => actionsNow.current.reply(target),
       retryCommentAction: () => actionsNow.current.retryCommentAction(),
       setEditing: (rootId, id) => actionsNow.current.setEditing(rootId, id),
@@ -544,7 +527,7 @@ export const ConversationTab = memo(function ConversationTab({
               }}
               owner={{ issueKey, kind: "issue" }}
               replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
+              replyParent={replyParentOf(replyTo, commentRows)}
               replyTo={replyTo}
             />
           </div>
@@ -704,7 +687,7 @@ export const ConversationTab = memo(function ConversationTab({
                     }}
                     owner={{ issueKey, kind: "issue" }}
                     replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                    replyParent={replyParentOf(phone.replyTo, commentRows)}
                     replyTo={phone.replyTo}
                   />
                 </div>

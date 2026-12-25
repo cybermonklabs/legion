@@ -862,12 +862,12 @@ test("a refused merge move leaves the source open and does not post the close re
     if (request.path.endsWith("CORE-3")) throw new ApiError(403, { error: "Move refused" });
     return savedIssue("CORE-4") as never;
   });
-  const message = spyOn(api, "createMessage").mockRejectedValue(
+  const comment = spyOn(api, "createComment").mockRejectedValue(
     new Error("Unexpected close reason")
   );
   restores.push(() => {
     send.mockRestore();
-    message.mockRestore();
+    comment.mockRestore();
   });
   table(
     [
@@ -894,7 +894,7 @@ test("a refused merge move leaves the source open and does not post the close re
     "/api/v1/issues/CORE-3",
     "/api/v1/issues/CORE-4",
   ]);
-  expect(message).not.toHaveBeenCalled();
+  expect(comment).not.toHaveBeenCalled();
 });
 
 test("ancestor reads have one retry policy rather than multiplying inner and outer retries", async () => {
@@ -2265,12 +2265,12 @@ test("a resumed merge posts no second reason when the source already holds it", 
     paths.push(request.path);
     return savedIssue("CORE-1") as never;
   });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Target”) from the issues table." } },
+  const comments = spyOn(api, "listComments").mockResolvedValue([
+    { body: "Merged into CORE-2 (“Target”) from the issues table." },
   ] as never);
   restores.push(() => {
     send.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
   });
   localStorage.setItem(
     "dispatch.project-table.CORE",
@@ -2293,7 +2293,7 @@ test("a resumed merge posts no second reason when the source already holds it", 
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
+  expect(paths.some((path) => path.endsWith("/comments"))).toBe(false);
 });
 
 test("a resumed merge whose discarded reason never landed posts it before closing", async () => {
@@ -2302,14 +2302,14 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   let refuseReason = true;
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     paths.push(request.path);
-    if (refuseReason && request.path.endsWith("/messages"))
+    if (refuseReason && request.path.endsWith("/comments"))
       throw new ApiError(403, { error: "Message refused", code: "FORBIDDEN" });
     return savedIssue("CORE-1") as never;
   });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+  const comments = spyOn(api, "listComments").mockResolvedValue([]);
   restores.push(() => {
     send.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
   });
   const { client } = table(
     [
@@ -2347,8 +2347,8 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
     expect(paths).toEqual([
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1/messages",
+      "/api/v1/issues/CORE-1/comments",
+      "/api/v1/issues/CORE-1/comments",
       "/api/v1/issues/CORE-1",
     ])
   );
@@ -2906,12 +2906,12 @@ test.each([
     paths.push(request.path);
     return savedIssue("CORE-1") as never;
   });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Payments”) from the issues table." } },
+  const comments = spyOn(api, "listComments").mockResolvedValue([
+    { body: "Merged into CORE-2 (“Payments”) from the issues table." },
   ] as never);
   restores.push(() => {
     send.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
   });
   localStorage.setItem(
     "dispatch.project-table.CORE",
@@ -2935,7 +2935,7 @@ test.each([
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
+  expect(paths.some((path) => path.endsWith("/comments"))).toBe(false);
 });
 
 test("one unreadable ancestor leaves every other row its epic", async () => {
@@ -3455,7 +3455,7 @@ function epicIssue(key: string, title: string, status: string): Issue {
 }
 
 type EpicWrite = readonly [
-  route: "create" | "message" | "PATCH" | "status-change",
+  route: "comment" | "create" | "PATCH" | "status-change",
   key: string,
   body: unknown,
 ];
@@ -3463,9 +3463,9 @@ type EpicWrite = readonly [
 function answerMergeReasons(sent: EpicWrite[]) {
   answerRoute<(key: string, body: unknown) => Promise<unknown>>(
     "POST",
-    "/api/v1/issues/*/messages"
+    "/api/v1/issues/*/comments"
   ).mockImplementation(async (key, body) => {
-    sent.push(["message", key, body]);
+    sent.push(["comment", key, body]);
     return {};
   });
 }
@@ -3584,7 +3584,7 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
     said: "Merged “Source” into “Target”.",
     sent: [
       ["PATCH", "CORE-3", { parent: "CORE-2" }],
-      ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+      ["comment", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
       ["PATCH", "CORE-1", { status: "done" }],
     ],
   },
@@ -3813,8 +3813,8 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
     if (input.parent !== undefined) rewrite(rows, key, { parent: input.parent });
     return savedIssue(key);
   });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
-  restores.push(() => messages.mockRestore());
+  const comments = spyOn(api, "listComments").mockResolvedValue([]);
+  restores.push(() => comments.mockRestore());
   interruptedBy(mergeBegun);
   table(rows);
   await pressFinish(user);
@@ -3822,7 +3822,7 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent).toEqual([
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+    ["comment", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
 });
@@ -3847,7 +3847,7 @@ test("Finish of a merge whose issue's move was refused, its target on the backlo
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent.slice(before)).toEqual([
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+    ["comment", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
   expect(refusedWrites(client)).toEqual([]);
@@ -3895,13 +3895,13 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
     return epicIssue("CORE-10", title, "triage");
   });
   restores.push(() => create.mockRestore());
-  const messages = spyOn(api, "listIssueMessages").mockImplementation(
+  const comments = spyOn(api, "listComments").mockImplementation(
     async (key) =>
       sent.flatMap(([route, at, body]) =>
-        route === "message" && at === key ? [{ message: body }] : []
+        route === "comment" && at === key ? [body] : []
       ) as never
   );
-  restores.push(() => messages.mockRestore());
+  restores.push(() => comments.mockRestore());
   return sent;
 }
 
@@ -4156,7 +4156,7 @@ test("a merge whose source holds an open child in another project names the chil
   await pressFinish(user);
   await noticeOnceDone("Finished the interrupted action.");
   expect(sent.slice(before)).toEqual([
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+    ["comment", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
 });

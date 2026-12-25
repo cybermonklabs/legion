@@ -40,8 +40,10 @@ var (
 const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one of their block-state rows takes that item's " +
 	"owner lock first - its issue's, or the document a comment or an ask on a document hangs on " +
 	"(store.LockOwner, through refs.LockItemOwner, api's lockedComment and lockCommentOwner, docs' " +
-	"lockArtifactOwner) - and reads what it writes in a statement after that lock, never in the same " +
-	"one. The lock is advisory, so it excludes exactly the writers that take it: main's row lock on " +
+	"lockArtifactOwner), or, for a direct post that stands, whose conversation is no owner, the " +
+	"post's row (refs.LockCommentOwners, through refs.LockItemOwner, api's lockDirectPost) - and " +
+	"reads what it writes in a statement after that lock, never in the same " +
+	"one. The owner lock is advisory, so it excludes exactly the writers that take it: main's row lock on " +
 	"the item row also excluded a writer that took no owner lock, and this one does not. " +
 	"Take the owner's lock, then add the function to itemwriters.ItemRowWriters with the lock it takes - and, where the " +
 	"writer is one a server runs, add a row to the table that holds it behind a lock somebody else " +
@@ -61,7 +63,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"going/eval/write.go": {
 		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
-		"writeMessages": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
@@ -80,11 +81,6 @@ var ItemRowWriters = map[string]map[string]string{
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies or refines (writeRunRewrite, rewriteDecisionBlock)",
 	},
-	"internal/dispatch/api/broadcasts.go": {
-		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
-			"conversation is no owner (store.OwnerOf), and nothing rewrites a direct message's " +
-			"body: only an issue message is edited or deleted",
-	},
 	"internal/dispatch/api/comment_actions.go": {
 		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
@@ -95,31 +91,20 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_create.go": {
 		"writeComment": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
-		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
-			"write's that leaves a comment (writeIssue, lockIssueOwners)",
+		"queueCommentRow": "the owner's lock, which every caller of a comment with an owner holds: " +
+			"the comment route's, taken inside its transaction (createCommentFor, lockCommentOwner), " +
+			"the issue write's that leaves a comment (writeIssue, lockIssueOwners), and Dispatch's " +
+			"note on an issue (postSystemMessage, lockIssue); Dispatch's own direct post " +
+			"(queueDirectPost) has no owner (store.OwnerOf) and needs none",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
-	"internal/dispatch/api/message_corrections.go": {
-		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
-			"direct message is refused before anything is written",
-	},
-	"internal/dispatch/api/message_delivery.go": {
-		"insertSessionReply": "the issue's owner lock where the conversation names an issue " +
-			"(replyMessage's lockIssue); a direct message has no owner and needs none",
-	},
-	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
-			"(lockIssue); a direct message has no owner and needs none",
-	},
 	"internal/dispatch/api/post_history.go": {
-		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
-			"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
-			"lockedMessageForCorrection)",
-		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
-			"are comment_deliveries and message_deliveries, no item row",
+		"clearDeletedPostBody": "the comment's owner lock, which the delete holds before it plans " +
+			"it (deleteComment's lockedCommentForCorrection)",
+		"queueDeletedPostSettlement": "the comment's owner lock, which the delete holds; its table " +
+			"is comment_deliveries, no item row",
 	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
@@ -211,9 +196,31 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/meaning_vectors_owner_repair.go": {
+		"observeRepairs": "none, and none to take: it stamps the first sight of a repair queue's rows " +
+			"(meaning_vectors_owner_repairs or moved_comment_vector_repairs), not item rows",
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/moved_comment_vectors.go": {
+		"attachMovedCommentVectorPartitionInTx": "none, and none to take: it moves the moved posts' " +
+			"copies from the default partition and queues their repairs, not item rows",
+	},
+	"internal/dispatch/store/moved_posts_copy.go": {
+		"owedQueueSteps": "none, and none to take: its tables are the owed-record queues " +
+			"movedOwedQueues names at run time, no item row, which the copy of the moved posts " +
+			"(store.CopyMovedPosts) writes in committed batches before any process of this release serves",
+	},
+	"internal/dispatch/store/storetest/base_message_index.go": {
+		"IndexBaseMessage": baseIndexFixtureException,
+		"writeBaseWindows": baseIndexFixtureException,
+	},
+	"internal/dispatch/store/storetest/message_shapes.go": {
+		"SeedMessageShapes": shapeFixtureException,
+		"citedBlock":        shapeFixtureException,
+		"message":           shapeFixtureException,
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
@@ -233,6 +240,15 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
 
+const shapeFixtureException = "none, and none to take: storetest.SeedMessageShapes is a test " +
+	"fixture that writes the moved posts' shapes into a test's own database before the test " +
+	"starts any writer there, so while it writes there is no other writer for a lock to " +
+	"serialise it against"
+
+const baseIndexFixtureException = "none, and none to take: storetest's base message index is a " +
+	"test fixture that writes a base build's index of a message by SQL into a test's own " +
+	"database, inside the caller's transaction, while no other writer of that message runs, so " +
+	"there is no other writer for a lock to serialise it against"
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
 	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
@@ -256,7 +272,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"in the broker's database, which no item's owner lock reaches"
 
 const relayClaimException = "none, and none to take: these build a claim statement from the " +
-	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"attempt table their caller names (comment_deliveries) beside " +
 	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
 	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
 

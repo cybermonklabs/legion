@@ -591,15 +591,6 @@ def main():
             check("piece body: the reply's quoted block draws one paragraph of its piece",
                   status == 200 and one_paragraph(rtree, piece_heading), f"{status} {json.dumps(rtree)[:300]}")
 
-    status, message = call("POST", f"/api/v1/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
-    observe("message with a later block that starts with U+FEFF", f"{status} {str(message)[:200]}")
-    message = message.get("message", message) if isinstance(message, dict) else {}
-    if check("piece message: stored", status == 201 and bool(message.get("id")), f"{status} {str(message)[:200]}"):
-        ref = f"dispatch://{key}/message/{message['id']}#b-b2"
-        status, answer, mtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
-        check("piece message: the reference target of b2 draws one paragraph of its piece",
-              status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
-
 
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"
                   ':::callout{#c9 kind="note" title="T"}\n&#65279;Callout marked words.\n:::\n')

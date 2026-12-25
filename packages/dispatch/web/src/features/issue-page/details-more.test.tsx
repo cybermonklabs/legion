@@ -14,7 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -47,15 +47,13 @@ import type {
   IssueDetails,
   IssueSteps,
   LegionIssueResponse,
-  MessageDelivery,
   MessageRead,
   StepRecord,
   Subscriber,
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -161,7 +159,6 @@ function readsHeld(): QueryClient {
   client.setQueryData(["agents"], []);
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
   return client;
@@ -1701,22 +1698,6 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
   };
 }
 
-function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
-  return {
-    ...messageDeliveryFields(),
-    attempt: 1,
-    created_at: new Date().toISOString(),
-    delivery: "btw",
-    envelope_id: null,
-    error: null,
-    message_id: "message-1",
-    reply_id: null,
-    session_id: "",
-    state: "sent",
-    ...over,
-  };
-}
-
 test("a delivery that could not reach its agent reads Not delivered with Retry, and a queued one names its wait", async () => {
   const mentioned = bobsComment("comment-2", {
     deliveries: [
@@ -1730,45 +1711,12 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     ],
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([mentioned]);
-  const thread: MessageRead = {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Bob's message.",
-      broadcast_id: null,
-      created_at: "2026-11-15T10:00:00Z",
-      deliveries: [
-        messageAttempt({
-          envelope_id: "envelope-1",
-          error: "the side turn failed",
-          state: "failed",
-        }),
-        messageAttempt({
-          attempt: 2,
-          error: "no live session reviewer-3",
-          session_id: "reviewer-3",
-          state: "failed",
-        }),
-      ],
-      ...messageCorrectionFields(),
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: "role:legion-p-core-1-reviewer",
-    },
-    replies: [],
-  };
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([thread]);
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
     async (_id, target, delivery) => attempt(target ?? "", { attempt: 2, delivery })
-  );
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockImplementation(
-    async (_id, delivery) => messageAttempt({ attempt: 3, delivery })
   );
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
-  client.setQueryData(["issue-messages", KEY], [thread]);
   const drawn = (focused: FocusedNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -1834,44 +1782,10 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(document.activeElement, "the focus fell to the page with the delivery's Retry").toBe(
       screen.getByRole("button", { name: CONTROL_LABELS.resolve })
     );
-
-    view.rerender(
-      drawn({
-        author: thread.message.author,
-        id: "message-1",
-        item: { id: "message-1", kind: "message" },
-        text: thread.message.body,
-        type: "message",
-      })
-    );
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-deliveries] [data-agent-name="reviewer-3"]')
-      ).not.toBeNull()
-    );
-    const [answered, refused] = [
-      ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
-    ];
-    if (answered === undefined || refused === undefined) {
-      throw new Error("the message's facts draw fewer than two deliveries");
-    }
-    expect(answered.textContent).toStartWith(`${CONTROL_LABELS.unnamed_recipient} · `);
-    expect(answered.textContent).not.toContain("role:");
-    expect(retryOf(answered)).toBeNull();
-    expect(answered.textContent).toContain(answeredWithErrorGuidance("card"));
-
-    await userEvent.click(within(refused).getByRole("button", { name: CONTROL_LABELS.retry }));
-
-    await waitFor(() =>
-      expect(createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
-    );
-    expect(createMessageDelivery).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listComments.mockRestore();
-    listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
-    createMessageDelivery.mockRestore();
   }
 });
 
@@ -1897,6 +1811,28 @@ test("a queued mention kept for a role reads as kept for the role's next session
     expect(stored?.textContent).toContain(`Queued: `);
     expect(stored?.textContent).toContain(queuedWait);
     expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
+  }
+});
+
+test("a withdrawn attempt reads withdrawn in the focused comment's facts", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:planner", { state: "sent", withdrawn_at: "2026-11-18T10:00:00Z" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const [row] = await waitFor(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+      expect(rows).toHaveLength(1);
+      return rows;
+    });
+    expect(row?.textContent).toContain("A stop withdrew this message before it ran.");
+    expect(row?.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
   } finally {
     facts.unmount();
   }
@@ -1953,7 +1889,6 @@ test("the line that says what is new holds across a close and an open of Details
   const hold: DrawerHold = {};
   const outlineReads = [
     spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   const client = readsHeld();
@@ -1961,7 +1896,6 @@ test("the line that says what is new holds across a close and an open of Details
   const minuteAgo = { updatedAt: Date.now() - 60_000 };
   client.setQueryData(["asks", KEY], [], minuteAgo);
   client.setQueryData(["comments", KEY], [OWN_COMMENT], minuteAgo);
-  client.setQueryData(["issue-messages", KEY], [], minuteAgo);
   const drawn = () =>
     [...document.querySelectorAll(HISTORY_UNITS)].map(
       (entry) => entry.getAttribute("data-event-seq") ?? entry.textContent
@@ -1982,8 +1916,8 @@ test("the line that says what is new holds across a close and an open of Details
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
-      "the history read the outline's comments, messages or asks again"
-    ).toEqual([0, 0, 0]);
+      "the history read the outline's comments or asks again"
+    ).toEqual([0, 0]);
 
     act(() => hold.open?.(false));
     expect(screen.queryByTestId("issue-history")).toBeNull();
@@ -1992,7 +1926,7 @@ test("the line that says what is new holds across a close and an open of Details
 
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(4));
     expect(drawn()).toEqual(atTheMark);
-    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
@@ -2077,7 +2011,6 @@ describe("the runs are read as their table says", () => {
       const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
       const outlineReads = [
         spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-        spyOn(api, "listIssueMessages").mockResolvedValue([]),
         spyOn(api, "listIssueAsks").mockResolvedValue([]),
       ];
       const readsAt: number[] = [];
@@ -2320,7 +2253,6 @@ describe("a fold lasts while the reader stays on the issue", () => {
         left: [],
       })),
       spyOn(api, "listComments").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
     ];
     handoffsReads().mockResolvedValue([...handoffs]);
@@ -2494,7 +2426,7 @@ function agentsThreadClient() {
   } as never);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const client = readsHeld();
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
   client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
   return { client, getIssueCoverage, names };
@@ -2592,7 +2524,7 @@ test("an agents' turn's address draws the history down to it, and each following
   }
 });
 
-test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
+test("the address of an agent's note opens Details at its turn, as that of the daemon's thread beside it does", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const note: MessageRead = {
@@ -2604,7 +2536,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     },
     replies: [],
   };
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD, note])]);
   const hold: DrawerHold = {};
   const view = render(
     <MemoryRouter
@@ -2616,10 +2548,10 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     </MemoryRouter>
   );
   try {
-    await act(async () => {});
-    await nextFrames(2);
-    expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    await waitFor(() => {
+      expect(hold.isOpen, "the address of an agent's note left Details shut").toBe(true);
+      expect(turnMarked(note.message.id)).toBe(true);
+    });
 
     const id = AGENTS_THREAD.message.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
@@ -2645,22 +2577,22 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
   });
 }
 
-async function readMessagesAgainFromNothing(
+async function readCommentsAgainFromNothing(
   client: QueryClient,
-  answer: (messages: MessageRead[]) => void
+  answer: (comments: Comment[]) => void
 ): Promise<void> {
-  readAgainFromNothing(client, ["issue-messages", KEY]);
+  readAgainFromNothing(client, ["comments", KEY]);
   await waitFor(() =>
     expect(
       screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
+      "the outline's comments read out again with nothing held left the agents' turn told"
     ).toBeNull()
   );
-  await act(async () => answer([AGENTS_THREAD]));
+  await act(async () => answer([OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]));
   await waitFor(() =>
     expect(
       turnMarked(AGENTS_THREAD.message.id),
-      "the messages read answered again, and the history marked no turn"
+      "the comments read answered again, and the history marked no turn"
     ).toBe(true)
   );
   await nextFrames(2);
@@ -2697,10 +2629,8 @@ test("a fragment typed at the history's address opens Details again, though the 
 
 test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  let messages = Promise.withResolvers<MessageRead[]>();
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
-    () => messages.promise
-  );
+  let comments = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockImplementation(() => comments.promise);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
@@ -2718,7 +2648,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
     });
     act(() => hold.open?.(false));
 
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "the outline's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
@@ -2751,15 +2681,15 @@ test("a closed Details stays closed when the outline's reads answer again for th
       "Details opened again at the turn the fragment's following told, after the reader closed it"
     ).toBe(false);
 
-    messages = Promise.withResolvers<MessageRead[]>();
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    comments = Promise.withResolvers<Comment[]>();
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "a later answer of the outline's reads in the fragment's following opened Details again after the reader closed it"
     ).toBe(false);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
+    for (const spy of [getIssueCoverage, getIssueEvents, listComments, names]) {
       spy.mockRestore();
     }
   }
@@ -4099,7 +4029,6 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     act(() => source.focus());
     const client = detailsDrawerClient();
     client.setQueryData(["agents"], []);
-    client.setQueryData(["issue-messages", KEY], []);
     const events = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const viewport = stubViewport(DESKTOP_WIDTH);
     const hold: { draw?: () => void } = {};
@@ -4162,7 +4091,6 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
   const frames = framesByHand();
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
@@ -4258,7 +4186,6 @@ function drawPhoneDetails(path: string) {
   act(() => source.focus());
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),

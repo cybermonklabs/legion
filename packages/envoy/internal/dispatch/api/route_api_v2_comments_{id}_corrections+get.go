@@ -23,6 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:    routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:      v2CommentIDs(),
-		Refusals: listRefusals(positionRefusal, commentMissingRefusal),
+		Refusals: listRefusals(positionRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, commentMissingRefusal),
 	}
 })

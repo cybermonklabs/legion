@@ -463,8 +463,8 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     projects, because it read the issue's current route alone and the issue names only the
 //     second now. The issue's two issue.updated events name both.
 //   - A message targeted at a role (POST /api/v1/issues/{key}/messages, target "role:X"), which
-//     reaches no route: messages.target names the role, and so does the event, from which the
-//     outbox writes its node.
+//     reaches no route: the comment_deliveries.target the mirror carries its attempt to names the
+//     role, and so does the event, from which the outbox writes its node.
 //   - A comment's @role: mention on an issue routed to another role: comment_deliveries.target
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the

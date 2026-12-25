@@ -58,19 +58,20 @@ type ReadPost = ReplyParent & { readonly id: string };
 
 export function replyParentOf(
   target: ReplyTarget | null,
-  comments: readonly ReadPost[],
-  messages: readonly { readonly message: ReadPost; readonly replies: readonly ReadPost[] | null }[]
+  posts: readonly ReadPost[]
 ): ReplyParent | undefined {
-  if (target === null) return undefined;
-  if (target.parentKind === "comment") {
-    return comments.find((comment) => comment.id === target.id);
-  }
-  for (const read of messages) {
-    if (read.message.id === target.id) return read.message;
-    const reply = read.replies?.find((message) => message.id === target.id);
-    if (reply !== undefined) return reply;
-  }
-  return undefined;
+  if (target === null || target.parentKind === "ask") return undefined;
+  return posts.find((post) => post.id === target.id);
+}
+
+export function agentThreadOf(root: {
+  readonly mentions?: readonly { readonly target: string }[] | null;
+}): ReplyTarget["thread"] {
+  const mentions = root.mentions ?? [];
+  const [only] = mentions;
+  return mentions.length === 1 && only !== undefined
+    ? { delivery: "steer", target: only.target }
+    : undefined;
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;

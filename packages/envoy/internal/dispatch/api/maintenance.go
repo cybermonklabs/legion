@@ -27,7 +27,8 @@ const maintenanceLease = "suggestion-outcomes"
 // until they are in place. It removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners, and up to 100
+// queued moved posts' copies of their windows.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), folds write counts older than two hours and drops
 // expired counts (store.SweepEmbeddingsWriteCounts), and settles owed delivery attempts nothing
@@ -91,6 +92,18 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 		}
 	} else if count > 0 {
 		slog.Info("dispatch: meaning vector owners repaired", "count", count)
+	}
+	moved, err := store.RepairMovedCommentVectors(ctx, pool, store.MovedCommentVectorRepairBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
+				slog.Warn("dispatch: moved comment vector repair failed", "error", err)
+			} else {
+				slog.Error("dispatch: moved comment vector repair failed", "error", err)
+			}
+		}
+	} else if moved > 0 {
+		slog.Info("dispatch: moved comment vectors repaired", "count", moved)
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)

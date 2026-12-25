@@ -84,12 +84,17 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 		if row.table == "asks" {
 			body = "x.question || ' ' || ask_search_suffix(x.options, x.answer)"
 		}
-		from := row.table + " x join issues i on i.key = " + owner
+		from, where := row.table+" x join issues i on i.key = "+owner, "i.number between 2 and 601"
+		if row.table == "comments" {
+			// The mirror carries each seeded message into comments under its id, and a carried
+			// post has no comment.created of its own: its history is its message's.
+			where += " and not exists (select from messages m where m.id = x.id)"
+		}
 		seedExec(t, f.database, "the plan corpus' events", fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
-			select %s, %d, '%s', '{"kind":"user","id":"alice"}', to_jsonb(x), false from %s where i.number between 2 and 601`, owner, row.seq, row.event, from))
+			select %s, %d, '%s', '{"kind":"user","id":"alice"}', to_jsonb(x), false from %s where %s`, owner, row.seq, row.event, from, where))
 		seedExec(t, f.database, "the plan corpus' keyword versions", fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
-			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
+			 where %s on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq, where))
 	}
 	drainThenAnalyze(t, t.Context(), f.database, "vacuum analyze")
 }
@@ -118,6 +123,9 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
+		}
+		if meaning {
+			arguments = withMovedArguments(arguments)
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
@@ -165,7 +173,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
+		arguments = appendSearchOrigins(t.Context(), arguments, false)
+		if meaning {
+			arguments = withMovedArguments(arguments)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))

@@ -98,6 +98,32 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	}
 }
 
+func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	moved := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
+	posted := seedThreadComment(t, database, "T-1", "", model.Actor{Kind: "session", ID: "session-poster"}, nil)
+	const unknown = "00000000-0000-0000-0000-000000000099"
+	want := newWanted()
+	for _, id := range []string{moved, posted, unknown} {
+		if _, _, err := want.messageAuthor(id); err != nil {
+			t.Fatalf("ask for the author of %s: %v", id, err)
+		}
+	}
+	found, err := loadLookups(context.Background(), database.Pool, want)
+	if err != nil {
+		t.Fatalf("load the batch's lookups: %v", err)
+	}
+	for id, session := range map[string]string{moved: "session-writer", posted: "session-poster"} {
+		if author, held, err := found.messageAuthor(id); err != nil || !held || author.Kind != "session" || author.ID != session {
+			t.Errorf("the author of %s = %+v (held %t, %v); want session %s", id, author, held, err, session)
+		}
+	}
+	if author, held, err := found.messageAuthor(unknown); err != nil || held {
+		t.Errorf("the author of a post nothing holds = %+v (held %t, %v); want none", author, held, err)
+	}
+}
 func refusingServer(t *testing.T, code string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

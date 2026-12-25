@@ -124,7 +124,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 
 // TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses is R3 for the attempt whose sender still
 // held it when the holder's first intent pass ran. The adoption takes an attempt only once no
-// sender does (model.OwedMentionAttemptSQL and owedMessageAttemptSQL, both on
+// sender does (model.OwedMentionAttemptSQL and owedCarriedAttemptOf, both on
 // model.DeliveryClaimFreeSQL), so a sender that wrote its claim and then died leaves an attempt
 // the first pass must pass over. Nothing is written to this database after the seed - no post, no
 // event, no delivery intent - so none of the pass's other wakes can come: a
@@ -283,8 +283,9 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	}
 }
 
-// An old sweep can take an attempt that already has a new build's intent. If the new
-// publisher takes over before that claim lapses, its intent pass must wake at the lapse.
+// An old sweep can take an attempt that already has a new build's intent: a release-1 mention's,
+// or a base message's, which release 1 relays once no base process serves. If the new publisher
+// takes over before that claim lapses, its intent pass must wake at the lapse.
 func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"comment", "message"} {
@@ -300,7 +301,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				post = rig.mention(t, "A mention claimed by the old sweep.", nil, target)
 				table, postColumn = "comment_deliveries", "comment_id"
 			} else {
-				post = rig.directMessage(t, session, "A message claimed by the old sweep.")
+				post = rig.baseDirectMessage(t, session, "A message claimed by the old sweep.")
 				table, postColumn = "message_deliveries", "message_id"
 			}
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]

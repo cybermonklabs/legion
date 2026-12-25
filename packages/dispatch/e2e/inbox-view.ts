@@ -177,7 +177,8 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "message",
+    // Every message is a comment with its id, so a message thread's row is of kind comment.
+    type: "comment",
     urgency: "none",
   });
 

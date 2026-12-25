@@ -61,9 +61,9 @@ const storeStepWait = 20 * time.Second
 //     graphstore.WriteState before it deletes the run's rows;
 //   - an issue's own field write made for a run (writeIssue, the write core the PATCH and
 //     each step of a status change run), an edit of an ask's words and of a comment's
-//     words made for a run (editAsk, editComment), and an edit and a delete of an
-//     issue message and a delete of a comment made for a run (editMessage, deleteMessage,
-//     deleteComment), each of which plans the node of what it changed in its read phase
+//     words made for a run (editAsk, editComment), and a delete of a comment made for a run
+//     (deleteComment), an issue message's edit and delete through its message route among them,
+//     each of which plans the node of what it changed in its read phase
 //     (graphstore.PlanChangedForRun) and queues that node's write after its own row and
 //     document writes (graphstore.QueueNodes) and what the node states, with its
 //     changed_by_run, right after its event (graphstore.QueueCaused);
@@ -112,7 +112,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.mentionReply(), rig.relayIntentSettle(),
 		rig.goingRecord(), rig.goingFrame(), rig.goingFrameOfARunWithNoNode(), rig.goingRunGone(),
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
-		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
+		rig.commentDeleteForRun(),
 		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
 		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
 	} {
@@ -209,9 +209,7 @@ const (
 	patchRowStatement           = "update issues set "
 	askWordsStatement           = "update asks set question = $2"
 	commentWordsStatement       = "update comments set body = $2"
-	messageWordsStatement       = "update messages set body = $2, edited_at = $3"
 	commentClearStatement       = "update comments set body = '', suggestion = null, deleted_at = $3"
-	messageClearStatement       = "update messages set body = '', deleted_at = $3"
 )
 
 func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) storeWriter {
@@ -694,44 +692,6 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 	}
 }
 
-func (r *storeWriterRig) messageEditForRun() storeWriter {
-	return storeWriter{
-		name: "editMessage under a run",
-		steps: []storeStep{
-			ownerLockStep(store.IssueOwner(r.issue)),
-			{
-				name: "the message's words", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageWordsStatement,
-				takes: []tableLock{{"messages", rowExclusiveMode}},
-			},
-			{
-				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
-				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
-			},
-			eventAppendStep(),
-			tupleAppendStep(),
-		},
-		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			login := r.fresh("lockmessager")
-			message := createIssueMessage(t, r.handler, r.issue, map[string]any{"body": "A message whose words the lock steps edit."}, login)
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which words of the message do the lock steps hold?")
-			if err != nil {
-				t.Fatalf("record the run the message's edit is made for: %v", err)
-			}
-			runWindowAhead(t, r.database, run.ID)
-			body := r.fresh("The words the message's edit holds")
-			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
-				write: func() error {
-					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/messages/"+message.ID,
-						map[string]any{"body": body}, login, run.ID), http.StatusOK)
-				},
-			}
-		},
-	}
-}
-
 func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 	return storeWriter{
 		name: "deleteComment under a run",
@@ -767,42 +727,6 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/comments/"+comment, nil, login, run.ID), http.StatusOK)
-				},
-			}
-		},
-	}
-}
-
-func (r *storeWriterRig) messageDeleteForRun() storeWriter {
-	return storeWriter{
-		name: "deleteMessage under a run",
-		steps: []storeStep{
-			ownerLockStep(store.IssueOwner(r.issue)),
-			{
-				name: "the message's clear", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageClearStatement,
-				takes: []tableLock{{"messages", rowExclusiveMode}},
-			},
-			{
-				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
-				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
-			},
-			eventAppendStep(),
-			tupleAppendStep(),
-		},
-		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			login := r.fresh("lockunsender")
-			message := createIssueMessage(t, r.handler, r.issue, map[string]any{"body": "A message the lock steps delete."}, login)
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which message do the lock steps delete?")
-			if err != nil {
-				t.Fatalf("record the run the message's delete is made for: %v", err)
-			}
-			runWindowAhead(t, r.database, run.ID)
-			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
-				write: func() error {
-					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, login, run.ID), http.StatusOK)
 				},
 			}
 		},

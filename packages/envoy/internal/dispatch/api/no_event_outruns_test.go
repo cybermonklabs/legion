@@ -167,7 +167,7 @@ func commentNodeReadable(t *testing.T, handler http.Handler, ref string) bool {
 // publishes on its own goroutine, straight into the subscription's buffer, and that goroutine
 // reaches the hold, and later writes its answer, after any publish of its own before either.
 // The run waits for the write to reach its hold, and for the committed event, through the shared
-// wait (testwait), whose one bound is its give-up 30 s before the test binary's deadline.
+// wait (testwait), whose one bound is its give-up, its margin before the test binary's deadline.
 func TestNoEventOutrunsItsNode(t *testing.T) {
 	t.Parallel()
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{})

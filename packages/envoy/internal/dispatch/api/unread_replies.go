@@ -4,18 +4,15 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 
 const unreadDirectRepliesCTE = `
 	direct_roots as (
-		select id as root_id, substr(target, length('session:') + 1) as session_id
-		from messages
-		where issue_key is null and in_reply_to is null and target like 'session:%'
-		  and author->>'kind' = 'user' and lower(author->>'id') = $1
-		  and ($3::text is null or target = 'session:' || $3::text)
+		select id as root_id, direct_session_id as session_id
+		from comments
+		where direct_session_id is not null and reply_to is null and author->>'kind' = 'user'
+		  and lower(author->>'id') = $1
+		  and ($3::text is null or direct_session_id = $3::text)
 	),
 	direct_thread as (
-		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
-		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
-		union all
-		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
-		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+		select c.id, c.author, c.created_at, direct_roots.root_id, direct_roots.session_id
+		from comments c join direct_roots on c.reply_to = direct_roots.root_id
 	),
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping

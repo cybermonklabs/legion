@@ -55,7 +55,7 @@ func (seed threadTypeSeed) wantTypes() map[string][2]string {
 		seed.approval: {"ask", "approval"},
 		seed.decision: {"ask", "decision"},
 		seed.comment:  {"comment", ""},
-		seed.message:  {"message", ""},
+		seed.message:  {"comment", ""},
 		seed.agent:    {"agent", ""},
 	}
 }
@@ -173,12 +173,19 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 		t.Fatalf("after the dismissal under Comment and Message, the Dismissed view holds %v, want %v", got, want)
 	}
 
-	restore := map[string]any{"type": []string{"message"}, "restore": true}
-	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restore); restored != 1 {
-		t.Fatalf("a restore under Message put back %d threads, want the message thread", restored)
+	restoreMessages := map[string]any{"type": []string{"message"}, "restore": true}
+	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restoreMessages); restored != 0 {
+		t.Fatalf("a restore under Message put back %d threads, want none: no thread is a message's", restored)
 	}
-	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.comment}; !slices.Equal(got, want) {
-		t.Fatalf("after the restore under Message, the Dismissed view holds %v, want the comment thread %v", got, want)
+	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), map[string]any{"type": []string{"decision"}}); dismissed != 1 {
+		t.Fatalf("a dismissal under Decision took %d threads, want the decision's", dismissed)
+	}
+	restore := map[string]any{"type": []string{"comment"}, "restore": true}
+	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restore); restored != 2 {
+		t.Fatalf("a restore under Comment put back %d threads, want the comment and the message thread", restored)
+	}
+	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.decision}; !slices.Equal(got, want) {
+		t.Fatalf("after the restore under Comment, the Dismissed view holds %v, want the decision's thread %v", got, want)
 	}
 }
 

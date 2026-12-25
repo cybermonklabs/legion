@@ -80,4 +80,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

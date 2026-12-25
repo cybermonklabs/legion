@@ -19,6 +19,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
@@ -37,8 +38,6 @@ import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
-
-const ACCEPT_TIMEOUT_MS = 10_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -346,7 +345,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS),
       frame,
       handle: state.handle,
       handled: state.handled,

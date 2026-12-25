@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -265,6 +266,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		t.Fatalf("decode this build's message: %v: %s", err, answer.body)
 	}
 	var broadcast struct {
+		ID         string `json:"id"`
 		Recipients []struct {
 			SessionID string `json:"session_id"`
 			Message   struct {
@@ -293,25 +295,62 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		owed[recipient.Message.ID] = "the broadcast's copy for " + recipient.SessionID
 	}
 
+	sameSource := builds.previousIsThisSource(t)
+	before := postCountsOf(t, builds)
+	guarded := false
 	for _, repeat := range []struct {
-		what, path, body, key string
+		what, path, body, key, first string
 	}{
 		{"comment", "/api/v1/issues/" + issue.Key + "/comments", jsonBody(t, map[string]any{
 			"body":     "The mention of a release's first build.",
 			"mentions": []map[string]string{{"target": "session:" + intentSessionOne}},
-		}), "twobuild-intents-comment"},
+		}), "twobuild-intents-comment", comment.ID},
 		{"message", "/api/v1/issues/" + issue.Key + "/messages", jsonBody(t, map[string]any{
 			"body": "The message of a release's first build.", "delivery": "aside",
 			"target": "session:" + intentSessionOne,
-		}), "twobuild-intents-message"},
+		}), "twobuild-intents-message", message.ID},
 		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
-		}), "twobuild-intents-broadcast"},
+		}), "twobuild-intents-broadcast", broadcast.ID},
 	} {
-		if again := previous.send(t, http.MethodPost, repeat.path, repeat.body, asKeyed(dispatchTestLogin, repeat.key)); again.status >= http.StatusInternalServerError {
-			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
+		again := previous.send(t, http.MethodPost, repeat.path, repeat.body, asKeyed(dispatchTestLogin, repeat.key))
+		replayed := again.header.Get(contracts.IdempotencyReplayedHeader)
+		var first struct {
+			ID         string            `json:"id"`
+			Recipients []json.RawMessage `json:"recipients"`
 		}
+		decodeErr := json.Unmarshal(again.body, &first)
+		switch {
+		case repeat.what == "comment":
+			if again.status >= http.StatusInternalServerError {
+				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
+			}
+		case sameSource:
+			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
+					repeat.what, builds.previousName(), again, replayed, repeat.first)
+			}
+		case repeat.what == "message" && again.status == http.StatusServiceUnavailable, repeat.what == "broadcast" && guarded:
+			guarded = true
+			if again.status != http.StatusServiceUnavailable || again.code() != "RECOVERY_UNREADABLE" || replayed != "" {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 503 RECOVERY_UNREADABLE and no replay",
+					repeat.what, builds.previousName(), again, replayed)
+			}
+		case repeat.what == "message":
+			if again.status != http.StatusInternalServerError || again.code() != "INTERNAL" || replayed != "?1" {
+				t.Errorf("the message's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 500 INTERNAL marked replayed: a build before the guard reads the message by its recovery point's message_id, which this build's point does not name",
+					builds.previousName(), again, replayed)
+			}
+		default:
+			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first || len(first.Recipients) != 0 {
+				t.Errorf("the broadcast's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the broadcast %s replayed with no recipient: a build before the guard reads its copies from messages, which hold none",
+					builds.previousName(), again, replayed, repeat.first)
+			}
+		}
+	}
+	if after := postCountsOf(t, builds); after != before {
+		t.Errorf("the %s's keyed repeats wrote posts: %+v after, %+v before", builds.previousName(), after, before)
 	}
 	if knowsIntents {
 		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
@@ -415,7 +454,7 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the listener answered %d send of the killed process, want none: %+v", len(sends), sends)
 	}
-	messageID := pendingMessageOfIssue(t, builds, issue.Key)
+	messageID := pendingMessageOfIssue(t, builds, issue.Key, "The message the release before left.")
 
 	ageOwedDeliveryAttempts(t, builds)
 
@@ -442,14 +481,38 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 }
 
-func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key string) string {
+func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key, body string) string {
 	t.Helper()
 	var id string
 	if err := builds.database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where issue_key = $1 and target is not null`, key).Scan(&id); err != nil {
+		`select id::text from comments where issue_key = $1 and body = $2`, key, body).Scan(&id); err != nil {
 		t.Fatalf("read the message the previous build left on %s: %v", key, err)
 	}
 	return id
+}
+
+type postCounts struct{ comments, messages, broadcasts int }
+
+func postCountsOf(t *testing.T, builds *twoBuilds) postCounts {
+	t.Helper()
+	var counts postCounts
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from comments), (select count(*) from messages), (select count(*) from broadcasts)
+	`).Scan(&counts.comments, &counts.messages, &counts.broadcasts); err != nil {
+		t.Fatalf("count the posts: %v", err)
+	}
+	return counts
+}
+
+func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
+	t.Helper()
+	_, commit := twoBuildCurrentSource(t)
+	return b.build.commit == commit
+}
+
+func (b *twoBuilds) previousWritesComments(t *testing.T) bool {
+	t.Helper()
+	return hasTable(t, soloDatabase(t, b.build.executable()), "server_process_comment_posts")
 }
 
 const owedDeliveryAge = 5 * time.Minute
@@ -487,8 +550,8 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	listener := startStoredTwoBuildListener(t, js, builds)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	testwait.Until(t, "the previous server to take the publisher hold before the current server starts", func() (string, bool) {
-		publishing, err := storedTwoBuildPublishing(previous)
-		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+		report, err := previous.readHealthReport()
+		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	current := builds.startCurrent(t, listener.env())
 	defer func() {
@@ -498,13 +561,13 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		}
 	}()
 	testwait.Until(t, "the previous publisher to hold the outbox while the current one stands by", func() (string, bool) {
-		oldPublishing, oldErr := storedTwoBuildPublishing(previous)
-		newPublishing, newErr := storedTwoBuildPublishing(current)
-		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldPublishing, oldErr, newPublishing, newErr),
-			oldErr == nil && newErr == nil && oldPublishing && !newPublishing
+		oldReport, oldErr := previous.readHealthReport()
+		newReport, newErr := current.readHealthReport()
+		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldReport, oldErr, newReport, newErr),
+			oldErr == nil && newErr == nil && oldReport.publishing() && !newReport.publishing()
 	})
-	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]storedTwoBuildHold, bool) {
-		periods := storedTwoBuildHoldPeriods(t, previous)
+	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]publishingPeriod, bool) {
+		periods := publishingPeriods(previous.outboxLines(t))
 		return periods, len(periods) > 0 && periods[len(periods)-1].open
 	})
 	startPeriod := startPeriods[len(startPeriods)-1]
@@ -599,7 +662,7 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		t.Fatalf("expire the dead publisher's hold: %d rows (%v), want one", tag.RowsAffected(), err)
 	}
 	requireSendCallersGone(t, heldSend{key: first.key, gone: first.callerGone})
-	periods := storedTwoBuildHoldPeriods(t, previous)
+	periods := publishingPeriods(previous.outboxLines(t))
 	if len(periods) != len(startPeriods) || !periods[len(periods)-1].open ||
 		periods[len(periods)-1].instance != startPeriod.instance ||
 		first.at.Before(startPeriod.from) {
@@ -614,8 +677,8 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	controlStoredTwoBuildCopies(t, js, first.sequence, session, oldKey)
 
 	testwait.Until(t, "the current server to take the publisher hold", func() (string, bool) {
-		publishing, err := storedTwoBuildPublishing(current)
-		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+		report, err := current.readHealthReport()
+		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	sweepLapsesAt := sweptClaim.Add(model.DeliveryClaimLapse)
 	testwait.Until(t, "the current relay to defer the intent under the sweep's live claim", func() (*time.Time, bool) {
@@ -734,17 +797,12 @@ func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-	})
-	data, err := json.Marshal(item)
 	result := storedTwoBuildSend{key: send.IdempotencyKey, recipient: send.TargetSession, callerGone: r.Context().Done()}
-	if err == nil {
-		err = l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
-	}
+	err := l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
+	var item contracts.Envelope
 	if err == nil {
 		var ack *natsgo.PubAck
-		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		item, ack, err = listenertest.StoreSend(r.Context(), l.js, send)
 		if err == nil {
 			result.sequence, result.duplicate = ack.Sequence, ack.Duplicate
 		}
@@ -817,62 +875,6 @@ func storedTwoBuildOneCopy(count uint64, stored *natsgo.RawStreamMsg, subject, s
 		return fmt.Errorf("stored envelope has source=%q dedupe key=%q", item.Source, item.DedupeKey)
 	}
 	return nil
-}
-
-func storedTwoBuildPublishing(process *dispatchProcess) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/healthz"), nil)
-	if err != nil {
-		return false, err
-	}
-	response, err := dispatchTestClient.Do(request)
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	var health struct {
-		Publisher *bool `json:"outbox_publisher"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		return false, err
-	}
-	if health.Publisher == nil {
-		return false, fmt.Errorf("healthz has no outbox_publisher")
-	}
-	return *health.Publisher, nil
-}
-
-type storedTwoBuildHold struct {
-	instance string
-	from     time.Time
-	open     bool
-}
-
-func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
-	t.Helper()
-	var periods []storedTwoBuildHold
-	for raw := range strings.Lines(process.Output.String()) {
-		line, whole := strings.CutSuffix(raw, "\n")
-		if !whole || !strings.Contains(line, `msg="dispatch outbox: `) {
-			continue
-		}
-		fields := logAttributes(line)
-		switch fields["msg"] {
-		case "dispatch outbox: took the publisher hold":
-			at, err := time.Parse(time.RFC3339Nano, fields["time"])
-			if err != nil || fields["instance"] == "" {
-				t.Fatalf("read the previous publisher's hold log %q: %v", line, err)
-			}
-			periods = append(periods, storedTwoBuildHold{instance: fields["instance"], from: at, open: true})
-		case "dispatch outbox: released the publisher hold", "dispatch outbox: lost the publisher hold":
-			if len(periods) == 0 || !periods[len(periods)-1].open {
-				t.Fatalf("the previous publisher logged an end with no open hold: %s", line)
-			}
-			periods[len(periods)-1].open = false
-		}
-	}
-	return periods
 }
 
 func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, sequence uint64, session, key string) {

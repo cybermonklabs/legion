@@ -17,7 +17,6 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   editArtifact,
   getArtifact,
@@ -768,12 +767,12 @@ for (const [label, field] of [
   test(`Issue thread ${label} keeps keyboard focus while sending`, async ({ page }) => {
     await setLiveSessions([plannerSession]);
     const issue = await seedIssue("Message thread");
-    const root = await createMessage(
+    const root = await createComment(
       issue.key,
       {
         body: "Planner root message.",
         delivery: "aside",
-        target: `session:${plannerSession.session_id}`,
+        mentions: [{ target: `session:${plannerSession.session_id}` }],
       },
       agent
     );
@@ -787,7 +786,7 @@ for (const [label, field] of [
       label,
       /Sending/,
       "POST",
-      issueURL(issue.key, "/messages"),
+      issueURL(issue.key, "/comments"),
       field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
     );
   });

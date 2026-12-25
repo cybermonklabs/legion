@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "messagetables",
+    srcs = ["messagetables.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/messagetables",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "messagetables_test",
+    size = "small",
+    srcs = ["messagetables_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":messagetables"],
+    deps = [
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

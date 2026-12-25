@@ -158,6 +158,9 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 
 func requireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
+	if _, err := graphcensus.WriteOwedObjectNodes(context.Background(), database, 0); err != nil {
+		t.Fatalf("run the object pass %s: %v", what, err)
+	}
 	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)

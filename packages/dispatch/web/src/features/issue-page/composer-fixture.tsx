@@ -304,7 +304,6 @@ export function drawBoxPage(
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
-  client.setQueryData(["issue-messages", KEY], []);
   seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
   let writerMount = 0;
@@ -351,7 +350,6 @@ export function answerBoxReads(reads: BoxReads) {
   const registry = answerRegistry([plannerAgent()]);
   const others = [
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     registry.listAgents,
     registry.listAgentStates,
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),

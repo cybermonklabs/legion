@@ -695,13 +695,17 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 		t.Fatalf("answers = %+v, want the issue message then the direct one", listed)
 	}
 	for _, item := range listed.Items {
-		if item.Kind != model.SessionAnswerKindMessage || item.Relation != model.SessionAnswerRelationSentYouMessage || item.Author != answersAliceProven {
-			t.Fatalf("item = %+v, want a message alice sent the session", item)
+		if item.Kind != model.SessionAnswerKindComment || item.Author != answersAliceProven {
+			t.Fatalf("item = %+v, want a comment alice wrote", item)
 		}
 	}
-	f.issuePlace(t, listed.Items[0], "message")
-	if item := listed.Items[1]; item.Text != "Status, please." || item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
-		t.Fatalf("direct message item = %+v, want no owner, no ref and the session's conversation link", item)
+	if item := listed.Items[0]; item.Relation != model.SessionAnswerRelationMentionedYou || item.Targeted || item.Text != "Pick this up." {
+		t.Fatalf("issue message item = %+v, want the issue comment that mentioned the session, not targeted", item)
+	}
+	f.issuePlace(t, listed.Items[0], "comment")
+	if item := listed.Items[1]; item.Relation != model.SessionAnswerRelationSentYouMessage || !item.Targeted || item.Text != "Status, please." ||
+		item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
+		t.Fatalf("direct message item = %+v, want the targeted message alice sent, with no owner, no ref and the session's conversation link", item)
 	}
 	f.empty(t, answersOther)
 }
@@ -813,11 +817,11 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	cases["a direct Send"] = targetedCase{ID: direct("Status, please.", "steer"), Targeted: true}
 	cases["a message on the routed issue sent to the session"] = targetedCase{ID: f.message(t, map[string]any{
 		"body": "Pick this up.", "target": "session:" + answersSession, "delivery": "btw",
-	}, "alice"), Targeted: true}
+	}, "alice")}
 	bothSources := f.message(t, map[string]any{
 		"body": "Read the queue's notes.", "target": "session:" + answersSession, "delivery": "btw",
 	}, "alice")
-	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources, Targeted: true}
+	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources}
 	broadcast := postBroadcast(t, f.handler, map[string]any{
 		"body": "Stand down and report status.", "delivery": "btw", "session_ids": []string{answersSession, answersOther},
 	}, "alice")
@@ -833,18 +837,18 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Helper()
 		var session, state string
 		if err := f.database.Pool.QueryRow(context.Background(), `
-			select session_id, state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			select session_id, state from comment_deliveries where comment_id = $1 order by attempt desc limit 1
 		`, id).Scan(&session, &state); err != nil || session != answersSession || state != model.DeliveryStateSent {
-			t.Fatalf("message %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, answersSession)
+			t.Fatalf("post %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, answersSession)
 		}
 	}
 	toRole := "role:" + role
 	roleRoot := f.message(t, map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"}, "alice")
 	sentToSession(roleRoot)
-	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
+	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot}
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
 	sentToSession(roleReply)
-	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
+	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply}
 	issueless := func(statement, from string) string {
 		t.Helper()
 		var id string
@@ -861,7 +865,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 	issuelessRoot := issueless(`
 		insert into messages (author, body, target)
-		select author, 'Review the queue.', target from messages where id = $1
+		select c.author, 'Review the queue.', m.target
+		from comments c join comment_mentions m on m.comment_id = c.id
+		where c.id = $1
 		returning id::text
 	`, roleRoot)
 	cases["an issue-less Send to the session's role"] = targetedCase{ID: issuelessRoot, Targeted: true}
@@ -888,7 +894,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	storeOnly.Store(false)
 	var storedState string
 	if err := f.database.Pool.QueryRow(context.Background(), `
-		select state from message_deliveries where message_id = $1 and attempt = 1
+		select state from comment_deliveries where comment_id = $1 and attempt = 1
 	`, stored).Scan(&storedState); err != nil || storedState != model.DeliveryStateQueued {
 		t.Fatalf("the command the listener only stored has attempt 1 in state %q (%v), want %s", storedState, err, model.DeliveryStateQueued)
 	}
@@ -923,25 +929,20 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 
 	topic := contracts.LegacyAgentSubject(answersSession)
 	for _, reached := range []struct{ eventType, id string }{
-		{"message.created", routed}, {"message.created", onClaimed}, {"comment.created", onFollowed}, {"message.answered", authorReply},
+		{"comment.created", routed}, {"comment.created", onClaimed}, {"comment.created", onFollowed}, {"comment.created", authorReply},
 	} {
 		if topics := f.destinations(t, reached.eventType, reached.id); !slices.Contains(topics, topic) {
 			t.Fatalf("the %s of %s reached %v, want the session's own topic", reached.eventType, reached.id, topics)
 		}
 	}
-	for _, sent := range []struct{ eventType, id string }{{"message.created", roleRoot}, {"message.answered", roleReply}} {
-		if topics := f.destinations(t, sent.eventType, sent.id); slices.Contains(topics, topic) {
-			t.Fatalf("the %s of %s, sent to %s, reached %v, want no copy on the session's own topic", sent.eventType, sent.id, toRole, topics)
-		}
-	}
-	if topics := f.destinations(t, "message.created", bothSources); slices.Contains(topics, topic) {
+	if topics := f.destinations(t, "comment.created", bothSources); slices.Contains(topics, topic) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}
 	if tag, err := f.database.Pool.Exec(context.Background(), `
 		update events set published_destinations = published_destinations || $2::text
-		where type = 'message.created' and payload->>'id' = $1
+		where type = 'comment.created' and payload->>'id' = $1
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
+		t.Fatalf("add the session's topic to post %s's destinations: %v %v", bothSources, tag, err)
 	}
 
 	for _, version := range []int{1, 2} {
@@ -1009,15 +1010,16 @@ func TestSessionAnswersListsAPersonsReplyToTheSessionsMessage(t *testing.T) {
 	root := f.message(t, map[string]any{"body": "The deploy is blocked on review."}, answersSession)
 	reply := f.message(t, map[string]any{"body": "I will review it now.", "in_reply_to": root}, "alice")
 	f.publishOutbox(t)
-	if topics := f.destinations(t, "message.answered", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
+	if topics := f.destinations(t, "comment.created", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
 		t.Fatalf("the reply reached %v, want the session's own topic", topics)
 	}
 
 	item := f.only(t, answersSession)
-	if item.ID != reply || item.Kind != model.SessionAnswerKindMessage || item.Relation != model.SessionAnswerRelationRepliedToYourMessage || item.Text != "I will review it now." {
-		t.Fatalf("item = %+v, want alice's reply %s", item, reply)
+	if item.ID != reply || item.Kind != model.SessionAnswerKindComment || item.Relation != model.SessionAnswerRelationRepliedInCommentThread ||
+		item.Targeted || item.Text != "I will review it now." {
+		t.Fatalf("item = %+v, want alice's reply %s in the thread of the session's comment", item, reply)
 	}
-	f.issuePlace(t, item, "message")
+	f.issuePlace(t, item, "comment")
 }
 
 func TestSessionAnswersLeavesOutAnAgentsCommentToTheSession(t *testing.T) {

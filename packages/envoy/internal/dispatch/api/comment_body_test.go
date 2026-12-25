@@ -530,7 +530,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, itemBlockRowsQueries[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, itemBlockRowsQuery).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

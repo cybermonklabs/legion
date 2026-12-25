@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
@@ -11,7 +12,7 @@ import type {
   CommentRead,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
+  MessageWithTrees,
   ReferenceTarget,
 } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -109,26 +110,24 @@ function commentRead(id: string, fields: Record<string, unknown> = {}): CommentR
   } as unknown as CommentRead;
 }
 
-function messageRead(): MessageRead {
-  return {
-    message: {
-      author: PLANNER,
-      body: MESSAGE_BODY,
-      body_tree: displayTree(MESSAGE_BODY),
-      broadcast_id: null,
-      created_at: "2026-11-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id: MESSAGE_ID,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      reply_block: null,
-      target: null,
-    },
-    replies: [],
-  } as unknown as MessageRead;
+function messageRead(): CommentRead {
+  const message = {
+    author: PLANNER,
+    body: MESSAGE_BODY,
+    body_tree: displayTree(MESSAGE_BODY),
+    broadcast_id: null,
+    created_at: "2026-11-01T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: MESSAGE_ID,
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    reply_block: null,
+    target: null,
+  } as unknown as MessageWithTrees;
+  return { comment: movedMessage(message), replies: [] };
 }
 
 function askRead(): AskRead {
@@ -247,11 +246,12 @@ beforeEach(() => {
           return Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no comment" }));
         case DOCUMENT_COMMENT_ID:
           return Promise.resolve(commentRead(id, { issue_key: null }));
+        case MESSAGE_ID:
+          return Promise.resolve(messageRead());
         default:
           return Promise.resolve(commentRead(id));
       }
     }),
-    spyOn(api, "getMessage").mockResolvedValue(messageRead()),
     spyOn(api, "getAsk").mockImplementation((id: string) =>
       id === ASK_ID
         ? Promise.resolve(askRead())

@@ -3,10 +3,16 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { movedMessage } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
+import type {
+  AskRead,
+  CommentRead,
+  IssueReferenceSummary,
+  MessageWithTrees,
+} from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
@@ -106,19 +112,13 @@ test("an issue reference reads as its status mark and its key, its title in its 
 });
 
 test("a message reference reads as its citation, as a comment's does", async () => {
-  const message: MessageRead = {
-    message: {
-      author: { id: "planner", kind: "session" },
-      body: "## Shipped it\n\nThe deploy went out at noon.",
-      created_at: "2026-01-01T00:00:00Z",
-      deliveries: [],
-      id: "4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d",
-      in_reply_to: null,
-      issue_key: "CORE-1",
-    },
-    replies: [],
-  } as unknown as MessageRead;
-  spies.push(spyOn(api, "getMessage").mockResolvedValue(message));
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue(
+      messageRead("4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d", {
+        body: "## Shipped it\n\nThe deploy went out at noon.",
+      })
+    )
+  );
   const view = render(
     withQueries(
       freshClient(),
@@ -142,9 +142,11 @@ const DELETED_MESSAGE = "6c1f3d52-8e4b-4a7f-9b2c-3d4e5f6a7b8c";
 const EDITED_MESSAGE = "7d2a4e63-9f5c-4b8a-8c3d-4e5f6a7b8c9d";
 const DELETED_AT = "2026-11-13T12:00:00Z";
 
-function messageRead(id: string, fields: Record<string, unknown>): MessageRead {
+/** The read of the planner's message `id` on CORE-1 with `fields`: the comment with its id, since
+ *  every message is one. */
+function messageRead(id: string, fields: Record<string, unknown>): CommentRead {
   return {
-    message: {
+    comment: movedMessage({
       author: { id: "planner", kind: "session" },
       body: "",
       created_at: "2026-01-01T00:00:00Z",
@@ -156,9 +158,9 @@ function messageRead(id: string, fields: Record<string, unknown>): MessageRead {
       in_reply_to: null,
       issue_key: "CORE-1",
       ...fields,
-    },
+    } as unknown as MessageWithTrees),
     replies: [],
-  } as unknown as MessageRead;
+  };
 }
 
 test("a reference to a deleted comment says it is deleted and never reads as an empty link", async () => {
@@ -208,7 +210,7 @@ test("a reference to a deleted comment says it is deleted and never reads as an 
 
 test("a reference to a deleted message says it is deleted and never reads as an empty link", async () => {
   spies.push(
-    spyOn(api, "getMessage").mockResolvedValue(
+    spyOn(api, "getComment").mockResolvedValue(
       messageRead(DELETED_MESSAGE, {
         deleted_at: DELETED_AT,
         deleted_by: { id: "alice", kind: "user" },
@@ -310,7 +312,7 @@ test("a reference to a document nothing answers to reads as the words its author
 test("a reference to an edited message marks it as edited, and one to a standing message does not", async () => {
   const standing = "8e3b5f74-af6d-4c9b-9d4e-5f6a7b8c9d0e";
   spies.push(
-    spyOn(api, "getMessage").mockImplementation((_key: string, id: string) =>
+    spyOn(api, "getComment").mockImplementation((id: string) =>
       Promise.resolve(
         id === EDITED_MESSAGE
           ? messageRead(id, { body: "Shipped it, as corrected.", edited_at: DELETED_AT })

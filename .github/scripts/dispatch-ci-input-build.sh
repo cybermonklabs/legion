@@ -29,12 +29,12 @@ while IFS=$'\t' read -r name commit variant; do
   commits[$name]=$commit
   variants[$name]=$variant
 done <<< "$rows"
-[[ ${#names[@]} == 10 ]]
+[[ ${#names[@]} == 11 ]]
 
 # Limit concurrent source assembly, not the cold-fetch benchmark or Bazel's timeout.
 for ((index=0; index<${#names[@]}; index+=2)); do
   pair=("${names[@]:index:2}")
-  "${bazel[@]}" fetch "${flags[@]}" --loading_phase_threads=2 "--repo=@${pair[0]}" "--repo=@${pair[1]}"
+  "${bazel[@]}" fetch "${flags[@]}" --loading_phase_threads=2 "${pair[@]/#/--repo=@}"
   for name in "${pair[@]}"; do
     repo=$(realpath -e -- "$work/bazel-output/external/+dispatch_release_sources+$name")
     [[ $repo == "$work/contents/"* && -s "$repo/source.tar" && -s "$repo/node_modules.tar" && -d "$repo/goproxy" ]]

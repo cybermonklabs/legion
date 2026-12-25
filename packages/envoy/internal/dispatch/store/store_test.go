@@ -467,6 +467,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"comments_direct_roots",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -581,7 +582,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",

@@ -64,6 +64,9 @@ type listenerRequest struct {
 	method, path         string
 	message, session     string
 	role, idempotencyKey string
+	urgency              string
+	connectedOnly        bool
+	payload              string
 }
 
 func (r listenerRequest) String() string {
@@ -96,6 +99,13 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 				t.Errorf("decode a send at the listener's front: %v", err)
 			}
 			request.message, request.session, request.role, request.idempotencyKey = send.Message, send.TargetSession, send.Role, send.IdempotencyKey
+			request.connectedOnly = send.ConnectedOnly
+			if send.Urgency != nil {
+				request.urgency = *send.Urgency
+			}
+			if send.Payload != nil {
+				request.payload = *send.Payload
+			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		}
 		l.mu.Lock()
@@ -216,13 +226,20 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 }
 
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
-	deps := outbox.Deps{
+	runOutboxUntil(relayBesideDeps(served, publisher), atEnd)
+}
+
+func relayBesideDeps(served *server, publisher outbox.Publisher) outbox.Deps {
+	return outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
 		Broker:     served.deps.Events,
 		Listen:     served.deps.Store.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		Intents: served.background().RelayIntent,
 	}
+}
+
+func runOutboxUntil(deps outbox.Deps, atEnd func(func())) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -323,7 +340,7 @@ func awaitIntentOfMessage(t *testing.T, database *store.Store, body string) (str
 	t.Helper()
 	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
 		intents, err := readDeliveryIntents(context.Background(), database.Pool,
-			`post_id in (select id from messages where body = $1)`, body)
+			`post_id in (select id from comments where body = $1)`, body)
 		if err != nil {
 			t.Fatalf("read the delivery intents of the message %q: %v (delivery_intents is the table of dispatch://INFRA-7343's W2, and the writers commit their intents in it from its W3)", body, err)
 		}
@@ -361,7 +378,7 @@ func awaitAttemptSettledStepping(
 			`, post, target, attempt).Scan(&state)
 		} else {
 			err = database.Pool.QueryRow(context.Background(), `
-				select state from message_deliveries where message_id = $1 and attempt = $2
+				select state from comment_deliveries where comment_id = $1 and attempt = $2
 			`, post, attempt).Scan(&state)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

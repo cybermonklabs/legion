@@ -32,16 +32,16 @@ export async function browserSeed(): Promise<void> {
       returned_to: 1,
     }),
   ];
-  const message = await req(
+  const comment = await req(
     "POST",
-    `/api/v1/issues/${loud}/messages`,
+    `/api/v1/issues/${loud}/comments`,
     { cookie: sessions.bob },
     { body: "bob's message" }
   );
   check(
     "the dashboard seed's writes land",
-    writes.every((write) => write.status === 200) && message.status < 300,
-    [...writes.map((write) => write.status), message.status]
+    writes.every((write) => write.status === 200) && comment.status < 300,
+    [...writes.map((write) => write.status), comment.status]
   );
   const state: Json = { keys: { loud, quiet } };
   for (const key of [quiet, loud]) state[key] = { title: (await listed(key))?.title };
@@ -62,11 +62,11 @@ export async function browserLive(): Promise<void> {
 export async function browserLoud(): Promise<void> {
   sessions.bob = await signIn("bob");
   const state = loadState();
-  const message = await req(
+  const comment = await req(
     "POST",
-    `/api/v1/issues/${state.keys.quiet}/messages`,
+    `/api/v1/issues/${state.keys.quiet}/comments`,
     { cookie: sessions.bob },
     { body: "bob, while alice's board is open" }
   );
-  check("the live message lands", message.status < 300, message.status);
+  check("the live comment lands", comment.status < 300, comment.status);
 }

@@ -1,9 +1,4 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage } from "@legion/contracts";
 import {
   type InfiniteData,
   type Mutation,
@@ -23,6 +18,7 @@ import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
   Actor,
+  AgentCommentRow,
   Artifact,
   ArtifactVersionContent,
   AskThread,
@@ -37,8 +33,6 @@ import type {
   IssueDetails,
   IssueReferencesAnswer,
   MessageEventPayload,
-  MessageRead,
-  MessageWithTrees,
   MyAnswerRow,
   MyAnswersResponse,
   MyRepliesResponse,
@@ -73,18 +67,15 @@ type FamilyWrite = (answer: unknown, post: CorrectedPost, queryKey: QueryKey) =>
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;
 
-const askThreadWrite = ofKind("comment", (answer, post) =>
-  markedAskThread(answer as AskThread, post)
-);
+const askThreadWrite: FamilyWrite = (answer, post) => markedAskThread(answer as AskThread, post);
 
 const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   ask: askThreadWrite,
   "ask-thread": askThreadWrite,
-  asks: ofKind("comment", markedAskRows),
-  agents: ofKind("message", (answer, post, queryKey) =>
-    queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
-  ),
-  artifact: ofKind("comment", (answer, post, queryKey) => {
+  asks: markedAskRows,
+  agents: (answer, post, queryKey) =>
+    queryKey[2] === "comments" ? markedAgentRows(answer, post) : undefined,
+  artifact: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return withRenamedVersion(answer as Artifact, post);
     }
@@ -96,17 +87,17 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       default:
         return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
     }
-  }),
-  "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
-  comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentRead, post)),
-  comments: ofKind("comment", markedComments),
+  },
+  "artifact-ref": (answer, post) => withRenamedVersion(answer as Artifact, post),
+  comment: (answer, post) => markedCommentRead(answer as CommentRead, post),
+  comments: markedComments,
   events: (answer, post) => {
     const marked = (event: DispatchEvent) => markedEvent(event, post);
     return isPages<DispatchEvent[]>(answer)
       ? markedPages(answer, (page) => markEach(page, marked))
       : markEach(rowsOf<DispatchEvent>(answer), marked);
   },
-  inbox: ofKind("comment", markedAskRows),
+  inbox: markedAskRows,
   issue: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return post.renamedVersion === undefined
@@ -117,15 +108,10 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
       : undefined;
   },
-  "issue-message": ofKind("message", (answer, post) =>
-    markedMessageRead(answer as MessageRead, post)
-  ),
-  "issue-messages": ofKind("message", markedMessageReads),
-  "me answers": ofKind("comment", (answer, post) =>
+  "me answers": (answer, post) =>
     isPages<MyAnswersResponse>(answer)
       ? markedPages(answer, (page) => markedAnswerPage(page, post))
-      : undefined
-  ),
+      : undefined,
   "me replies": (answer, post) =>
     isPages<MyRepliesResponse>(answer)
       ? markedPages(answer, (page) => markedThreadPage(page, post))
@@ -145,21 +131,14 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
 };
 
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
-  asks: ofKind("comment", (answer, post, queryKey) =>
+  asks: (answer, post, queryKey) =>
     isPages<AskThreadPage>(answer)
       ? markedPages(answer, (page) => markedAskThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
-  ),
-  comments: ofKind("comment", (answer, post, queryKey) =>
+      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey),
+  comments: (answer, post, queryKey) =>
     isPages<CommentThreadPage>(answer)
       ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
-  ),
-  "issue-messages": ofKind("message", (answer, post, queryKey) =>
-    isPages<MessageThreadPage>(answer)
-      ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES["issue-messages"](answer, post, queryKey)
-  ),
+      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey),
 };
 
 const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
@@ -561,11 +540,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
   };
 }
 
-function ofKind(kind: CorrectedPost["kind"], write: FamilyWrite): FamilyWrite {
-  return (answer, post, queryKey) =>
-    post.kind === kind ? write(answer, post, queryKey) : undefined;
-}
-
 function markEach<T>(
   items: readonly T[] | null | undefined,
   mark: (item: T) => T | undefined
@@ -754,47 +728,14 @@ function markedAnswerRow(row: MyAnswerRow, post: CorrectedPost): MyAnswerRow | u
   return { ...row, reply: { ...kept, ...deletionMarks(post.mark.deletion), body: "" } };
 }
 
-function markedMessage(
-  message: MessageWithTrees,
-  post: CorrectedPost
-): MessageWithTrees | undefined {
-  const block = markedReplyBlock(message.reply_block, post);
-  if (message.id !== post.id) {
-    return block === undefined ? undefined : { ...message, reply_block: block };
-  }
-  if (post.mark.kind === "edited") {
-    return { ...message, edited_at: editedAfter(message.edited_at, post.mark.at) };
-  }
-  const { body_tree: _tree, ...kept } = message;
-  return {
-    ...kept,
-    body: "",
-    deleted_at: post.mark.deletion.at,
-    deleted_by: post.mark.deletion.by,
-  };
-}
-
-function markedMessageRead(read: MessageRead, post: CorrectedPost): MessageRead | undefined {
-  const root = markedMessage(read.message, post);
-  const replies = markEach(read.replies, (reply) => markedMessage(reply, post));
-  return root === undefined && replies === undefined
-    ? undefined
-    : { ...read, message: root ?? read.message, replies: replies ?? read.replies };
-}
-
-function markedMessageReads(answer: unknown, post: CorrectedPost): MessageRead[] | undefined {
-  return markEach(rowsOf<MessageRead>(answer), (read) => markedMessageRead(read, post));
-}
-
-function markedMessageThreadPage(
-  page: MessageThreadPage,
-  post: CorrectedPost
-): MessageThreadPage | undefined {
-  const threads = markEach(page.threads, (thread) => {
-    const read = markedMessageRead(thread, post);
-    return read === undefined ? undefined : { ...thread, ...read };
+function markedAgentRows(answer: unknown, post: CorrectedPost): AgentCommentRow[] | undefined {
+  return markEach(rowsOf<AgentCommentRow>(answer), (row) => {
+    const replies = markEach(row.replies, (reply) => markedComment(reply, post));
+    const root = markedComment(row, post);
+    if (root === undefined) return replies === undefined ? undefined : { ...row, replies };
+    const { body_tree: _tree, ...fields } = row;
+    return { ...fields, ...root, replies: replies ?? row.replies };
   });
-  return threads === undefined ? undefined : { ...page, threads };
 }
 
 const POST_BODY_EVENTS: Record<

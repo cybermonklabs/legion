@@ -102,6 +102,7 @@ go_test(
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/mergebot",
@@ -114,8 +115,10 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
@@ -209,4 +212,42 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)
+
+# keep
+exports_files(
+    ["testdata/dropped_schema.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "post_mirror_model_code",
+    srcs = glob([
+        "migrations/2026122417002*.up.sql",
+        "migrations/2026122417003*.up.sql",
+        "migrations/2026122417004*.up.sql",
+    ]) + [
+        "migrations/20261224170050_refs_forms_owed_mirror.up.sql",
+        "migrations/20261224170051_refs_grammar_owed_mirror.up.sql",
+        "migrations/20261224170052_refs_result_forms_owed_mirror.up.sql",
+        "migrations/20261224170053_refs_store_forms_owed_mirror.up.sql",
+        "migrations/20261224170054_embeddings_mirror.up.sql",
+        "migrations/20261224170055_embedding_window_states_mirror.up.sql",
+        "migrations/20261224170057_comments_moved_delete_key.up.sql",
+        "migrations/20261224170104_mirror_functions_one_source_person_mentions.up.sql",
+        "migrations/20261224170105_one_source_relay_mirroring_guard.up.sql",
+        "migrations/20261224170106_refs_one_source_owed_mirror.up.sql",
+        "migrations/20261224170107_refs_one_source_seed_owed_mirror.up.sql",
+        "migrations/20261224170108_item_person_mentions_mirror.up.sql",
+        "migrations/20261224170109_mirror_carry_arm.up.sql",
+        "migrations/20261224170110_moved_posts_copy.up.sql",
+        "moved_posts_copy.go",
+        "moved_posts_copy_rootless.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/postmirror:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

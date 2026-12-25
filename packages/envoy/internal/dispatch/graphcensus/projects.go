@@ -16,8 +16,7 @@ import (
 )
 
 var projectKinds = []string{
-	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
-	graphstore.KindComment, refs.BlockNodeKind,
+	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindComment, refs.BlockNodeKind,
 }
 
 func authorParty(column string) string {
@@ -61,59 +60,52 @@ func sessionParties(session string) string {
 }
 
 const scopedRows = `
-	with recursive threads (id, root) as (
-		select m.id, m.id from messages m where m.issue_key is null and m.in_reply_to is null
-		union all
-		select m.id, thread.root from messages m join threads thread on m.in_reply_to = thread.id
-		where m.issue_key is null
-	),
-	scoped (kind, id, project, parties, row_id, owner_key, removable, past_bound, retired) as (
-		select 'KIND_ISSUE', i.key, i.project_key, null::text[], null::text, null::text, false, false, false from issues i
+	with scoped (kind, id, project, parties, row_id, owner_key, removable, past_bound, retired, moved) as (
+		select 'KIND_ISSUE', i.key, i.project_key, null::text[], null::text, null::text, false, false, false, false from issues i
 		union all
 		select 'KIND_ARTIFACT', a.ref_key, a.project_key, ARTIFACT_PARTIES, a.id::text, a.issue_key, REMOVABLE_DOCUMENT,
-		       octet_length(a.ref_key) > ADDRESS_BOUND, RETIRED_DOCUMENT
+		       octet_length(a.ref_key) > ADDRESS_BOUND, RETIRED_DOCUMENT, false
 		from artifacts a
 		union all
 		select 'KIND_ASK', k.id::text, coalesce(i.project_key, a.project_key),
 		       case when coalesce(i.project_key, a.project_key) is null then ASK_PARTIES end, null::text, null::text, false, false,
-		       false
+		       false, false
 		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
-		union all
-		select 'KIND_MESSAGE', m.id::text, i.project_key,
-		       case when m.issue_key is null then MESSAGE_PARTIES end, null::text, null::text, false, false, false
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join threads thread on thread.id = m.id
-		left join messages root on root.id = thread.root
 		union all
 		select 'KIND_COMMENT', c.id::text, coalesce(i.project_key, owner.project_key),
 		       case when coalesce(i.project_key, owner.project_key) is null then COMMENT_PARTIES end, null::text, null::text, false,
 		       c.node_kind is null and (coalesce(octet_length(anchor.ref_key) > ADDRESS_BOUND, false)
 		                                or coalesce(octet_length(owner.ref_key) > ADDRESS_BOUND, false)),
-		       false
+		       false, MOVED_CLASS
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts anchor on anchor.id = (c.anchor->>'artifact_id')::uuid
 		left join artifacts owner on owner.id = c.artifact_id
+		left join comments head on head.id = c.reply_to
 		union all
 		select 'KIND_BLOCK', d.node_id, a.project_key, BLOCK_PARTIES, null::text, null::text, false,
-		       octet_length(d.node_id) > ADDRESS_BOUND, false
+		       octet_length(d.node_id) > ADDRESS_BOUND, false, false
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 	)`
 
+var commentParties = `case
+		when owner.session_id is not null then ` + sessionParties("owner.session_id") + `
+		when c.direct_session_id is not null
+			then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), `'`+graphstore.KindSession+`:' || c.direct_session_id`) + `
+		when c.carried_role is not null then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), "c.carried_role") + `
+	end`
 var scopedRowsSQL = strings.NewReplacer(
 	"KIND_ISSUE", graphstore.KindIssue,
 	"KIND_ARTIFACT", graphstore.KindArtifact,
 	"KIND_ASK", graphstore.KindAsk,
-	"KIND_MESSAGE", graphstore.KindMessage,
 	"KIND_COMMENT", graphstore.KindComment,
 	"KIND_BLOCK", refs.BlockNodeKind,
 	"ADDRESS_BOUND", strconv.Itoa(graphstore.MaxAddressBytes),
 	"ARTIFACT_PARTIES", sessionParties("a.session_id"),
 	"ASK_PARTIES", sessionParties("a.session_id"),
-	"MESSAGE_PARTIES", partiesOf(authorParty("root.author"), "root.target"),
-	"COMMENT_PARTIES", sessionParties("owner.session_id"),
+	"COMMENT_PARTIES", commentParties,
 	"BLOCK_PARTIES", sessionParties("a.session_id"),
+	"MOVED_CLASS", movedClass,
 	"REMOVABLE_DOCUMENT", removableDocument("a"),
 	"RETIRED_DOCUMENT", retiredDocument("a"),
 ).Replace(scopedRows)
@@ -159,7 +151,7 @@ func ownLiveStatement(node, rowID, ownerKey string) string {
 }
 
 var rowClass = `case
-		when scoped.past_bound then null
+		when scoped.past_bound or scoped.moved then null
 		when n.id is null then '` + classMissing + `'
 		when n.project_key is not null and n.project_key is distinct from scoped.project then '` + classDiffers + `'
 		when scoped.kind in (` + orphanKindList + `) and n.state = '` + graphstore.StateGone + `' and not scoped.retired then '` + classGone + `'
@@ -169,12 +161,13 @@ var rowClass = `case
 	end`
 
 var classedRows = `,
-	classed (kind, id, class, is_row, past_bound, refused) as (
-		select scoped.kind, scoped.id, ` + rowClass + `, not scoped.past_bound, scoped.past_bound, ` + refusedPartySQL("scoped.parties") + `
+	classed (kind, id, class, is_row, past_bound, moved, refused) as (
+		select scoped.kind, scoped.id, ` + rowClass + `, not scoped.past_bound and not scoped.moved, scoped.past_bound, scoped.moved,
+		       ` + refusedPartySQL("scoped.parties") + `
 		from scoped
 		left join graph_nodes n on n.kind = scoped.kind and n.id = scoped.id and not scoped.past_bound
 		union all
-		select n.kind, n.id, '` + classOrphaned + `', false, false, false
+		select n.kind, n.id, '` + classOrphaned + `', false, false, false, false
 		from graph_nodes n
 		where n.kind in (` + orphanKindList + `) and n.state <> '` + graphstore.StateGone + `'
 		  and not exists (select 1 from scoped where scoped.kind = n.kind and scoped.id = n.id)
@@ -185,11 +178,16 @@ func refusedPartySQL(parties string) string {
 		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
 }
 
+// ProjectKindReport is one kind's project census: the rows it checked, each count of what it found
+// incomplete, the addresses past the store's bound, and the rows of the class of moved rows
+// (movedClass), which it checks no more than those past the bound until the comment pass states
+// their nodes, and none of which is a finding.
 type ProjectKindReport struct {
 	Kind                                       string
 	Rows                                       int64
 	Missing, Gone, Differs, Unscoped, Orphaned int64
 	PastBound                                  int64
+	Moved                                      int64
 }
 
 func (r ProjectKindReport) Findings() int64 {
@@ -204,7 +202,8 @@ func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, e
 		       count(*) filter (where class = '`+classDiffers+`'),
 		       count(*) filter (where class = '`+classUnscoped+`'),
 		       count(*) filter (where class = '`+classOrphaned+`'),
-		       count(*) filter (where past_bound)
+		       count(*) filter (where past_bound),
+		       count(*) filter (where moved)
 		from classed group by kind
 	`)
 	if err != nil {
@@ -215,7 +214,7 @@ func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, e
 	for rows.Next() {
 		var kind ProjectKindReport
 		if err := rows.Scan(&kind.Kind, &kind.Rows, &kind.Missing, &kind.Gone, &kind.Differs, &kind.Unscoped, &kind.Orphaned,
-			&kind.PastBound); err != nil {
+			&kind.PastBound, &kind.Moved); err != nil {
 			return nil, fmt.Errorf("read the project census: %w", err)
 		}
 		read[kind.Kind] = kind
@@ -237,6 +236,9 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 		fmt.Fprintf(w, "census: project kind=%s rows=%d missing=%d gone=%d differs=%d unscoped=%d orphaned=%d\n",
 			kind.Kind, kind.Rows, kind.Missing, kind.Gone, kind.Differs, kind.Unscoped, kind.Orphaned)
 		fmt.Fprintf(w, "census: project past_bound kind=%s addresses=%d\n", kind.Kind, kind.PastBound)
+		if kind.Kind == graphstore.KindComment {
+			fmt.Fprintf(w, "census: project moved kind=%s rows=%d\n", kind.Kind, kind.Moved)
+		}
 	}
 }
 

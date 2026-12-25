@@ -1,27 +1,21 @@
 import type { ReactNode } from "react";
 
-import type {
-  ApprovalGateLine,
-  ArtifactApproval,
-  AskUrgency,
-  InboxThreadType,
-} from "../../api/types";
+import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
-import { inboxFilterType } from "../refs/routes";
+import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 
-const TYPE_GLYPHS: Record<InboxThreadType, string> = {
+const TYPE_GLYPHS: Record<InboxRowType, string> = {
   agent: "✦",
   approval: "✓",
   comment: "❝",
   decision: "◆",
-  message: "✉\uFE0E",
   question: "?",
 };
 
@@ -32,7 +26,7 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   med: badgeMed,
 };
 
-export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
+export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[inboxFilterType(type)]}

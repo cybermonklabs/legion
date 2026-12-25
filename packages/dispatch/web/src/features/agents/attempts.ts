@@ -1,4 +1,4 @@
-import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
+import type { CommentDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
@@ -13,7 +13,7 @@ import type {
 import type { AgentPart } from "../refs/AgentName";
 
 export function withdrawnFromSession(
-  deliveries: readonly MessageDelivery[] | null | undefined,
+  deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): boolean {
   if (deliveries == null) return false;
@@ -24,13 +24,23 @@ export function withdrawnFromSession(
   return false;
 }
 
+type StoredAttempt = Pick<
+  CommentDelivery,
+  "attempt" | "created_at" | "delivery" | "duplicate" | "envelope_id" | "error" | "state"
+> & {
+  readonly accepted_as?: string | null;
+  readonly session_id: string | null;
+  readonly target?: string;
+  readonly withdrawn_at?: string | null;
+};
 export function deliveryAttempts(
-  deliveries: readonly MessageDelivery[],
+  deliveries: readonly StoredAttempt[],
   targetName: AgentPart,
-  target: string | null
+  target?: string | null
 ): TargetedMessageAttempt[] {
   return deliveries.map((attempt) => {
     const state = deliveryOutcomeState(attempt.state);
+    const sessionId = attempt.session_id ?? "";
     return {
       acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
       attempt: attempt.attempt,
@@ -39,12 +49,9 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      keptForRole: state === "queued" && keptForRole(attempt.target ?? target, sessionId),
       state,
-      targetName:
-        attempt.session_id === ""
-          ? targetName
-          : { sessionId: attempt.session_id, storedTitle: undefined },
+      targetName: sessionId === "" ? targetName : { sessionId, storedTitle: undefined },
       withdrawnAt: attempt.withdrawn_at,
     };
   });

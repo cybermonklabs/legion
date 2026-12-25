@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const deliveryFrameKind = "message.created, the delivery frame"
+const deliveryFrameKind = "comment.created, the delivery frame"
 
 func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	t.Parallel()
@@ -108,15 +108,13 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		replies  []string
 		again    []string
 	}{
-		"comment.created":  {inFeed("comment.created"), []string{"comment"}, nil},
-		"comment.answered": {inFeed("comment.answered"), []string{"callback"}, nil},
-		"comment.edited":   {inFeed("comment.edited"), []string{"comment"}, []string{"comment"}},
+		"comment.created":  {inFeed("comment.created"), []string{"comment", "message"}, nil},
+		"comment.answered": {inFeed("comment.answered"), []string{"callback", "session"}, nil},
+		"comment.edited":   {inFeed("comment.edited"), []string{"comment", "message"}, []string{"comment", "message"}},
 		"comment.resolved": {inFeed("comment.resolved"), []string{"comment"}, []string{"comment"}},
-		"message.answered": {inFeed("message.answered"), []string{"message", "session"}, nil},
-		"message.edited":   {inFeed("message.edited"), []string{"message"}, []string{"message"}},
 		deliveryFrameKind: {func(t *testing.T, id string) []json.RawMessage {
 			t.Helper()
-			return eventsAbout(f.listener.frames(t), "message.created", id)
+			return eventsAbout(f.listener.frames(t), "comment.created", id)
 		}, []string{"message", "direct", "copy"}, []string{"message"}},
 	}
 	deleted := map[string]bool{"comment": true, "document comment": true, "message": true}
@@ -173,7 +171,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 		}
 		for _, own := range []struct{ kind, name string }{
-			{"comment.deleted", spare("comment")(pass)}, {"message.deleted", spare("message")(pass)},
+			{"comment.deleted", spare("comment")(pass)}, {"comment.deleted", spare("message")(pass)},
 		} {
 			payloads := feedPayloads(t, handler, issueFeed, own.kind, reply(own.name))
 			if len(payloads) != 1 {
@@ -181,5 +179,50 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 			requireQuoted(t, fmt.Sprintf("pass %d: the %s reply's own %s", pass, own.name, own.kind), payloads[0], reply(own.name), unquoted)
 		}
+	}
+}
+
+func TestARetriedDirectPostFrameCarriesNoWordOfAPostDeletedBeforeIt(t *testing.T) {
+	t.Parallel()
+	f := newQuotedPosts(t)
+	reply := f.replies["direct"].id
+	retry := func(step string) []byte {
+		t.Helper()
+		before := len(eventsAbout(f.listener.frames(t), "comment.created", reply))
+		if retried := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+reply+"/deliveries",
+			map[string]any{"delivery": "steer"}, "alice"); retried.Code != http.StatusCreated {
+			t.Fatalf("%s: retry the direct reply's delivery: status=%d body=%s", step, retried.Code, retried.Body.String())
+		}
+		awaitIntentsSettled(t, f.database, reply)
+		frames := eventsAbout(f.listener.frames(t), "comment.created", reply)
+		if len(frames) <= before {
+			t.Fatalf("%s: the retry sent no frame of reply %s", step, reply)
+		}
+		return frames[len(frames)-1]
+	}
+	blockText := func(step string, frame []byte) any {
+		t.Helper()
+		blocks := replyBlocksIn(t, step, frame, reply)
+		if len(blocks) != 1 || blocks[0] == nil {
+			t.Fatalf("%s: the frame carries the reply_blocks %v, want the one block the reply answers", step, blocks)
+		}
+		return blocks[0]["text"]
+	}
+
+	standing := retry("a retry while the answered post stands")
+	requireQuoted(t, "a retry while the answered post stands", standing, reply, quoting(quotedWord, 1))
+	if text := blockText("a retry while the answered post stands", standing); text != quotedTwice {
+		t.Fatalf("a retry while the answered post stands: the block's text is %v, want %q", text, quotedTwice)
+	}
+
+	deleteAsAnOlderBuild(t, f.database, f.posts["direct"])
+	if _, err := f.database.Pool.Exec(t.Context(), `update comment_blocks set excerpt = '' where comment_id = $1`, f.posts["direct"]); err != nil {
+		t.Fatalf("clear the answered post's excerpts: %v", err)
+	}
+	deleted := retry("a retry after the answered post was deleted")
+	requireQuoted(t, "a retry after the answered post was deleted", deleted, reply, unquoted)
+	requireBlockMark(t, "a retry after the answered post was deleted", deleted, reply, "deleted_at")
+	if text := blockText("a retry after the answered post was deleted", deleted); text != nil && text != "" {
+		t.Fatalf("a retry after the answered post was deleted: the block's text is %v, want none", text)
 	}
 }

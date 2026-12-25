@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Stop that comes while the session's take of a person's Send or Aside is still waiting on
+  Dispatch now withdraws that Send once Dispatch accepts it, as it withdraws a Send already taken:
+  the stopped answer names it, it never becomes a turn, and the `envoy-stop-withdrawn` entry lists
+  it. Before, such a Stop named nothing and the Send ran as the next turn, though Dispatch had
+  recorded it taken. The Stop still aborts the running turn at once; only its answer waits for the
+  take, within the take's own 18.75 s. A take that Dispatch refuses is not withdrawn, and the
+  answer does not name it.
+time: 2026-12-25T13:00:00Z
+custom:
+    Issue: INFRA-9373

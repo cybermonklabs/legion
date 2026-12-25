@@ -202,7 +202,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		release := listener.holdLookups(t, listenerLookupPath("role:message-unkept"))
 		answered := rig.issueMessageInBackground(t, name, "role:message-unkept")
 		id := rig.messageWithFirstAttempt(t, name, false)
-		ageAttemptPastTheRoleHolderWait(t, rig.database, "message_deliveries", "message_id", id)
+		ageAttemptPastTheRoleHolderWait(t, rig.database, "comment_deliveries", "comment_id", id)
 		release()
 		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
@@ -275,7 +275,11 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		if _, read := reads[row.rig]; !read {
 			reads[row.rig] = row.rig.commentReads(t)
 		}
-		entries = append(entries, readAsBeforeEntry{name: row.name, bytes: encodeReadAsBefore(t, row.read(t, reads[row.rig]))})
+		entry := readAsBeforeEntry{name: row.name, bytes: encodeReadAsBefore(t, row.read(t, reads[row.rig]))}
+		if row.message != "" {
+			entry.compare = requireTheMessageRowAsRecorded
+		}
+		entries = append(entries, entry)
 	}
 	entries = append(entries,
 		readAsBeforeEntry{
@@ -426,14 +430,11 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		var pending, unattempted, pendingIntents int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
 			select
-				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending') +
-				(select count(*) from message_deliveries where message_id = any($2::uuid[]) and state = 'pending'),
+				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending'),
 				(select count(*) from unnest($1::uuid[]) as c(id)
-				 where not exists (select from comment_deliveries d where d.comment_id = c.id)) +
-				(select count(*) from unnest($2::uuid[]) as m(id)
-				 where not exists (select from message_deliveries d where d.message_id = m.id)),
-				(select count(*) from delivery_intents where post_id = any($3::uuid[]) and state = 'pending')
-		`, rig.comments, rig.messages, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
+				 where not exists (select from comment_deliveries d where d.comment_id = c.id)),
+				(select count(*) from delivery_intents where post_id = any($1::uuid[]) and state = 'pending')
+		`, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
 			t.Fatalf("read the rig's pending attempts: %v", err)
 		}
 		return fmt.Sprintf("%d attempts pending, %d posts with no attempt, %d intents pending", pending, unattempted, pendingIntents),
@@ -574,8 +575,43 @@ func (row readAsBeforeRow) read(t *testing.T, reads readAsBeforeCommentReads) re
 	entry.V2 = readDecoded[struct {
 		Deliveries json.RawMessage `json:"deliveries"`
 	}](t, row.rig.handler, "/api/v2/messages/"+row.message).Deliveries
-	entry.Receipts = readAsBeforeReceipts(t, row.rig.database, "message.delivery", "message_id", row.message)
+	entry.Receipts = readAsBeforeMessageReceipts(t, row.rig.database, row.message)
 	return entry
+}
+
+func readAsBeforeMessageReceipts(t *testing.T, database *store.Store, id string) []json.RawMessage {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select jsonb_build_object('actor', actor, 'payload',
+			(payload - 'comment_id' - 'ask_id' - 'reply_id' - 'direct_session_id')
+			|| jsonb_build_object('message_id', payload -> 'comment_id', 'session_id',
+				case when jsonb_typeof(payload -> 'session_id') = 'string' then payload -> 'session_id' else to_jsonb(''::text) end))::text
+		from events
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1
+		order by (payload ->> 'attempt')::int, id
+	`, id)
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	payloads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (json.RawMessage, error) {
+		var payload string
+		err := row.Scan(&payload)
+		return json.RawMessage(payload), err
+	})
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	return append([]json.RawMessage{}, payloads...)
+}
+
+var readAsBeforeReceiptTitle = regexp.MustCompile(`(?m)^[ \t]*"title": "[^"\n]*",\n`)
+
+func requireTheMessageRowAsRecorded(t *testing.T, recorded, read []byte) {
+	t.Helper()
+	if want := readAsBeforeReceiptTitle.ReplaceAll(recorded, nil); !bytes.Equal(want, read) {
+		t.Errorf("the message row reads otherwise than %s recorded it at the base (receipts read without their title):\nwant: %s\nread: %s",
+			readAsBeforeGolden, want, read)
+	}
 }
 
 type readAsBeforeCommentReads struct {
@@ -650,7 +686,46 @@ func encodeReadAsBefore(t *testing.T, entry any) []byte {
 	if err := encoder.Encode(entry); err != nil {
 		t.Fatalf("encode a golden entry: %v", err)
 	}
-	return normalizeEventIDs(normalizeReadAsBefore(bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))))
+	return normalizeEventIDs(normalizeReadAsBefore(withoutReleaseOneDeliveryMembers(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")))))
+}
+
+var releaseOneDeliveryMembers = []string{
+	`"requested_by":`, `"accepted_at":`, `"accepted_as":`, `"withdrawn_at":`, `"urgency":`, `"connected_only":`, `"command_outcome":`,
+}
+
+func withoutReleaseOneDeliveryMembers(encoded []byte) []byte {
+	lines := strings.Split(string(encoded), "\n")
+	kept := make([]string, 0, len(lines))
+	attempt := ""
+	for index := 0; index < len(lines); index++ {
+		line := lines[index]
+		trimmed := strings.TrimLeft(line, " ")
+		indent := line[:len(line)-len(trimmed)]
+		switch {
+		case strings.HasPrefix(trimmed, `"comment_id":`):
+			attempt = indent
+		case attempt != "" && len(indent) < len(attempt):
+			attempt = ""
+		}
+		if attempt == "" || indent != attempt || !slices.ContainsFunc(releaseOneDeliveryMembers, func(member string) bool {
+			return strings.HasPrefix(trimmed, member)
+		}) {
+			kept = append(kept, line)
+			continue
+		}
+		if strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, "[") {
+			for index+1 < len(lines) {
+				index++
+				if next := lines[index]; strings.HasPrefix(next, indent) && !strings.HasPrefix(next, indent+" ") {
+					break
+				}
+			}
+		}
+		if index+1 < len(lines) && strings.HasPrefix(strings.TrimLeft(lines[index+1], " "), "}") && len(kept) > 0 {
+			kept[len(kept)-1] = strings.TrimSuffix(kept[len(kept)-1], ",")
+		}
+	}
+	return []byte(strings.Join(kept, "\n"))
 }
 
 var (
@@ -820,8 +895,8 @@ func (rig *readAsBeforeRig) messageWithFirstAttempt(t *testing.T, body string, c
 	return testwait.Until(t, "the message "+body+" to hold its first attempt", func() (string, bool) {
 		var id string
 		err := rig.database.Pool.QueryRow(context.Background(), `
-			select m.id::text from messages m join message_deliveries d on d.message_id = m.id and d.attempt = 1
-			where m.body = $1 and (not $2::boolean or d.claimed_at is not null)
+			select c.id::text from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
+			where c.body = $1 and (not $2::boolean or d.claimed_at is not null)
 		`, body, claimed).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", false
@@ -884,10 +959,23 @@ type readAsBeforeListener struct {
 	roles    map[string]string
 	calls    listenerCalls
 
-	mu     sync.Mutex
-	gates  map[string]chan struct{}
-	stalls []readAsBeforeStall
-	keys   map[string]bool
+	mu         sync.Mutex
+	gates      map[string]chan struct{}
+	stalls     []readAsBeforeStall
+	keys       map[string]bool
+	successors map[string]readAsBeforeSuccessors
+}
+
+type readAsBeforeSuccessors struct {
+	successors  []string
+	principal   string
+	unavailable bool
+}
+
+func (l *readAsBeforeListener) nameSuccessors(session string, answer readAsBeforeSuccessors) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.successors[session] = answer
 }
 
 type readAsBeforeStall struct {
@@ -898,7 +986,8 @@ type readAsBeforeStall struct {
 
 func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSession, roles map[string]string) *readAsBeforeListener {
 	t.Helper()
-	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{}}
+	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{},
+		successors: map[string]readAsBeforeSuccessors{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer listener.calls.took()()
 		if r.Method == http.MethodGet {
@@ -926,6 +1015,8 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors"):
+			listener.writeSuccessors(w, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			listener.writeSend(t, w, r)
 		default:
@@ -976,6 +1067,24 @@ func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
 		"role": role, "holder": holder, "title": session.title, "capabilities": session.capabilities,
 		"holder_state": envoy.StateLive, "last_seen": readAsBeforeLastSeen,
 	})
+}
+
+func (l *readAsBeforeListener) writeSuccessors(w http.ResponseWriter, session string) {
+	l.mu.Lock()
+	answer, named := l.successors[session]
+	l.mu.Unlock()
+	switch {
+	case !named:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no session ` + session + `"}`))
+	case answer.unavailable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"the known-session store did not answer"}`))
+	default:
+		_ = json.NewEncoder(w).Encode(listenerwire.SessionSuccessors{
+			SessionID: session, Principal: answer.principal, Successors: answer.successors,
+		})
+	}
 }
 
 func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {

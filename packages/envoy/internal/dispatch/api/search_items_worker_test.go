@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -347,16 +348,16 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
-	message := searchItemKey{"message", uuid.NewString()}
+	message := searchItemKey{"comment", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
 	}
 
 	rows := []struct {
-		key          searchItemKey
-		write, holds string
-		name         string
-		apply        func(context.Context, pgx.Tx) error
+		item, write, holds string
+		key                searchItemKey
+		name               string
+		apply              func(context.Context, pgx.Tx) error
 	}{
 		{key: issue, write: "insert", holds: "zephyr",
 			apply: statements(append([]searchItemsStatement{insertSearchIssue(issue.id, 2, "Issue zephyr")},
@@ -392,19 +393,20 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{key: ask, write: "visibility"},
 		{key: ask, write: "delete", apply: statements(searchItemsSQL(`delete from asks where id = $1`, ask.id))},
 
-		{key: message, write: "insert", holds: "wombat",
+		{item: "message", key: message, write: "insert", holds: "wombat",
 			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
-		{key: message, write: "body", holds: "gecko",
+		{item: "message", key: message, write: "body", holds: "gecko",
 			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
-		{key: message, write: "visibility"},
-		{key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+		{item: "message", key: message, write: "visibility"},
+		{item: "message", key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
-		if failed[row.key.kind] {
+		item := cmp.Or(row.item, row.key.kind)
+		if failed[item] {
 			continue
 		}
-		passed := t.Run(row.key.kind+" "+row.write, func(t *testing.T) {
+		passed := t.Run(item+" "+row.write, func(t *testing.T) {
 			if row.apply == nil {
 				followVisibilityOffTheTable(t, database, row.key)
 				return
@@ -427,7 +429,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			}
 		})
 		if !passed {
-			failed[row.key.kind] = true
+			failed[item] = true
 		}
 	}
 }

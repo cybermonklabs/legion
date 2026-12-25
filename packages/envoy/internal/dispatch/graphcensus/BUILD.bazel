@@ -16,6 +16,7 @@ go_library(
         "census_authors.go",
         "census_decisions.go",
         "census_projections.go",
+        "comment_pass.go",
         "graphcensus.go",
         "issue_resolved.go",
         "moves.go",
@@ -49,6 +50,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -84,6 +86,8 @@ go_test(
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
+        "comment_pass_lock_steps_test.go",
+        "comment_pass_test.go",
         "dangling_citations_test.go",
         "delegation_test.go",
         "imported_ask_drives_test.go",
@@ -177,6 +181,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

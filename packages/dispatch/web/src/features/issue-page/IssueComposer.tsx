@@ -54,7 +54,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KINDS: readonly OutlineKind[] = [
   {
@@ -316,7 +316,6 @@ function WriteLine({
 }): ReactNode {
   const { reply, statement } = writer;
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const anchor = useMemo(
     () =>
       statement === undefined
@@ -411,7 +410,7 @@ function WriteLine({
       outline={look}
       owner={owner}
       replyKept={writer.replyKept}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParentOf(reply, comments.data ?? [])}
       replyTo={reply}
     />
   );

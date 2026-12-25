@@ -95,7 +95,8 @@ export interface MarkPlacement {
   top: number;
 }
 
-export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries">;
+export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries"> &
+  Partial<Pick<CommentWithTrees, "mentions">>;
 
 export interface Thread {
   anchor: Anchor | null;
@@ -419,20 +420,6 @@ export function useMarginItems(
   });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
-  const pinnedMessageIds = useMemo(
-    () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
-    [pinnedMarkers]
-  );
-  const pinnedMessages = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin messages require an issue owner.");
-      }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
-    },
-  });
   const scopedComments = useMemo(
     () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
     [comments.data]
@@ -441,7 +428,7 @@ export function useMarginItems(
     queries:
       issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
         ? pinnedMarkers
-            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
+            .filter(({ id, kind }) => kind !== "ask" && !scopedComments.has(id))
             .map(({ id }) => commentQuery(id))
         : [],
     combine: (reads) => reads.map(({ data }) => data?.comment),
@@ -454,42 +441,44 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
-      const record =
-        kind === "ask"
-          ? asks.get(id)
-          : kind === "comment"
-            ? (scopedComments.get(id) ?? pinnedComments.get(id))
-            : messages.get(id);
-      if (record === undefined) {
+      const ask = kind === "ask" ? asks.get(id) : undefined;
+      const post = kind === "ask" ? undefined : (scopedComments.get(id) ?? pinnedComments.get(id));
+      if (ask !== undefined) {
+        return [
+          {
+            at: ask.created_at,
+            author: ask.author,
+            body: ask.question,
+            deleted: null,
+            edited: null,
+            tree: ask.question_tree,
+            id: conversationItemId(kind, id),
+            kind,
+            recordId: id,
+            issue: ask.issue_key,
+          },
+        ];
+      }
+      if (post === undefined) {
         return [];
       }
-      const row = "message" in record ? record.message : record;
-      const post = "question" in row ? undefined : row;
       return [
         {
-          at: row.created_at,
-          author: row.author,
-          body: "question" in row ? row.question : row.body,
+          at: post.created_at,
+          author: post.author,
+          body: post.body,
           deleted: postDeletion(post),
-          edited: post?.edited_at ?? null,
-          tree: "question" in row ? row.question_tree : row.body_tree,
+          edited: post.edited_at,
+          tree: post.body_tree,
           id: conversationItemId(kind, id),
           kind,
           recordId: id,
-          issue: row.issue_key,
+          issue: post.issue_key,
         },
       ];
     });
-  }, [
-    answeredAsks.all,
-    issueKey,
-    pinnedCommentReads,
-    pinnedMarkers,
-    pinnedMessages.data,
-    scopedComments,
-  ]);
+  }, [answeredAsks.all, issueKey, pinnedCommentReads, pinnedMarkers, scopedComments]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
   const listedAt = answeredAsks.updatedAt;

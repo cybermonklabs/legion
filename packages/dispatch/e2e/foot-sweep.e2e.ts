@@ -10,8 +10,8 @@ import {
 } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
-  createMessage,
   listIssues,
   seedAgentStreamConversations,
 } from "./api";
@@ -144,7 +144,6 @@ const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
-  // If this test fails because it is brittle, delete it.
   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
     browser,
   }) => {
@@ -505,7 +504,7 @@ const CONVERSATION_MESSAGES = 40;
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
   for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
-    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
+    await createComment(issue.key, { body: `Conversation message ${index}` }, agent);
   }
   return issue.key;
 }
@@ -669,7 +668,6 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 }
 
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
-// If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
   browser,
 }) => {
@@ -761,7 +759,7 @@ const TABLE_END: MomentEnd = {
   last: '[data-testid="issues-table-scroll"] [data-issue-row]',
 };
 
-const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="message:"]' };
+const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="comment:"]' };
 
 const CHORD_INDICATOR = '[data-testid="chord-indicator"]';
 
@@ -976,7 +974,6 @@ async function expectStillWhenItGoes(
 }
 
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
-// If this test fails because it is brittle, delete it.
 test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
   const refused = await seedRefusedMove();
   await seedFillers();
@@ -1068,7 +1065,6 @@ function ownScrollerPage(tall: boolean): string {
 </body>`;
 }
 
-// If this test fails because it is brittle, delete it.
 test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
   page,
 }) => {

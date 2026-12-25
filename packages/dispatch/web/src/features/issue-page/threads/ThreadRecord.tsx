@@ -3,14 +3,13 @@ import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useS
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import type { CommentWithTrees, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
-import { newestAttempt } from "../../agents/exchange-delivery";
-import { deliveryMode } from "../../conversation/delivery";
+import { agentThreadOf, type ReplyTarget } from "../../conversation/composer-model";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
@@ -23,10 +22,8 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
-import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
-import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
@@ -38,7 +35,7 @@ function entryControl(
   return record?.querySelector<HTMLElement>(`[${mark}="${id}"]`) ?? null;
 }
 
-type Post = CommentWithTrees | MessageWithTrees;
+type Post = CommentWithTrees;
 
 interface Placed {
   readonly post: Post;
@@ -50,7 +47,7 @@ function placedEntries(record: ThreadRecord): readonly Placed[] {
   const ids = new Set([rootId, ...record.replies.map((post) => post.id)]);
   const children = new Map<string, Post[]>();
   for (const post of record.replies) {
-    const parent = "in_reply_to" in post ? post.in_reply_to : post.answers;
+    const parent = post.answers;
     const under = parent !== null && parent !== undefined && ids.has(parent) ? parent : rootId;
     children.set(under, [...(children.get(under) ?? []), post]);
   }
@@ -66,18 +63,15 @@ function placedEntries(record: ThreadRecord): readonly Placed[] {
   return placed;
 }
 
-function messageThread(
-  record: ThreadRecord & { readonly kind: "message" },
+function threadMention(
+  record: ThreadRecord,
   thread: readonly ThreadRecord[]
-): MessageAddress["thread"] {
-  const messages = thread.flatMap((one) =>
-    one.kind === "message" ? [one.root, ...one.replies] : []
-  );
-  const root = messages.find((message) => message.id === record.thread) ?? record.root;
-  const target = root.target;
-  if (target === null) return undefined;
-  const last = newestAttempt(messages.length === 0 ? [record.root, ...record.replies] : messages);
-  return { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target };
+): ReplyTarget["thread"] {
+  if (record.kind !== "comment") return undefined;
+  const root = [record, ...thread]
+    .flatMap((one) => (one.kind === "comment" ? [one.root, ...one.replies] : []))
+    .find((post) => post.id === record.thread);
+  return root === undefined ? undefined : agentThreadOf(root);
 }
 
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
@@ -140,15 +134,9 @@ export function OpenedRecord({
     leave();
   };
   const askOpen = record.kind === "ask" && record.root.state === "open";
-  const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
+  const mention = threadMention(record, thread);
   const link = nodeLink(record, issue.key);
-  const footKey = useMemo<MutationKey>(
-    () =>
-      record.kind === "message"
-        ? ["threads-message", record.id, "foot"]
-        : ["threads-reply", record.id, "foot"],
-    [record.id, record.kind]
-  );
+  const footKey = useMemo<MutationKey>(() => ["threads-reply", record.id, "foot"], [record.id]);
   const { sending: footSending } = useSending(footKey);
   const quoteInstance = useId();
   const answerQuoteKey = useMemo<MutationKey>(
@@ -171,39 +159,24 @@ export function OpenedRecord({
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
-      ref={record.kind === "message" ? undefined : replyBoxLeft}
+      ref={replyBoxLeft}
       style={depthStyle(depth + 1)}
-      {...(record.kind === "message" ? {} : authorText)}
+      {...authorText}
     >
-      {record.kind === "message" ? (
-        <MessageBox
-          address={{ inReplyTo: post.id, thread: messageTarget }}
-          autoFocus
-          issueKey={issue.key}
-          label={CONTROL_LABELS.reply}
-          onLeave={leave}
-          onSent={leave}
-          sendKey={["threads-message", record.id, post.id]}
-        />
-      ) : (
-        <CommentBox
-          closed={closed}
-          issueKey={issue.key}
-          onLeave={leaveReply}
-          parent={post}
-          parentKind="comment"
-          sendKey={["threads-reply", record.id, post.id]}
-        />
-      )}
+      <CommentBox
+        closed={closed}
+        issueKey={issue.key}
+        onLeave={leaveReply}
+        parent={post}
+        parentKind="comment"
+        sendKey={["threads-reply", record.id, post.id]}
+        thread={mention}
+      />
     </li>
   );
 
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
-    const own =
-      record.kind !== "message" &&
-      !closed &&
-      postDeletion(post) === null &&
-      isViewer(post.author, viewer);
+    const own = !closed && postDeletion(post) === null && isViewer(post.author, viewer);
     const editing = open?.kind === "edit" && open.id === post.id;
     const drawn = (
       <RecordEntry
@@ -226,7 +199,6 @@ export function OpenedRecord({
           : {})}
         {...(focus === post.id ? { focusRef: focused } : {})}
         key={post.id}
-        kind={record.kind === "message" ? "message" : "comment"}
         {...(newest.id === post.id ? { markRef } : {})}
         {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
         onQuote={quoteEntry}
@@ -237,25 +209,18 @@ export function OpenedRecord({
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
   });
 
-  const foot: ReactNode =
-    record.kind === "message" ? (
-      <MessageBox
-        address={{ inReplyTo: record.root.id, thread: messageTarget }}
+  const foot: ReactNode = askOpen ? null : (
+    <div {...authorText}>
+      <CommentBox
+        closed={closed}
         issueKey={issue.key}
-        label={CONTROL_LABELS.reply}
+        parent={record.root}
+        parentKind={record.kind}
         sendKey={footKey}
+        thread={mention}
       />
-    ) : askOpen ? null : (
-      <div {...authorText}>
-        <CommentBox
-          closed={closed}
-          issueKey={issue.key}
-          parent={record.root}
-          parentKind={record.kind}
-          sendKey={footKey}
-        />
-      </div>
-    );
+    </div>
+  );
 
   return (
     <article
@@ -267,7 +232,6 @@ export function OpenedRecord({
         event.preventDefault();
         if (
           open?.kind === "reply" &&
-          record.kind !== "message" &&
           event.target.closest(`[data-thread-box="${open.id}"]`) !== null
         ) {
           return;
@@ -277,7 +241,7 @@ export function OpenedRecord({
       ref={article}
     >
       <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
-        <KindWords text={threadRow(record, names)} />
+        {threadRow(record, names).kind}
       </h2>
       {record.onText && record.quote !== undefined ? (
         <blockquote

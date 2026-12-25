@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  A session takes a direct post as its own turn at `PUT /comments/{id}/deliveries/{attempt}/state`
+  (arm `accepted`), under the message accept's checks and codes. It records `accepted_at` and
+  `accepted_as` and appends `comment.accepted`. A post to a role is never taken, and one that no
+  session owns is 409 `COMMENT_HAS_NO_OWNER`. A Stop withdraws the latest attempt of each direct
+  post and appends `comment.withdrawn`. A direct post's attempt carries its urgency,
+  `connected_only` and command outcome. A switch to a stopped session fails and is not queued. A
+  post to a session the listener does not know is queued by Dispatch. A Retry in another mode
+  fails the stranded attempt and opens one keyed by the post, its target and that mode.
+  `direct-replies`, now also at `/api/v1`, and the comment reply routes take `follow_up` and
+  `command_outcome`, answer a repeat marked `duplicate`, and hold a direct post to the session
+  rule, not the project check. The broker's delegated token answers there under the operation
+  `direct-reply`. A carried post to a role takes its owner from the first session its relay or a
+  holder's answer names, and appends no event before that. The relay builds a carried post's frame
+  from its row. An intent first tried within 24 hours of its commit gives up at 24 hours, and any
+  other intent at the duplicate window (72 hours). While a process of a build before release 1
+  still writes messages, the outbox leaves that build's message intents and carried attempts to it
+  for 48 hours.
+time: 2026-12-21T14:00:00Z
+custom:
+  Issue: INFRA-9373

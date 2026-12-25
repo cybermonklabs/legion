@@ -18,6 +18,7 @@ type owner struct {
 	IssueKey   *string
 	ArtifactID *string
 	ProjectKey *string
+	SessionID  *string
 }
 
 func issueOwner(key string) owner {
@@ -32,8 +33,23 @@ func projectOwner(key string) owner {
 	return owner{ProjectKey: new(key)}
 }
 
+func sessionOwner(session string) owner {
+	return owner{SessionID: new(session)}
+}
+
 func ownerOf(issueKey, artifactID *string) owner {
 	return owner{IssueKey: issueKey, ArtifactID: artifactID}
+}
+
+func commentOwner(comment model.Comment) owner {
+	return owner{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, SessionID: comment.DirectSessionID}
+}
+
+func lockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
+		return fmt.Errorf("lock the direct post %s: %w", id, err)
+	}
+	return nil
 }
 
 func (o owner) event(eventType string, actor model.Actor, payload any) model.Event {
@@ -141,7 +157,7 @@ func (s *server) lockOwnerForWrite(
 }
 
 func ownerInvalid() error {
-	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue, artifact or session")
 }
 
 type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
@@ -159,8 +175,17 @@ func pooledOwnerRead(q queryer) ownerRead {
 }
 
 func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted deletedDocument) (*string, bool, error) {
-	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
+	named := 0
+	for _, id := range []*string{owner.IssueKey, owner.ArtifactID, owner.SessionID} {
+		if id != nil {
+			named++
+		}
+	}
+	if named != 1 {
 		return nil, false, ownerInvalid()
+	}
+	if owner.SessionID != nil {
+		return nil, true, nil
 	}
 	if owner.IssueKey != nil {
 		status, open, err := issueStatus(ctx, *owner.IssueKey, read)

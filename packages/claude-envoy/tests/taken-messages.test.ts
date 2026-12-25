@@ -13,7 +13,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   QUEUED_SUFFIX,
+  readReceivedDeliveries,
   readTakenMessages,
+  receivedDeliveriesDirectory,
+  recordReceivedDelivery,
   recordTakenMessage,
   takenMessagesDirectory,
 } from "../src/taken-messages"
@@ -80,6 +83,43 @@ test("takes use private, immutable files and encode both ids without path traver
   await expect(readTakenMessages(directory, take.sessionId, new Set(["broken"]))).rejects.toThrow(
     "invalid take marker",
   )
+})
+
+test("received-delivery markers sit beside the take markers, private and encoded, and the 30-day cleanup keeps them while their session is current", async () => {
+  const directory = scratch()
+  dispatchStateIn(directory)
+  const traversal = { sessionId: "../a", messageId: "../m" }
+  await recordReceivedDelivery(directory, traversal)
+  await recordReceivedDelivery(directory, traversal)
+  const traversalMarkers = receivedDeliveriesDirectory(directory, traversal.sessionId)
+  expect(traversalMarkers).toBe(join(directory, "turns", "..%2Fa.received"))
+  expect(await readdir(traversalMarkers)).toEqual(["..%2Fm.received"])
+  expect((await stat(traversalMarkers)).mode & 0o777).toBe(0o700)
+  expect((await stat(join(traversalMarkers, "..%2Fm.received"))).mode & 0o777).toBe(0o600)
+  expect(
+    await readReceivedDeliveries(directory, traversal.sessionId, new Set(["../m", "absent"])),
+  ).toEqual(new Set(["../m"]))
+  expect(await readTakenMessages(directory, traversal.sessionId, new Set(["../m"]))).toEqual(
+    new Set(),
+  )
+
+  await recordReceivedDelivery(directory, { sessionId: SESSION, messageId: "received" })
+  await recordTakenMessage(directory, { sessionId: SESSION, messageId: "taken" })
+  const markers = receivedDeliveriesDirectory(directory, SESSION)
+  const marker = join(markers, "received.received")
+  const old = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
+  for (const file of [marker, markers]) await utimes(file, old, old)
+  await pruneStaleSessionTurns(directory)
+  expect(await readReceivedDeliveries(directory, SESSION, new Set(["received"]))).toEqual(
+    new Set(["received"]),
+  )
+  const takes = takenMessagesDirectory(directory, SESSION)
+  for (const file of [marker, markers, join(takes, "taken.taken"), takes]) {
+    await utimes(file, old, old)
+  }
+  await pruneStaleSessionTurns(directory)
+  expect(existsSync(markers)).toBe(false)
+  expect(existsSync(takes)).toBe(false)
 })
 
 test("two processes writing different ids overlap an old turns JSON rewrite without losing any take", async () => {

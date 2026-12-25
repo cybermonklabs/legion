@@ -413,6 +413,16 @@ var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 // under any plan; foreignRows says why the kinds are no parameter there.
 var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
+// writtenCoverageKinds is the covered kinds whose rows the pass's settle and identity steps write
+// (coverPass, runIdentitySteps): every one but message_block. A stored message is a comment with
+// the same id, so each message_block window has a comment_block twin, which these steps write and
+// the mirror carries to the message row, which stays parked; this build writes no message-kind
+// row. The reads keep coverageKinds whole (foreignRows, the counts), since their kind lists are
+// the window indexes' predicates word for word.
+var writtenCoverageKinds = slices.DeleteFunc(slices.Clone(coverageKinds), func(kind string) bool {
+	return kind == "message_block"
+})
+
 // coverStep is one statement of the coverage pass, run until it changes nothing.
 type coverStep struct {
 	changed *int64
@@ -507,8 +517,9 @@ type identityRun struct {
 }
 
 // runIdentitySteps decides whether to run the identity steps and runs them over every covered
-// kind when it does - the same kinds decideIdentitySteps looked for rows of another identity in
-// (coverageKinds), the windows the indexers own among them, since an old-configuration process
+// kind it writes (writtenCoverageKinds) when it does - the kinds decideIdentitySteps looked for
+// rows of another identity in (coverageKinds) but message_block, whose twins it writes; the windows
+// the indexers own among them, since an old-configuration process
 // commits those vectors too. Only the process whose embedder holds the active identity
 // (embedderActive) drops or re-admits anything, over any kind, and only once that embedder has
 // answered (decideIdentitySteps). A process whose identity is not active sends no canary and
@@ -538,7 +549,7 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	if !run {
 		return result, nil
 	}
-	for _, kind := range coverageKinds {
+	for _, kind := range writtenCoverageKinds {
 		for _, step := range []coverStep{
 			{&result.dropped, dropForeignVectors, []any{kind, identity, coverageStatementRows}},
 			{&result.readmitted, readmitForeignDead, []any{kind, identity, coverageStatementRows}},
@@ -577,7 +588,8 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // A kind the indexers own (windowCoverageKinds) takes the settling and the identity steps
 // alone. The pass has no way to window an owner, so a row it added would name a window nothing
 // wrote, and every whole-text row the block-index tick retires would come back at the next
-// boot, be embedded again, and be retired again, for ever.
+// boot, be embedded again, and be retired again, for ever. message_block takes neither: the pass
+// writes its comment_block twins, and the mirror the message rows (writtenCoverageKinds).
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
@@ -587,10 +599,10 @@ func Cover(ctx context.Context, deps Deps) error {
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
 	var added, repaired, recorded, settled int64
-	// Every covered kind settles its dead rows with nothing to embed; only the kind this pass
-	// builds (issueKind) takes the other three steps, since no statement here may invent a
+	// Every covered kind it writes settles its dead rows with nothing to embed; only the kind this
+	// pass builds (issueKind) takes the other three steps, since no statement here may invent a
 	// window.
-	for _, kind := range coverageKinds {
+	for _, kind := range writtenCoverageKinds {
 		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
 		if err := step.run(ctx, deps, kind); err != nil {
 			return identityRun{}, err

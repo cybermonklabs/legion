@@ -89,7 +89,6 @@ export const COMPOSER_ANSWER_WORDS = freeze({
         one: " advertises no delivery mode while its plugin cannot reach its conversation, so sending it records a failed attempt.",
       },
     },
-    plain: COMPOSER_WORDS.delivery.plain,
     unsupported: {
       after: COMPOSER_WORDS.delivery.unsupported.after,
       before: COMPOSER_WORDS.delivery.unsupported.before,

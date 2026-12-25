@@ -285,8 +285,12 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
+	direct, err := directPostLinks(ctx, q, read.Links, read.LinkedFrom)
+	if err != nil {
+		return refs.References{}, err
+	}
 	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
+	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) && !direct[link.Node.ID] }
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
 	if len(read.Members) == 0 {
@@ -311,6 +315,44 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
+// directPostLinks is the ids of the comment nodes of no project among lists that are direct posts
+// (directPostIDs).
+func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.ReferenceLink) (map[string]bool, error) {
+	var ids []string
+	for _, links := range lists {
+		for _, link := range links {
+			if link.Node.Kind == string(refs.ItemComment) && link.Node.Project == "" {
+				ids = append(ids, link.Node.ID)
+			}
+		}
+	}
+	return directPostIDs(ctx, q, ids)
+}
+
+// directPostIDs is the ids among ids of comments of no issue and no document. Such a post has no
+// project to hold a reader to: the graph read resolved it only for a reader its conversation's
+// session rule admits (refs' loadCommentNodes), so it stays where every other node of no project
+// leaves a reader who does not see every row.
+func directPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
+}
+
 func referenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -326,9 +368,23 @@ func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []mod
 	})
 }
 
-func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
+func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model.ReferencedBy) ([]model.ReferencedBy, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return referencedBy, nil
+	}
+	var ids []string
+	for _, edge := range referencedBy {
+		if edge.Kind == string(refs.ItemComment) && edge.Project == "" {
+			ids = append(ids, edge.ID)
+		}
+	}
+	direct, err := directPostIDs(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	seen := referenceSeen(ctx)
-	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
+	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) && !direct[edge.ID] }), nil
 }
 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
@@ -523,10 +579,12 @@ var (
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
 	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
-	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
-	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
+	sightCommentStatement  = `select case when c.issue_key is null and c.artifact_id is null then ` +
+		access.PartyClause(access.DirectPostPartiesSQL("c.id"), "$2") + ` else ` +
+		access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` end from comments c where c.id = $1`
+	sightMessageStatement = sightCommentStatement
+	sightSessionStatement = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
+	sightResultStatement  = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
 		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
 			from check_results c where c.id = $1`
 )

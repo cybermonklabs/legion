@@ -1,4 +1,3 @@
-import { listOf, listTrigger } from "@legion/dispatch-e2e/filters";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
@@ -76,7 +75,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
       narration: [
         { at: 0.2, text: "On Agents, filter to the ones you mean," },
         { at: "select", text: "select all three," },
-        { at: "mode", text: "set the mode to Send," },
         { at: "write", text: "write the message once," },
         { at: "send", text: "and send it to all three." },
       ],
@@ -90,8 +88,7 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         }
       },
       act: async (page, _seeded, cue) => {
-        await linger(page, 0.3);
-        const filter = page.getByRole("button", { name: /^Filter · \d+$/ });
+        const filter = page.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
         await pointTo(page, filter);
         await filter.click();
         const machine = page.getByRole("button", { name: "Filter by machine" });
@@ -103,27 +100,15 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await expect(filter).toHaveText("Filter · 1");
-        const matching = page.getByText("3 matching", { exact: true });
-        await expect(matching).toBeVisible();
-        await linger(page, 0.6);
-        await pointTo(page, matching);
-        await linger(page, 0.7);
+        await expect(page.getByText("3 matching", { exact: true })).toBeVisible();
         const all = page.getByRole("checkbox", { name: "Select all matching agents" });
         await pointTo(page, all);
         await all.check();
         cue("select");
         await expect(page.getByText("3 of 3 matching selected", { exact: true })).toBeVisible();
         const composer = page.getByRole("region", { name: "Broadcast" });
-        const mode = listTrigger(composer, "Delivery mode");
+
         await linger(page, 1.65);
-        await pointTo(page, mode);
-        await mode.click();
-        const steer = listOf(mode).getByRole("option", { exact: true, name: "Send" });
-        await pointTo(page, steer);
-        await steer.click();
-        await expect(mode).toHaveAccessibleName("Delivery mode Send");
-        cue("mode");
-        await linger(page, 1.6);
         const message = composer.getByRole("textbox", { name: "Broadcast message" });
         await pointTo(page, message);
         await message.click();

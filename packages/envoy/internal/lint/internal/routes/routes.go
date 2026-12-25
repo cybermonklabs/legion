@@ -107,6 +107,7 @@ var Unmodelled = map[string]map[string]string{
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
+		"Delegates":               "the one text answer operation a delegated token may call on it, at each version that mounts the row",
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",

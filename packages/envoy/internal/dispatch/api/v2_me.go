@@ -341,7 +341,6 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 	return s.requireHeldV2(w, r, id, "thread", `
 		select exists (select 1 from asks where id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
 	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
 }
 
@@ -403,8 +402,8 @@ const (
 		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
+	messageMarksQuery = `select comment_id::text, dismissed_at from user_agent_comment_thread_dismissed
+		where login = $1 and ($2::text is null or comment_id::text = $2) order by comment_id`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
 )

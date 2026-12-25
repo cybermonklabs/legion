@@ -1450,7 +1450,7 @@ exits 0 on one and records `landed_without_answer: <code>` in its ledger entry. 
 command's own write that lands this way fails the command (exit 1) with that line and what it
 means: a picture upload (nothing else was written: run the call again, which uploads it as its
 next version), or the closing reason of `issue-update --status done` (the close was not sent: read
-the issue's messages for the reason, then close with one that points at it). The close's own
+the issue's comments for the reason, then close with one that points at it). The close's own
 `PATCH` landing this way is the command's write, and exits 0.
 The `PATCH` of
 `dispatch issue blocker add` or `dispatch issue blocker remove` landing this way exits 1 instead:
@@ -1954,7 +1954,7 @@ and its refusal names `--<field>-file`. The one exception is `dispatch artifact 
 names a local file. The command refuses an empty value of each flag that names what a call is
 about or narrows a read, before any request, and of each item of such a flag's list
 (`dispatch priorities --project`). These flags are `--issue`, `--project`, `--artifact`, `--check`,
-`--commit`, `--at`, `--retract`, `--comment`, `--session` of `dispatch send-to-agent`, and
+`--commit`, `--at`, `--retract`, `--comment`, `--session` of `dispatch send-to-agent` and `dispatch comment`, and
 `--parent` of `dispatch issues` and `dispatch issue` (`IDENTIFIER_FIELDS` in
 `dispatch-command.ts`). An empty variable gives such a value. The command reads the value trimmed
 by Go's white space, the set Dispatch trims a value by (`goBlankPattern`,
@@ -2926,11 +2926,11 @@ across every project — directly above that issue, below it, or between the two
 any project the caller may see — and go as the server's `rank` field on the same
 PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
 in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
-message before the PATCH, so the close carries its note; an issue already closed when it is read
+comment before the PATCH, so the close carries its note; an issue already closed when it is read
 is refused `ISSUE_CLOSED` before anything is posted. A failed post sends no PATCH, and
-a PATCH that fails after the post names the posted message. The result is one line —
+a PATCH that fails after the post names the posted comment. The result is one line —
 `KEY: status a -> b; priority -> P1; rank -> before KEY; linked <url> (N links)`, with
-`priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
+`priority cleared` on a clear and `reason posted as comment <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
 

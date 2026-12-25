@@ -171,7 +171,7 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     const syntax = `![shot.png](dispatch://agent/${planner.session_id}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(syntax);
 
-    const sent = posted(page, `/api/v1/agents/${planner.session_id}/messages`);
+    const sent = posted(page, `/api/v1/agents/${planner.session_id}/comments`);
     await field.press("Control+Enter");
     expect((await expectSucceeded(sent)).request().postDataJSON()).toMatchObject({ body: syntax });
 

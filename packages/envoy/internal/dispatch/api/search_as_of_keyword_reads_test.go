@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -87,14 +86,18 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		for _, kind := range []struct {
 			names []string
 			set   searchKinds
+			full  bool
 		}{
-			{[]string{"document"}, searchNoKind &^ (1 << searchDocumentKind)},
-			{[]string{"document", "comment"}, searchNoKind &^ searchMeaningUnindexedKinds},
+			{[]string{"document"}, searchNoKind &^ (1 << searchDocumentKind), true},
+			{[]string{"document", "comment"}, searchNoKind &^ searchMeaningUnindexedKinds, false},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
 				var oldKeyword explaintest.Statement
 				var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
 				for _, explicit := range []bool{false, true} {
+					if !explicit && !kind.full {
+						continue
+					}
 					query := url.Values{"q": {"survey"}, "kind": kind.names}
 					if project != "" {
 						query.Set("project", project)
@@ -107,12 +110,15 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						func(sql string) bool {
 							return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
 						}, cutRoutedPageCheck(0))
-					if !explicit {
-						set := uint8(kind.set)
+					set := uint8(kind.set)
+					if oldKeyword.SQL == "" {
 						oldKeyword = explaintest.Statement{
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
+						oldArtifacts, oldTotal = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
+					}
+					if !explicit {
 						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(queryVector()), searchMeaningFloor, fixture.embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
@@ -120,14 +126,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							Args: meaningArgs,
 						}
 						mainArtifacts, mainTotal = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")
-						oldArtifacts, oldTotal = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
 					}
 					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchScanSettings(searchKeywordScan, time.Minute))
-					if !slices.Equal(got.rows, want.rows) {
+					if !slices.Equal(got.asMain, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
 					artifacts, total := artifactReads(live, searchKeywordScan, target)

@@ -21,7 +21,7 @@ func agentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 	t.Helper()
 	var at *time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select max(dismissed_at) from user_agent_thread_dismissed where login = $1 and message_id = $2
+		select max(dismissed_at) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2
 	`, login, rootID).Scan(&at); err != nil {
 		t.Fatalf("read %s's dismissal of the agent thread %s: %v", login, rootID, err)
 	}
@@ -29,10 +29,10 @@ func agentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 }
 
 const writeAgentReplyInsert = `
-		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-		select null, jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text,
-		       parent.id, parent.target, $4::text::timestamptz
-		from messages parent where parent.id = $1
+		insert into comments (direct_session_id, reply_to, answers, author, body, created_at)
+		select parent.direct_session_id, coalesce(parent.reply_to, parent.id), parent.id,
+		       jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text, $4::text::timestamptz
+		from comments parent where parent.id = $1
 		returning id::text`
 
 func writeAgentReply(t *testing.T, into queryer, parent, kind, id string, at time.Time) string {
@@ -375,13 +375,14 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 	t.Run("the reply holds the root first", func(t *testing.T) {
 		seed := seedHeldInboxRead(t)
 		body := dismissBody(t, seed.database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
-		held := holdGateRow(t, seed.database, "the session reply alice answers",
-			`select 1 from messages where id = $1 for update`, seed.agentReply)
+		held := holdGateRow(t, seed.database, "a read mark of the session reply alice answers", `
+			insert into user_agent_reply_read (login, session_id, reply_id)
+			select 'alice', direct_session_id, id from comments where id = $1`, seed.agentReply)
 		reply := startOwnAgentReply(t, seed.handler, seed.agentReply)
-		awaitWaitersBehind(t, held.tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
+		awaitWaitersBehind(t, held.tx, 1, "the own reply", "the read mark", notAnswered(t, nil, reply))
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- postInboxDismiss(t, seed.handler, "alice", body) }()
-		awaitWaitersBehind(t, held.tx, 2, "the own reply and Dismiss", "the reply's parent", notAnswered(t, dismiss, reply))
+		awaitWaitersBehind(t, held.tx, 2, "the own reply and Dismiss", "the read mark", notAnswered(t, dismiss, reply))
 		held.release()
 
 		response := testwait.Receive(t, "the own reply to answer", reply)

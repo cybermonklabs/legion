@@ -83,12 +83,7 @@ func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	return "comment_deliveries", "comment_id"
 }
 
-func receiptTypeOf(post listenerwire.DispatchPost) string {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return "message.delivery"
-	}
-	return "comment.delivery"
-}
+const receiptType = "comment.delivery"
 
 func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string, attempts ...roleAttempt) {
 	t.Helper()
@@ -174,17 +169,16 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 
 func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []model.Event {
 	t.Helper()
-	_, column := deliveryTable(post)
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> $2::text = $3 order by id
-	`, receiptTypeOf(post), column, post.ID)
+		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> 'comment_id' = $2 order by id
+	`, receiptType, post.ID)
 	if err != nil {
 		t.Fatalf("read %s %s's receipts: %v", post.Kind, post.ID, err)
 	}
 	defer rows.Close()
 	var found []model.Event
 	for rows.Next() {
-		event := model.Event{Type: receiptTypeOf(post)}
+		event := model.Event{Type: receiptType}
 		var actor, payload []byte
 		if err := rows.Scan(&event.ID, &event.IssueKey, &actor, &payload, &event.Notify); err != nil {
 			t.Fatalf("scan a receipt of %s %s: %v", post.Kind, post.ID, err)
@@ -192,19 +186,11 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			t.Fatalf("decode the actor of receipt %d: %v", event.ID, err)
 		}
-		var decodeErr error
-		if post.Kind == listenerwire.DispatchPostMessage {
-			var receipt model.MessageDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
-		} else {
-			var receipt model.CommentDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
+		var receipt model.CommentDeliveryEventPayload
+		if err := json.Unmarshal(payload, &receipt); err != nil {
+			t.Fatalf("decode the payload of receipt %d: %v", event.ID, err)
 		}
-		if decodeErr != nil {
-			t.Fatalf("decode the payload of receipt %d: %v", event.ID, decodeErr)
-		}
+		event.Payload = receipt
 		found = append(found, event)
 	}
 	if err := rows.Err(); err != nil {
@@ -224,12 +210,6 @@ func deliveryReceiptCount(t *testing.T, database *store.Store) int {
 }
 
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return model.MessageDeliveryEventPayload{
-			MessageID: post.ID, Attempt: attempt.attempt, Delivery: attempt.delivery, Target: "role:" + role,
-			State: model.DeliveryStateFailed, Error: failure,
-		}
-	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
 		State: model.DeliveryStateFailed, Error: failure,
@@ -237,13 +217,8 @@ func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAtt
 }
 
 func receiptAttempt(receipt model.Event) int {
-	switch payload := receipt.Payload.(type) {
-	case model.CommentDeliveryEventPayload:
-		return payload.Attempt
-	case model.MessageDeliveryEventPayload:
-		return payload.Attempt
-	}
-	return 0
+	payload, _ := receipt.Payload.(model.CommentDeliveryEventPayload)
+	return payload.Attempt
 }
 
 func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwire.DispatchPost, role string, settled []roleAttempt, failure string) {
@@ -300,8 +275,8 @@ func checkKeptDeliverySettledWith(t *testing.T, rig *roleRig, subscription <-cha
 	}
 	receipts := deliveryReceipts(t, rig.database, post)
 	checkExpiredReceipts(t, receipts, post, role, settled, failure)
-	if published, appended := publishedReceipts(subscription, receiptTypeOf(post)), receiptIDs(receipts); !slices.Equal(published, appended) {
-		t.Fatalf("the expiry pass published %s receipts %v, want the ones it appended, %v", receiptTypeOf(post), published, appended)
+	if published, appended := publishedReceipts(subscription, receiptType), receiptIDs(receipts); !slices.Equal(published, appended) {
+		t.Fatalf("the expiry pass published %s receipts %v, want the ones it appended, %v", receiptType, published, appended)
 	}
 }
 
@@ -378,6 +353,49 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
+func TestAKeptDeliverysExpiryOfACarriedPostNoSessionOwnsSettlesItWithNoReceipt(t *testing.T) {
+	rig := newRoleRig(t)
+	role := "kept-delivery-unowned"
+	seedIssue(t, rig.database, "T-1", nil)
+	unowned := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage}
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'For the role, on no issue.', $1)
+		returning id::text
+	`, "role:"+role).Scan(&unowned.ID); err != nil {
+		t.Fatalf("create the message to role %s on no issue: %v", role, err)
+	}
+	owned := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
+	queuedUnder := func(kept bus.StoredMessage) roleAttempt {
+		return roleAttempt{attempt: 1, delivery: "aside", session: "", envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull}
+	}
+	keptUnowned, keptOwned := keepDelivery(t, rig, role, unowned), keepDelivery(t, rig, role, owned)
+	seedRoleAttempts(t, rig.database, unowned, role, queuedUnder(keptUnowned))
+	seedRoleAttempts(t, rig.database, owned, role, queuedUnder(keptOwned))
+	outbox := holding(t, rig.deps())
+	subscription, unsubscribe := rig.broker.Subscribe()
+	defer unsubscribe()
+	expire(t, rig.client, role, keptUnowned)
+	expire(t, rig.client, role, keptOwned)
+	notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+
+	passExpiries(t, outbox)
+
+	if got, want := roleAttempts(t, rig.database, unowned), []roleAttempt{expiredAttempt(queuedUnder(keptUnowned))}; !slices.Equal(got, want) {
+		t.Fatalf("the carried post's attempts are %+v, want %+v", got, want)
+	}
+	if receipts := deliveryReceipts(t, rig.database, unowned); len(receipts) != 0 {
+		t.Fatalf("the carried post no session owns has receipts %+v, want none", receipts)
+	}
+	var owner *string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select direct_session_id from comments where id = $1`, unowned.ID).Scan(&owner); err != nil || owner != nil {
+		t.Fatalf("the carried post's owner session is %v (%v), want none still", owner, err)
+	}
+	checkKeptDeliverySettled(t, rig, subscription, owned, role,
+		[]roleAttempt{expiredAttempt(queuedUnder(keptOwned))}, []roleAttempt{queuedUnder(keptOwned)})
+	if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
+		t.Fatalf("the expiry cursor is %d, want it past both notices, at %d", cursor, notice)
+	}
+}
 func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -618,6 +636,14 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
+func keptDeliveryEnds(end keptDeliveryExpiryRow) []keptDeliveryExpiryRow {
+	if end.kind != listenerwire.DispatchPostMessage {
+		return []keptDeliveryExpiryRow{end}
+	}
+	twin := end
+	twin.kind = listenerwire.DispatchPostComment
+	return []keptDeliveryExpiryRow{twin, end}
+}
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -652,7 +678,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 
 				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
 					[]roleAttempt{expiredAttemptWith(carried, tc.failure)}, []roleAttempt{carried}, tc.failure)
-				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward}}
+				want := keptDeliveryEnds(keptDeliveryExpiryRow{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward})
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
 				}
@@ -802,7 +828,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 
 				want := append([]roleAttempt{expiredAttempt(carried)}, standing[1:]...)
 				checkKeptDeliverySettled(t, rig, subscription, post, home, want, []roleAttempt{carried})
-				wantEnds := append([]keptDeliveryExpiryRow{{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}}, forgedEnds...)
+				wantEnds := append(keptDeliveryEnds(keptDeliveryExpiryRow{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}), forgedEnds...)
 				if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, wantEnds) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want the real notice's and no other role's settled, %+v", ends, wantEnds)
 				}

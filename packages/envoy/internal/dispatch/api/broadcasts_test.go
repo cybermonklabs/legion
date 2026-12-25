@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -110,9 +109,6 @@ const broadcastSessions = `[
 	{"session_id":"reviewer","title":"Reviewer","capabilities":["aside"],"last_seen":100}
 ]`
 
-// A broadcast is one message per recipient: each live session that advertises the mode gets a
-// targeted message and a delivery attempt of its own, and a selection that mixes capabilities
-// excludes the sessions that cannot take the mode rather than switching them to another one.
 func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -139,13 +135,13 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 			t.Fatalf("%s body = %q", recipient.SessionID, recipient.Message.Body)
 		}
 		messageIDs[recipient.Message.ID] = struct{}{}
-		if got := messageBlockLayout(t, database, recipient.Message.ID); got != "b1:paragraph:Stand down and report status." {
-			t.Fatalf("%s message blocks = %q", recipient.SessionID, got)
+		if got := commentBlockExcerpts(t, database, recipient.Message.ID); got != "b1:paragraph:Stand down and report status." {
+			t.Fatalf("%s copy blocks = %q", recipient.SessionID, got)
 		}
-		if got := itemBlockRefs(t, database, "message", recipient.Message.ID); len(got) != 0 {
-			t.Fatalf("%s message block mentions = %v, want none", recipient.SessionID, got)
+		if got := itemBlockRefs(t, database, "comment", recipient.Message.ID); len(got) != 0 {
+			t.Fatalf("%s copy block mentions = %v, want none", recipient.SessionID, got)
 		}
-		requireThreadLogins(t, database, "message.created", recipient.Message.ID, "alice")
+		requireThreadLogins(t, database, "comment.created", recipient.Message.ID, "alice")
 	}
 	delivered := awaitBroadcastDeliveries(t, handler, created.ID)
 	for _, recipient := range delivered.Recipients {
@@ -768,9 +764,8 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 				recipient.SessionID, recipient.Message.Deliveries)
 		}
 		attempt := recipient.Message.Deliveries[0]
-		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" ||
-			attempt.SessionID != recipient.SessionID {
-			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode",
+		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" || attempt.SessionID != "" {
+			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode, naming no session yet",
 				recipient.SessionID, attempt)
 		}
 	}
@@ -782,9 +777,9 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	}
 	for _, recipient := range delivered.Recipients {
 		if len(recipient.Message.Deliveries) != 1 || recipient.Message.Deliveries[0].Attempt != 1 ||
-			recipient.Message.Deliveries[0].State != "sent" {
-			t.Fatalf("%s attempts = %#v, want the one attempt settled sent",
-				recipient.SessionID, recipient.Message.Deliveries)
+			recipient.Message.Deliveries[0].State != "sent" || recipient.Message.Deliveries[0].SessionID != recipient.SessionID {
+			t.Fatalf("%s attempts = %#v, want the one attempt settled sent to %s",
+				recipient.SessionID, recipient.Message.Deliveries, recipient.SessionID)
 		}
 	}
 }
@@ -860,7 +855,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		func() (int, bool) {
 			var pending int
 			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from message_deliveries where message_id = $1 and state = 'pending'`,
+				`select count(*) from comment_deliveries where comment_id = $1 and state = 'pending'`,
 				message).Scan(&pending); err != nil {
 				t.Fatalf("count pending attempts: %v", err)
 			}
@@ -870,12 +865,12 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.Lock()
 	sends := append([]string(nil), listenerState.sends...)
 	listenerState.Unlock()
-	if len(sends) != 1 || sends[0] != message+":steer" {
-		t.Fatalf("listener sends = %#v, want only the human's mode change (%s:steer)", sends, message)
+	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "steer"); len(sends) != 1 || sends[0] != want {
+		t.Fatalf("listener sends = %#v, want only the human's mode change (%s)", sends, want)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from message_deliveries where message_id = $1`, message).Scan(&attempts); err != nil {
+		`select count(*) from comment_deliveries where comment_id = $1`, message).Scan(&attempts); err != nil {
 		t.Fatalf("count attempts: %v", err)
 	}
 	if attempts != 2 {
@@ -883,8 +878,6 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}
 }
 
-// TestBroadcastRecipientsReadBackInRequestOrder catches a change that falls back to the random
-// message UUID when every recipient message has the transaction's same created_at timestamp.
 func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 	t.Parallel()
 	requested := []string{"zeta", "alpha", "mid", "bravo", "echo", "delta", "hotel", "gamma"}
@@ -907,11 +900,24 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 			}
 			listener, _ := newBroadcastListener(t, broadcastSessionsJSON(t, live))
 			handler, database := newTargetedMessageHandler(t, listener.URL)
-			installReverseBroadcastMessageIDDefault(t, database)
 
 			created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
 				"body": "Keep this recipient order.", "delivery": "btw", "session_ids": requested,
 			}, "alice"))
+			var createdAtCount int
+			var positioned []string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select count(distinct created_at), array_agg(direct_session_id order by broadcast_position)
+				from comments where broadcast_id = $1`, created.ID).Scan(&createdAtCount, &positioned); err != nil {
+				t.Fatalf("read the broadcast's copies: %v", err)
+			}
+			if createdAtCount != 1 {
+				t.Fatalf("broadcast copy timestamps = %d, want the broadcast's one", createdAtCount)
+			}
+			if !equalStrings(positioned, want) {
+				t.Fatalf("the copies' positions order them %v, want request order %v", positioned, want)
+			}
+
 			stored := awaitBroadcastDeliveries(t, handler, created.ID)
 			if got := broadcastRecipientSessionIDs(stored); !equalStrings(got, want) {
 				t.Fatalf("recipient order = %v, want request order %v", got, want)
@@ -938,31 +944,6 @@ func broadcastSessionsJSON(t *testing.T, sessionIDs []string) string {
 		t.Fatalf("encode broadcast sessions: %v", err)
 	}
 	return string(encoded)
-}
-
-func installReverseBroadcastMessageIDDefault(t *testing.T, database *store.Store) {
-	t.Helper()
-	_, err := database.Pool.Exec(context.Background(), `
-		create sequence broadcast_test_message_ids start with 1;
-		create function broadcast_test_message_id() returns uuid
-		language sql volatile as $$
-			select case nextval('broadcast_test_message_ids')
-				when 1 then '00000000-0000-0000-0000-000000000008'::uuid
-				when 2 then '00000000-0000-0000-0000-000000000007'::uuid
-				when 3 then '00000000-0000-0000-0000-000000000006'::uuid
-				when 4 then '00000000-0000-0000-0000-000000000005'::uuid
-				when 5 then '00000000-0000-0000-0000-000000000004'::uuid
-				when 6 then '00000000-0000-0000-0000-000000000003'::uuid
-				when 7 then '00000000-0000-0000-0000-000000000002'::uuid
-				when 8 then '00000000-0000-0000-0000-000000000001'::uuid
-				else '00000000-0000-0000-0000-000000000009'::uuid
-			end
-		$$;
-		alter table messages alter column id set default broadcast_test_message_id();
-	`)
-	if err != nil {
-		t.Fatalf("install reverse broadcast message id default: %v", err)
-	}
 }
 
 func broadcastRecipientSessionIDs(response broadcastResponse) []string {

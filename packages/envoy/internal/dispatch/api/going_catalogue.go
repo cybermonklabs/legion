@@ -162,6 +162,11 @@ var goingToolRoutes = map[string][]goingtools.Route{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
+		},
 	},
 	"dispatch_suggest": {
 		{

@@ -3,7 +3,7 @@ import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/re
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
+import { agentRow } from "../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -48,7 +48,7 @@ const WRITTEN_AS_REPLY =
 const WRITTEN_AS_MESSAGE =
   "This message was written as a direct message. Go back to it to send it, or discard it.";
 const WRITTEN_FOR_A_GONE_MESSAGE =
-  "This message was written as a reply to a message that is no longer listed. Discard it to write here.";
+  "This message was written as a reply to a comment that is no longer listed. Discard it to write here.";
 
 type Note = Held | "moved reply" | "moved message" | "none";
 
@@ -109,19 +109,18 @@ const replyToA: ReplyTarget = {
   actor: { id: "alice", kind: "user" },
   excerpt: messageA.body,
   id: messageA.id,
-  parentKind: "message",
-  thread: { delivery: "aside", target: "session:planner-session" },
+  parentKind: "comment",
 };
 
 function request(replyTo: ReplyTarget | null): SentRequest {
   return sentRequest(BODY, replyTo, {
     owner: { kind: "session", sessionId: "planner-session" },
-    plainDelivery: "aside",
+    plainDelivery: "steer",
   });
 }
 
 interface Page {
-  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createDirectPost: Mock<typeof api.createDirectPost>;
   readonly dropMessageA: () => Promise<void>;
   readonly mount: () => void;
   readonly queryClient: QueryClient;
@@ -135,10 +134,12 @@ async function openAgents(): Promise<Page> {
   const user = userEvent.setup();
   const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let queryClient = newClient();
-  const messages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    { message: messageB, replies: [] },
-    { message: messageA, replies: [] },
-  ]);
+  const messages = spyOn(api, "listAgentComments").mockResolvedValue(
+    [
+      { message: messageB, replies: [] },
+      { message: messageA, replies: [] },
+    ].map(agentRow)
+  );
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
@@ -150,7 +151,7 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(REFUSAL);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(REFUSAL);
   const createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
   let unmount = () => {};
   const mount = () => {
@@ -166,14 +167,14 @@ async function openAgents(): Promise<Page> {
   mount();
   await openRow(user);
   return {
-    createAgentMessage,
+    createDirectPost,
     dropMessageA: async () => {
-      messages.mockResolvedValue([{ message: messageB, replies: [] }]);
+      messages.mockResolvedValue([agentRow({ message: messageB, replies: [] })]);
       await act(() =>
-        queryClient.invalidateQueries({ queryKey: ["agents", "planner-session", "messages"] })
+        queryClient.invalidateQueries({ queryKey: ["agents", "planner-session", "comments"] })
       );
       await waitFor(() =>
-        expect(row().querySelector('[data-turn="message:message-1"]')).toBe(null)
+        expect(row().querySelector('[data-turn="comment:message-1"]')).toBe(null)
       );
     },
     mount,
@@ -188,7 +189,7 @@ async function openAgents(): Promise<Page> {
     },
     restore: () => {
       unmount();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -198,8 +199,8 @@ async function openAgents(): Promise<Page> {
 }
 
 async function stopHere(page: Page, sent: SentRequest): Promise<void> {
-  await stopSend(page.queryClient, ROW_KEY, sent, [page.createAgentMessage]);
-  page.createAgentMessage.mockRejectedValue(REFUSAL);
+  await stopSend(page.queryClient, ROW_KEY, sent, [page.createDirectPost]);
+  page.createDirectPost.mockRejectedValue(REFUSAL);
   await waitFor(() => expect(note()).toBe("stopped"));
 }
 
@@ -216,7 +217,7 @@ async function openRow(user: UserEvent): Promise<void> {
   await user.click(within(row()).getByRole("button", { name: "Planner" }));
   await user.click(await within(row()).findByRole("button", { name: "Show 1 older" }));
   await waitFor(() =>
-    expect(row().querySelector('[data-turn="message:message-1"]')).not.toBe(null)
+    expect(row().querySelector('[data-turn="comment:message-1"]')).not.toBe(null)
   );
 }
 
@@ -225,7 +226,7 @@ const field = () =>
   within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
 async function reply(user: UserEvent, id: string): Promise<void> {
-  const turn = row().querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const turn = row().querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
   if (turn === null) throw new Error(`expected ${id}'s turn`);
   await user.click(within(turn).getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
 }
@@ -523,7 +524,7 @@ test(`${HOST} · the message replied to leaves the list · typed`, async () => {
     expect({ ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() }).toEqual({
       discard: true,
       kept: true,
-      line: `${goneLead("message")}${BODY}`,
+      line: `${goneLead("comment")}${BODY}`,
       pressReply: false,
       quoted: "B",
       use: false,
@@ -581,7 +582,7 @@ test(`${HOST} · the message replied to leaves the list, then Cancel reply · ty
     await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
     expect({ ...goneIn(composer()), quoted: quoted(), text: field().value }).toEqual({
       discard: true,
-      line: `${goneLead("message")}${BODY}`,
+      line: `${goneLead("comment")}${BODY}`,
       pressReply: false,
       quoted: "none",
       text: "",

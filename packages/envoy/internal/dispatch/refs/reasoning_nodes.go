@@ -117,8 +117,12 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
-	for _, item := range itemKinds {
-		tables, _ := item.tables()
+	for _, item := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+		read := item
+		if item == ItemMessage {
+			read = ItemComment
+		}
+		tables, _ := read.tables()
 		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from ` + tables.items +
 			` owner_item where owner_item.id::text = ` + idExpr + `)`)
 		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from ` + tables.items +
@@ -225,7 +229,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
 	last := `(select max(last_version.number) from artifact_versions last_version where last_version.artifact_id = pinned_document.id)`
 	var items strings.Builder
-	for _, item := range revisedItemKinds() {
+	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		items.WriteString(`
 		union all
@@ -262,19 +266,9 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 			and pinned_at.version is not null` + items.String()
 }
 
-func revisedItemKinds() []ItemKind {
-	var revised []ItemKind
-	for _, item := range itemKinds {
-		if tables, _ := item.tables(); tables.revisions() {
-			revised = append(revised, item)
-		}
-	}
-	return revised
-}
-
 func PinnedKinds() []string {
 	kinds := []string{graphstore.KindArtifact, BlockNodeKind}
-	for _, item := range revisedItemKinds() {
+	for _, item := range itemKinds {
 		kinds = append(kinds, item.BlockKind())
 	}
 	return kinds

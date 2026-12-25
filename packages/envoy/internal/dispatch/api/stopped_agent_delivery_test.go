@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -220,7 +221,9 @@ func assertAnswered(t *testing.T, name string, response *httptest.ResponseRecord
 func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so a message create's one-second bound on the relay's outcome
+	// never ends: it answers the attempt the relay settled, however slowly the run goes.
+	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Stopped agent", "before")
 
 	onIssue := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -329,7 +332,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			listener := newStoppedAgentListener(t)
 			listener.notAnswering.Store(tc.notAnswering)
 			listener.writesFalse.Store(tc.writesFalse)
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			// The server's clock is held, so a message create's one-second bound on the relay's
+			// outcome never ends: it answers the attempt the relay settled, however slowly the run goes.
+			handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			issue := createInteractionIssue(t, handler, "TEST", "Unanswered", "before")
 
 			queued := func(name string, message model.Message) {
@@ -439,7 +444,10 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 			listener := newStoppedAgentListener(t)
 			listener.refuseSends.Store(tc.refuseSends)
 			listener.storeSends.Store(tc.storeSends)
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			// The relay tries a refused send again inside the take-over window before it queues the
+			// message, so with the server's clock held the create's one-second bound on the relay's
+			// outcome never ends first: it answers the attempt the relay settled.
+			handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			issue := createInteractionIssue(t, handler, "TEST", "Handed to nobody", "before")
 
 			queued := func(name string, message model.Message) {

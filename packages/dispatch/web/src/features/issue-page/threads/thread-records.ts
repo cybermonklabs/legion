@@ -1,29 +1,11 @@
-import type {
-  AskThreadRow,
-  CommentRead,
-  CommentThreadRow,
-  MessageRead,
-  MessageThreadRow,
-} from "@legion/contracts";
+import type { AskThreadRow, CommentRead, CommentThreadRow } from "@legion/contracts";
 
-import type {
-  Actor,
-  AskRead,
-  AskWithTrees,
-  CommentWithTrees,
-  MessageWithTrees,
-} from "../../../api/types";
+import type { Actor, AskRead, AskWithTrees, CommentWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { buildIssuePath } from "../../refs/page-routes";
-import { historyIds, isThreadsOnly } from "../agents-only";
+import { historyIds } from "../agents-only";
 
-export type ThreadSource =
-  | AskRead
-  | AskThreadRow
-  | CommentRead
-  | CommentThreadRow
-  | MessageRead
-  | MessageThreadRow;
+export type ThreadSource = AskRead | AskThreadRow | CommentRead | CommentThreadRow;
 
 export interface RecordWrite {
   readonly id: string;
@@ -32,7 +14,7 @@ export interface RecordWrite {
 }
 
 export interface RecordNode {
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   readonly id: string;
 }
 
@@ -58,11 +40,6 @@ export type ThreadRecord =
       readonly kind: "comment";
       readonly root: CommentWithTrees;
       readonly replies: readonly CommentWithTrees[];
-    })
-  | (RecordFields & {
-      readonly kind: "message";
-      readonly root: MessageWithTrees;
-      readonly replies: readonly MessageWithTrees[];
     });
 
 interface Post {
@@ -150,11 +127,8 @@ function nodeOf<P extends Post>(
   return part.answers === undefined ? undefined : entry(part.answers);
 }
 
-function drawnEntry(
-  history: ReadonlySet<string>,
-  kind: "comment" | "message"
-): (id: string) => RecordNode | undefined {
-  return (id) => (history.has(id) ? undefined : { id, kind });
+function drawnEntry(history: ReadonlySet<string>): (id: string) => RecordNode | undefined {
+  return (id) => (history.has(id) ? undefined : { id, kind: "comment" });
 }
 
 function fieldsOf<P extends Post>(
@@ -210,8 +184,8 @@ function askRecords(
   const parts = partsOf(head, comments, (comment) => comment.answers ?? ask.id);
   const askNode: RecordNode | undefined =
     ask.kind === "question" ? { id: ask.id, kind: "ask" } : undefined;
-  const history = historyIds(comments, undefined, [ask]);
-  const commentNode = drawnEntry(history, "comment");
+  const history = historyIds(comments, [ask]);
+  const commentNode = drawnEntry(history);
   const shared: ThreadFields = {
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
     lastActivity,
@@ -258,9 +232,9 @@ function commentRecords(
     quote: head.anchor?.quote ?? headQuote,
   };
   const parts = partsOf(root, replies, (reply) => reply.answers ?? head.id);
-  const history = historyIds([head, ...replies], undefined, undefined);
+  const history = historyIds([head, ...replies], undefined);
   const shared: ThreadFields = {
-    entry: drawnEntry(history, "comment"),
+    entry: drawnEntry(history),
     lastActivity,
     thread: head.id,
     threadWriters: people([head, ...replies].map((comment) => comment.author)),
@@ -268,41 +242,6 @@ function commentRecords(
     whole: parts.length === 1,
   };
   return parts.map((part) => commentRecord(part, shared));
-}
-
-function messageRecords(
-  first: MessageWithTrees,
-  replies: readonly MessageWithTrees[],
-  lastActivity: string | undefined
-): ThreadRecord[] {
-  const root: Part<MessageWithTrees> = {
-    answers: undefined,
-    id: first.id,
-    onText: false,
-    posts: [first],
-    quote: undefined,
-  };
-  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? first.id);
-  const thread = { message: first, replies: [...replies] };
-  const history = historyIds(undefined, [thread], undefined);
-  const shared: ThreadFields = {
-    entry: isThreadsOnly(thread) ? () => undefined : drawnEntry(history, "message"),
-    lastActivity,
-    thread: first.id,
-    threadWriters: people([first, ...replies].map((message) => message.author)),
-    waitsOn: undefined,
-    whole: parts.length === 1,
-  };
-  return parts.map((part) => {
-    const [own, ...rest] = part.posts;
-    if (own === undefined) throw new Error(`The record ${part.id} holds no message.`);
-    return {
-      ...fieldsOf(part, part.posts.map(postWrite), shared),
-      kind: "message",
-      replies: rest,
-      root: own,
-    };
-  });
 }
 
 export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
@@ -313,15 +252,9 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
           source.replies ?? [],
           "last_activity_at" in source ? source.last_activity_at : undefined
         )
-      : "message" in source
-        ? messageRecords(
-            source.message,
-            source.replies ?? [],
-            "last_activity_at" in source ? source.last_activity_at : undefined
-          )
-        : "ask" in source
-          ? askRecords(source.ask, source.replies ?? [], undefined)
-          : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
+      : "ask" in source
+        ? askRecords(source.ask, source.replies ?? [], undefined)
+        : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)

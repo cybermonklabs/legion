@@ -176,14 +176,14 @@ var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/agent_interrupts.go":                      {"lockWithdrawnPosts"},
+	"internal/dispatch/api/comment_delivery.go":                      {"lockCommentMention"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
-	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
+	"internal/dispatch/api/owner.go":                                 {"lockDirectPost"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
-	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
-	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
@@ -231,6 +231,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
+	"internal/dispatch/refs/comment_nodes.go":                        {"LockCommentOwners"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
@@ -261,10 +262,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
 		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
-		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
-		"claimCommentDeliveryAttempt": {
-			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
-			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
+		"answerCommentDelivery":       {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
+		"claimCommentDeliveryAttempt": {{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/direct_post_take.go": {
+		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 order by target = 'session:' || $3::text desc, target limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
@@ -272,13 +273,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
-	"internal/dispatch/api/message_delivery.go": {
-		"acceptDeliveryLocked":  {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
-		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
-		"recordPendingMessageDelivery": {
-			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
-			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
-			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/project_controller.go": {
 		"lockProjectP0ControllerMatch":     {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}},
 		"lockProjectStatusControllerMatch": {{"select 1 from project_controllers where project_key = $1 and status_session = $2 for share", rowLockReadsWhetherARowAnswered}}},
@@ -287,8 +281,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/relay_comment_intent.go": {
 		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/relay_message_intent.go": {
-		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {
 		"storeSearchOpenedHit": {{"from search_records where id = $1::uuid for key share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/state.go": {
@@ -354,6 +346,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/docs/moved_embeddings_copy.go": {
+		"copyMovedEmbeddingsRows": {{"select coalesce(cursor, ''), ended from embeddings_copy where singleton for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {
@@ -450,6 +444,35 @@ var Exemptions = map[string]map[string][]exemption{
 			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/store/moved_comment_vectors.go": {
+		"attachMovedCommentVectorPartitionInTx": {{"lock table public.moved_comment_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/store/moved_posts_copy.go": {
+		"movedPostsCopySteps": {
+			{"from moved_posts_copy_threads t", lockInsideALargerStatement},
+			{"where not exists (select from thread t where t.id = m.id)", lockInsideALargerStatement},
+			{"from embeddings e where e.kind in ('message', 'message_block')", lockInsideALargerStatement},
+			{"from messages m where m.target is not null", lockInsideALargerStatement},
+			{"from message_deliveries d join messages m on m.id = d.message_id", lockInsideALargerStatement},
+			{"from message_block_state s where", lockInsideALargerStatement},
+			{"from message_blocks b where $1::uuid is null or (b.message_id, b.block_id)", lockInsideALargerStatement},
+			{"from message_block_refs r join messages m", lockInsideALargerStatement},
+			{"from embedding_window_states w where w.kind = 'message_block'", lockInsideALargerStatement},
+			{"from post_body_history h where h.message_id is not null", lockInsideALargerStatement},
+			{"from going_request_posts g where g.message_id is not null", lockInsideALargerStatement},
+			{"from item_person_mentions p where p.message_id is not null", lockInsideALargerStatement},
+			{"from user_agent_thread_dismissed d where", lockInsideALargerStatement},
+			{"from message_send_request_keys s join comments k", lockInsideALargerStatement},
+			{"from ask_rewrites a where a.question_message is not null", lockInsideALargerStatement},
+			{"from outbox_role_undelivered_notes o where o.message_id is not null", lockInsideALargerStatement},
+			{"from kept_delivery_expiries k where k.post_kind = 'message'", lockInsideALargerStatement},
+			{"from request_keys r where r.recovery ? 'message_id'", lockInsideALargerStatement},
+			{"from refs r join comments m on m.id::text = r.from_id", lockInsideALargerStatement},
+			{"from user_issue_state u where", lockInsideALargerStatement},
+			{"from word_questions q where q.answers like 'message:%'", lockInsideALargerStatement}},
+		"owedQueueSteps":         {{"where q.kind = 'message' and ($1::uuid is null or q.id > $1::uuid)", lockInsideALargerStatement}},
+		"tryCopyMovedPostsBatch": {{"select step, cursor, done from moved_posts_copy for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/moved_posts_copy_rootless.go": {
+		"movedRootlessComments": {{"where not exists (select from thread t where t.id = m.id)", lockInsideALargerStatement}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
 		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/peoplestore/people.go": {

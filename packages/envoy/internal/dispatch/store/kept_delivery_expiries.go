@@ -13,6 +13,9 @@ import (
 
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
 
+const KeptAttemptQueuedSQL = `d.comment_id = k.post_id and d.target = 'role:' || k.role and d.envelope_id = k.envelope_id
+	and d.state = 'queued' and d.session_id is null and d.reply_id is null`
+
 type KeptDeliveryExpiry struct {
 	EnvelopeID string
 	Role       string
@@ -46,8 +49,9 @@ func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryE
 
 func PruneKeptDeliveryExpiries(ctx context.Context, pool *Pool, hold string, holder uuid.UUID) (int64, error) {
 	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_expiries
-		where recorded_at < now() - make_interval(secs => $1)
+		delete from kept_delivery_expiries k
+		where k.recorded_at < now() - make_interval(secs => $1)
+		  and (k.post_kind <> 'comment' or not exists (select 1 from comment_deliveries d where `+KeptAttemptQueuedSQL+`))
 		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
 	`, KeptDeliveryExpiryRetention.Seconds(), hold, holder)
 	return tag.RowsAffected(), err

@@ -519,7 +519,7 @@ var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
-			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
+			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id and ` + releaseOneEdge("r"),
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
 		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
 			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
@@ -552,15 +552,16 @@ var keptCountKeysSQL = func() string {
 // the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
 // of: a graph node by every link whose source it is, a block row of an item by its links, a
 // document block by its tuples, by each tuple whose target it is and by each block_refs row whose
-// target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
-// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
+// target it is and whose types block_ref_listed reads, an artifact by its links, a comment of no
+// issue and no document by its own links and its blocks' (directPost), and a link to a part by the
+// part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
 // an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
 // pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
 // counts reads no row of the counted tables whatever join the planner picks: a join can read its
 // other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
-		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
+		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id and ` + releaseOneEdge("r"),
 		`select r.to_kind, r.to_id from pending_node n join refs r on n.kind = 'block' and r.from_kind = 'lens_block' and r.from_id = n.id`,
 		`select r.to_kind, r.to_id from pending_node n join artifacts a on n.kind = 'artifact' and a.ref_key = n.id
 			join refs r on r.from_kind = 'artifact' and r.from_id = a.id::text`,
@@ -573,6 +574,8 @@ func keptPendingReach(taken string) string {
 		`select b.to_kind, b.to_id from pending_taken t join block_refs b on t.kind = 'document_block'
 			and b.to_kind in ('ask', 'ask_block') and b.to_id = t.key and b.to_types is not null`,
 		`select r.to_kind, r.to_id from pending_taken t join refs r on t.kind = 'artifact' and r.from_kind = 'artifact' and r.from_id = t.key`,
+		`select r.to_kind, r.to_id from pending_comment c join refs r on r.from_kind = '` + string(ItemComment) + `' and r.from_id = c.id`,
+		`select r.to_kind, r.to_id from pending_comment c join comment_block_refs r on r.comment_id = ` + store.CanonicalUUID(`c.id`),
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -589,6 +592,8 @@ func keptPendingReach(taken string) string {
 			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
 		), pending_item (kind, item, block) as (
 			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+		), pending_comment (id) as (
+			select t.key from pending_taken t where t.kind = '` + string(ItemComment) + `'
 		), pending_linked (to_kind, to_id) as (
 			` + strings.Join(linked, "\n\t\t\tunion all\n\t\t\t") + `
 		), pending_reached (ask) as materialized (

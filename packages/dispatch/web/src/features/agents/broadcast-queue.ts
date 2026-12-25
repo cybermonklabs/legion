@@ -2,7 +2,7 @@ import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { api, type WriteBounds } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentCommentsQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -19,7 +19,6 @@ export interface BroadcastSend {
   readonly input: BroadcastRequest;
   readonly key: string;
   readonly selected: readonly string[];
-  readonly picked: boolean;
 }
 
 interface Broadcast {
@@ -61,7 +60,7 @@ const keptBroadcast = shape.record({
 
 function refreshRecipients(client: QueryClient, sessions: readonly string[]): void {
   for (const session of sessions) {
-    void client.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+    void client.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
   }
   void client.invalidateQueries({ queryKey: ["broadcast"] });
 }
@@ -115,10 +114,10 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
   for (const row of rows) {
     const write = ofKind(row, broadcastSend);
     if (write === undefined) continue;
-    const { input, picked, pressed, selected } = write.detail;
+    const { input, pressed, selected } = write.detail;
     const base = {
       id: write.id,
-      send: { input, key: write.key, picked, pressed, selected },
+      send: { input, key: write.key, pressed, selected },
       signingOutElsewhere: write.signingOutElsewhere,
       submittedAt: write.pressedAt,
     };
@@ -148,7 +147,7 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
   writes
     .run({
       ...broadcastWrite(send),
-      detail: { input: send.input, picked: send.picked, pressed, selected: send.selected },
+      detail: { input: send.input, picked: true, pressed, selected: send.selected },
       kind: broadcastSend,
     })
     .catch(() => {});

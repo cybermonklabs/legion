@@ -96,7 +96,7 @@ func (r *seedRun) do(ctx context.Context) error {
 	if err := r.startDraw(); err != nil {
 		return err
 	}
-	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
+	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d posts of issue threads in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
@@ -118,7 +118,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"documents", r.writeDocuments},
 		{"asks", r.writeAsks},
 		{"comments", r.writeComments},
-		{"messages", r.writeMessages},
+		{"issue threads", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
 		{"legion", r.writeLegion},

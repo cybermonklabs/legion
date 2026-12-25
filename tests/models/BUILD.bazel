@@ -67,6 +67,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "post_mirror_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/store/postmirror:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "revocation_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + [

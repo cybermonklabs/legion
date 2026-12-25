@@ -110,7 +110,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
 			arguments := searchQueryArguments(ctx, subject)
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
-			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
+			got := pageRowsAsMain(t, ctx, database, weighted, arguments, nil)
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
 			}

@@ -68,23 +68,26 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				from ask;
 			`)
 		}},
-		{name: "a message", owed: true, write: func(t *testing.T) {
+		{name: "a message whose comment names no node", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
-				with message as (
-					insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'Owed.', 'session:ses_owed')
+				select set_config('dispatch.mirroring', 'on', true);
+				with post as (
+					insert into comments (author, body, direct_session_id, moved)
+					values ('{"kind":"user","id":"alice"}', 'Owed.', 'ses_owed', true)
 					returning id
 				)
 				insert into events (seq, type, actor, payload, notify)
-				select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', message.id::text), false
-				from message;
+				select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', post.id::text), false
+				from post;
 			`)
 		}},
-		{name: "a reply to a message", owed: true, write: func(t *testing.T) {
+		{name: "a reply to a message whose comment names no node", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
+				select set_config('dispatch.mirroring', 'on', true);
 				with reply as (
-					insert into messages (issue_key, author, body, target, in_reply_to)
-					select null, '{"kind":"session","id":"ses_owed"}', 'Answered.', target, id
-					from messages where body = 'Owed.'
+					insert into comments (author, body, direct_session_id, moved, reply_to, answers)
+					select '{"kind":"session","id":"ses_owed"}', 'Answered.', direct_session_id, true, id, id
+					from comments where body = 'Owed.'
 					returning id
 				)
 				insert into events (seq, type, actor, payload, notify)

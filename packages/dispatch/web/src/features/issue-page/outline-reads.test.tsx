@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import {
   artifactBlocksQuery,
@@ -13,7 +12,7 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
-import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
+import type { ArtifactBlock, IssueDetails, ReferenceTarget } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { buildDispatchReference } from "../refs/routes";
@@ -35,7 +34,7 @@ import { coverageRead } from "./spec-filter/spec-fixtures";
 import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 import type { SOURCE_LINES } from "./tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 const useOutlineReadsItself = outlineReads.useOutlineReads;
@@ -63,19 +62,18 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
 }
 
 test("the outline's reads are settled once each read and each document's blocks have answered, a failure among them", async () => {
-  for (const last of ["messages", "blocks"] as const) {
+  for (const last of ["comments", "blocks"] as const) {
     const issue = issueDetails();
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    const messages = Promise.withResolvers<never[]>();
+    const comments = Promise.withResolvers<never[]>();
     const blocks = Promise.withResolvers<never>();
     const spies = [
       spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
-      spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
+      spyOn(api, "listComments").mockReturnValue(comments.promise as never),
       spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
       spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-      spyOn(api, "listIssueMessages").mockReturnValue(messages.promise as never),
       spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
       spyOn(api, "getArtifactBlocks").mockImplementation(
         (id: string) => (id === "artifact-spec" ? blocks.promise : Promise.resolve([])) as never
@@ -86,12 +84,12 @@ test("the outline's reads are settled once each read and each document's blocks 
     const held: Held = {};
     try {
       const view = renderReads(issue, client, held);
-      await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
-      if (last === "messages") blocks.resolve([] as never);
-      else messages.resolve([]);
+      await waitFor(() => expect(api.listComments).toHaveBeenCalled());
+      if (last === "comments") blocks.resolve([] as never);
+      else comments.resolve(TWO_THREADS as never[]);
       await waitFor(() => expect(client.isFetching()).toBe(1));
       expect(held.second?.readsSettled, `settled with the ${last} read still out`).toBe(false);
-      if (last === "messages") messages.reject(new Error("the messages' read failed"));
+      if (last === "comments") comments.reject(new Error("the comments' read failed"));
       else blocks.reject(new Error("the spec's blocks read failed"));
       await waitFor(() =>
         expect(held.second?.readsSettled, `a failed ${last} read held the reads unsettled`).toBe(
@@ -134,7 +132,6 @@ function stubSourceReads(entry: SourceCase) {
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(
       answer("decisions", decisionsRead([]))
     ),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue(answer("messages", []) as never),
     names: spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
       const targets = named !== undefined && refs.includes(named.ref) ? [named] : [];
       return Promise.resolve({ targets }) as never;
@@ -175,23 +172,6 @@ const TASK_BLOCK: ArtifactBlock = {
   to: 1,
   token: "t-held",
   type: "plan_task",
-};
-
-const HELD_MESSAGE: MessageRead = {
-  message: {
-    author: { id: "alice", kind: "user" },
-    body: "The held message.",
-    broadcast_id: null,
-    created_at: "2026-11-05T02:00:00Z",
-    deliveries: [],
-    ...messageCorrectionFields(),
-    id: "message-held",
-    in_reply_to: null,
-    issue_key: issueDetails().key,
-    reply_block: null,
-    target: null,
-  },
-  replies: [],
 };
 
 function sourceCases(): readonly SourceCase[] {
@@ -251,15 +231,6 @@ function sourceCases(): readonly SourceCase[] {
       query: issueCommentsQuery(key).queryKey,
       row: { id: "head-a", words: "The words of head-a." },
       source: "comments",
-    },
-    {
-      answer: [HELD_MESSAGE],
-      issue,
-      line: "messages",
-      message: STATE_LINES.messages_unreadable,
-      query: issueMessagesQuery(key).queryKey,
-      row: { id: "message-held", words: "The held message." },
-      source: "messages",
     },
     ...(["spec", "plan", "verification"] as const).map((role): SourceCase => {
       const id = `artifact-${role}`;

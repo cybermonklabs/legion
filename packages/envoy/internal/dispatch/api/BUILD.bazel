@@ -154,6 +154,109 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+RELEASE_ONE_PARTS = {
+    "direct_post_delivery": [
+        "TestABaseSenderTakesNoReleaseOneAttempt",
+        "TestABroadcastCopyIsADirectPost",
+        "TestACarriedBaseMessageToAnUnknownSessionIsQueued",
+        "TestACommandPostRecordsItsOutcome",
+        "TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced",
+        "TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept",
+        "TestADirectPostCarriesUrgencyInItsAttemptAndFrame",
+        "TestADirectPostCreateAnswersTheOutcomeTheRelaySettled",
+        "TestADirectPostCreateNeedsThePersonScope",
+        "TestADirectPostDeliversOnlyToItsSession",
+        "TestADirectPostFrameCarriesOnlyItsKeys",
+        "TestADirectPostNamesNoOwnedItem",
+        "TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister",
+    ],
+    "direct_thread_writes": [
+        "TestADirectPostsEventsCarryNoProject",
+        "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
+        "TestAKeptSendResumesOnTheRouteItWentOutOn",
+        "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
+        "TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling",
+        "TestAMessageWriteAppendsCommentCreated",
+        "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
+    ],
+    "moved_post_meaning": [
+        "TestAMovedPostIsFoundByMeaningAlone",
+    ],
+    "moved_post_writes_and_attempts": [
+        "TestAMovedPostsReferenceAndWebAddressOpenItsComment",
+        "TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead",
+        "TestAPostThroughAnAgentsTokenIsNeverATurn",
+        "TestAProjectMadeLaterGetsItsPartitionThenItsIndex",
+        "TestAProjectionRowCommitsOnlyWithItsNode",
+        "TestAQueuedIssueMessageReachesItsSessionWhenItRegisters",
+        "TestARelatedCheckFindsAMovedPostByMeaning",
+        "TestARetryInAnotherModeOpensANewAttemptAndADelivery",
+        "TestASecondTakeTheTakesCheckMissesMeetsTheAcceptancesKey",
+        "TestASessionReplyFromACallbackIsACommentReply",
+        "TestASessionsOwnAnswerReachesNoSession",
+        "TestAStopWithdrawsTheLatestDirectPostAttempt",
+        "TestASwitchToAStoppedSessionFailsAndIsNotQueued",
+    ],
+    "legacy_reply_delivery": [
+        "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
+        "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
+        "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
+        "TestTheCommentRelayMarksAPersonsDirectSendOnly",
+    ],
+    "acceptances_and_answer_routes": [
+        "TestADirectPostCountsTowardNoReferencedByCount",
+        "TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt",
+        "TestEachAnswerRouteOfADirectPostChecksTheSessionRule",
+        "TestEachMessageRouteAnswersInItsShapeFromComments",
+    ],
+    "comment_arms_and_route_inventory": [
+        "TestACommentSearchRunsTheMovedPostsArm",
+        "TestEveryCommentArmFeedsOneMeaningList",
+        "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
+        "TestEveryPostReaderIsListed",
+        "TestEveryPostWriterIsInTheReleaseOneCapture",
+    ],
+    "moved_post_readers_and_owners": [
+        "TestALimitedMemberNamesAMovedPostsPersonThroughItsComment",
+        "TestEveryReaderOfAMovedPostReadsItsComment",
+        "TestEveryReleaseOneCommentWriteStoresExactlyOneOwner",
+    ],
+    "direct_post_search": [
+        "TestNoSearchFindsADirectPost",
+    ],
+    "agent_lists_and_side_questions": [
+        "TestReleaseOneTakesWhatEachGuardSkipLeaves",
+        "TestReleaseOneWritesNoMessage",
+        "TestTheAgentInboxCountsWhatTheConversationShows",
+        "TestTheAgentListAnswersTodaysRowShape",
+        "TestTheAgentListFollowsTheSessionRule",
+        "TestTheAgentListShowsNoCommentTheCallerCannotRead",
+        "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
+        "TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage",
+        "TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead",
+        "TestTheCommentThreadsListTakesPersonNone",
+        "TestTheCoveredBlockPickJudgesEachBlockByItsRevision",
+        "TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer",
+    ],
+    "direct_reply_credentials": [
+        "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",
+    ],
+    "inbox_marks": [
+        "TestTheInboxReadTypeMessageReadsAsComment",
+        "TestTheMarkKindMessageReadsAsComment",
+    ],
+    "message_reply_routes": [
+        "TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule",
+    ],
+    "moved_index_and_session_reads": [
+        "TestTheMovedPostsArmWaitsForItsIndex",
+        "TestTheReferenceReadsTreatADirectPostAsADirectMessage",
+        "TestTheSessionRuleReadsADirectPostPastTheSightGate",
+    ],
+}
+
+RELEASE_ONE = [test for tests in RELEASE_ONE_PARTS.values() for test in tests]
+
 ACCESS_CASES = [
     "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
     "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
@@ -191,7 +294,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + RELEASE_ONE + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -381,6 +484,7 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
@@ -475,6 +579,32 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+[
+    go_test_part(
+        name = "api_release_one_%s_test" % name,
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = _API_PART_TAGS,
+    )
+    for name, tests in RELEASE_ONE_PARTS.items()
+]
+
+# keep
+test_suite(
+    name = "api_release_one_test",
+    tests = [":api_release_one_%s_test" % name for name in RELEASE_ONE_PARTS],
 )
 
 # keep
@@ -656,6 +786,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestReleaseOneSendsNoStatementThatNamesAMessageTable",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",

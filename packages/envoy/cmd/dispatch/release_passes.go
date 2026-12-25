@@ -39,7 +39,8 @@ type releasePassEnv struct {
 }
 
 const (
-	documentSearchReleasePass = iota
+	movedPostsCopyReleasePass = iota
+	documentSearchReleasePass
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
@@ -50,6 +51,12 @@ const (
 )
 
 var releasePasses = [...]releasePass{
+	movedPostsCopyReleasePass: {
+		Name: readiness.PassMovedPostsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return copyMovedPosts(ctx, env.Database, copiedBlockTextsBudget)
+		},
+	},
 	documentSearchReleasePass: {
 		Name: readiness.PassDocumentSearchFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {

@@ -46,7 +46,6 @@ import type {
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
-  MessageRead,
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
@@ -279,13 +278,6 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
@@ -332,9 +324,6 @@ const askReferenceQuery = (id: string | undefined) =>
 
 const commentReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
-
-const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
 
 export const architectureQuery = (project: string | undefined) =>
   queryOptions({
@@ -460,7 +449,7 @@ export interface ReferenceData {
   readonly markdownTree: DisplayTree | undefined;
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
+  readonly message: CommentRead | undefined;
   readonly block: GraphReferences | undefined;
   readonly component: ArchitectureComponentRead | undefined;
   readonly sessionTitle: string | undefined;
@@ -512,7 +501,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "ask":
       void queryClient.prefetchQuery(askReferenceQuery(route.id));
@@ -675,7 +664,7 @@ export function useReferenceData(
   const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
   const issue = useReferenceQuery(issueSummary);
   const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
+    message === undefined ? undefined : commentReferenceQuery(message.id)
   );
   const documentSummary =
     document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
@@ -782,7 +771,7 @@ export function useReferenceData(
       ? undefined
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        : messageQueryResult?.data?.comment;
   const blockDeletion =
     documentBlockDeletion ??
     (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
@@ -921,13 +910,13 @@ export function useReferenceTarget(
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.comment.body;
+      authoredTree = message?.comment.body_tree;
       break;
   }
   const headline = useReferenceHeadline(route, authoredTree, authored);
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment" ? comment?.comment : kind === "message" ? message?.comment : undefined;
   const deleted =
     kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
@@ -940,8 +929,8 @@ export function useReferenceTarget(
   if (kind === "message") {
     shown = {
       title: headline?.text,
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.comment.body,
+      descriptionTree: message?.comment.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {

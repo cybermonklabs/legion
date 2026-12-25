@@ -101,13 +101,11 @@ func TestStatementTimings(t *testing.T) {
 		readClosure(t, runner, "the issue with the most links into it and its own content", mostLinked),
 	}
 	documentRead := recordGraphRead(t, runner, "the anchored document's read", documentQuery)
-	messageRead := recordGraphRead(t, runner, "the root message's read", messageQuery)
 	comments := commentLoader.passedBy(t, runner, documentRead)
 	lists := []loaderList{
 		comments,
 		askLoader.passedBy(t, runner, documentRead),
 		blockLoader.passedBy(t, runner, documentRead),
-		messageLoader.passedBy(t, runner, messageRead),
 	}
 	for _, closure := range closures {
 		closure.measure(t, runner)
@@ -314,7 +312,6 @@ type timedLoader struct {
 var (
 	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, mainLoadCommentNodes, "comments", "id::text"}
 	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, mainLoadAskNodes, "asks", "id::text"}
-	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, mainLoadMessageNodes, "messages", "id::text"}
 	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, mainLoadBlockNodes, "document_blocks", "node_id"}
 )
 

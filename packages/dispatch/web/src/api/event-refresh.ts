@@ -10,7 +10,7 @@ import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
-  agentMessagesQuery,
+  agentCommentsQuery,
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
@@ -26,6 +26,7 @@ import {
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type {
+  AgentCommentRow,
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
@@ -43,7 +44,6 @@ import type {
   IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
-  MessageRead,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
@@ -196,6 +196,10 @@ function payloadStrings(event: DispatchEvent, key: string): readonly string[] | 
     : undefined;
 }
 
+function payloadArray(event: DispatchEvent, key: string): readonly unknown[] {
+  const value = payloadValue(event, key);
+  return Array.isArray(value) ? value : [];
+}
 export function rowsOf<Row>(data: unknown): readonly Row[] {
   return Array.isArray(data) ? (data as Row[]) : [];
 }
@@ -431,7 +435,11 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
 
 function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
   const id =
-    event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
+    event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn"
+      ? event.payload.comment_id
+      : payloadString(event, "id");
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
@@ -449,6 +457,26 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   appendRepliedBlock(targets, event);
 }
 
+function appendCommentConversations(targets: RefreshTarget[], event: DispatchEvent): void {
+  const direct = payloadString(event, "direct_session_id");
+  if (direct !== undefined) appendAgentConversation(targets, `session:${direct}`);
+  if (event.type === "comment.withdrawn") {
+    appendWithdrawalConversations(targets, event.payload.session_id, event.payload.comment_id);
+  }
+  if (event.type === "comment.accepted") {
+    appendAgentConversation(targets, `session:${event.payload.session_id}`);
+  }
+  if (event.type === "comment.delivery") {
+    appendAgentConversation(targets, event.payload.target);
+    if (event.payload.session_id !== null) {
+      appendAgentConversation(targets, `session:${event.payload.session_id}`);
+    }
+  }
+  for (const mention of payloadArray(event, "mentions")) {
+    const target = field(mention, "target");
+    if (typeof target === "string") appendAgentConversation(targets, target);
+  }
+}
 function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget {
   const prefix = `${kind}/${id}#`;
   return referencePanels(({ node }) => node.kind === "block" && node.id.startsWith(prefix));
@@ -583,6 +611,8 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn" ||
     event.type === "comment.answered" ||
     event.type === "comment.resolved" ||
     event.type === "comment.reopened" ||
@@ -617,7 +647,7 @@ function movesDocumentInboxRows(event: DispatchEvent): boolean {
 
 function agentConversationKey(target: string | undefined): readonly unknown[] | undefined {
   if (target?.startsWith("session:") && target.length > "session:".length) {
-    return agentMessagesQuery(target.slice("session:".length)).queryKey;
+    return agentCommentsQuery(target.slice("session:".length)).queryKey;
   }
   return undefined;
 }
@@ -632,33 +662,33 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
 function appendWithdrawalConversations(
   targets: RefreshTarget[],
   sessionId: string,
-  messageId: string
+  postId: string
 ): void {
   targets.push(
-    { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
+    { exact: true, queryKey: agentCommentsQuery(sessionId).queryKey },
     {
       queryKey: ["agents"],
       when: (data, { queryKey }) => {
         const session = queryKey[1];
         if (
           queryKey.length !== 3 ||
-          queryKey[2] !== "messages" ||
+          queryKey[2] !== "comments" ||
           typeof session !== "string" ||
           session === sessionId ||
           !Array.isArray(data)
         ) {
           return false;
         }
-        const reads = data as readonly MessageRead[];
-        for (let index = 0; index < reads.length; index += 1) {
-          const read = reads[index];
-          if (read === undefined) continue;
-          if (read.message.id === messageId) return true;
-          const { replies } = read;
+        const rows = data as readonly AgentCommentRow[];
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = rows[index];
+          if (row === undefined) continue;
+          if (row.id === postId) return true;
+          const { replies } = row;
           if (replies == null) continue;
           for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
             const reply = replies[replyIndex];
-            if (reply !== undefined && reply.id === messageId) return true;
+            if (reply !== undefined && reply.id === postId) return true;
           }
         }
         return false;
@@ -679,6 +709,33 @@ function isMessageEvent(event: DispatchEvent): boolean {
   );
 }
 
+function appendMovedPostReads(targets: RefreshTarget[], event: DispatchEvent): void {
+  const id = payloadString(event, "id") ?? payloadString(event, "message_id");
+  if (id !== undefined) {
+    targets.push({ queryKey: ["comment", id] });
+    if (event.type === "message.edited" || event.type === "message.deleted") {
+      targets.push(itemBlockReads("message", id), itemBlockReads("comment", id));
+    }
+  }
+  const answered = payloadString(event, "in_reply_to");
+  if (answered !== undefined) {
+    targets.push({ queryKey: ["comment", answered] });
+  }
+}
+
+function directConversationTargets(
+  event: DispatchEvent,
+  viewer: string | undefined
+): RefreshTarget[] {
+  const targets: RefreshTarget[] = [{ queryKey: ["broadcast"] }];
+  if (event.type === "message.answered" || event.type === "comment.answered") {
+    targets.push({ queryKey: userAgentStateQuery().queryKey });
+  }
+  if (movesInboxThreads(event, viewer)) {
+    targets.push({ queryKey: myRepliesKey });
+  }
+  return targets;
+}
 const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
   "comment.created": true,
   "comment.answered": true,
@@ -951,6 +1008,7 @@ export const QUESTION_MAP_RULES: Record<
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
+  "comment.accepted": "none",
   "comment.anchor_refreshed": "none",
   "comment.answered": "none",
   "comment.created": "none",
@@ -959,6 +1017,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.edited": "none",
   "comment.reopened": "none",
   "comment.resolved": "none",
+  "comment.withdrawn": "none",
   "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
@@ -1170,6 +1229,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
@@ -1330,13 +1390,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       }
       targets.push({ queryKey });
     }
-    targets.push({ queryKey: ["broadcast"] });
-    if (event.type === "message.answered") {
-      targets.push({ queryKey: userAgentStateQuery().queryKey });
-    }
-    if (movesInboxThreads(event, viewer)) {
-      targets.push({ queryKey: myRepliesKey });
-    }
+    appendMovedPostReads(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
+    return targets;
+  }
+  if (
+    event.issue_key === null &&
+    (event.artifact_id === null || event.artifact_id === undefined) &&
+    isCommentLikeEvent(event)
+  ) {
+    const targets: RefreshTarget[] = [];
+    appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
     return targets;
   }
   if (event.issue_key === null) {
@@ -1535,6 +1601,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", document] });
     }
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
     appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
@@ -1551,13 +1618,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push({ queryKey: ["issue-messages", key] }, { queryKey: ["issue-message", key] });
-    if (event.type === "message.edited" || event.type === "message.deleted") {
-      const id = payloadString(event, "id");
-      if (id !== undefined) {
-        targets.push(itemBlockReads("message", id));
-      }
-    }
+    targets.push({ queryKey: ["comments", key] });
+    appendMovedPostReads(targets, event);
     appendRepliedBlock(targets, event);
     return targets;
   }

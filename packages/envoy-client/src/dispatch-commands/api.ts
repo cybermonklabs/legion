@@ -39,7 +39,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/asks/{id}/answer", commands: ["answer"] },
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
+  // issue-update posts a closing reason there too (`issues.ts`).
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/comments",
+    commands: ["comment", "suggest", "issue-update"],
+  },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
@@ -55,14 +60,18 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
   { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/messages", commands: ["message"] },
+  { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
   {
     method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
-    commands: ["message", "issue-update"],
+    pattern: "/api/v1/agents/{session}/artifacts",
+    commands: ["message", "comment"],
   },
-  { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/artifacts", commands: ["message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  // A direct post, and a session's answer to one (`dispatch comment --session`, a bare
+  // `--reply-to`).
+  { method: "POST", pattern: "/api/v1/agents/{session}/comments", commands: ["comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   {

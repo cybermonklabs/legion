@@ -52,7 +52,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"issue and document events", w.writeItemEvents},
 		{"asks", w.writeEvalAsks},
 		{"comments", w.writeComments},
-		{"messages", w.writeMessages},
+		{"issue messages", w.writeMessages},
 		{"event order", w.orderEvents},
 		{"counters", w.settleCounters},
 	}
@@ -308,7 +308,7 @@ func (w *seedWriter) writeLinks(ctx context.Context) error {
 		case LinkRelates:
 			comment := relatesComment(link)
 			comment.Author, comment.CreatedAt = w.creator(), at
-			if err := w.writeComment(ctx, comment); err != nil {
+			if err := w.writeComment(ctx, ItemID("comment", comment.ID), comment, ""); err != nil {
 				return fmt.Errorf("%s relating to %s: %w", link.From, link.To, err)
 			}
 		default:
@@ -546,15 +546,14 @@ func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, p
 
 func (w *seedWriter) writeComments(ctx context.Context) error {
 	for _, comment := range w.seed.Comments {
-		if err := w.writeComment(ctx, comment); err != nil {
+		if err := w.writeComment(ctx, ItemID("comment", comment.ID), comment, ""); err != nil {
 			return fmt.Errorf("comment %s: %w", comment.ID, err)
 		}
 	}
 	return nil
 }
 
-func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
-	id := ItemID("comment", comment.ID)
+func (w *seedWriter) writeComment(ctx context.Context, id string, comment Comment, target string) error {
 	where := ownerOf(comment.Owner)
 	actor := w.actor(comment.Author)
 	author, err := w.actorJSON(comment.Author)
@@ -592,11 +591,20 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	if err := w.indexItem(ctx, refs.ItemComment, id, comment.Body, comment.CreatedAt); err != nil {
 		return err
 	}
+	var mentions []model.Mention
+	if target != "" {
+		if _, err := w.tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'btw')
+		`, id, target); err != nil {
+			return fmt.Errorf("its mention of %s: %w", target, err)
+		}
+		mentions = []model.Mention{{Target: target, Delivery: "btw"}}
+	}
 	body, truncated := model.EventBody(comment.Body)
 	created := model.CommentEventPayload{
 		Comment: model.Comment{
 			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: w.actor(comment.Author),
-			Body: body, CreatedAt: comment.CreatedAt,
+			Body: body, CreatedAt: comment.CreatedAt, Mentions: mentions,
 		},
 		BodyTruncated: truncated,
 	}
@@ -620,34 +628,9 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 
 func (w *seedWriter) writeMessages(ctx context.Context) error {
 	for _, message := range w.seed.Messages {
-		id := ItemID("message", message.ID)
-		author, err := w.actorJSON(message.Author)
-		if err != nil {
-			return err
-		}
-		target := nullable(sessionRoute(message.To))
-		if _, err := w.tx.Exec(ctx, `
-			insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3::jsonb, $4, $5, $6)
-		`, id, message.Issue, author, message.Body, target, message.CreatedAt); err != nil {
+		comment := Comment{ID: message.ID, Owner: message.Issue, Author: message.Author, Body: message.Body, CreatedAt: message.CreatedAt}
+		if err := w.writeComment(ctx, ItemID("message", message.ID), comment, sessionRoute(message.To)); err != nil {
 			return fmt.Errorf("message %s: %w", message.ID, err)
-		}
-		if err := w.indexItem(ctx, refs.ItemMessage, id, message.Body, message.CreatedAt); err != nil {
-			return fmt.Errorf("message %s: %w", message.ID, err)
-		}
-		body, truncated := model.EventBody(message.Body)
-		issue := message.Issue
-		payload, err := json.Marshal(model.MessageEventPayload{
-			Message: model.Message{
-				ID: id, IssueKey: &issue, Author: w.actor(message.Author), Body: body, Target: target,
-				CreatedAt: message.CreatedAt,
-			},
-			BodyTruncated: truncated,
-		})
-		if err != nil {
-			return err
-		}
-		if err := w.writeEvent(ctx, owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt); err != nil {
-			return fmt.Errorf("message %s's event: %w", message.ID, err)
 		}
 	}
 	return nil

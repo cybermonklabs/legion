@@ -2,17 +2,14 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import { movedThreads } from "../../__tests__/comment-fixture";
 import {
   alice,
   BODY,
   commentA,
   endAsAReload,
-  goneIn,
-  goneLead,
   HELD,
   type Held,
-  inTheTab,
   keptLineNaming,
   listTurn,
   movedNote,
@@ -44,7 +41,7 @@ const HOST = "docked composer";
 
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
-const MOVED_NOTE = movedNote("message", "as a reply");
+const MOVED_NOTE = movedNote("comment", "as a reply");
 
 const WRITTEN_FOR_ISSUE =
   "This message was written for CORE-1. Go back to it to send it, or discard it.";
@@ -75,13 +72,12 @@ const replyToA: ReplyTarget = {
   actor: alice,
   excerpt: "Message A",
   id: messageA.id,
-  parentKind: "message",
+  parentKind: "comment",
 };
 
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
-  readonly createMessage: Mock<typeof api.createMessage>;
-  readonly dropMessageA: () => Promise<void>;
+  readonly revalidate: (includeA: boolean) => Promise<void>;
   readonly mount: () => void;
   readonly reload: () => Promise<void>;
   readonly restore: () => void;
@@ -93,19 +89,19 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
   const user = userEvent.setup();
   let queryClient = signedIn ? signedInAsReader(newQueryClient()) : newQueryClient();
   const reads = stubLists({
-    comments: phone ? [commentA] : [],
-    messages: [
-      { message: messageA, replies: [] },
-      { message: messageB, replies: [] },
+    comments: [
+      ...(phone ? [commentA] : []),
+      ...movedThreads([
+        { message: messageA, replies: [] },
+        { message: messageB, replies: [] },
+      ]),
     ],
   });
   const createComment = spyOn(api, "createComment");
-  const createMessage = spyOn(api, "createMessage");
   if (stopped !== undefined) {
-    await stopSend(queryClient, DOCKED_KEY, stopped, [createComment, createMessage]);
+    await stopSend(queryClient, DOCKED_KEY, stopped, [createComment]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  createMessage.mockRejectedValue(REFUSAL);
   const restoreViewport = phone ? stubViewport(PHONE_WIDTH) : () => {};
   let unmount = () => {};
   const mount = () => {
@@ -116,15 +112,17 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
   await listed();
   return {
     createComment,
-    createMessage,
-    dropMessageA: async () => {
-      reads.lists.messages = [{ message: messageB, replies: [] }];
-      await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
-      await waitFor(() =>
-        expect(document.querySelector('[data-turn="message:message-1"]')).toBe(null)
-      );
-    },
     mount,
+    revalidate: async (includeA) => {
+      reads.lists.comments = [
+        ...(phone ? [commentA] : []),
+        ...movedThreads([
+          ...(includeA ? [{ message: messageA, replies: [] }] : []),
+          { message: messageB, replies: [] },
+        ]),
+      ];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+    },
     reload: async () => {
       endAsAReload(unmount);
       unmount = () => {};
@@ -136,7 +134,6 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
       unmount();
       restoreViewport();
       createComment.mockRestore();
-      createMessage.mockRestore();
       reads.restore();
     },
     unmount: () => unmount(),
@@ -146,17 +143,23 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
 
 async function listed(): Promise<void> {
   await waitFor(() =>
-    expect(document.querySelector('[data-turn="message:message-2"]')).not.toBe(null)
+    expect(document.querySelector('[data-turn="comment:message-2"]')).not.toBe(null)
   );
 }
 
 function turn(id: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const element = document.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
   if (element === null) throw new Error(`expected ${id}'s turn`);
   return element;
 }
 
-const composer = () => screen.getByRole("form", { name: "Comment composer" });
+function composer(): HTMLElement {
+  const docked = screen
+    .getAllByRole("form", { name: "Comment composer" })
+    .filter((form) => form.closest("[data-turn]") === null);
+  if (docked.length !== 1) throw new Error(`expected one docked composer, found ${docked.length}`);
+  return docked[0] as HTMLElement;
+}
 const field = () =>
   within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
@@ -301,13 +304,13 @@ for (const held of HELD) {
     const page = await openDocked(held === "stopped" ? sentRequest(BODY, replyToA) : undefined);
     try {
       await holdAtReplyA(page, held);
-      const sent = page.createMessage.mock.calls.length;
+      const sent = page.createComment.mock.calls.length;
       await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
       expect({
         note: note(),
         quoted: quoted(),
         retry: retryOffered(),
-        sent: page.createMessage.mock.calls.length,
+        sent: page.createComment.mock.calls.length,
         text: field().value,
       }).toEqual({ ...ownMoveOffReply[held], quoted: "none", sent, text: BODY });
     } finally {
@@ -416,63 +419,37 @@ for (const held of HELD) {
   });
 }
 
-test(`${HOST} · the message replied to leaves the list · typed`, async () => {
-  const page = await openDocked(undefined, false, true);
+test(`${HOST} · a refetch omits the replied-to thread · typed`, async () => {
+  const page = await openDocked();
   try {
     await holdAtReplyA(page, "typed");
-    await reply(page.user, messageB.id);
-    const prefill = field().value;
-    await page.dropMessageA();
-    expect({ ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() }).toEqual({
-      discard: true,
-      kept: true,
-      line: `${goneLead("message")}${BODY}`,
-      pressReply: false,
-      quoted: "B",
-      use: false,
-    });
-    await page.user.click(within(composer()).getByRole("button", { name: "Discard my draft" }));
-    const after = { ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() };
-    expect({ ...after, text: field().value }).toEqual({
-      discard: false,
-      kept: false,
-      line: undefined,
-      pressReply: false,
-      quoted: "B",
-      text: prefill,
-      use: false,
-    });
+    await page.revalidate(false);
+    expect(turn(messageA.id)).toHaveTextContent("Message A");
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
+    await page.revalidate(true);
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
+    expect(page.createComment).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }
 });
 
-test(`${HOST} · the message replied to leaves the list, then Cancel reply · typed`, async () => {
-  const page = await openDocked(undefined, false, true);
+test(`${HOST} · a refetch omits the replied-to thread, then Cancel reply and Reply again · typed`, async () => {
+  const page = await openDocked();
   try {
     await holdAtReplyA(page, "typed");
-    await reply(page.user, messageB.id);
-    await page.dropMessageA();
+    await page.revalidate(false);
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
     await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
-    expect({ ...goneIn(composer()), quoted: quoted(), text: field().value }).toEqual({
-      discard: true,
-      line: `${goneLead("message")}${BODY}`,
-      pressReply: false,
-      quoted: "none",
-      text: "",
-      use: true,
-    });
-    await page.user.click(within(composer()).getByRole("button", { name: "Use it here" }));
-    const after = { ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() };
-    expect({ ...after, text: field().value }).toEqual({
-      discard: false,
-      kept: false,
-      line: undefined,
-      pressReply: false,
-      quoted: "none",
-      text: BODY,
-      use: false,
-    });
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "none", text: BODY });
+    await reply(page.user, messageA.id);
+    expect(quoted()).toBe("A");
+    await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "none", text: BODY });
+    expect(page.createComment).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }

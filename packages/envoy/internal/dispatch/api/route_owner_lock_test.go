@@ -49,7 +49,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the named version route", route: "POST /api/v1/artifacts/{id}/versions (createNamedVersion)", ready: readyNamedVersion},
 	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit},
 	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry},
-	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry},
+	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMessageRetry},
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
@@ -305,7 +305,7 @@ func readyMessageRetry(t *testing.T, base routeFixture) lockedItemWrite {
 			}
 		},
 		func(t *testing.T, _ pgx.Tx, fixture itemRowFixture, messageID string) {
-			if attempts := fixture.rowCount(t, `select count(*) from message_deliveries where message_id = $1`, messageID); attempts != 1 {
+			if attempts := fixture.rowCount(t, `select count(*) from comment_deliveries where comment_id = $1`, messageID); attempts != 1 {
 				t.Fatalf("the message holds %d attempts while this test holds its issue's lock, want its one "+
 					"first attempt: the Retry committed its claim under a writer holding that owner", attempts)
 			}

@@ -71,16 +71,12 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 
 func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
-	var commentIDs, messageIDs []string
+	var commentIDs []string
 	for index, result := range results {
-		switch result.Kind {
-		case "comment":
-			commentIDs = append(commentIDs, result.ID)
-		case "message":
-			messageIDs = append(messageIDs, result.ID)
-		default:
+		if result.Kind != "comment" {
 			continue
 		}
+		commentIDs = append(commentIDs, result.ID)
 		indexByItem[[2]string{result.Kind, result.ID}] = index
 	}
 	if len(indexByItem) == 0 {
@@ -89,9 +85,7 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 	rows, err := q.Query(ctx, `
 		select 'comment', id::text, author
 		from comments where id = any($1::uuid[])
-		union all
-		select 'message', id::text, author from messages where id = any($2::uuid[])
-	`, commentIDs, messageIDs)
+	`, commentIDs)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}

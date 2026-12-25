@@ -878,6 +878,51 @@ test("a pointer prompt the engine holds past the row window still has its row st
   await turn("turn-after-slow-pointer", 1)
 }, 20_000)
 
+test("a person's row stored after its turn started is pointed at when that turn's first request is its last", async () => {
+  const card = "the canary moved to the second ring"
+  const words = "is the canary still green"
+  const sent = submits.length
+  const { engine, turnStart, turnComplete } = started()
+  await turnStart(engine, { text: "go", turnId: "turn-unread-card" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  await runStep({ turnId: "turn-unread-card", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect((await message(card)).as).toBe("row")
+  const held = Promise.withResolvers<void>()
+  holdNextPrompt = held
+  await turnComplete(
+    engine,
+    {
+      answer: "done",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn-unread-card",
+    },
+    async (e) => ({ text: e.answer }),
+  )
+  await until("the pointer submit to be in flight", () => holdNextPrompt === undefined)
+
+  const writing = message(words, undefined, "person")
+  await turnStart(engine, { text: "go", turnId: "turn-pointer" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  held.resolve()
+  expect((await writing).as).toBe("row")
+  await runStep({ turnId: "turn-pointer", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  await turnComplete(
+    engine,
+    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-pointer" },
+    async (e) => ({ text: e.answer }),
+  )
+
+  await until("the prompt at the person's unread row", () => submits.length === sent + 2)
+  expect(promptLike(submits[sent + 1]?.text)).toBe(
+    promptLike(unreadRowPrompt([{ kind: "person", messageId: MESSAGE, text: words }])),
+  )
+  await turn("turn-after-person-pointer", 1)
+})
+
 test("session.state answers the interactive flag, current main-loop turn and unreleased row ids", async () => {
   const { server } = started()
   expect(await server.request("session.state", undefined)).toEqual({
@@ -892,9 +937,10 @@ test("session.state answers the interactive flag, current main-loop turn and unr
       turnId: "state-turn",
       unread: [],
     })
+    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await message("not yet read", undefined, "person")).as).toBe("row")
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
-    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+    await runStep({ turnId: "state-turn", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
   })
 })
@@ -912,8 +958,9 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   const { engine, server, turnStart, turnComplete } = started()
   const old = "withdraw-the-person"
   await turnStart(engine, { text: "go", turnId: old }, async (e) => ({ turnId: e.turnId }))
-  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
   await runStep({ turnId: old, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
+  await runStep({ turnId: old, index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   const unread = "This row was stored after the request."
   expect((await message(unread, undefined, "person")).as).toBe("row")
   expect((await message("unread agent card")).as).toBe("row")

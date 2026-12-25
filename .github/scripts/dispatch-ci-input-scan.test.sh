@@ -92,20 +92,20 @@ assets = work / 'assets'
 assets.mkdir()
 command = [sys.executable, str(inventory)]
 rows = subprocess.check_output([*command, 'rows'], text=True).splitlines()
-assert len(rows) == 10
+assert len(rows) == 11
 for row in rows:
     name, commit, variant = row.split('\t')
     for platform in ('linux-amd64', 'linux-arm64'):
         (assets / f'{name}-{commit}-{platform}-{variant}.tar.zst').write_bytes(b'fixture')
 verify = [*command, 'verify', str(assets)]
-assert len(subprocess.check_output(verify, text=True).splitlines()) == 20
+assert len(subprocess.check_output(verify, text=True).splitlines()) == 22
 asset = next(assets.glob('*-linux-arm64-*.tar.zst'))
 base = asset.name.split('-')[0]
 asset.rename(assets / asset.name.replace(base, 'dispatch_unexpected_source', 1))
-assert len(list(assets.iterdir())) == 20
+assert len(list(assets.iterdir())) == 22
 result = subprocess.run(verify, capture_output=True, text=True)
 assert result.returncode == 1 and 'inventory does not match' in result.stderr, result
-print('inventory: exact set accepted; different set of twenty refused')
+print('inventory: exact set accepted; different set of twenty-two refused')
 PY
 }
 

@@ -80,6 +80,8 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+		// Boot pass.
+		ensureMovedCommentVectorPartitions(ctx, database)
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
@@ -139,6 +141,7 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
+			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
@@ -205,6 +208,12 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			return err
 		case <-pause.C:
 		}
+	}
+}
+
+func ensureMovedCommentVectorPartitions(ctx context.Context, database *store.Store) {
+	if err := database.EnsureMovedCommentVectorPartitions(ctx); err != nil {
+		slog.Error("dispatch: give each project its partition of moved_comment_vectors; the index pass makes the ones left", "error", err)
 	}
 }
 

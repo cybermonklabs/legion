@@ -378,6 +378,112 @@
       "inputs": []
     },
     {
+      "id": "post-mirror",
+      "kind": "quint",
+      "protocol": "The mirror triggers and the copy of the moved posts of release 1 keep a moved post's message side and comment side equal while the base and release 1 serve one database.",
+      "owner": "INFRA-9373",
+      "dir": "packages/envoy/internal/dispatch/store/postmirror",
+      "code": [
+        "packages/envoy/internal/dispatch/store/migrations/20261224170020_mirror_functions.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170021_owed_records_mirroring_guard.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170022_thread_records_mirroring_guard.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170023_messages_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170024_comments_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170025_comment_mentions_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170026_message_deliveries_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170027_comment_deliveries_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170028_message_blocks_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170029_comment_blocks_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170030_message_block_state_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170031_comment_block_state_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170032_message_block_refs_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170033_comment_block_refs_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170034_post_body_history_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170035_going_request_posts_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170036_user_agent_thread_dismissed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170037_user_agent_comment_thread_dismissed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170038_message_send_request_keys_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170039_comment_send_request_keys_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170040_ask_rewrites_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170041_outbox_role_undelivered_notes_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170042_kept_delivery_expiries_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170043_request_keys_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170044_refs_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170045_user_issue_state_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170046_word_questions_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170047_block_grammar_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170048_refs_decisions_forms_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170049_refs_decisions_forms_seed_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170050_refs_forms_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170051_refs_grammar_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170052_refs_result_forms_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170053_refs_store_forms_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170054_embeddings_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170055_embedding_window_states_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170057_comments_moved_delete_key.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170104_mirror_functions_one_source_person_mentions.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170105_one_source_relay_mirroring_guard.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170106_refs_one_source_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170107_refs_one_source_seed_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170108_item_person_mentions_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170109_mirror_carry_arm.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261224170110_moved_posts_copy.up.sql",
+        "packages/envoy/internal/dispatch/store/moved_posts_copy.go",
+        "packages/envoy/internal/dispatch/store/moved_posts_copy_rootless.go",
+        "packages/envoy/internal/dispatch/store/storetest/moved_posts.go"
+      ],
+      "quint": { "main": "post_mirror.qnt", "module": "post_mirror", "tests": ["post_mirror.qnt"] },
+      "properties": [
+        { "name": "sidesEqualAfterCopy", "kind": "hold" },
+        { "name": "noEcho", "kind": "hold" },
+        { "name": "noLostWrite", "kind": "hold" },
+        { "name": "onlyMovedPostsMirror", "kind": "hold" },
+        { "name": "owedTogether", "kind": "hold" },
+        { "name": "indexedOnce", "kind": "hold" },
+        { "name": "embeddedOnce", "kind": "hold" },
+        { "name": "writeDuringCopy", "kind": "witness" },
+        { "name": "embedBeforePark", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "one-direction",
+          "patch": "packages/envoy/internal/dispatch/store/postmirror/faults/one-direction.patch",
+          "violates": "sidesEqualAfterCopy"
+        },
+        {
+          "name": "settle-one-side",
+          "patch": "packages/envoy/internal/dispatch/store/postmirror/faults/settle-one-side.patch",
+          "violates": "owedTogether"
+        },
+        {
+          "name": "twin-eligible",
+          "patch": "packages/envoy/internal/dispatch/store/postmirror/faults/twin-eligible.patch",
+          "violates": "embeddedOnce"
+        },
+        {
+          "name": "copy-without-share",
+          "patch": "packages/envoy/internal/dispatch/store/postmirror/faults/copy-without-share.patch",
+          "violates": "noLostWrite"
+        },
+        {
+          "name": "echo-guard-off",
+          "patch": "packages/envoy/internal/dispatch/store/postmirror/faults/echo-guard-off.patch",
+          "violates": "noEcho"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "45s",
+          "simulate": { "seed": "0x51a7", "samples": 2000, "steps": 40 }
+        },
+        "deep": {
+          "simulate": { "samples": 50000, "steps": 60, "timeout": "30m" },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "delivery-promise",
       "kind": "quint",
       "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps; this row checks its profiles without a restore.",

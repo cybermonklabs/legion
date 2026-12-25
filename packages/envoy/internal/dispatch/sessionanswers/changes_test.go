@@ -63,7 +63,7 @@ func (f *answersFixture) position(t *testing.T) Position {
 // read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
-	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read %s's answers after %+v: %v", session, after, err)
 	}
@@ -74,7 +74,7 @@ func (f *answersFixture) changesSince(t *testing.T, session string, after Positi
 // id: what an after read must name an item it touched as.
 func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
 	t.Helper()
-	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false)
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("list %s's answers: %v", session, err)
 	}
@@ -456,11 +456,11 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 
 // touchedItemIndexes are the indexes an after read's render may read events through: each kind's
 // index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// session's failed receipts (failed_receipt_ids). The comment arm's type matches
-// events_comment_state's predicate as well as events_comment_created_id's, so it may take either.
+// message events' for the events of a message a build before release 1 wrote. The comment arm's
+// type matches events_comment_state's predicate as well as events_comment_created_id's, so it may
+// take either.
 var touchedItemIndexes = []string{
 	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
-	"events_session_failed_message_deliveries",
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
@@ -488,7 +488,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 // under the plan made for its values, both run, the render and the reach read events only through
 // the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
 // fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week. The control is the full read (query), which reads the session's window
+// deliveries of a week. The control is the full read (queries), which reads the session's window
 // through its topic: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
@@ -500,11 +500,12 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
-	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
+	// A message the fixture writes is the comment with the same id, which the after read touches as
+	// a comment.
+	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID, f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
 		answersReader, since, agentTopic(answersReader),
-		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
+		[]string{f.items.answered.ID, f.items.declined.ID}, comments, comments,
 		serverVisibility,
 	}
 	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
@@ -513,11 +514,11 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		arguments       []any
 		control         bool
 	}{
-		{"an after read's render", renderQuery, touched, false},
-		{"an after read's render with command outcomes", commandRenderQuery, touched, false},
-		{"an after read's reach", reachQuery, touched, false},
-		{"an after read's reach with command outcomes", commandReachQuery, touched, false},
-		{"the full read", query, full, true},
+		{"an after read's render", renderQueries.of(legacyReader), touched, false},
+		{"an after read's render with command outcomes", renderQueries.of(commandReader), touched, false},
+		{"an after read's reach", reachQueries.of(legacyReader), touched, false},
+		{"an after read's reach with command outcomes", reachQueries.of(commandReader), touched, false},
+		{"the full read", queries.of(legacyReader), full, true},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
 		for _, plan := range []struct {
@@ -554,7 +555,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
 	for read := range 2 {
-		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
 		if err != nil {
 			t.Fatalf("after read %d: %v", read+1, err)
 		}
@@ -562,7 +563,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 			t.Fatalf("after read %d names %v changed, want the edited comment", read+1, change.Changed)
 		}
 	}
-	for name, statement := range map[string]string{"the render": renderQuery, "the reach": reachQuery} {
+	for name, statement := range map[string]string{"the render": renderQueries.of(legacyReader), "the reach": reachQueries.of(legacyReader)} {
 		var generic, custom int64
 		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
 			statement).Scan(&generic, &custom); err != nil {
@@ -596,11 +597,11 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		f.send()
 	}
 	sparse(cursor.ID+100, maxAfterEvents)
-	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false); err != nil {
+	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false, false); err != nil {
 		t.Fatalf("an after read with %d events after its cursor: %v, want it read", maxAfterEvents, err)
 	}
 	sparse(f.newest(t)+100, 1)
-	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false)
+	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}

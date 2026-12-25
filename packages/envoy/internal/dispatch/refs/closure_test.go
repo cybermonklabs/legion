@@ -519,10 +519,7 @@ func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
 		count, parts int
 	}{{ItemComment, 2000, 3}, {ItemMessage, 300, 2}, {ItemAsk, 300, 3}}
 	for _, item := range items {
-		itemTables, err := item.kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
+		itemTables := testTables(t, item.kind)
 		for index := range item.count * 11 {
 			owner := "CORE-1"
 			if index >= item.count {
@@ -620,7 +617,6 @@ var (
 		"block_refs":         "block_refs_to_block_range",
 		"ask_block_refs":     "ask_block_refs_to_block_range",
 		"comment_block_refs": "comment_block_refs_to_block_range",
-		"message_block_refs": "message_block_refs_to_block_range",
 	}
 	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
 	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
@@ -873,10 +869,7 @@ func memberOf(members []Member, refKey string) (Member, bool) {
 
 func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey string) {
 	t.Helper()
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatal(err)
-	}
+	tables := testTables(t, kind)
 	column := "body"
 	if kind == ItemAsk {
 		column = "question"

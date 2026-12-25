@@ -104,7 +104,13 @@ function BroadcastRecipientRow({
       return holdThrough(read, press);
     },
     method: "POST",
-    write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
+    write: (mode, bounds) =>
+      api.createCommentDelivery(
+        recipient.message.id,
+        `session:${recipient.session_id}`,
+        mode,
+        bounds
+      ),
   });
   const retrying = retry.isPending || drawing;
   const replies = recipient.replies ?? [];
@@ -174,7 +180,7 @@ function BroadcastRecipientRow({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("comment", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText

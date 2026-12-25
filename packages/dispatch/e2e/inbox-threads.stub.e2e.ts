@@ -84,6 +84,11 @@ repliesList(
     );
     await expect(
       control(page, CONTROL.chip).and(
+        page.getByRole("button", { name: /^Remove Type: .* filter$/ })
+      )
+    ).toHaveCount(1);
+    await expect(
+      control(page, CONTROL.chip).and(
         page.getByRole("button", { name: "Remove Type: Threads filter" })
       )
     ).toHaveCount(1);
@@ -151,8 +156,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
       "Threads",
       7,
       [
-        ["comment", 2],
-        ["message", 1],
+        ["comment", 3],
         ["agent", 4],
       ],
     ],

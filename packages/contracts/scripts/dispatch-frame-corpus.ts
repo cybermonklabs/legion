@@ -1,3 +1,15 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const directPostKinds: readonly string[] = [
+  "direct post",
+  "reply in a direct conversation",
+  "broadcast copy",
+  "Ask Rewrite side question",
+  "Define side question",
+  "carried direct post",
+];
+
 const uuid = "11111111-1111-4111-8111-111111111111";
 const person = { kind: "user", id: "alice" };
 const delegatedActor = {
@@ -154,12 +166,37 @@ function changed(base: Json, path: readonly string[], replacement: Json | undefi
 
 export type DispatchFrameCase = { readonly name: string; readonly payload: string };
 
+const directPostFramesFile = resolve(
+  import.meta.dir,
+  "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json"
+);
+
+function directPostBases(): [string, Json, number][] {
+  if (!existsSync(directPostFramesFile)) return [];
+  const entries = JSON.parse(readFileSync(directPostFramesFile, "utf8")) as {
+    kind: string;
+    withheld?: boolean;
+    frame: Json;
+  }[];
+  return entries
+    .filter((entry) => entry.withheld !== true)
+    .map((entry): [string, Json, number] => {
+      if (!directPostKinds.includes(entry.kind)) {
+        throw new Error(
+          `the frames fixture holds a frame of kind "${entry.kind}", none of the six`
+        );
+      }
+      return [entry.kind, entry.frame, 3];
+    });
+}
+
 export function dispatchFrameCorpus(): DispatchFrameCase[] {
   const bases: readonly [string, Json, number][] = [
     ["targeted message", targetedMessage, 3],
     ["conversation message", conversationMessage, 3],
     ["targeted comment", targetedComment, 3],
     ["outbox event", outboxEvent, 2],
+    ...directPostBases(),
   ];
   const cases: DispatchFrameCase[] = [];
   for (const [name, base, depth] of bases) {

@@ -454,6 +454,22 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, document).Scan(&comment); err != nil {
 		t.Fatalf("write the comment: %v", err)
 	}
+	// A message to a role no attempt has brought to a session yet, with the post the copy carried
+	// from it, both written under the mirroring guard as the copy writes them: the comment pass
+	// states the post's node between alice and the role, and the owner move's drive gives it an
+	// owner.
+	if _, err := database.Pool.Exec(ctx, `
+		select set_config('dispatch.mirroring', 'on', true);
+		with carried as (
+			insert into messages (author, body, target)
+			values ('{"kind":"user","id":"alice"}', 'For the sizer.', 'role:sizer')
+			returning id, author, body, created_at
+		)
+		insert into comments (id, author, body, created_at, carried_role, moved)
+		select id, author, body, created_at, 'role:sizer', true from carried;
+	`); err != nil {
+		t.Fatalf("write the message to a role and the post the copy carried from it: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into user_agent_state (login, session_id, cleared_before) values ('alice', 'ses_sized', now())
 	`); err != nil {
@@ -724,6 +740,8 @@ const (
 	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
+	ownerMoveDrive     = "refs/comment_nodes.go#RestateOwnerMoves, from the comment pass's owner moves"
+	partiesFillDrive   = "graphcensus/comment_pass.go#fillDirectPostParties"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
 )
 
@@ -800,18 +818,24 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Database: database, Drive: backfill(backfillBlockRefs),
 		Counts: map[StoredKind][]string{{refs.BlockNodeKind, "mentions"}: {"block_ref"}},
 	}, {
+		// The comment pass states the comment, the two the mirror carried from the message and its
+		// session's reply, and the post carried to a role, between alice and the role, each with
+		// its author, the session's node among them.
 		Name: commentBatchDrive, Sites: []string{"refs/comment_nodes.go#Queue"},
 		Database: database, Drive: backfill(backfillComments),
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
+			{graphstore.KindComment, graphstore.AttributeParties}:    {"comment"},
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 			{graphstore.KindComment, graphstore.TupleOwnedBy}:        {graphstore.TupleOwnedBy},
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.TupleRecordedAs}:      {"author_alias"},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
 		Name: roleBatchDrive, Sites: []string{"graphcensus/backfill_roles.go#writeRoleBatch"},
@@ -831,8 +855,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		// The backfill's pass over the issues, documents, asks and messages the build before the
-		// store wrote: each one's node and its visibility, state and project, as its create states
+		// The backfill's pass over the issues, documents and asks the build before the store
+		// wrote: each one's node and its visibility, state and project, as its create states
 		// them. The seeded history's are all in project CORE, so none states parties.
 		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectBatch"},
 		Database: database, Drive: passes(backfillObjectNodes),
@@ -846,9 +870,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:      {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:           {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:         {graphstore.KindAsk},
-			{graphstore.KindMessage, graphstore.AttributeVisibility}:  {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeState}:       {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeProject}:     {graphstore.KindMessage},
 		},
 	}, {
 		// The backfill's fill of the project of a node an earlier build stored with none: the
@@ -877,6 +898,71 @@ func seededDrives(database *store.Store) []StoreDrive {
 		},
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
+	}, {
+		// The comment pass's restatement of the parties of the post carried to a role once the
+		// mirror's trigger gives it an owner, as the trigger records it for a base write that names
+		// the session an attempt reached: a parties tuple at the time of the move, which the term
+		// owner_move counts.
+		Name: ownerMoveDrive, Sites: []string{"refs/comment_nodes.go#RestateOwnerMoves"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `
+					with moved as (
+						update comments set direct_session_id = 'ses_sized' where carried_role is not null returning id
+					)
+					insert into comment_owner_moves (comment_id, moved_at) select id, now() from moved
+				`)
+				if err == nil && tag.RowsAffected() != 1 {
+					err = fmt.Errorf("moved %d posts' owners, want the one carried to a role", tag.RowsAffected())
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("give the post carried to a role its owner, as the mirror's trigger does: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if _, _, err := restateMovedOwners(ctx, database, nil); err != nil {
+				t.Fatalf("restate the moved owner's parties: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeParties}: {"owner_move"}},
+	}, {
+		// The comment pass's walk of the direct posts: the post the drive above gave an owner is
+		// put back as a build before this one's census stated its node, with no parties on its row
+		// and no parties tuple in its log, and the walk states them, as the comment's own node
+		// write would have, which the term comment counts.
+		Name: partiesFillDrive, Sites: []string{"graphcensus/comment_pass.go#fillDirectPostParties"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `
+					delete from graph_tuples where from_kind = $1 and kind = $2
+					  and from_id in (select id::text from comments where direct_session_id is not null)
+				`, graphstore.KindComment, graphstore.AttributeParties); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `
+					update graph_nodes set parties = null
+					where kind = $1 and id in (select id::text from comments where direct_session_id is not null)
+				`, graphstore.KindComment)
+				if err == nil && tag.RowsAffected() == 0 {
+					err = errors.New("no direct post's node to put back")
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("put the direct post's node back to no parties, as an earlier build stored it: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if _, err := fillDirectPostParties(ctx, database); err != nil {
+				t.Fatalf("walk the direct posts: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeParties}: {"comment"}},
 	}, {
 		// The block-index tick's sweep of a document a build before this one removed, stating
 		// nothing: the node it leaves standing behind no row, stated gone as a release whose
@@ -1194,8 +1280,11 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
-		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
-		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
+		// The comment, the message and its session's reply, which the mirror carries to two
+		// comments, and the post carried to a role, each of which the comment pass states with its
+		// author; that post's owner moves once.
+		"comment": {tuples: 3, writes: 4}, "authored_by": {tuples: 1, writes: 4}, "anchored_to": {tuples: 1, writes: 1},
+		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1}, "owner_move": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
 		// sizer, and the copy the fallback pass published to ses_copy.
 		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 1},
@@ -1218,7 +1307,9 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// person it waits on.
 		"message_delivery": {tuples: 1, writes: 1}, "read_mark": {tuples: 1, writes: 2}, "clear": {tuples: 1, writes: 1},
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
-		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
+		// The message to the sizer on CORE-1, the session's reply and the message to the role
+		// sizer, the two messages to the role each with its target.
+		"message": {tuples: 3, writes: 3}, "message_relation": {tuples: 2, writes: 3}, "message_pointer": {tuples: 1, writes: 2},
 		"reply": {tuples: 2, writes: 1},
 		// The mention is one tuple to its target.
 		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
@@ -1332,6 +1423,89 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 	if was, now := sizedTerms(t, before), sizedTerms(t, after); len(now) == 0 || fmt.Sprint(was) != fmt.Sprint(now) {
 		t.Errorf("with the store taken out the sizing reads %+v, want what it read with the store there, %+v", now, was)
+	}
+}
+
+// Every stored message is a comment with the same id, so the census and its sizing read the moved
+// posts of the sized history through their comments alone: with every message table gone, they
+// print what they printed with the tables there.
+func TestTheCensusAndItsSizingPrintTheSameWithTheMessageTablesGone(t *testing.T) {
+	database := storetest.Open(t)
+	seedSizedHistory(t, database)
+	before := sizingCensus(t, database)
+	hideTheMessageTables(t, database)
+	if after := sizingCensus(t, database); after != before {
+		t.Errorf("with the message tables gone the census prints\n%s\nwant what it printed with them there:\n%s", after, before)
+	}
+}
+
+// A moved post is one post, its comment, to the sizing as to every reader: the two body blocks of
+// a moved issue message, one of them taken out, and the link out of the other count once each, on
+// the comment side. A post release 1 writes has no message side at all, so the marks a person
+// leaves on it count where the comment side is read: alice's dismissal of her direct post and her
+// read of the session's reply to it. Her dismissal of a moved direct message counts once, on the
+// comment side the mirror carries it to. Every author of an issue post is a session and every
+// person's post has no issue, so no write here moves a person's read_through on a thread.
+func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	id := func(what, statement string, args ...any) string {
+		t.Helper()
+		var written string
+		if err := database.Pool.QueryRow(ctx, statement, args...).Scan(&written); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return written
+	}
+	exec("seed issue CORE-1", `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`)
+	indexed := id("write the indexed message", `
+		insert into messages (issue_key, author, body)
+		values ('CORE-1', '{"kind":"session","id":"ses_sized_writer"}', 'The block cites CORE-1.') returning id::text`)
+	exec("write the message's block state", `
+		insert into message_block_state (message_id, body_sha256) values ($1::uuid, 'sum')
+		on conflict (message_id) do update set body_sha256 = excluded.body_sha256, owed_at = null`, indexed)
+	exec("write the message's blocks", `
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'The block cites', now(), now(), null),
+		       ($1::uuid, 'b2', 'message/' || $1::uuid || '#b2', null, 'paragraph', 'sha-b2', 'A block taken out.', now(), now(), now())`,
+		indexed)
+	exec("write the block's link", `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', 'CORE-1')`, indexed)
+	moved := id("write the moved direct message", `
+		insert into messages (author, body, target)
+		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:ses_sized_moved') returning id::text`)
+	exec("write alice's dismissal of the moved direct message", `
+		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`, moved)
+	post := id("write alice's direct post", `
+		insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_sized_direct') returning id::text`)
+	reply := id("write the session's reply", `
+		insert into comments (author, body, direct_session_id, reply_to, answers)
+		values ('{"kind":"session","id":"ses_sized_direct"}', 'The reply.', 'ses_sized_direct', $1::uuid, $1::uuid) returning id::text`,
+		post)
+	exec("write alice's dismissal of her direct post", `
+		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'alice', now())`, post)
+	exec("write alice's read of the reply", `
+		insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 'ses_sized_direct', $1::uuid)`, reply)
+
+	terms := sizedTerms(t, sizingCensus(t, database))
+	for name, writes := range map[string]int64{
+		"body_block": 2, "body_block_gone": 1, "body_block_ref": 1, "dismissal": 2, "read_mark": 1,
+	} {
+		if got := terms[name].writes; got != writes {
+			t.Errorf("the sizing counts %d write(s) of %s, want %d", got, name, writes)
+		}
 	}
 }
 

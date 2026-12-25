@@ -28,9 +28,8 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure, "ask " + seeded.ask + ": missing" + backfillCure,
-		"message " + seeded.issueMessage + ": missing" + backfillCure, "message " + seeded.direct + ": missing" + backfillCure,
-		"message " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
+		"comment " + seeded.issueMessage + ": missing" + backfillCure, "comment " + seeded.direct + ": missing" + backfillCure,
+		"comment " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
 		if !slices.Contains(before, want) {
 			t.Errorf("before the run ProjectComplete answers %v, which lacks %q", before, want)
@@ -54,9 +53,9 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindArtifact, "BACK/runbook-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "agent/" + seeded.session + "/photo-png", "", []string{"session:" + seeded.session}, seeded.at},
 		{graphstore.KindAsk, seeded.ask, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.issueMessage, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.direct, "", direct, seeded.at},
-		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
+		{graphstore.KindComment, seeded.issueMessage, "BACK", nil, seeded.at},
+		{graphstore.KindComment, seeded.direct, "", direct, seeded.at},
+		{graphstore.KindComment, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
 		{graphstore.KindComment, seeded.comment, "BACK", nil, seeded.at},
 	} {
 		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
@@ -189,22 +188,16 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatalf("seed the ask: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, created_at)
-		values ($1, 'BACK-1', $2, 'On the issue.', $3)
-	`, seeded.issueMessage, alice, seeded.at); err != nil {
-		t.Fatalf("seed the issue message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, created_at)
-		values ($1, null, $2, 'Directly.', 'session:' || $3, $4)
-	`, seeded.direct, alice, seeded.session, seeded.at); err != nil {
-		t.Fatalf("seed the direct message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-		values ($1, null, jsonb_build_object('kind', 'session', 'id', $2::text), 'Answered.', 'session:' || $2, $3, $4)
-	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
-		t.Fatalf("seed the session's reply: %v", err)
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into comments (id, issue_key, author, body, created_at, moved)
+		values ('`+seeded.issueMessage+`', 'BACK-1', '`+alice+`', 'On the issue.', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, created_at, moved)
+		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved)
+		values ('`+seeded.reply+`', jsonb_build_object('kind', 'session', 'id', '`+seeded.session+`'), 'Answered.',
+		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true);
+	`); err != nil {
+		t.Fatalf("seed the comments the copy carried from the messages: %v", err)
 	}
 	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)

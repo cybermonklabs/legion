@@ -447,9 +447,9 @@ func (rig *rewriteRig) sideQuestionOf(id string) string {
 	return testwait.Until(rig.t, "the side question of ask "+id+", sent to the writer session", func() (string, bool) {
 		var question string
 		err := rig.database.Pool.QueryRow(context.Background(), `
-			select m.id::text from messages m join message_deliveries d on d.message_id = m.id
-			where m.author->>'kind' = 'system' and m.target = 'session:'||$1 and d.session_id = $1 and d.state = 'sent'
-				and position('/ask/'||$2 in m.body) > 0`,
+			select c.id::text from comments c join comment_deliveries d on d.comment_id = c.id
+			where c.author->>'kind' = 'system' and c.direct_session_id = $1 and d.session_id = $1 and d.state = 'sent'
+				and position('/ask/'||$2 in c.body) > 0`,
 			askWriter, id).Scan(&question)
 		return question, err == nil
 	})
@@ -457,7 +457,7 @@ func (rig *rewriteRig) sideQuestionOf(id string) string {
 
 func (rig *rewriteRig) answerSideQuestion(question, body string) {
 	rig.t.Helper()
-	reply := agentRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/messages/"+question+"/reply", map[string]any{
+	reply := agentRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/comments/"+question+"/direct-replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": askWriter}, "attempt": 1, "body": body,
 	}, "agent-token")
 	if reply.Code != http.StatusCreated {
@@ -570,7 +570,7 @@ func (rig *rewriteRig) answerAs(id string, editedAt *string) *httptest.ResponseR
 
 type rewriteRun struct {
 	run, state, calls                  string
-	reason, questionMessage            *string
+	reason, questionComment            *string
 	startedAt                          time.Time
 	finishedAt, firstTextAt, refinedAt *time.Time
 }
@@ -579,9 +579,9 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 	rig.t.Helper()
 	var row rewriteRun
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select run::text, state, calls::text, reason, question_message::text, started_at, finished_at, first_text_at, refined_at
+		select run::text, state, calls::text, reason, question_comment::text, started_at, finished_at, first_text_at, refined_at
 		from ask_rewrites where ask_id = $1::uuid`, id).Scan(&row.run, &row.state, &row.calls, &row.reason,
-		&row.questionMessage, &row.startedAt, &row.finishedAt, &row.firstTextAt, &row.refinedAt); err != nil {
+		&row.questionComment, &row.startedAt, &row.finishedAt, &row.firstTextAt, &row.refinedAt); err != nil {
 		rig.t.Fatalf("read ask %s's run: %v", id, err)
 	}
 	return row
@@ -609,7 +609,7 @@ func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string 
 // press while it runs starts nothing and gets the first's result, and the rewrite is applied as a
 // quiet ask.edited from Dispatch that holds the old wording and who asked, before the writer
 // session answers. That session, live with a host that advertises btw, gets one side question
-// from Dispatch as a message on its own conversation, linked to the ask by its address; its answer
+// from Dispatch as a direct post on its own conversation, linked to the ask by its address; its answer
 // refines the applied rewrite with a second quiet ask.edited, which read the answer and names the
 // agent's own wording as the original that every ask read carries. Each request is a
 // rewrite_requested row, and an answer to the agent's wording is refused ASK_EDITED.
@@ -651,7 +651,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	question := rig.sideQuestionOf(id)
 	var issueKey *string
 	var body string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select issue_key, body from messages where id = $1::uuid`, question).Scan(&issueKey, &body); err != nil {
+	if err := rig.database.Pool.QueryRow(context.Background(), `select issue_key, body from comments where id = $1::uuid`, question).Scan(&issueKey, &body); err != nil {
 		t.Fatal(err)
 	}
 	if issueKey != nil || !strings.Contains(body, "dispatch://"+rig.issue+"/ask/"+id) {
@@ -698,7 +698,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		select count(*) from writing_check_events where outcome = 'rewrite_requested' and reader = 'alice' and project = 'RWD'`); requested != 2 {
 		t.Fatalf("%d rewrite_requested rows with alice as reader, want one per press", requested)
 	}
-	if thread := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+question, nil, "alice"); thread.Code != http.StatusOK ||
+	if thread := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+question, nil, "alice"); thread.Code != http.StatusOK ||
 		!strings.Contains(thread.Body.String(), agentAnswer) {
 		t.Fatalf("the side question's conversation: %d %s", thread.Code, thread.Body.String())
 	}
@@ -769,8 +769,8 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want no side question", frames)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
-		t.Fatalf("%d side question messages, want none", asked)
+	if asked := countRows(t, rig.database, `select count(*) from comments where author->>'kind' = 'system' and direct_session_id is not null`); asked != 0 {
+		t.Fatalf("%d side questions, want none", asked)
 	}
 	if edited := rig.rewriteEdit(id); edited.Rewrite == nil || edited.Rewrite.AgentAnswer {
 		t.Fatalf("the rewrite's record is %+v, want one that read no answer no side question asked for", edited.Rewrite)
@@ -824,8 +824,8 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	if edits := rig.edits(after); len(edits) != 1 || edits[0].Rewrite == nil || edits[0].Rewrite.AgentAnswer {
 		t.Fatalf("the second ask's edits are %+v, want its one rewrite, which read no answer", edits)
 	}
-	if row := rig.runRow(after); row.questionMessage == nil || *row.questionMessage != question {
-		t.Fatalf("the second run names the side question %v, want %s", row.questionMessage, question)
+	if row := rig.runRow(after); row.questionComment == nil || *row.questionComment != question {
+		t.Fatalf("the second run names the side question %v, want %s", row.questionComment, question)
 	}
 }
 
@@ -845,8 +845,8 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want no side question", frames)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
-		t.Fatalf("%d side question messages, want none", asked)
+	if asked := countRows(t, rig.database, `select count(*) from comments where author->>'kind' = 'system' and direct_session_id is not null`); asked != 0 {
+		t.Fatalf("%d side questions, want none", asked)
 	}
 	if requests := len(rig.rewriteRequests()); requests != 1 {
 		t.Fatalf("the stand-in got %d rewrite requests, want one", requests)
@@ -855,8 +855,8 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	ended := testwait.Until(t, "rewrite run "+run+" to end or to name a side question", func() (rewriteRunEnd, bool) {
 		row := rig.runRow(id)
 		end := rewriteRunEnd{state: row.state, record: runRecordOf(t, logged, run)}
-		if row.questionMessage != nil {
-			end.question = *row.questionMessage
+		if row.questionComment != nil {
+			end.question = *row.questionComment
 		}
 		return end, end.question != "" || end.record != nil
 	})
@@ -900,8 +900,8 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 	testwait.Until(t, "the new run's rewrite, keeping the side question "+question+" already out", func() (string, bool) {
 		row := rig.runRow(id)
-		return fmt.Sprintf("run %s, %s, side question %q", row.run, row.state, deref(row.questionMessage)),
-			row.run != firstRun && row.state == model.RewriteRewritten && deref(row.questionMessage) == question
+		return fmt.Sprintf("run %s, %s, side question %q", row.run, row.state, deref(row.questionComment)),
+			row.run != firstRun && row.state == model.RewriteRewritten && deref(row.questionComment) == question
 	})
 	secondRun := rig.runRow(id).run
 
@@ -979,12 +979,12 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 1 || frames[0].id != question {
 		t.Fatalf("the writer session got %d side question frames, want only the first run's, %s", len(frames), question)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
-		t.Fatalf("%d side question messages, want the first run's alone", asked)
+	if asked := countRows(t, rig.database, `select count(*) from comments where author->>'kind' = 'system' and direct_session_id is not null`); asked != 1 {
+		t.Fatalf("%d side question posts, want the first run's alone", asked)
 	}
-	if row := rig.runRow(id); row.run != thirdRun || deref(row.questionMessage) != question {
+	if row := rig.runRow(id); row.run != thirdRun || deref(row.questionComment) != question {
 		t.Fatalf("the ask's row is run %s naming the side question %q, want the third run %s naming %s",
-			row.run, deref(row.questionMessage), thirdRun, question)
+			row.run, deref(row.questionComment), thirdRun, question)
 	}
 }
 
@@ -1014,9 +1014,9 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
 	waitForDatabaseLocks(t, reading, 1)
-	if started := rig.runRow(id); started.run == firstRun || deref(started.questionMessage) != question {
+	if started := rig.runRow(id); started.run == firstRun || deref(started.questionComment) != question {
 		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",
-			started.run, deref(started.questionMessage), question)
+			started.run, deref(started.questionComment), question)
 	}
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatalf("release word_questions: %v", err)
@@ -1156,7 +1156,7 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	rig.answerSideQuestion(question, agentAnswer)
 	pollUntil(t, 20*time.Second, "the first run's refine", func() bool { return rig.runRow(id).refinedAt != nil })
 	first := rig.runRow(id)
-	if first.finishedAt == nil || first.firstTextAt == nil || first.questionMessage == nil || first.calls == "[]" {
+	if first.finishedAt == nil || first.firstTextAt == nil || first.questionComment == nil || first.calls == "[]" {
 		t.Fatalf("the first run's row is %+v, want each of its values written", first)
 	}
 
@@ -1166,7 +1166,7 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	second := rig.runRow(id)
 	if second.run == first.run || second.state != model.RewriteRewriting || !second.startedAt.After(first.startedAt) ||
 		second.finishedAt != nil || second.firstTextAt != nil || second.refinedAt != nil || second.reason != nil ||
-		second.calls != "[]" || (second.questionMessage != nil && *second.questionMessage == question) {
+		second.calls != "[]" || (second.questionComment != nil && *second.questionComment == question) {
 		t.Fatalf("the second run's row is %+v, want a new run holding none of the first's values", second)
 	}
 	release()

@@ -41,9 +41,9 @@ export async function rollOld(): Promise<void> {
       started_at: iso(),
     }),
   ];
-  const message = await req(
+  const comment = await req(
     "POST",
-    `/api/v1/issues/${key}/messages`,
+    `/api/v1/issues/${key}/comments`,
     { cookie: sessions.bob },
     { body: "bob, while the release before publishes" }
   );
@@ -51,9 +51,9 @@ export async function rollOld(): Promise<void> {
   const rows = await recordRows(cursor);
   const published = rows.filter((row) => frames().some((frame) => frame.event.id === row.id));
   const settled = rows.filter((row) => row.published_at != null);
-  const messageId = message.json?.event?.id ?? message.json?.event_id;
-  const messageFrames = frames().filter(
-    (frame) => frame.event.type === "message.created" && frame.subject.includes(`.${key}.`)
+  const commentId = comment.json?.id;
+  const commentFrames = frames().filter(
+    (frame) => frame.event.type === "comment.created" && frame.subject.includes(`.${key}.`)
   );
   note(
     `record rows written through this build: ${rows.map((row) => `${row.id}:${row.type} published_at=${row.published_at ? "set" : "null"} destinations=${JSON.stringify(row.published_destinations)}`).join("; ")}`
@@ -73,9 +73,9 @@ export async function rollOld(): Promise<void> {
     }
   );
   check(
-    "other events keep publishing: bob's message reaches the bus",
-    message.status < 300 && messageFrames.length > 0,
-    { frames: messageFrames.length, message: message.status, messageId }
+    "other events keep publishing: bob's comment reaches the bus",
+    comment.status < 300 && commentFrames.length > 0,
+    { comment: comment.status, commentId, frames: commentFrames.length }
   );
   state.settled_unpublished = rows
     .filter((row) => row.published_at != null && !published.includes(row))

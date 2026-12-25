@@ -73,6 +73,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	ensureMovedCommentVectorPartitions(ctx, database)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
@@ -138,6 +139,33 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
 	return nil
+}
+
+// copiedBlockTextsBudget bounds the drain to a share of the migrate Job's deadline (infra's
+// migrateDeadlineSeconds), which also covers the migrations and the release passes while this
+// build's pods wait for the Job. The drain only shortens how long a base process reads a copied
+// post's blocks with no text, and release 1's texts arm records whatever it leaves.
+const copiedBlockTextsBudget = 5 * time.Minute
+
+// copyMovedPosts is the copy's release pass: the copy of the moved posts (store.CopyMovedPosts),
+// then the drain of the block texts it queued (docs.DrainCopiedBlockTexts) for budget at most, then
+// the copy's done mark, which readiness reads, so no process of this build serves before the drain
+// ends or gives up. A failed or cut drain is logged and the pass goes on: release 1's texts arm, in
+// the moved posts' tick, records the revisions left. A copy already done costs the one read of its
+// record and sends no other statement, on a message table or on the drain's queue, so the pass runs
+// on a schema that has dropped either.
+func copyMovedPosts(ctx context.Context, database *store.Store, budget time.Duration) error {
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil || done {
+		return err
+	}
+	drain, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if drained, err := docs.DrainCopiedBlockTexts(drain, database.Pool); err != nil {
+		slog.Error("dispatch: record the block texts the copy queued; the moved posts' tick records the ones left",
+			"drained", drained, "error", err)
+	}
+	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {

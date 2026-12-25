@@ -235,7 +235,7 @@ test("Conversation draws a message of 8,000 list items without holding the main 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const card = page.locator('[data-turn^="message:"]');
+    const card = page.locator('[data-turn^="comment:"]');
     const measured = await measureDraw(page, {
       drawn: async () => {
         await expect(markdownBody(card).locator("li")).toHaveCount(8_000);
@@ -244,7 +244,7 @@ test("Conversation draws a message of 8,000 list items without holding the main 
         await page.goto(`/issues/${issue.key}/conversation`);
         await expect(card).toHaveCount(1);
       },
-      reset: new RegExp(`/api/v1/issues/${issue.key}/messages(\\?.*)?$`),
+      reset: new RegExp(`/api/v1/issues/${issue.key}/comments(\\?.*)?$`),
     });
     await expectSettled(card);
     record(measured);
@@ -369,7 +369,7 @@ async function aConversationTheReaderHasRead(
   }
   await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
   await page.goto(`/issues/${issue.key}/conversation`);
-  const cards = page.locator('[data-turn^="message:"]');
+  const cards = page.locator('[data-turn^="comment:"]');
   await expect(cards).toHaveCount(readTurns);
   return { cards, issue };
 }

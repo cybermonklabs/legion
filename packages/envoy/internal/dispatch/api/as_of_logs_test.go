@@ -60,7 +60,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	remark := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/comments",
 		map[string]any{"body": "A remark its author withdraws later: plover."}, "alice")).ID
 	message := world.message(t, map[string]any{"body": "A message its author withdraws later: kingfisher."}, "alice").ID
-	reply := world.message(t, map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": message}, "bob").ID
+	reply := world.message(t, map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": message, "in_reply_to_block": "b1"}, "bob").ID
 	edited := world.message(t, map[string]any{"body": "The draft as first written."}, "alice").ID
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+edited, map[string]any{"body": "The draft as edited before the cut."}, "alice")
 	world.settle(t)
@@ -115,8 +115,14 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	issueLog := then[0].body
 	asOf := documentRead(t, handler, withAsOf(t, logs[0].target, cut))
 	quoted := loggedPayloads(t, asOf.body, reply)
-	if len(quoted) != 1 || !strings.Contains(fmt.Sprint(quoted[0]["reply_body"]), "kingfisher") {
-		t.Errorf("the reply's events as of the cut are %v, want one that keeps its preview of the message it quoted", quoted)
+	var preview any
+	if len(quoted) == 1 {
+		if block, _ := quoted[0]["reply_block"].(map[string]any); block != nil {
+			preview = block["text"]
+		}
+	}
+	if len(quoted) != 1 || !strings.Contains(fmt.Sprint(preview), "kingfisher") {
+		t.Errorf("the reply's events as of the cut are %v, want one that keeps its preview of the block it quoted", quoted)
 	}
 	present := documentRead(t, handler, logs[0].target)
 	for index, payload := range loggedPayloads(t, asOf.body, edited) {

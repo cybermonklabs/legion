@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
+var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?(` +
 	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
 
 func literalAlternation(words []string) string {
@@ -25,7 +25,7 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
+var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?$`)
 
 var (
 	UpdateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)

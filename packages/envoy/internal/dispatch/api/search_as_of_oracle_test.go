@@ -91,26 +91,47 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
 			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningAskProjection
+	arms := kinds | searchMeaningUnindexedKinds
+	var moved string
+	var comments []string
+	if kinds&(1<<searchCommentKind) == 0 {
+		moved, comments = cutMainMovedMessage(cut, scope, seen, issueThen), []string{"meaning_moved_message"}
+	}
+	return "meaning_projects as materialized (select p.key from projects p),\n" +
+		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) + moved +
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms, comments)
+}
+
+func cutMainMovedMessage(cut string, scope meaningProjectScope, seen int, issueThen func(bool) string) string {
+	project := meaningOneProjectJoined.candidateProject
 	messageThen := cutMainRowThen(false, "messages", "present_message", "m", "id", cutMainMessageUnchangedAfter("present_message", cut),
 		"id", "issue_key", "author", "edited_at", "created_at")
-	message := `meaning_message_candidates as (
+	return `meaning_message_candidates as (
   select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
     from ` + cutMainWindows("message_block", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)`, `
                 from public.messages present_message`+messageThen+`
-                join `+searchAsOfVersionThen("message", "m", cut)+` on true
+                join lateral (
+                  select n.body, n.project_key from public.search_text_versions n
+                   where n.kind in ('message', 'comment') and n.id = m.id::text and n.started_at <= `+cut+`
+                   order by n.event_seq desc limit 1
+                ) v on true
                 join public.issues present_issue on present_issue.key = m.issue_key`+issueThen(false)+`, q
                where present_message.id = `+windowItemUUID+`
                  and present_message.deleted_at is null and v.body = present_message.body
                  and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
 			project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
 ),
-` + searchMeaningMessageProjection
-	arms := kinds | searchMeaningUnindexedKinds
-	return "meaning_projects as materialized (select p.key from projects p),\n" +
-		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+meaning_moved_message as (
+  select distinct on (meaning_message_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
+         regexp_replace(window_id, '^message/', 'comment/'), covers,
+         issue_title, issue_status, null::text, null::text, null::text, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_message_candidates.id, r desc, window_id
+),
+`
 }
 
 func cutMainWindows(kind, cut, item string, scope meaningProjectScope, kept, check, limit string) string {
@@ -205,7 +226,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: withMovedArguments(args)}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
@@ -235,11 +256,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // (cutControlReadsDoubledCheck).
 //
 // It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
-// kind stand at the front of each arm's list, and one_message_crosses_cap, where one message holds
-// more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
-// no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
-// with no whole-issue event in that project with a message and three asks on it and one in
-// another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
+// kind stand at the front of each arm's list, and one_ask_crosses_cap, where one ask holds more
+// windows at one vector than the ask arm's list has room for behind its tie group
+// (cutReadsCrossingFixture). Each adds an ask of no issue on a document of the project searched
+// (cutReadsDocumentAsk), original adds an issue row with no whole-issue event in that project with
+// a moved post and three asks on it and one in another project with one ask on it
+// (cutReadsEventlessIssue), and each takes its cut at the
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
 // two changed after the cut, each for every reader and for a reader who may see few. The cases of
@@ -255,7 +277,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
-// ask and message arms keep every post in their item maps; and two searches of the project
+// ask arm keeps every post in its item map; and two searches of the project
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
 // some posts pass and some fail, whose post arms read each post's written time at the cut
@@ -269,16 +291,17 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // (cutSearch.routes), so that the statements a route sends, and the rows its meaning search
 // scanned, are its own.
 // With nothing changed and every reader, it plants the controls of rules 1, 2 and 5 in original
-// (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_message_crosses_cap
-// (cutControlCrossing), and requires there that main's message arm holds the run of one owner
+// (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_ask_crosses_cap
+// (cutControlCrossing), and requires there that main's ask arm holds the run of one owner
 // that crosses the limit, so that the scenario cannot stop testing rule 3 unseen; in each scenario
 // it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
 // plants the two controls of rule 6 on the search of the project searched
 // (cutControlReadsMainAsHead, cutControlReadsExtraScan); and in original it requires that each
 // side keeps of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
-// and plants the control of the ask and message arms' test that a post's issue exists at the cut
-// (cutControlEventlessIssue) and, on each of the two filtered searches, the control of those arms'
-// status and updated_since filters (cutControlPostFilters). There, too, it holds the ask arm of
+// and plants the control of the ask arm's and the moved posts' arm's tests that a post's issue
+// exists at the cut (cutControlEventlessIssue) and, on each of the two filtered searches, the
+// control of the ask arm's status and updated_since filters (cutControlPostFilters). There, too,
+// it holds the ask arm of
 // the search of the project searched as the route sends it before the embeddings project_key fill
 // is done (searchAsOfMeaningQuery with $2 set against main's meaningEveryProject, cutSearchAt with
 // filled false), and requires that each side keeps the other project's issue's ask
@@ -289,7 +312,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // In each case, each scenario plants the control of the read count that makes the issue arm's
 // check twice on the search of the project searched (cutControlReadsDoubledCheck).
 //
-// The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
+// The undegraded-page assertion has its own control, once in one_ask_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
@@ -337,7 +360,7 @@ func holdCutScenario(t *testing.T, crossing bool, every int) {
 
 func cutScenarioName(crossing bool) string {
 	if crossing {
-		return "one_message_crosses_cap"
+		return "one_ask_crosses_cap"
 	}
 	return "original"
 }
@@ -405,20 +428,20 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
 		switch {
 		case controls && crossing:
-			message := arms["message"]
-			if _, _, found := cutWalkCrossing(message.main, message.limit); !found {
-				t.Errorf("%s: main's message arm holds no run of one owner that crosses the limit of %d: the scenario no longer tests rule 3",
-					label, message.limit)
+			ask := arms["ask"]
+			if _, _, found := cutWalkCrossing(ask.main, ask.limit); !found {
+				t.Errorf("%s: main's ask arm holds no run of one owner that crosses the limit of %d: the scenario no longer tests rule 3",
+					label, ask.limit)
 			}
-			cutControlCrossing(t, message)
+			cutControlCrossing(t, ask)
 			cutControlDegradedPage(t, database, embedder, cut, scoped, label)
 		case controls:
 			for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 				cutControlTies(t, arms[kind])
 			}
 			cutControlPage(t, pages[0])
-			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
-			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
+			cutKeepsEventlessIssuePosts(t, database, scoped, arms, eventless, label)
+			cutControlEventlessIssue(t, database, scoped, arms, eventless, cut, label)
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
@@ -464,7 +487,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
 	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
+	return storetest.Filled{Key: fmt.Sprintf("%s, one_ask_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
@@ -615,7 +638,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
-	statement, _ := meaningStatementAtACut(parameters, filled)
+	statement, _ := meaningStatementAtACut(parameters, filled, nil)
 	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)
@@ -639,21 +662,31 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: movedArgumentsAsRouted(t, database, parameters, args)}, main: explaintest.Statement{SQL: main, Args: args}}
 	project := parameters.project
 	if scope == meaningEveryProject {
 		project = ""
 	}
 	if _, found := rawByProject[project]; !found {
-		walked := args
+		walked := withMovedArguments(args)
 		if project != parameters.project {
-			walked = slices.Clone(args)
 			walked[cutArgProject] = project
 		}
 		rawByProject[project] = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
 	}
 	search.raw = rawByProject[project]
 	return search
+}
+
+func movedArgumentsAsRouted(t *testing.T, database *store.Store, parameters searchParameters, arguments []any) []any {
+	t.Helper()
+	served := &server{}
+	plan, err := served.readMovedCommentPlan(t.Context(), database.Pool, parameters.viewer,
+		parameters.readableProjects(), !parameters.namesProjects())
+	if err != nil {
+		t.Fatalf("read the moved posts' paths of the search of %q: %v", parameters.project, err)
+	}
+	return append(slices.Clone(arguments), movedCommentArguments(plan.paths)...)
 }
 
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
@@ -1175,7 +1208,7 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
 	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
-		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
+		func(sql string) bool { return strings.Contains(sql, cutMeaningStatementMarker) },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
 			return ""
@@ -1204,7 +1237,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		capture.last = nil
 		routes.scans.reset()
 		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
-			func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
+			func(sql string) bool { return strings.Contains(sql, cutMeaningStatementMarker) },
 			cutRoutedPageCheck(offset))
 		if capture.last == nil {
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
@@ -1408,28 +1441,18 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if err := database.Pool.QueryRow(ctx, `select key from public.issues where project_key = $1 order by key limit 1`, project).Scan(&issue); err != nil {
 		t.Fatalf("read the first issue of %s: %v", project, err)
 	}
-	message := createIssueMessage(t, handler, issue, map[string]any{"body": "First wibbleflorp passage.\n\nSecond wibbleflorp passage."}, "alice")
-	blockRows, err := database.Pool.Query(ctx, `select block_id from public.message_blocks where message_id = $1::uuid order by block_id`, message.ID)
-	if err != nil {
-		t.Fatalf("read the blocks of message %s: %v", message.ID, err)
-	}
-	blocks, err := pgx.CollectRows(blockRows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("collect the blocks of message %s: %v", message.ID, err)
-	}
-	if len(blocks) < 2 {
-		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
-	}
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(message.ID), project,
-		searchWindowCandidates+3, angledVector(0.999, 2))
+	ask := createSearchAsk(t, handler, issue, "Which wibbleflorp passage do the soundings chart?")
+	blocks := [...]string{"b1", "b2"}
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(ask), project,
+		searchWindowCandidates+3, angledVector(0.979, 2))
 	if _, err := database.Pool.Exec(ctx, `update public.embeddings
 		set covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end]
-		where kind = 'message_block' and id like $1`, "message/"+message.ID+"#c%", blocks[0], blocks[1]); err != nil {
-		t.Fatalf("cover the windows of message %s with its blocks: %v", message.ID, err)
+		where kind = 'ask_part' and id like $1`, "ask/"+ask+"#c%", blocks[0], blocks[1]); err != nil {
+		t.Fatalf("cover the windows of ask %s with two blocks: %v", ask, err)
 	}
 	cut := cutReadsCutNow(t, database)
-	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
-		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
+	t.Logf("one_ask_crosses_cap: ask %s holds %d windows at a cosine of 0.979, against the window limit of %d, covering %q; the cut is %s",
+		ask, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
 	return cut
 }
 
@@ -1505,7 +1528,7 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 		returning id::text`, other).Scan(&elsewhere); err != nil {
 		t.Fatalf("insert a document of %s: %v", other, err)
 	}
-	row.message = createIssueMessage(t, handler, row.issue, map[string]any{"body": "The soundings of the shoal came back."}, "alice").ID
+	row.message = baseIssueMessage(t, database, row.issue, "alice", "The soundings of the shoal came back.")
 	ask := func(issue, question string) string {
 		asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": question}, "alice")
 		if asked.Code != http.StatusCreated {
@@ -1531,7 +1554,6 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 		kind, owner, project string
 		cosine               float64
 	}{
-		{"message_block", refs.ItemMessage.WindowOwnerKey(row.message), project, 0.985},
 		{"ask_part", refs.ItemAsk.WindowOwnerKey(row.noBlock), project, 0.975},
 		{"ask_part", refs.ItemAsk.WindowOwnerKey(row.blockHere), project, 0.97},
 		{"ask_part", refs.ItemAsk.WindowOwnerKey(row.blockElsewhere), project, 0.965},
@@ -1540,6 +1562,7 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 		cutWriteLabelledWindow(t, database, embedder, window.kind, window.owner, "a window of a post on an issue with no whole-issue event",
 			window.cosine, window.project, window.owner)
 	}
+	embedMovedPostAs(t, database, row.message, embedder.Identity(), project, angledVector(0.985, 2))
 	var stateEvents int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from public.events where issue_key = any($1) and type = any($2)`,
 		[]string{row.issue, row.otherIssue}, asof.IssueStateTypes()).Scan(&stateEvents); err != nil {
@@ -1567,25 +1590,38 @@ func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeE
 	}
 }
 
-func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row cutEventlessIssue, label string) {
+func cutKeepsEventlessIssuePosts(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, row cutEventlessIssue, label string) {
 	t.Helper()
+	for at, ids := range cutMovedArmIDs(t, database, search.live, search.main) {
+		if slices.Contains(ids, row.message) {
+			t.Errorf("%s: the moved posts' arm on %s side keeps the moved post %s on the issue %s, which does not exist at the cut",
+				label, cutSides[at], row.message, row.issue)
+		}
+	}
 	for _, post := range []struct {
-		kind, owner, what, issue string
-		kept                     bool
+		owner, what, issue string
+		kept               bool
 	}{
-		{"message", refs.ItemMessage.WindowOwnerKey(row.message), "the message", row.issue, false},
-		{"ask", refs.ItemAsk.WindowOwnerKey(row.noBlock), "the ask with no block", row.issue, false},
-		{"ask", refs.ItemAsk.WindowOwnerKey(row.blockHere), "the ask whose block is in a document of the project searched", row.issue, true},
-		{"ask", refs.ItemAsk.WindowOwnerKey(row.blockElsewhere), "the ask whose block is in a document of another project", row.issue, false},
-		{"ask", refs.ItemAsk.WindowOwnerKey(row.otherAsk), "the ask of another project's issue whose block is in a document of the project searched", row.otherIssue, false},
+		{refs.ItemAsk.WindowOwnerKey(row.noBlock), "the ask with no block", row.issue, false},
+		{refs.ItemAsk.WindowOwnerKey(row.blockHere), "the ask whose block is in a document of the project searched", row.issue, true},
+		{refs.ItemAsk.WindowOwnerKey(row.blockElsewhere), "the ask whose block is in a document of another project", row.issue, false},
+		{refs.ItemAsk.WindowOwnerKey(row.otherAsk), "the ask of another project's issue whose block is in a document of the project searched", row.otherIssue, false},
 	} {
-		arm := arms[post.kind]
+		arm := arms["ask"]
 		for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, post.owner) {
 			if kept != post.kept {
-				t.Errorf("%s: the %s arm's walk on %s side keeps a window of %s on the issue %s, which does not exist at the cut: %t, want %t",
-					label, post.kind, cutSides[at], post.what, post.issue, kept, post.kept)
+				t.Errorf("%s: the ask arm's walk on %s side keeps a window of %s on the issue %s, which does not exist at the cut: %t, want %t",
+					label, cutSides[at], post.what, post.issue, kept, post.kept)
 			}
 		}
+	}
+}
+
+func cutMovedArmIDs(t *testing.T, database *store.Store, head, main explaintest.Statement) [len(cutSides)][]string {
+	t.Helper()
+	return [len(cutSides)][]string{
+		cutReadStrings(t, database, cutReading(t, head, "select id from meaning_moved_comment")),
+		cutReadStrings(t, database, cutReading(t, main, "select id from meaning_moved_message")),
 	}
 }
 
@@ -1621,32 +1657,42 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 	t.Logf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found the ask %s missing on the head's side", label, row.otherAsk)
 }
 
-func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
+func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, row cutEventlessIssue, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
-	if count := strings.Count(search.live.SQL, test); count != 2 {
-		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 2, one in the ask arm and one in the message arm: the control has nothing to plant on",
+	if count := strings.Count(search.live.SQL, test); count != 1 {
+		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 1, in the ask arm: the control has nothing to plant on",
 			label, count)
 	}
 	planted := search.live
-	planted.SQL = strings.ReplaceAll(planted.SQL, test, "true")
+	planted.SQL = strings.Replace(planted.SQL, test, "true", 1)
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "made the " + kind + " arm's test that a post's issue exists at the cut true"
 	})
+	moved := asof.IssueAtCut("c.issue_key", cut.Literal())
+	if count := strings.Count(search.live.SQL, moved); count != 2 {
+		t.Fatalf("%s: the head's statement holds %d of the moved posts' arm's test that the issue exists at the cut, want 2, one in each of its two walks: the control has nothing to plant on",
+			label, count)
+	}
+	planted = search.live
+	planted.SQL = strings.ReplaceAll(planted.SQL, moved, "true")
+	if ids := cutMovedArmIDs(t, database, planted, search.main)[0]; !slices.Contains(ids, row.message) {
+		t.Errorf("%s: the control made the moved posts' arm's test that a post's issue exists at the cut true, and the arm keeps no row of the moved post %s on the issue %s: %q",
+			label, row.message, row.issue, ids)
+		return
+	}
+	t.Logf("%s: the control made the moved posts' arm's test that a post's issue exists at the cut true, and the arm keeps the moved post %s", label, row.message)
 }
 
 func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
-	at := cut.Literal()
-	planted := search.live
-	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
-		filters := searchAsOfPostFilters(of.table, at)
-		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
-				label, count, of.kind)
-		}
-		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
+	filters := searchAsOfPostFilters("asks", cut.Literal())
+	if count := strings.Count(search.live.SQL, filters); count != 1 {
+		t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the ask arm's held, want 1: the control has nothing to plant on",
+			label, count)
 	}
+	planted := search.live
+	planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm's held"
 	})
@@ -1654,18 +1700,16 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 
 func cutControlPostArms(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, planted explaintest.Statement, label string, did func(kind string) string) {
 	t.Helper()
-	kinds := []string{"ask", "message"}
-	heads := cutWalkSides(t, database, planted, kinds)
-	for _, kind := range kinds {
-		held := arms[kind]
-		arm := cutWalkArmOfSides(t, database, search.raw[kind], search.main, kind, heads[kind], held.main, held.unlimited)
-		problems := cutArmProblems(label+" representative windows of the "+kind+" arm", arm)
-		if len(problems) == 0 {
-			t.Errorf("%s: the control %s, and neither the rules nor rule 5 found a problem", label, did(kind))
-			continue
-		}
-		t.Logf("%s: the control %s, and the checker found it: %s", label, did(kind), problems[0].text)
+	const kind = "ask"
+	held := arms[kind]
+	head := cutWalkSides(t, database, planted, []string{kind})[kind]
+	arm := cutWalkArmOfSides(t, database, search.raw[kind], search.main, kind, head, held.main, held.unlimited)
+	problems := cutArmProblems(label+" representative windows of the "+kind+" arm", arm)
+	if len(problems) == 0 {
+		t.Errorf("%s: the control %s, and neither the rules nor rule 5 found a problem", label, did(kind))
+		return
 	}
+	t.Logf("%s: the control %s, and the checker found it: %s", label, did(kind), problems[0].text)
 }
 
 func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {

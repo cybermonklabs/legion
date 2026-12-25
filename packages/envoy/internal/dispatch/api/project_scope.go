@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -205,17 +206,7 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 }
 
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return messageProject(ctx, q, r.PathValue("id"))
-}
-
-func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = i.project_key
-		where m.id = $1
-	`, id))
+	return commentProject(ctx, q, r.PathValue("id"))
 }
 
 func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
@@ -299,6 +290,17 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if commentAnswerRoute(route) {
+				bySession, err := s.answeredBySessionRule(r.Context(), r.PathValue("id"))
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if bySession {
+					handler(w, r)
+					return
+				}
+			}
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
@@ -344,6 +346,26 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
+func commentAnswerRoute(route apiRoute) bool {
+	return route.Method == http.MethodPost &&
+		(route.Pattern == "/api/v1/comments/{id}/reply" || route.Pattern == "/api/v2/comments/{id}/replies")
+}
+
+func (s *server) answeredBySessionRule(ctx context.Context, id string) (bool, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return false, nil
+	}
+	var bySession bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (select 1 from comments where id = $1::uuid and issue_key is null and artifact_id is null)
+		    or exists (select 1 from definitions where id = $1::uuid)
+	`, id).Scan(&bySession)
+	return bySession, err
+}
+
+// outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
+// nothing, to a caller whose credential names the one project covers. It names that project and
+// nothing of the credential itself. It names no project of the target, since there is none to
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does

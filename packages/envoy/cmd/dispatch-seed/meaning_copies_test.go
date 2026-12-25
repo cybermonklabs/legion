@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -295,9 +296,11 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const check = "seed_test_refuses_message_copies"
+	const check = "seed_test_refuses_a_thread_post_copy"
+	sizes := newSizes(copyScale)
+	refused := refs.ItemComment.WindowOwnerKey(newPlan(sizes, newLegionPlan(sizes)).messages[0].ID) + "#b1"
 	if _, err := database.Pool.Exec(ctx,
-		`alter table public.meaning_vectors add constraint `+check+` check (kind <> 'message_block')`); err != nil {
+		`alter table public.meaning_vectors add constraint `+check+` check (id <> `+store.QuoteLiteral(refused)+`)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := seed(ctx, database, newSizes(copyScale), io.Discard); err == nil || !strings.Contains(err.Error(), check) {

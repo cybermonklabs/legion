@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -51,8 +52,8 @@ type askRewriteRun struct {
 }
 
 type waitingSideQuestion struct {
-	message, question string
-	deadline          time.Time
+	post, question string
+	deadline       time.Time
 }
 
 var (
@@ -112,21 +113,21 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
-	var questionMessage *string
+	var questionComment *string
 	if run.waiting != nil {
-		questionMessage = &run.waiting.message
+		questionComment = &run.waiting.post
 	}
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_message, heartbeat_at)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_comment, heartbeat_at)
 		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), $6, now())
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
 			instructions = excluded.instructions,
-			question_message = excluded.question_message, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_comment = excluded.question_comment, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null, draft = null, heartbeat_at = now()
 		where ask_rewrites.state <> 'rewriting' or `+stoppedRun("ask_rewrites", askRewriteBound())+`
 		returning started_at`,
-		ask.ID, run.run, encodedPerson, encodedOriginal, instructions, questionMessage).Scan(&run.started)
+		ask.ID, run.run, encodedPerson, encodedOriginal, instructions, questionComment).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
 		return askRewriteStart{askID: ask.ID, rewrite: running}, project, true, err
@@ -204,12 +205,12 @@ func (s *server) waitingAskRewriteQuestion(ctx context.Context, q queryer, askID
 		left    float64
 	)
 	err := q.QueryRow(ctx, `
-		select m.id::text, m.body, extract(epoch from m.created_at + $2::interval - now())::float8
-		from ask_rewrites r join messages m on m.id = r.question_message
-		where r.ask_id = $1 and m.created_at > now() - $2::interval
-			and not exists (select 1 from messages reply where reply.in_reply_to = m.id and reply.author->>'kind' = 'session')
-			and not coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = m.id), false)`,
-		askID, intervalOf(sideQuestionWait)).Scan(&waiting.message, &waiting.question, &left)
+		select c.id::text, c.body, extract(epoch from c.created_at + $2::interval - now())::float8
+		from ask_rewrites r join comments c on c.id = r.question_comment
+		where r.ask_id = $1 and c.created_at > now() - $2::interval
+			and not exists (select 1 from comments reply where reply.reply_to = c.id and reply.author->>'kind' = 'session')
+			and not coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = c.id), false)`,
+		askID, intervalOf(sideQuestionWait)).Scan(&waiting.post, &waiting.question, &left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -329,7 +330,7 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	if reason == "" {
 		edit := model.AskRewriteEdit{
 			By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(refine.Kept),
-			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
+			AgentAnswer: true, QuestionMessage: side.post, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
 	}
@@ -427,8 +428,8 @@ func modelFailure(failed *reviewer.ModelError) string {
 }
 
 type sideAnswer struct {
-	answer  reviewer.Answer
-	message string
+	answer reviewer.Answer
+	post   string
 }
 
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
@@ -452,26 +453,59 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := validateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
-		return sideAnswer{}
-	}
-	input.recordWith = func(b *store.WriteBatch, messageID string) {
-		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
-	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	post, err := s.postRewriteSideQuestion(ctx, run, subject.Writer, question)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{post: post, question: question, deadline: deadline})
+}
+
+func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun, writer, question string) (string, error) {
+	question = pmdoc.LineFeeds(question)
+	if err := blockBoundError(itemblocks.Check("body", question)); err != nil {
+		return "", err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	var (
+		attempt model.CommentDelivery
+		intents []string
+	)
+	post, created, err := s.queueDirectPost(ctx, tx, ledger, ownDirectPost{
+		session: writer, body: question, delivery: "btw", author: reviewerActor,
+	}, &attempt, &intents)
+	if err != nil {
+		return "", err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `update ask_rewrites set question_comment = $3 where ask_id = $1 and run = $2`, run.askID, run.run, post.ID)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	if s.beforeDeliveryCommit != nil {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{PostKind: model.IntentPostComment, PostID: post.ID, IntentIDs: intents})
+		}); err != nil {
+			return "", err
+		}
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return "", err
+	}
+	s.publish(ctx, appendedEvents(created)...)
+	return post.ID, nil
 }
 
 func (s *server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
-	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
-	return sideAnswer{answer: answer, message: asked.message}
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.post, writer, asked.deadline)}
+	return sideAnswer{answer: answer, post: asked.post}
 }
 
 func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
@@ -482,16 +516,16 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		)
 		err := s.deps.Store.Pool.QueryRow(ctx, `
 			select
-				coalesce((select body from messages
-					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
+				coalesce((select body from comments
+					where reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
 					order by created_at, id limit 1), ''),
-				coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = $1::uuid), false)`,
+				coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = $1::uuid), false)`,
 			id, session).Scan(&body, &failed)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", "message", id, "error", err)
+			slog.Warn("dispatch: read the answer to a side question", "post", id, "error", err)
 			return ""
 		case body != "":
 			return body

@@ -1,6 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { Comment, CreateBroadcastInput } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
@@ -24,22 +24,21 @@ import {
   toggleAgentGroup,
 } from "./agents";
 import {
-  createAgentMessage,
   createAsk,
   createComment,
+  createDirectPost,
   createIssue,
-  createMessage,
   createProject,
   disconnectLiveSockets,
   getAgentStates,
-  listAgentMessages,
+  listAgentComments,
   putAgentState,
   queuedEnvelopesOf,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
-import { listTrigger, pickFromList } from "./filters";
+import { listTrigger } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
@@ -95,7 +94,6 @@ const archivist: FakeSession = {
 };
 
 // SLOW(>=2s): one page tour over four sessions - order, groups, pills, pin, clipboard and an
-// If this test fails because it is brittle, delete it.
 test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation", async ({
   browser,
 }, testInfo) => {
@@ -247,7 +245,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`) &&
+        response.url().endsWith(`/api/v1/agents/${planner.session_id}/comments`) &&
         response.status() === 201
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
@@ -260,11 +258,11 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       input: { body: sentBody, delivery: "btw" },
       key: expect.any(String),
     });
-    const message = (await request.json()) as { id: string };
+    const post = (await request.json()) as { id: string };
     expect(await getSentMessages()).toMatchObject([{ target_session: planner.session_id }]);
 
-    await replyToMessageDelivery(
-      message.id,
+    await replyToDirectPost(
+      post.id,
       { attempt: 1, body: "The implementation is ready." },
       { id: planner.session_id, kind: "session" }
     );
@@ -316,7 +314,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 });
 
 // SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
-// If this test fails because it is brittle, delete it.
 test("a message to an agent no store knows any more is queued for it, and its card says so", async ({
   browser,
 }) => {
@@ -336,7 +333,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`)
+        response.url().endsWith(`/api/v1/agents/${planner.session_id}/comments`)
     );
     await composer.fill(body);
     await composer.press("Control+Enter");
@@ -372,29 +369,28 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     ]);
     expect(JSON.parse(queued[0]?.payload ?? "null")).toMatchObject({
       delivery: { mode: "steer" },
-      event: { payload: { id: message.id }, type: "message.created" },
+      event: { payload: { id: message.id }, type: "comment.created" },
     });
   } finally {
     await alice.close();
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("Agents shows the newest exchange, folds the older ones, and lets the viewer clear the conversation", async ({
   browser,
 }, testInfo) => {
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
-  const first = await createAgentMessage(planner.session_id, {
+  const first = await createDirectPost(planner.session_id, {
     body: "First question",
     delivery: "btw",
   });
-  const firstAnswer = (await replyToMessageDelivery(
+  const firstAnswer = (await replyToDirectPost(
     first.id,
     { attempt: 1, body: "First answer" },
     plannerActor
-  )) as Message;
-  await createAgentMessage(planner.session_id, { body: "Second question", delivery: "btw" });
+  )) as Comment;
+  await createDirectPost(planner.session_id, { body: "Second question", delivery: "btw" });
   await putAgentState(planner.session_id, { read_through: firstAnswer.created_at });
 
   const alice = await asUser(browser, "alice");
@@ -472,7 +468,6 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a session's untargeted reply lands in the open conversation", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
@@ -482,10 +477,10 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
     { body: "Looking at it." },
     { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
   );
-  const root = await createMessage(issue.key, {
+  const root = await createComment(issue.key, {
     body: "Can this ship?",
     delivery: "btw",
-    target: `session:${planner.session_id}`,
+    mentions: [{ target: `session:${planner.session_id}` }],
   });
 
   const alice = await asUser(browser, "alice");
@@ -497,9 +492,9 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
     const conversation = plannerCard.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText("Can this ship?");
 
-    await createMessage(
+    await createComment(
       issue.key,
-      { body: "Once the build is green.", in_reply_to: root.id },
+      { body: "Once the build is green.", reply_to: root.id },
       { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
     );
     await expect(conversation).toContainText("Once the build is green.");
@@ -509,7 +504,6 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
 });
 
 // SLOW(>=2s): a seed, one page load and the live delivery the row observes; the disconnect hook
-// If this test fails because it is brittle, delete it.
 test("a reconnect picks up a Clear made from another device", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
@@ -519,10 +513,10 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
     { body: "Looking at it." },
     { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
   );
-  await createMessage(issue.key, {
+  await createComment(issue.key, {
     body: "Can this ship?",
     delivery: "btw",
-    target: `session:${planner.session_id}`,
+    mentions: [{ target: `session:${planner.session_id}` }],
   });
 
   const alice = await asUser(browser, "alice");
@@ -543,52 +537,51 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("opening a row marks read the newer of two replies written in one millisecond", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
-  const askA = await createAgentMessage(planner.session_id, {
+  const askA = await createDirectPost(planner.session_id, {
     body: "Question A",
     delivery: "aside",
   });
-  const followUp = await createAgentMessage(planner.session_id, {
+  const followUp = await createDirectPost(planner.session_id, {
     body: "Follow-up on A",
     delivery: "aside",
-    in_reply_to: askA.id,
+    reply_to: askA.id,
   });
-  const answerA = (await replyToMessageDelivery(
+  const answerA = (await replyToDirectPost(
     askA.id,
     { attempt: 1, body: "Answer A" },
     plannerActor
-  )) as Message;
-  const askB = await createAgentMessage(planner.session_id, {
+  )) as Comment;
+  const askB = await createDirectPost(planner.session_id, {
     body: "Question B",
     delivery: "aside",
   });
-  const answerB = (await replyToMessageDelivery(
+  const answerB = (await replyToDirectPost(
     askB.id,
     { attempt: 1, body: "Answer B" },
     plannerActor
-  )) as Message;
+  )) as Comment;
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
   const replyA = at(0, ".123456");
   const replyB = at(0, ".1235");
-  await setCreatedAt("messages", askA.id, at(-60));
-  await setCreatedAt("messages", askB.id, at(-30));
-  await setCreatedAt("messages", answerA.id, replyA);
-  await setCreatedAt("messages", answerB.id, replyB);
-  await setCreatedAt("messages", followUp.id, at(30));
+  await setCreatedAt("comments", askA.id, at(-60));
+  await setCreatedAt("comments", askB.id, at(-30));
+  await setCreatedAt("comments", answerA.id, replyA);
+  await setCreatedAt("comments", answerB.id, replyB);
+  await setCreatedAt("comments", followUp.id, at(30));
   expect(
-    (await listAgentMessages(planner.session_id)).map((read) => [
-      read.message.body,
-      (read.replies ?? [])
+    (await listAgentComments(planner.session_id)).map((row) => [
+      row.body,
+      (row.replies ?? [])
         .filter((reply) => reply.author.id === planner.session_id)
         .map((reply) => reply.created_at),
-      read.unread,
+      row.unread,
     ])
   ).toEqual([
     ["Question A", [replyA], true],
@@ -623,15 +616,14 @@ test("opening a row marks read the newer of two replies written in one milliseco
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
   for (const body of ["Question A", "Question B"]) {
-    const ask = await createAgentMessage(planner.session_id, { body, delivery: "aside" });
-    await replyToMessageDelivery(ask.id, { attempt: 1, body: `Answer to ${body}` }, plannerActor);
+    const ask = await createDirectPost(planner.session_id, { body, delivery: "aside" });
+    await replyToDirectPost(ask.id, { attempt: 1, body: `Answer to ${body}` }, plannerActor);
   }
   const alice = await asUser(browser, "alice");
   try {
@@ -662,7 +654,6 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a role with no break in it ends in an ellipsis inside its pill and stays inside its row at 360 px", async ({
   browser,
 }) => {
@@ -692,12 +683,11 @@ test("a role with no break in it ends in an ellipsis inside its pill and stays i
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the header checkbox selects and clears only the rows the filters match, by pointer and by Space", async ({
   browser,
 }) => {
   const session = (id: string, title: string, role: string): FakeSession => ({
-    capabilities: ["aside", "btw"],
+    capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
     roles: [role],
@@ -790,12 +780,11 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
   browser,
 }) => {
   const session = (id: string, title: string): FakeSession => ({
-    capabilities: ["aside", "btw"],
+    capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
     roles: ["planner"],
@@ -842,7 +831,6 @@ test("select-all ticks the rows in the order the page shows them, not the order 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the header checkbox stays under the pointer on a phone when its click opens the composer", async ({
   browser,
 }) => {
@@ -885,7 +873,7 @@ function planners(count: number, capable: number): FakeSession[] {
   return Array.from({ length: count }, (_, index) => {
     const number = String(index + 1).padStart(String(count).length, "0");
     return {
-      capabilities: index < capable ? ["aside", "btw"] : ["aside"],
+      capabilities: index < capable ? ["aside", "btw", "steer"] : ["aside"],
       dir: `/workspaces/planner-${number}`,
       machine_id: "build-host",
       roles: ["planner"],
@@ -895,9 +883,11 @@ function planners(count: number, capable: number): FakeSession[] {
   });
 }
 
-async function fillUntilStable(textarea: Locator): Promise<void> {
+async function fillUntilStable(textarea: Locator, command = ""): Promise<void> {
   const height = async (lines: number) => {
-    await textarea.fill(Array.from({ length: lines }, (_, line) => `Line ${line + 1}`).join("\n"));
+    await textarea.fill(
+      `${command}${Array.from({ length: lines }, (_, line) => `Line ${line + 1}`).join("\n")}`
+    );
     const box = await textarea.boundingBox();
     if (box === null) throw new Error("the message box is not on screen to measure");
     return box.height;
@@ -923,7 +913,6 @@ async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<numb
 }
 
 // SLOW(>=2s): 40 recipient chips rendered for real and the composer measured empty and filled
-// If this test fails because it is brittle, delete it.
 test("on a phone the open composer keeps its height budget at forty recipients, empty or filled, keeps its message box steady, and keeps every chip reachable", async ({
   browser,
 }) => {
@@ -1033,7 +1022,7 @@ async function expectNoticeWithinBudget(
   for (const size of NOTICE_SIZES) {
     const at = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
-    await fillUntilStable(message);
+    await fillUntilStable(message, BTW);
     expect
       .soft((await composer.boundingBox())?.height ?? Infinity, at)
       .toBeLessThanOrEqual(size.height * 0.45);
@@ -1054,6 +1043,7 @@ async function expectNoticeWithinBudget(
   }
 }
 
+const BTW = "/btw ";
 async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   const agents = page.getByRole("region", { name: "Agents" });
   const composer = page.getByRole("region", { name: "Broadcast" });
@@ -1062,7 +1052,8 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   await page.goto("/agents");
   await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
   await expect(composer).toBeVisible();
-  await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
+  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Report status.`);
+  await expect(listTrigger(composer, "Delivery mode")).toHaveCount(0);
   return {
     agents,
     composer,
@@ -1074,7 +1065,6 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
@@ -1147,7 +1137,6 @@ test("with half the recipients unable to take the mode, the compact composer kee
 });
 
 test.describe("the composer's notices share one slot, highest first, within budget on compact screens", () => {
-  // If this test fails because it is brittle, delete it.
   test("the limit alone: 120 recipients", async ({ browser }) => {
     const alice = await asUser(browser, "alice");
     try {
@@ -1162,7 +1151,6 @@ test.describe("the composer's notices share one slot, highest first, within budg
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("the limit over exclusions: 120 selected, 110 recipients, each excluded chip still names its reason", async ({
     browser,
   }) => {
@@ -1182,7 +1170,6 @@ test.describe("the composer's notices share one slot, highest first, within budg
   });
 
   // SLOW(>=2s): 111 recipient chips rendered for real at each of three compact sizes, twice over
-  // If this test fails because it is brittle, delete it.
   test("the boundary with exclusions: 101 recipients show the limit, exactly 100 the Excluded line", async ({
     browser,
   }) => {
@@ -1211,7 +1198,6 @@ test.describe("the composer's notices share one slot, highest first, within budg
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a typed broadcast survives clearing the selection and picking again, and a refused send gives it back", async ({
   browser,
 }) => {
@@ -1226,17 +1212,14 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     const header = agents.getByRole("checkbox", { name: "Select all matching agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
-    const mode = listTrigger(composer, "Delivery mode");
     const sends = page.getByRole("region", { name: "Sends" });
 
     await header.click();
-    await message.fill("Keep this draft.");
-    await pickFromList(mode, "Aside");
+    await message.fill("/aside Keep this draft.");
     await header.click();
     await expect(composer).toHaveCount(0);
     await header.click();
-    await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
+    await expect(message).toHaveValue("/aside Keep this draft.");
 
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
@@ -1266,8 +1249,7 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     await expect(composer).toHaveCount(0);
     await expect(restore).toBeEnabled();
     await restore.click();
-    await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
+    await expect(message).toHaveValue("/aside Keep this draft.");
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
@@ -1376,8 +1358,7 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
     const row = (body: string) => sends.getByRole("listitem").filter({ hasText: body });
 
     await header.click();
-    await message.fill("Refused first.");
-    await pickFromList(listTrigger(composer, "Delivery mode"), "Aside");
+    await message.fill("/aside Refused first.");
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     const failed = row("Refused first.");
@@ -1536,18 +1517,16 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
-    const mode = listTrigger(composer, "Delivery mode");
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
-    await message.fill("Report status.");
-    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    await message.fill(`${BTW}Report status.`);
 
     const dead = composer.getByRole("button", { name: "No recipient" });
     const why =
-      "Excluded: Builder A (does not advertise BTW), Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Sending as Send would reach 2 of them.";
+      "Excluded: Builder A (does not advertise BTW), Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Without /btw in front it goes as Send, which would reach 2 of them.";
     await expect(dead).toBeDisabled();
     await expect(dead).toHaveAccessibleDescription(
-      "Excluded: Running Builder A (does not advertise BTW), Running Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Sending as Send would reach 2 of them."
+      "Excluded: Running Builder A (does not advertise BTW), Running Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Without /btw in front it goes as Send, which would reach 2 of them."
     );
     await expect(dead).toHaveAttribute("title", why);
     await message.press("Tab");
@@ -1563,7 +1542,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     expect(posts).toEqual([]);
     expect(await getSentMessages()).toEqual([]);
 
-    await pickFromList(mode, "Send");
+    await message.fill("Report status.");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("title");
@@ -1573,7 +1552,6 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a selected agent gone from the registry stays in the send, with no reason on its chip", async ({
   browser,
 }) => {
@@ -1588,7 +1566,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Report status.`);
     await expect(composer.getByRole("button", { name: "Send to 2" })).toBeEnabled();
 
     await setSessionLive(bravo.session_id, false);
@@ -1606,7 +1584,6 @@ test("a selected agent gone from the registry stays in the send, with no reason 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a session that registers under the filter after select-all is not swept into the send", async ({
   browser,
 }) => {
@@ -1641,7 +1618,7 @@ test("a session that registers under the filter after select-all is not swept in
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
 
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Only the two.");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Only the two.`);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
     await expect
@@ -1652,7 +1629,6 @@ test("a session that registers under the filter after select-all is not swept in
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the Agents page loads through one dropped request for its agents", async ({ browser }) => {
   await setLiveSessions([planner]);
   const alice = await asUser(browser, "alice");
@@ -1671,7 +1647,6 @@ test("the Agents page loads through one dropped request for its agents", async (
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("an agent row is one line at 1440, and at 390 puts the age and the whole path under the name @phone", async ({
   browser,
 }, testInfo) => {
@@ -1798,7 +1773,6 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("an agent row's directory is still shown beside the longest name in use, so its path stays one hover away", async ({
   browser,
 }) => {
@@ -1853,7 +1827,6 @@ test("an agent row's directory is still shown beside the longest name in use, so
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
   browser,
 }) => {

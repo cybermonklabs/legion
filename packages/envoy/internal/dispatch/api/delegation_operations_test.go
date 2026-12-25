@@ -35,9 +35,9 @@ func delegationOperations(prefix string, scene delegationScene) []delegationOper
 		{"document anchored comment", http.MethodPost, prefix + "/artifacts/" + scene.document + "/comments", "comment", "comment.created", map[string]any{"body": "On the project notes.", "anchor": map[string]any{"artifact": scene.document, "quote": "A project document."}}},
 		{"document thread reply", http.MethodPost, prefix + "/artifacts/" + scene.document + "/comments", "comment", "comment.created", map[string]any{"body": "A document reply.", "reply_to": scene.documentComment}},
 		{"mention delivery reply", http.MethodPost, prefix + "/comments/" + scene.mentioned + commentReply, "comment", "comment.answered", map[string]any{"body": "The mentioned subject answers.", "attempt": 1, "reply_to_block": "b1", "quote": "Can you answer?", "occurrence": 0}},
-		{"issue message", http.MethodPost, prefix + "/issues/" + scene.issue + "/messages", "message", "message.created", map[string]any{"body": "A message from the subject."}},
-		{"message thread reply", http.MethodPost, prefix + "/issues/" + scene.issue + "/messages", "message", "message.answered", map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
-		{"message delivery reply", http.MethodPost, prefix + "/messages/" + scene.delivered + messageReply, "message", "message.answered", map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
+		{"issue message", http.MethodPost, prefix + "/issues/" + scene.issue + "/messages", "message", "comment.created", map[string]any{"body": "A message from the subject."}},
+		{"message thread reply", http.MethodPost, prefix + "/issues/" + scene.issue + "/messages", "message", "comment.created", map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
+		{"message delivery reply", http.MethodPost, prefix + "/messages/" + scene.delivered + messageReply, "comment", "comment.answered", map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
 		{"resolve thread", resolveMethod, resolvePath, "resolution", "comment.resolved", resolveBody},
 	}
 }
@@ -169,7 +169,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				suffix = "/replies"
 			}
 			operation := delegationOperation{
-				name: "own conversation reply", method: http.MethodPost, kind: "message", event: "message.answered",
+				name: "own conversation reply", method: http.MethodPost, kind: "comment", event: "comment.answered",
 				path: prefix + "/messages/" + scene.conversation + suffix,
 				body: map[string]any{"attempt": 1, "body": "The stopped subject's conversation answer."},
 			}

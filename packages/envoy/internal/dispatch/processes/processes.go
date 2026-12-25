@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). Five registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,10 +31,13 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
-// each in the statement that writes the process's server_processes row, and deregister and prune
-// delete each in the statement that deletes it.
+// before it takes any lock (EarlierRankLockOrder); server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750); and
+// server_process_comment_posts records that it writes every plain-text post as a comment
+// (migration 20261224170008), which a sender reads to tell whether a process of a build that still
+// writes messages serves (EarlierCommentPosts). admit writes each in the statement that writes the
+// process's server_processes row, and deregister and prune delete each in the statement that
+// deletes it.
 package processes
 
 import (
@@ -250,6 +253,27 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
+	}
+	return earlier, nil
+}
+
+const selectEarlierCommentPosts = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and not exists (select from server_process_comment_posts c where c.instance = server_processes.instance))`
+
+// EarlierCommentPosts reports whether a live process of a build that still writes messages
+// serves: a server_processes row with no server_process_comment_posts row (migration
+// 20261224170008; admit writes one for every process of this build), whose heartbeat is within
+// LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
+// does not count, so a rule it drives ends with the roll rather than with the prune. Like
+// EarlierRankLockOrder it is a rollout read and no lock-safety rule: an earlier process can
+// register after the read, or serve on with a lapsed heartbeat.
+func EarlierCommentPosts(ctx context.Context, db store.Queryer) (bool, error) {
+	var earlier bool
+	if err := db.QueryRow(ctx, selectEarlierCommentPosts, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process of a build that writes messages serves: %w", err)
 	}
 	return earlier, nil
 }
@@ -604,6 +628,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
+		), comments as (
+			insert into server_process_comment_posts (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
 		select instance, $13::timestamptz from registered where $13::timestamptz is not null
@@ -806,6 +834,8 @@ const deregisterStatement = `
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
+	), comments as (
+		delete from server_process_comment_posts c using removed where c.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
@@ -843,6 +873,8 @@ const pruneStatement = `
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), comments as (
+		delete from server_process_comment_posts c using pruned where c.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)

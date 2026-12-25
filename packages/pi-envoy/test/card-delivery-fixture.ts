@@ -128,6 +128,62 @@ function dispatchMessageEnvelope(
   });
 }
 
+function directPostEnvelope(
+  sid: string,
+  postID: string,
+  body: string,
+  label: string,
+  mode: "aside" | "steer"
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const target = `session:${sid}`;
+  const createdAt = "2026-10-26T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: `post-${label}`,
+    event_id: `dispatch-post-${label}`,
+    issued_at: Date.now(),
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: postID,
+          issue_key: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: sid,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: sid }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: postID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: `notifications.agent.${sid}`,
+    trace_id: `post-${label}`,
+  });
+}
+
 export interface Turn {
   readonly request: Request;
   readonly index: number;
@@ -235,6 +291,7 @@ export interface CardSession {
     message?: PersonMessage,
     options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
   ): Promise<string>;
+  post(label: string, message?: PersonMessage): Promise<string>;
   issueMessage(
     label: string,
     message: PersonMessage,
@@ -360,6 +417,18 @@ async function startSession(
         delivery: stored?.mode ?? "steer",
         accepted_as: "user_turn",
         attempt: Number(accept[2]),
+      });
+    }
+    const take = url.pathname.match(/^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
+    if (take !== null && request.method === "PUT") {
+      const postID = take[1] as string;
+      const stored = sends.get(postID);
+      return Response.json({
+        comment_id: postID,
+        body: stored?.body ?? "",
+        delivery: stored?.mode ?? "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
       });
     }
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
@@ -663,6 +732,22 @@ export default function (pi) {
         `Dispatch's accept of Send ${label}`,
         () =>
           requests.some((request) => request.path.includes(`/messages/${message.id}/deliveries/`))
+            ? true
+            : undefined,
+        closed
+      );
+      return message.body;
+    },
+    async post(label, message = personMessage("POST", label)) {
+      sends.set(message.id, { body: message.body, mode: "steer" });
+      await relayFrame(
+        `the session to take post ${label}`,
+        directPostEnvelope(sid, message.id, `FRAME-${label}`, label, "steer")
+      );
+      await until(
+        `Dispatch's take of post ${label}`,
+        () =>
+          requests.some((request) => request.path.includes(`/comments/${message.id}/deliveries/`))
             ? true
             : undefined,
         closed

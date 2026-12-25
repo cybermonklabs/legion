@@ -43,8 +43,8 @@ func TestALaterDirectMessageWaitsForAnEarlierOneWhoseEventIsNotPublishedYet(t *t
 		intents[index] = requireCommittedIntents(t, rig.database, messages[index], 1)[0]
 	}
 	tickIntent := requireCommittedIntents(t, rig.database, tick, 1)[0]
-	first := eventOfPost(t, rig.database, "message.created", messages[0])
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	first := eventOfPost(t, rig.database, "comment.created", messages[0])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update events set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, first); err != nil {

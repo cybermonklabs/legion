@@ -202,6 +202,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"body": "Answering it.", "reply_to": inThread.ID, "reply_to_block": "b1",
 	}, http.StatusCreated)
 
+	write("a comment on the anchored ask's question, mentioning the session", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "On the ask's **question** itself.", "ask_id": ask, "reply_to_block": "b1",
+			"mentions": []map[string]any{{"target": "session:" + driveSession}},
+		}, http.StatusCreated)
+
 	write("the open ask reworded over its described options", http.MethodPatch, "/api/v1/asks/"+described.ID, map[string]any{
 		"question": "Which **reading** does the page draw first?",
 		"options": []map[string]string{

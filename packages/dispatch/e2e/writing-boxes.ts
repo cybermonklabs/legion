@@ -16,7 +16,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getComment,
   listSessionAnswers,
@@ -68,7 +67,6 @@ export interface BoxWorld {
   readonly target: string;
   readonly comment: string;
   readonly message: string;
-  readonly targeted: string;
   readonly anchored: string;
   readonly ask: string;
 }
@@ -104,17 +102,8 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
   await createComment(host.key, { body: "A person writes here." }, { login: ISSUE_PERSON });
   const comment = await createComment(host.key, { body: "A thread to answer." });
   await createComment(host.key, { body: "The session answers.", reply_to: comment.id }, AGENT);
-  const message = await createMessage(host.key, { body: "A message to answer." });
-  await createMessage(
-    host.key,
-    { body: "The session answers it.", in_reply_to: message.id },
-    AGENT
-  );
-  const targeted = await createMessage(host.key, {
-    body: "Can this ship?",
-    delivery: "btw",
-    target: `session:${SESSION.session_id}`,
-  });
+  const message = await createComment(host.key, { body: "A message to answer." });
+  await createComment(host.key, { body: "The session answers it.", reply_to: message.id }, AGENT);
   const anchored = await createComment(host.key, {
     anchor: { artifact: "spec", quote: ANCHOR },
     body: "A margin thread to answer.",
@@ -135,7 +124,6 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
     message: message.id,
     spec: host.primary_artifact_id,
     target: target.key,
-    targeted: targeted.id,
   };
 }
 

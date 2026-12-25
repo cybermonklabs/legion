@@ -54,7 +54,8 @@ const myRepliesPage = `
 const myRepliesPageRows = `
 	),
 	page as (
-		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+		select p.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+		       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
 		       kept.version
 		from picked p
@@ -88,7 +89,7 @@ const (
 		order by u.dismissed_at, u.thread_id
 		limit $5`
 	myAgentDismissedForwardCut = `
-		order by d.dismissed_at, d.message_id
+		order by d.dismissed_at, d.comment_id
 		limit $4
 	)`
 )
@@ -112,7 +113,7 @@ func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
 }
 
 var myDismissedReachesQuery = `
@@ -122,8 +123,8 @@ var myDismissedReachesQuery = `
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
-		select 1 from user_agent_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		select 1 from user_agent_comment_thread_dismissed d
+		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {

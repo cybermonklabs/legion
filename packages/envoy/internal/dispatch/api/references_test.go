@@ -656,8 +656,6 @@ func insertRemovedItemBlock(t *testing.T, database *store.Store, kind, id string
 	statements := map[string]string{
 		"comment": `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', 1, now(), now())`,
-		"message": `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', now(), now(), now())`,
 		"ask": `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'option', 'sum', 'A removed option.', 1, now(), now())`,
 	}
@@ -750,7 +748,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	insertRemovedItemBlock(t, database, "ask", ask.ID)
 	insertRemovedBlockLink(t, database, "ask", ask.ID, "artifact", removedTarget.RefKey)
 	insertRemovedItemBlock(t, database, "comment", comment.ID)
-	insertRemovedItemBlock(t, database, "message", issueMessage.ID)
+	insertRemovedItemBlock(t, database, "comment", issueMessage.ID)
 
 	citing := createIssue("OPS", "The issue whose content links to the issue whose references are read", "", "The citing issue's spec.\n")
 	citesIssue := upload(citing.Key, "cites-the-issue.md", "It cites "+issueRef+" here.\n")
@@ -791,7 +789,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("issue", other.Key, mentions, "comment", comment.ID),
 		linkRow("ask", otherAsk.ID, mentions, "comment", comment.ID),
 		linkRow("comment", otherComment.ID, mentions, "comment", comment.ID),
-		linkRow("message", otherMessage.ID, mentions, "comment", comment.ID),
+		linkRow("comment", otherMessage.ID, mentions, "comment", comment.ID),
 		linkRow("artifact", other.PrimaryArtifactID, mentions, "comment", comment.ID),
 		linkRow("artifact", second.ID, mentions, "comment", comment.ID),
 		linkRow("ask", secondAsk.ID, mentions, "comment", comment.ID),
@@ -803,8 +801,8 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("artifact", citesIssue.ID, mentions, "issue", issue.Key),
 		linkRow("artifact", citesBlock.ID, mentions, "artifact", specRefKey),
 		linkRow("comment", citesSpec.ID, mentions, "artifact", specRefKey),
-		linkRow("message", citesTwo.ID, mentions, "ask", ask.ID),
-		linkRow("ask", citesMessage.ID, mentions, "message", issueMessage.ID),
+		linkRow("comment", citesTwo.ID, mentions, "ask", ask.ID),
+		linkRow("ask", citesMessage.ID, mentions, "comment", issueMessage.ID),
 		linkRow("comment", citesPart.ID, mentions, "ask", ask.ID),
 		linkRow("artifact", childChecks.ID, serves, "artifact", specRefKey),
 	}
@@ -819,13 +817,13 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		{"artifact", checks.ID}:               "the issue's own checks",
 		{"ask", ask.ID}:                       "the issue's own ask",
 		{"comment", comment.ID}:               "the issue's own comment",
-		{"message", issueMessage.ID}:          "the issue's own message",
+		{"comment", issueMessage.ID}:          "the issue's own message",
 		{"issue", parent.Key}:                 "its parent, which only a structural edge joins to it",
 		{"issue", child.Key}:                  "its child, which only a structural edge joins to it",
 		{"artifact", design.ID}:               "the fourth document, which only a hidden pointer reaches",
 		{"artifact", removedTarget.ID}:        "a node only a removed part of the issue's ask links to",
 		{"comment", intoRemovedComment.ID}:    "a source whose only link is into a removed block of the issue's comment",
-		{"message", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
+		{"comment", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
 		{"artifact", intoRemovedPart.ID}:      "a source whose only link is into a removed part of the issue's ask",
 		{"comment", removedSource.ID}:         "a comment whose only link into the issue's content a removed block holds",
 	}
@@ -1139,9 +1137,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	message := decodeBody[model.Message](t, messageResponse)
 	var messageEventID int64
 	if err := database.Pool.QueryRow(context.Background(), `
-		select id from events where issue_key = $1 and type = 'message.created'
+		select id from events where issue_key = $1 and type = 'comment.created'
 	`, acme.Key).Scan(&messageEventID); err != nil {
-		t.Fatalf("read message.created event: %v", err)
+		t.Fatalf("read the message's comment.created event: %v", err)
 	}
 
 	incoming := graphEdges(t, handler, url.Values{"to": {askRef}})
@@ -1159,12 +1157,13 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	}
 	edge := incoming.Edges[0]
 	acmeKey := acme.Key
-	messageRef := "dispatch://" + acme.Key + "/message/" + message.ID
+	commentRef := "dispatch://" + acme.Key + "/comment/" + message.ID
 	wantNode := model.GraphNode{
-		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
-		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
-		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		Kind: "block", ID: "comment/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: commentRef + "#b-b1",
+		ChangedVersion: 1,
+		MadeBy:         []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
+		Parent: &model.NodeParent{Kind: "comment", ID: message.ID, Ref: commentRef}, ParentVersion: new(1),
+		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)
@@ -1912,7 +1911,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild refs: %v", err)
 	}
-	if report != (refs.Rebuild{Documents: 3, Asks: 1, Comments: 1, Messages: 1, Orphans: 1, Edges: 6, BlocksOwed: 3, ItemsOwed: 3}) {
+	if report != (refs.Rebuild{Documents: 3, Asks: 1, Comments: 2, Orphans: 1, Edges: 6, BlocksOwed: 3, ItemsOwed: 3}) {
 		t.Fatalf("rebuild report = %#v", report)
 	}
 	var documents, owed int

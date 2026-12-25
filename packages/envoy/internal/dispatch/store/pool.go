@@ -546,8 +546,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
-// (migration 0115), in a row per lease and period:
+// Thirty-three names are leased. The fourteen timer loops also record each pass in duty_passes
+// (migration 0115), in a row per lease and period, under fifteen names:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
@@ -556,6 +556,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
+//   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
+//     beside its own on its goroutine and its one connection, each tick under its own lease.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
@@ -568,7 +570,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The three leased woken loops bring those loops' names to eighteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,

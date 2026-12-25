@@ -693,8 +693,12 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return withMovedArguments(presentSearchArguments(t, ctx, database, parameters,
+		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
+}
+
+func withMovedArguments(arguments []any) []any {
+	return append(slices.Clone(arguments), movedCommentArguments(nil)...)
 }
 
 func mainAt4975Arguments(arguments []any, meaning bool) []any {

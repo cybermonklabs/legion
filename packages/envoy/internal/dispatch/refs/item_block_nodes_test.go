@@ -21,14 +21,15 @@ import (
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
-	table := "comments"
-	if kind == ItemMessage {
-		table = "messages"
-	}
+	table := testTables(t, kind).items
 	var id string
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert %s: %v", kind, err)
+	}
+	if kind == ItemMessage {
+		indexBaseMessageAsAWriteDid(t, tx, id, body, testOrigins, createdAt)
+		return id
 	}
 	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
 	return id
@@ -78,7 +79,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "First cites dispatch://CORE-2.\n\nSecond cites dispatch://CORE-2 again.")
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
 	commentBlock := func(block string) string { return itemBlockNodeID(ItemComment, comment, block) }
-	messageBlock := itemBlockNodeID(ItemMessage, message, "b2")
+	messageBlock := itemBlockNodeID(ItemComment, message, "b2")
 	citer := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/comment/"+comment+"#b-b2.")
 	ask := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE-2 first?", model.AskOption{Label: "Yes"})
 	askMentions := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins).Mentions(ask.Question)
@@ -90,16 +91,23 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/ask/"+ask.ID+"#b-b1.")
 
 	incoming := Query{Direction: "in", Kind: "issue", ID: "CORE-2", Kinds: []string{"mentions"}}
-	if got, want := edgeSummaries(t, tx, incoming), []string{
+	want := []string{
 		"in mentions block:" + askBlock + "^ask:" + ask.ID,
 		"in mentions block:" + commentBlock("b1") + "^comment:" + comment,
 		"in mentions block:" + commentBlock("b2") + "^comment:" + comment,
-		"in mentions block:" + messageBlock + "^message:" + message,
-	}; !slices.Equal(got, want) {
+		"in mentions block:" + messageBlock + "^comment:" + message,
+	}
+	slices.Sort(want)
+	if got := edgeSummaries(t, tx, incoming); !slices.Equal(got, want) {
 		t.Errorf("this build's CORE-2 backlinks = %v; want %v", got, want)
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "comment", ID: comment}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1", "out mentions issue:CORE-2@b2"}) {
 		t.Errorf("this build's comment links = %v; want the mention from b1 and from b2", got)
+	}
+	for _, kind := range []string{"comment", "message"} {
+		if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: kind, ID: message, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b2"}) {
+			t.Errorf("this build's links of the message, read as a %s = %v; want the mention from its comment's b2 alone", kind, got)
+		}
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "ask", ID: ask.ID, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1"}) {
 		t.Errorf("this build's ask links = %v; want the mention from its question part", got)

@@ -25,7 +25,6 @@ type Rebuild struct {
 	Documents  int
 	Asks       int
 	Comments   int
-	Messages   int
 	Orphans    int
 	Edges      int
 	BlocksOwed int
@@ -46,7 +45,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", rebuildArtifactSources, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
-		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
 	}
 	for _, source := range sources {
 		ids, err := loadSourceIDs(ctx, pool, source.query)
@@ -80,9 +78,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"comment", `
 			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
 			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
-		{"message", `
-			insert into message_block_state (message_id, owed_at, windows_owed_at) select id, now(), now() from messages
-			on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"ask", `
 			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
 			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
@@ -123,7 +118,7 @@ const goneSourceOwed = `
 			union all
 			select 1 from comments c where o.kind = 'comment' and c.id = o.id
 			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
 	`
 
@@ -142,7 +137,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 			union all
 			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
 			union all
-			select 1 from messages m where r.from_kind = 'message' and m.issue_key is not null and m.id::text = r.from_id
+			select 1 from comments c where r.from_kind = 'message' and c.issue_key is not null and c.id::text = r.from_id
 		)
 	`)
 	if err != nil {
@@ -250,8 +245,6 @@ func sourceRead(kind, id string) (string, error) {
 			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
-	case "message":
-		return `select body, author, coalesce(edited_at, created_at) from messages where id = $1::uuid and issue_key is not null`, nil
 	}
 	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
@@ -279,7 +272,10 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
-	} else {
+	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
+		// A direct post has no owner, so its row is what keeps two drains of it apart: the forms
+		// drain settles refs_forms_owed before it writes the block state, a block-index drain the
+		// other way round.
 		err = tx.QueryRow(ctx, read, id).Scan(dest...)
 	}
 	switch {
@@ -301,7 +297,7 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 	case "comment":
 		query = `select issue_key, artifact_id::text from comments where id = $1::uuid`
 	case "message":
-		query = `select issue_key, null::text from messages where id = $1::uuid`
+		query = `select issue_key, null::text from comments where id = $1::uuid`
 	default:
 		return nil, false, fmt.Errorf("read the owner of %s %s: not a reference source", kind, id)
 	}
@@ -392,7 +388,7 @@ type Owed struct {
 
 func (owed Owed) reindexable() bool {
 	switch ItemKind(owed.Kind) {
-	case ItemComment, ItemAsk, ItemMessage:
+	case ItemComment, ItemAsk:
 		return true
 	}
 	return false
@@ -401,6 +397,7 @@ func (owed Owed) reindexable() bool {
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
+		where o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -408,7 +405,7 @@ func (queue OwedQueue) listQuery() string {
 func (queue OwedQueue) listAfterQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid)
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -551,7 +548,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 	resolve := NewReader(ctx, tx, writer, kind, id, origins)
 	located := resolve.Mentions(body)
 	switch itemKind := ItemKind(kind); itemKind {
-	case ItemComment, ItemMessage:
+	case ItemComment:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
 		if err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)

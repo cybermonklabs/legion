@@ -50,7 +50,7 @@ var (
 )
 
 const inboxDismissLockAgentRoots = `
-	select 1 from messages
+	select 1 from comments
 	where id = any($1::uuid[])
 	order by id
 	for update`
@@ -88,23 +88,23 @@ const (
 
 const (
 	inboxDismissMarkAgentThreads = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $1, named.root, least($2::text::timestamptz, now())
 	from unnest($3::uuid[]) with ordinality as named(root, position)
 	order by named.position
-	on conflict (login, message_id) do update
+	on conflict (comment_id, login) do update
 	  set dismissed_at = excluded.dismissed_at
-	  where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at
-	returning message_id::text, xmax = 0 as inserted`
+	  where user_agent_comment_thread_dismissed.dismissed_at < excluded.dismissed_at
+	returning comment_id::text, xmax = 0 as inserted`
 	inboxDismissLockAgentThreads = `
-	select 1 from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	order by message_id
+	select 1 from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	order by comment_id
 	for no key update`
 	inboxRestoreAgentThreadRows = `
-	delete from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	returning message_id::text, false`
+	delete from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	returning comment_id::text, false`
 )
 
 func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {

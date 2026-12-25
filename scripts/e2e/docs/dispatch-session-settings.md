@@ -218,7 +218,7 @@ Each item below names a check, then what it holds.
 
   two sends to the session.
   First, a frame forged with the listener token:
-  a person-shaped steer naming a message Dispatch never stored, with the body `/model <the other model>`.
+  a person-shaped direct steer (`comment.created`) naming a post Dispatch never stored, with the body `/model <the other model>`.
   The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from Dispatch's principal alone, and the check fails on any other answer.
   A bare NATS client then publishes the same frame on `notifications.agent.<session>`, in the envelope the send route would have stored for it (source `dispatch`, a new event id and dedupe key).
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
@@ -229,7 +229,7 @@ Each item below names a check, then what it holds.
 
 - `agent-token-refused`
 
-  `POST /api/v1/agents/<id>/messages` with the body `/model <the other model>` and the session's Dispatch bearer gets 403 `OAUTH_SCOPE_REQUIRED`: that bearer holds no `person` scope.
+  `POST /api/v1/agents/<id>/comments` with the body `/model <the other model>` and the session's Dispatch bearer gets 403 `OAUTH_SCOPE_REQUIRED`: that bearer holds no `person` scope.
   Dispatch stores nothing new, and the session is unchanged
 
 - `other-session-unchanged`
@@ -249,7 +249,7 @@ Each item below names a check, then what it holds.
   the session's Oh My Pi gets `SIGSTOP`, and then a model is picked.
   Dispatch's send does not fail: its attempt stays `pending` or `sent`.
   After 30 s the switch line reads the no-answer text, the header keeps the values it had, and the pickers come back.
-  The process gets `SIGCONT` 65 s after the message was stored, so the late frame arrives as a card and a handled attempt.
+  The process gets `SIGCONT` 65 s after the post was stored, so the late frame arrives as a card and a handled attempt.
   The session's log records Dispatch's refusal (`attempt 1 was requested more than a minute ago`).
   The same accept, asked again with the session's bearer, answers 409 `ACCEPT_STALE`.
   `get_state` is unchanged, and Dispatch records no acceptance

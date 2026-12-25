@@ -59,7 +59,7 @@ func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	}
 	switch hold {
 	case heldAsColumn:
-		return fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from), nil
+		return fmt.Sprintf(`select max(%[1]s)::timestamptz from %[2]s as seeded where %[1]s <> '-infinity'`, value, from), nil
 	case heldInJSON:
 		return heldIn(value + "::jsonb"), []any{wholeTimestamp}
 	default:

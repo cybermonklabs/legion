@@ -24,7 +24,7 @@ import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
+const messages = `/api/v1/agents/${plannerSession.session_id}/comments`;
 const broadcasts = "/api/v1/broadcasts";
 
 async function send(page: Page, body: string): Promise<void> {
@@ -32,7 +32,7 @@ async function send(page: Page, body: string): Promise<void> {
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
-  await page.keyboard.type(body);
+  await field.fill(`/aside ${body}`);
   await page.keyboard.press("Control+Enter");
 }
 
@@ -41,7 +41,7 @@ async function broadcast(page: Page, body: string): Promise<void> {
     await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
   }
   const composer = page.getByRole("region", { name: "Broadcast" });
-  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
+  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`/btw ${body}`);
   await composer.getByRole("button", { name: "Send to 2" }).click();
 }
 

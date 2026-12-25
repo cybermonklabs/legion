@@ -104,7 +104,14 @@ function nodesOn(root: TreeNode, path: readonly string[]): TreeNode[] {
 
 function targets(): TreeNode {
   return issue([
-    node({ at: at(1), id: "turn-m", reference: `dispatch://${KEY}/message/t2`, type: "message" }),
+    node({
+      at: at(1),
+      id: "turn-a",
+      question: true,
+      reference: `dispatch://${KEY}/ask/t2`,
+      state: "open",
+      type: "ask",
+    }),
     comment("c1", at(2), [
       node({ at: at(3), id: "turn-c", reference: `dispatch://${KEY}/comment/t2`, type: "comment" }),
     ]),
@@ -119,7 +126,8 @@ test("the line's target is the point, a reply's found through its row's referenc
   expect(currentPath(root, NOTHING_AIMED)).toEqual([KEY, "c9"]);
   expect(currentPath(root, commentingOn(STATEMENT))).toEqual([KEY, STATEMENT]);
   expect(currentPath(root, replyingTo("t2", "comment"))).toEqual([KEY, "c1", "turn-c"]);
-  expect(currentPath(root, replyingTo("t2", "message"))).toEqual([KEY, "turn-m"]);
+  expect(currentPath(root, replyingTo("t2", "message"))).toEqual([KEY, "c1", "turn-c"]);
+  expect(currentPath(root, replyingTo("t2", "ask"))).toEqual([KEY, "turn-a"]);
   expect(currentPath(root, replyingTo("a1", "ask"))).toEqual([KEY, "a1"]);
 });
 

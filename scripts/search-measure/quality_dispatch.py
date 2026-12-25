@@ -179,8 +179,9 @@ class ItemMetadata:
 class ItemReads:
     """Cache item metadata and judge excerpts for this server."""
 
+    # A set's message key names a post that is a comment with the same id, so it reads that comment.
     _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
-               "message": "messages", "ask": "asks"}
+               "message": "comments", "ask": "asks"}
 
     def __init__(self, client, cache, seeded=None):
         self.client = client
@@ -252,7 +253,7 @@ class ItemReads:
             seed = self.seeded.get(key)
             return ItemMetadata(seed["owner"] if seed else None, None)
         if kind in ("comment", "message", "ask"):
-            row = self.record(row, kind, identifier)
+            row = self.record(row, kind)
         if kind == "issue":
             owner = identifier
         else:
@@ -303,16 +304,8 @@ class ItemReads:
         return f"{key} [{row['status']}]: {row['title']}"
 
     @staticmethod
-    def record(row, kind, identifier):
-        if kind != "message":
-            return row[kind]
-        root = row.get("message")
-        if root is not None and root.get("id") == identifier:
-            return root
-        for reply in row.get("replies") or ():
-            if reply.get("id") == identifier:
-                return reply
-        raise SetRefused(f"message:{identifier}: message not found in its thread")
+    def record(row, kind):
+        return row["comment" if kind == "message" else kind]
 
     def _build_text(self, kind, identifier, path, block_id):
         row = self._row(path)
@@ -331,7 +324,7 @@ class ItemReads:
             text = self._row(path + "/text")["markdown"]
             excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
             return title, excerpt
-        record = self.record(row, kind, identifier)
+        record = self.record(row, kind)
         owner, project = record.get("issue_key"), None
         if not owner and record.get("artifact_id"):
             artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))

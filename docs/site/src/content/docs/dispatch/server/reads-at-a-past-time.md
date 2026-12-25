@@ -57,6 +57,7 @@ The database holds each of them to reading too: the shared pool runs every state
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
+A moved post at a cut is its comment: the comments shadow reads that post's `message.*` events through `events_message_state` beside its own `comment.*` events (`commentStates`, `asof/shadows_posts.go`), and no shadow reads a message table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
@@ -118,18 +119,21 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 ## Search at a cut
 
 `GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
-The keyword legs of issues, comments, messages and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
+The keyword legs of issues, comments and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
+Every stored message is the comment of the same id, so the table's versions of kind `message`, which a build before this one wrote of a post that was a message, read as that comment's, and the versions of both kinds under one id are the versions of one item (`store.TextVersions`, `TextVersionKinds`).
 For the documents selected by [the past-time document keyword leg](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), that leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
-Only issues, asks and messages have meaning legs at a cut.
+Issues, asks and the moved posts, the comments that were messages before release 1 carried every message into its comment, have meaning legs at a cut.
 Those legs use an item's window only when the item did not change after the cut.
 The window must have been embedded at or before the cut with the query's model.
-Comments and documents keep their keyword legs, with no own-window meaning score or `block_id` on their hits.
-A search at a cut of only comments, documents or both runs its keyword statement alone.
+The moved posts' leg reads their windows' copies in `moved_comment_vectors` (`searchMovedCommentArm`), each project the search reads and the caller may read apart, as a search of the present does ([search](/legion/dispatch/server/search/)): which projects the caller may read, and how each project is read, exactly, through its index or not at all, are read as they stand now, since the store keeps no history of either.
+Documents, and comments other than the moved posts, keep their keyword legs, with no own-window meaning score or `block_id` on their hits.
+A search at a cut of only documents runs its keyword statement alone.
 It takes no meaning slot and makes no embedding call, and its answer has no degraded marker even with no configured embedder.
+A search at a cut whose kinds hold comments takes a meaning slot and embeds its query for the moved posts' leg, and with no configured embedder it is answered `degraded: embedder_unavailable`.
 The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.
-They read displayed anchors and ask blocks for the result page, and the ask and message meaning legs read the issue of the windows they keep after their walk, once for each issue.
-The ask and message legs test each post once for all of its windows, and a search of one project tests that project's posts alone.
+They read displayed anchors and ask blocks for the result page, and the ask meaning leg reads the issue of the windows it keeps after its walk, once for each issue.
+The ask leg tests each post once for all of its windows, and a search of one project tests that project's posts alone.
 Every meaning leg tests whether the reader may see a window's item before it reads the item.
 Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.

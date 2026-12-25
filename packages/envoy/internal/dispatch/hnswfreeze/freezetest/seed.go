@@ -164,7 +164,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		}
 		probes["document_windows_empty"] = len(documents) == 0
 		ready = ready && len(documents) == 0
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, h.DB.Pool, kind, "", 1)
 			if err != nil {
 				return identity, err

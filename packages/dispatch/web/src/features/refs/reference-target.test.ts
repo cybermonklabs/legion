@@ -12,7 +12,6 @@ import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -32,7 +31,6 @@ import {
   commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
   prefetchReference,
   questionsQuery,
   useReferenceLabel,
@@ -86,7 +84,6 @@ function spyReads() {
       primary_artifact_id: "spec-1",
     } as never),
     getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
-    getMessage: spyOn(api, "getMessage").mockResolvedValue({} as never),
     getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
     getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "doc-9",
@@ -185,29 +182,36 @@ function answerPosts(
   [ask, comment, message]: readonly [string, string, string]
 ): void {
   reads.getAsk.mockResolvedValue({ ask: { ...anchoredAsk, question: ask } } as never);
-  reads.getComment.mockResolvedValue({
-    comment: { ...commentFixture, body: comment },
-    replies: [],
-  } as never);
-  reads.getMessage.mockResolvedValue({
-    message: { body: message, ...messageCorrectionFields() },
-    replies: [],
-  } as never);
+  reads.getComment.mockImplementation(
+    async (id) =>
+      ({
+        comment: { ...commentFixture, body: id === "m-1" ? message : comment, id },
+        replies: [],
+      }) as never
+  );
 }
 
 test("a link to an ask, a comment or a message whose read failed is fetched again when the window regains focus", async () => {
   const reads = spyReads();
   const titles = ["Should this ship?", "why?", "Ship on Friday."] as const;
   answerPosts(reads, titles);
-  const posts = [reads.getAsk, reads.getComment, reads.getMessage];
+  const commentReads = (id: string) =>
+    reads.getComment.mock.calls.filter(([read]) => read === id).length;
   const failNext = () => {
-    for (const read of posts) read.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+    reads.getAsk.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+    reads.getComment
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"))
+      .mockRejectedValueOnce(new Error("503 Service Unavailable"));
   };
-  const calls = () => posts.map((read) => read.mock.calls.length);
+  const calls = () => [
+    reads.getAsk.mock.calls.length,
+    commentReads("comment-1"),
+    commentReads("m-1"),
+  ];
   const keys = [
     askQuery("ask-1").queryKey,
     commentQuery("comment-1").queryKey,
-    messageQuery("CORE-1", "m-1").queryKey,
+    commentQuery("m-1").queryKey,
   ];
   const client = appClient();
   const statuses = () => keys.map((queryKey) => client.getQueryState(queryKey)?.status);
@@ -483,7 +487,7 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
   await expectKeys(queryClient, [
     ["ask", "ask-1"],
     ["comment", "comment-1"],
-    ["issue-message", "CORE-1", "m-1"],
+    ["comment", "m-1"],
     ["ask", "ask-2"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
@@ -523,7 +527,6 @@ test("hovering a block of a comment or message warms its graph read alone, no su
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
   expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
   expect(reads.getComment).not.toHaveBeenCalled();
-  expect(reads.getMessage).not.toHaveBeenCalled();
 });
 
 function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["node"]["pin"]>) {
@@ -614,11 +617,9 @@ test.each([
       );
     const standing = { body: "Beta as written.", deleted_at: null, deleted_by: null };
     const getComment = spyOn(api, "getComment").mockResolvedValue({ comment: standing } as never);
-    const getMessage = spyOn(api, "getMessage").mockResolvedValue({ message: standing } as never);
     restore = () => {
       getReferences.mockRestore();
       getComment.mockRestore();
-      getMessage.mockRestore();
     };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
@@ -683,7 +684,6 @@ test.each([
     await waitFor(() => expect(hook.result.current.missing).toBe(!documentBlock));
     expect(hook.result.current.title).toBeUndefined();
     expect(reads.getComment).not.toHaveBeenCalled();
-    expect(reads.getMessage).not.toHaveBeenCalled();
   } finally {
     hook.unmount();
   }
@@ -695,14 +695,16 @@ test("a reference answers the edit and the deletion of the post it names, or who
     deleted_at: "2026-09-09T03:00:00Z",
     deleted_by: { id: "alice", kind: "user" },
   };
-  reads.getMessage.mockImplementation((_key, id) =>
+  reads.getComment.mockImplementation((id) =>
     Promise.resolve(
       (id === "m-1"
-        ? { message: { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion } }
-        : { message: { body: "Still here.", deleted_at: null, deleted_by: null } }) as never
+        ? { comment: { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion }, replies: [] }
+        : id === "m-2"
+          ? { comment: { body: "Still here.", deleted_at: null, deleted_by: null }, replies: [] }
+          : { comment: { body: "", ...deletion }, replies: [] }) as never
     )
   );
-  reads.getComment.mockResolvedValue({ comment: { body: "", ...deletion }, replies: [] } as never);
+  const commentReadIds = () => reads.getComment.mock.calls.map(([id]) => id);
   const standing = blockRead("Beta as written.");
   let m1Deleted = false;
   reads.getReferences.mockImplementation((reference) =>
@@ -771,16 +773,14 @@ test("a reference answers the edit and the deletion of the post it names, or who
       })
     );
     expect(deleted.result.current.edited).toBeNull();
-    expect(reads.getMessage).toHaveBeenCalledWith("CORE-1", "m-1");
-    expect(reads.getComment).not.toHaveBeenCalled();
+    expect(commentReadIds()).toContain("m-1");
+    expect(commentReadIds()).not.toContain("c-1");
 
     await waitFor(() =>
-      expect(queryClient.getQueryState(messageQuery("CORE-1", "m-2").queryKey)?.status).toBe(
-        "success"
-      )
+      expect(queryClient.getQueryState(commentQuery("m-2").queryKey)?.status).toBe("success")
     );
     expect(gone.result.current.deleted).toBeNull();
-    expect(reads.getMessage).toHaveBeenCalledTimes(2);
+    expect(commentReadIds().filter((id) => id.startsWith("m-")).length).toBe(2);
   } finally {
     gone.unmount();
     deleted.unmount();
@@ -805,30 +805,14 @@ function useCitation(route: DispatchReferenceRoute) {
 test("a post's reference whose refetch fails after its edit and delete reads as edited, then deleted", async () => {
   let failing = false;
   const refuse = () => Promise.reject(new Error("the read failed"));
-  const getComment = spyOn(api, "getComment").mockImplementation(() =>
+  const getComment = spyOn(api, "getComment").mockImplementation((id) =>
     failing
       ? refuse()
       : Promise.resolve({
-          comment: { ...commentFixture, body: "Hold the deploy.", id: CITED_COMMENT },
-          replies: [],
-        })
-  );
-  const getMessage = spyOn(api, "getMessage").mockImplementation(() =>
-    failing
-      ? refuse()
-      : Promise.resolve({
-          message: {
-            author: { id: "alice", kind: "user" },
-            body: "Ship on Friday.",
-            broadcast_id: null,
-            created_at: "2026-11-19T00:00:00Z",
-            deliveries: [],
-            id: CITED_MESSAGE,
-            in_reply_to: null,
-            issue_key: "CORE-1",
-            reply_block: null,
-            target: null,
-            ...messageCorrectionFields(),
+          comment: {
+            ...commentFixture,
+            body: id === CITED_MESSAGE ? "Ship on Friday." : "Hold the deploy.",
+            id,
           },
           replies: [],
         })
@@ -850,7 +834,6 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
   );
   restore = () => {
     getComment.mockRestore();
-    getMessage.mockRestore();
     getReferences.mockRestore();
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -874,7 +857,11 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
         createElement(QueryClientProvider, { client: queryClient }, children),
     }
   );
-  const commentReads = [["comment"], ["references", "to"]];
+  const commentReads = [
+    ["comment", CITED_COMMENT],
+    ["references", "to"],
+  ];
+  const messageReads = [["comment", CITED_MESSAGE]];
   const edited = (words: string, citation: string) => ({
     deleted: null,
     edited: EDITED_AT,
@@ -906,7 +893,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     failing = true;
 
     await feed.deliver(correction("comment", CITED_COMMENT, true), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, true), [["issue-message"]]);
+    await feed.deliver(correction("message", CITED_MESSAGE, true), messageReads);
     expect(hook.result.current).toEqual({
       block: edited("Beta as written.", "CORE-1 · block of a comment"),
       comment: edited("Hold the deploy.", "CORE-1 · comment by alice"),
@@ -914,7 +901,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     });
 
     await feed.deliver(correction("comment", CITED_COMMENT, false), commentReads);
-    await feed.deliver(correction("message", CITED_MESSAGE, false), [["issue-message"]]);
+    await feed.deliver(correction("message", CITED_MESSAGE, false), messageReads);
     await waitFor(() =>
       expect(hook.result.current).toEqual({
         block: deleted(undefined),

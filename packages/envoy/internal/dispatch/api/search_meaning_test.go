@@ -148,7 +148,7 @@ func windowTexts(t *testing.T, database *store.Store, kind, ownerKey string) map
 func windowOwedItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		owed, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 500)
 		if err != nil {
 			t.Fatalf("list the %ss owed their windows: %v", kind, err)
@@ -713,14 +713,6 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 	}
 }
 
-// TestSearchAndWritesRideOutAnAzureOutage drives the real embed.AzureClient against a stand-in
-// Azure endpoint. While it answers 500, search answers its keyword hits and says it is
-// degraded, a message is still written, and the queue keeps the message's row pending rather
-// than dead-lettering it (the canary call fails too, so the failure is never the row's own).
-// Once the endpoint answers 200 and the queue runs again, the message is embedded under the
-// Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and finds no
-// comment by meaning alone (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -775,11 +767,11 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if len(degraded.Results) != 1 || degraded.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v while Azure answers 500, want the one keyword match %q", degraded.Results, issue.Key)
 	}
-	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": messageBody}, "alice")
-	if message.Code != http.StatusCreated {
-		t.Fatalf("create message while Azure answers 500: status=%d body=%s", message.Code, message.Body.String())
+	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A note written while Azure is down."}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("create message while Azure answers 500: status=%d body=%s", written.Code, written.Body.String())
 	}
-	messageID := decodeBody[model.Message](t, message).ID
+	messageID := baseIssueMessage(t, database, issue.Key, "alice", messageBody)
 
 	ctx := context.Background()
 	windowOwedOwners(t, deps)
@@ -808,6 +800,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if !current || identity != client.Identity() {
 		t.Fatalf("the message's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
+	requireMovedPostCopied(t, database, messageID)
 	report := searchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
 	if report.Kinds.MessageBlock.Current != 1 || report.Kinds.MessageBlock.Lacking != 0 {
@@ -818,8 +811,8 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if recovered.Degraded != "" {
 		t.Fatalf("Degraded = %q once Azure answers 200, want empty", recovered.Degraded)
 	}
-	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "message" || recovered.Results[0].ID != messageID {
-		t.Fatalf("Results = %+v once Azure answers 200, want the message %q as a meaning hit", recovered.Results, messageID)
+	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "comment" || recovered.Results[0].ID != messageID {
+		t.Fatalf("Results = %+v once Azure answers 200, want the moved post %q as a meaning hit", recovered.Results, messageID)
 	}
 }
 
@@ -842,44 +835,32 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 	}
 }
 
-// TestMeaningSearchFindsAMessageByItsBestBlock: a message of three paragraphs is embedded as one
-// window over all three, and a hit on that window names the block whose own text ranks highest
-// for the query, not the message's first block. A message keeps no block texts of its own, so
-// each covered block is ranked on the excerpt its row holds (searchPageAndTailReading), which
-// for paragraphs this short is the whole paragraph.
 func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.",
-	}, "alice")
-	windows := windowTexts(t, database, "message_block", "message/"+message.ID)
+	message := baseIssueMessage(t, database, issue.Key, "alice",
+		"Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.")
+	windows := windowTexts(t, database, "message_block", "message/"+message)
 	if len(windows) != 1 || windows["b1"] == "" {
 		t.Fatalf("the message's windows = %v, want one window named for its first block", windows)
 	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, message)
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	hit := searchHit(t, response, "message", message.ID)
+	hit := searchHit(t, response, "comment", message)
 	if hit.BlockID == nil || *hit.BlockID != "b3" {
 		t.Fatalf("block_id = %v, want b3, the block holding the query's words", hit.BlockID)
 	}
 }
 
-// TestALongBlocksTailIsFoundByMeaning is what windows are for: one message block of the most
-// text a block may hold (contracts.DispatchBlockUnits), many times what one window holds, whose
-// only distinctive passage is at its end. The block is embedded as the pieces that cover it
-// (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
-// query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present finds no document or comment by
-// meaning alone (searchMeaningUnindexedKinds).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -888,17 +869,18 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
 	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+	message := baseIssueMessage(t, database, issue.Key, "alice", body)
 
-	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message.ID, tail)
+	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message, tail)
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, message)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := searchResponse(t, handler, "q=wibbleflorp")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	hit := searchHit(t, response, "message", message.ID)
+	hit := searchHit(t, response, "comment", message)
 	if hit.BlockID == nil || *hit.BlockID != block {
 		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
 	}
@@ -961,17 +943,6 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 	}](t, uploaded).Artifact
 }
 
-// TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
-// searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
-// One message of more than that many windows, every one of them matching the query more
-// closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
-// then yields that one message, and every other message the query matches by meaning is lost.
-// An ask, whose arm is its own, stands beside them as the rest of the page.
-//
-// The message arm reads an exact order here with no index dropped: its walk of the message
-// windows' own index (searchMeaningCandidates) finds fewer rows than its limit in a corpus this
-// small, so the arm takes the exact sort of the same rows instead, and only the candidate depth
-// decides which items survive.
 func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -983,55 +954,37 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 		line := fmt.Sprintf("Passage %04d of the long message. ", index)
 		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
 	}
-	long := createIssueMessage(t, handler, issue.Key, map[string]any{"body": strings.Join(paragraphs, "\n\n")}, "alice")
-	short := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A short note on the same subject."}, "alice")
+	long := baseIssueMessage(t, database, issue.Key, "alice", strings.Join(paragraphs, "\n\n"))
+	short := baseIssueMessage(t, database, issue.Key, "alice", "A short note on the same subject.")
 	ask := createIssueAsk(t, handler, issue.Key, "One question on the same subject?")
 
-	windows := windowTexts(t, database, "message_block", "message/"+long.ID)
+	windows := windowTexts(t, database, "message_block", "message/"+long)
 	if len(windows) <= contracts.SearchKindDepth {
 		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
 	}
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
 		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+short.ID, angledVector(0.5, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+short, angledVector(0.5, 3))
 	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.5, 4))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, long, short)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := searchResponse(t, handler, "q=wibbleflorp")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	searchHit(t, response, "message", long.ID)
-	searchHit(t, response, "message", short.ID)
+	searchHit(t, response, "comment", long)
+	searchHit(t, response, "comment", short)
 	searchHit(t, response, "ask", ask)
 }
 
-// TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
-// arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
-// windows through its index. A project filter above that limit would let the windows of every
-// project fill the candidate set, and would then keep whichever of them belong to the project
-// that asked, so a small project's windows lose to a larger project's nearer ones. The message
-// arm reads the project on the window row itself (meaningProjectScope.candidateProject) inside
-// its candidate select, so the limit is spent on that project alone.
-//
-// The fill's row is recorded done, because this is the world the column's own predicate is
-// read in: every row here was written by this release's writers and carries its project
-// already, and a deployment reaches that state at the boot after the pass finishes
-// (meaningStatementFor). Until it does, a scoped search reads the owner each arm joins, which
-// the test below and TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling stand on.
 func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
 	requireMessagesPastAnotherProjectsCrowd(t, true)
 }
 
-// TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling is the test
-// above in the one state it does not cover: the fill window, where meaningStatementFor serves
-// the joined statement because the progress row does not read done yet. The joined message arm
-// reads the project off the message's issue (i.project_key) inside its candidate select, as the
-// scoped arm reads the row's own column there, so the other project's crowd takes none of the
-// arm's candidates in that window either.
 func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	requireMessagesPastAnotherProjectsCrowd(t, false)
@@ -1046,15 +999,15 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 
 	own := make([]string, 0, 3)
 	for index := range cap(own) {
-		message := createIssueMessage(t, handler, mine.Key,
-			map[string]any{"body": fmt.Sprintf("Message %d this project wants back.", index)}, "alice")
-		own = append(own, message.ID)
-		embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.5, 2+index))
+		message := baseIssueMessage(t, database, mine.Key, "alice", fmt.Sprintf("Message %d this project wants back.", index))
+		own = append(own, message)
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.5, 2+index))
 	}
-	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "A message of another project."}, "alice")
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
+	crowd := baseIssueMessage(t, database, loud.Key, "alice", "A message of another project.")
+	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd), "LOUD",
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, append(slices.Clone(own), crowd)...)
 	recordEmbeddingProjectKeyFill(t, database, filled)
 	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
 		t.Fatalf("the progress row reads done=%t, want %t, so this fixture is not the state it is written for", done, filled)
@@ -1066,50 +1019,26 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
 	for _, id := range own {
-		searchHit(t, response, "message", id)
+		searchHit(t, response, "comment", id)
 	}
 
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	searchHit(t, unscoped, "message", crowd.ID)
+	searchHit(t, unscoped, "comment", crowd)
 	for _, result := range unscoped.Results {
-		if result.Kind == "message" && slices.Contains(own, result.ID) {
+		if result.Kind == "comment" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
 				result.ID, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 }
 
-// TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep holds q's own three filters
-// (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
-// ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
-// message arm applies all three inside its ordered, limited candidate select
-// (buildSearchMeaningBody), in every project scope. A filter applied above that limit would let
-// one crowd of windows the filter cuts fill the candidate set, and the message the filter keeps
-// would be answered by nothing at all. A filtered search runs the joined statement whatever
-// project it names (meaningStatementFor), so there is a case here for each filter, unscoped and
-// scoped.
-//
-// The fixture is the crowd test's above with one filter's other side on every row of the crowd:
-// searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
-// the query than the message under test, of one real message - of bob rather than alice, on an
-// issue in todo rather than in triage, written before the watermark rather than after it. Real,
-// because each filter reads the message's own row and its issue, and a window of no message is
-// dropped by the arm's own join instead, which would hold nothing about the filters. The crowd is
-// of the same project as the message, so a project predicate cannot be what cuts it in the scoped
-// case either. The control is the same search with no filter, unscoped and scoped: there the crowd
-// is the arm's whole candidate set, so the message under test is not found, and what finds it in
-// each case is the filter.
-//
-// The fill's row reads done, so the unfiltered scoped control runs the statement a deployment
-// past the fill runs, which reads the project on the window row (meaningStatementFor).
 func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	loud := createInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
-	crowd := createIssueMessage(t, handler, loud.Key,
-		map[string]any{"body": "A message every filter cuts."}, "bob")
+	crowd := baseIssueMessage(t, database, loud.Key, "bob", "A message every filter cuts.")
 	if patch := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud.Key,
 		map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
 		t.Fatalf("move the crowd's issue to todo: status=%d body=%s", patch.Code, patch.Body.String())
@@ -1121,12 +1050,12 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	}
 
 	mine := createSearchIssue(t, handler, project, "The issue every filter keeps", "Body text.")
-	kept := createIssueMessage(t, handler, mine,
-		map[string]any{"body": "A message this search wants back."}, "alice")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, angledVector(0.5, 2))
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
+	kept := baseIssueMessage(t, database, mine, "alice", "A message this search wants back.")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept, angledVector(0.5, 2))
+	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd), project,
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, crowd, kept)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -1137,10 +1066,10 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 			query.Set("project", scope.project)
 		}
 		unfiltered := searchResponse(t, handler, query.Encode())
-		searchHit(t, unfiltered, "message", crowd.ID)
-		if hit := searchResultOf(unfiltered, "message", kept.ID); hit != nil {
-			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
-				scope.name, kept.ID, searchWindowCandidates+1, searchWindowCandidates)
+		searchHit(t, unfiltered, "comment", crowd)
+		if hit := searchResultOf(unfiltered, "comment", kept); hit != nil {
+			t.Fatalf("the unfiltered %s search found the post %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
+				scope.name, kept, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 	for _, filter := range []struct{ name, value string }{
@@ -1158,7 +1087,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 				if response.Degraded != "" {
 					t.Fatalf("Degraded = %q, want empty", response.Degraded)
 				}
-				searchHit(t, response, "message", kept.ID)
+				searchHit(t, response, "comment", kept)
 			})
 		}
 	}
@@ -1216,35 +1145,6 @@ func searchResultKeys(results []displaymodel.SearchResult) []string {
 	return keys
 }
 
-// TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling is the second half of INFRA-988's
-// defect. project_key is nullable, every row stored before migration 20261109120000 carries
-// null until store.FillEmbeddingProjectKeys labels it - 31 m 41 s for 1,109,536 rows on a clone
-// of the load-test database, longer in production - and `null = $2` is unknown in SQL, so while
-// that pass runs a predicate on the column alone hides every row it has not reached. A
-// deployment that had taken the migration and not the pass answered a project-scoped meaning
-// search from the labelled part of its corpus and nothing else, which is strictly worse than
-// the release before it: the read path serves the predicate on the owner each arm joins until
-// the fill's own row reads done (meaningStatementFor, meaningProjectScope).
-//
-// The fixture is one row of each kind a window arm is written for - an issue, a comment, a
-// message, an ask and a document - in one project, each embedded to a word the corpus does not
-// hold, so only the meaning leg can answer at all (requireNoKeywordHit). The distance is cosine
-// 0.9, well clear of searchMeaningFloor rather than near it: a row at the floor itself is one
-// rounding away from being cut by the floor, and a test that lost a row that way would read
-// as this defect. The rows are then unlabelled the only way a test can unlabel them, as the
-// fill's own test does (embedding_project_key_test.go), and the fill's row is left not done:
-// that pair is a database the migrations have reached and the pass has not.
-//
-// What it asserts is the scoped page against the unscoped page filtered by hand to this project
-// - the answer that does not depend on the column at all - and by name each of the three items
-// the present's meaning statement reads, the issue, the message and the ask, so a fixture that
-// quietly stopped embedding one of them fails here rather than passing on two short pages. The
-// comment and the document are in neither page: the present finds no comment or document by
-// meaning alone (searchMeaningUnindexedKinds), and neither shares a word with the
-// query for its keyword arm to find. The issue's own auto-created spec document is a sixth
-// embeddings row and is in neither page for the same reason, which is why three rather than six
-// is the whole answer.
-// If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
@@ -1255,12 +1155,10 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
 	ask := createIssueAsk(t, handler, issue.Key, "A question to find?")
 	document := uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to find.\n")
 	windowOwedOwners(t, deps)
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 4))
 	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 5))
 	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 6))
 	processAllPending(t, database, embedder)
@@ -1282,7 +1180,6 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
-		{"message", message.ID},
 		{"ask", ask},
 	} {
 		searchHit(t, scoped, want.kind, want.id)
@@ -1303,8 +1200,8 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 			owned = append(owned, result)
 		}
 	}
-	if len(owned) != 3 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's three the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
+	if len(owned) != 2 {
+		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's two the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
 			len(owned), project, unscoped.Results)
 	}
 	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {
@@ -1327,8 +1224,8 @@ func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Lo
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, logger: logger})
 	issue := createInteractionIssue(t, handler, project, title, spec)
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 3))
+	ask := createIssueAsk(t, handler, issue.Key, "A question to find?")
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
@@ -1336,23 +1233,13 @@ func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Lo
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
 		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
 	}
-	return handler, database, deps, issue.Key, message.ID
+	return handler, database, deps, issue.Key, ask
 }
 
-// A progress row this process cannot read serves the joined statement and a complete page, and
-// that promise is the whole of why the read may fail at all (embeddingProjectKeysFilled). It is
-// kept only if the failure leaves the search's own transaction usable, since the meaning
-// statement runs on that transaction next.
-//
-// Here the table is not there: a binary newer than its database, which is reachable, since the
-// server migrates before it serves and a database somebody repaired by hand has whatever it
-// has. Measured at this change's head, every project-scoped meaning search answered 500 for as
-// long as that lasted, where the release before it answered from the owner each arm joins
-// (INFRA-988).
 func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testing.T) {
 	t.Parallel()
 	const project = "NOTB"
-	handler, database, _, issueKey, messageID := unlabelledFillWindow(t, project)
+	handler, database, _, issueKey, askID := unlabelledFillWindow(t, project)
 	if _, err := database.Pool.Exec(context.Background(), "drop table embeddings_project_key_backfill"); err != nil {
 		t.Fatalf("drop the fill's progress table: %v", err)
 	}
@@ -1363,20 +1250,13 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testin
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
+	searchHit(t, response, "ask", askID)
 }
 
-// The same promise, broken the other way the round measured: the row is there and holds a value
-// this process cannot scan. The first scoped search on each pooled connection answered 500 with
-// SQLSTATE 0A000, `cached plan must not change result type`, which Postgres raises when the
-// cached plan of a prepared statement no longer describes the row it reads and which pgx does
-// not retry inside a transaction; every later search on that connection degraded as promised.
-// So the search this test drives is the first one on a connection that holds such a plan, which
-// is the one that failed.
 func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *testing.T) {
 	t.Parallel()
 	const project = "BADV"
-	handler, database, deps, issueKey, messageID := unlabelledFillWindow(t, project)
+	handler, database, deps, issueKey, askID := unlabelledFillWindow(t, project)
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
 	cacheTheProgressRead(t, deps.Store)
@@ -1400,41 +1280,15 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
+	searchHit(t, response, "ask", askID)
 }
 
-// The third way the progress read can go wrong, and the one that costs a search time rather
-// than rows: the row is there, readable, and locked. The read then waits for the lock, and
-// behind an ACCESS EXCLUSIVE one it waited out the whole bound the server holds on a meaning
-// statement (searchStatementBound, 15 s) before degrading to the joined statement -
-// 15,002 ms measured at this change's head against 202 ms with a lock_timeout of 200 ms
-// (INFRA-988). A search whose answer is the same either way must not spend a quarter of a
-// minute learning that, so the savepoint bounds its own wait
-// (embeddingProjectKeysFilledLockWait).
-//
-// The page is asserted too, because a short answer that lost the project's rows would be no
-// better than a slow one. Which bound ended the read is the one the read's own failure names: a
-// read that gave up at its lock bound fails with lock_not_available (SQLSTATE 55P03), and one that
-// waited the statement bound out with query_canceled (57014), however loaded the server is. How
-// soon the search answers is a service level, which
-// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's
-// timing lane.
 // If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
 	t.Parallel()
 	scopedSearchBehindALockedProgressRow(t, benchtime.EveryRun)
 }
 
-// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
-// benchtime's timing lane (benchtime.TimedRow): the scoped search behind the ACCESS EXCLUSIVE lock
-// answers within 5 s on the machine's clock, which a search that waits out the 15 s statement
-// bound cannot. That reading is a shared runner's load as much as the search's own work, so only
-// this twin holds it; which bound ended the read is the row above's, which every run checks.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
@@ -1443,7 +1297,7 @@ func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t
 func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	const project = "LCKD"
 	records := &logtest.Recorder{}
-	handler, database, _, issueKey, messageID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
+	handler, database, _, issueKey, askID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -1495,7 +1349,7 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
+	searchHit(t, response, "ask", askID)
 }
 
 func cacheTheProgressRead(t *testing.T, database *store.Store) {
@@ -1506,26 +1360,6 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 	}
 }
 
-// The progress read hands the search's transaction back at the level it took it: the read's
-// savepoint is gone once embeddingProjectKeysFilled returns, whether the read answered done, not
-// done, or failed, so what the search runs after it - its keyword read and its meaning statement -
-// runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
-// probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
-// snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
-// rolled back to stays open, which is what pgx's nested Rollback sends (ROLLBACK TO SAVEPOINT).
-//
-// The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
-// read before it, so a release that kept the read's `set local` would fail here, and the
-// statements after the read would give up on any lock they wait for after 200 ms.
-//
-// Each transaction is the one each caller opens - a meaning search of the present, one at a cut,
-// a related-item check - and each is read with the fill done, still labelling, and behind a lock
-// that ends the read with 55P03. That last one records the fill done first, so the false it
-// answers is the failed read's and not the row's.
-//
-// The last caller opens its transaction at a cut but passes the read a present-time context: the
-// end of the savepoint must follow the transaction it ran in, not that context, so a cut
-// transaction still ends the savepoint in two statements rather than one list its cut refuses.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1563,7 +1397,6 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 			{"the fill is still labelling", false, false, false},
 			{"the read fails behind a lock", true, true, false},
 		} {
-			// Not parallel: the subtests share this test's one progress row and its lock.
 			t.Run(caller.name+"/"+read.name, func(t *testing.T) {
 				recordEmbeddingProjectKeyFill(t, database, read.done)
 				if read.locked {
@@ -1610,22 +1443,6 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	}
 }
 
-// A statement that ends the progress read's savepoint and fails hands its error to the read's
-// caller, and the caller reads it as the bound ending a search statement. The bound can end the
-// ROLLBACK TO or the RELEASE as it ends any statement of the transaction, and either leaves the
-// transaction aborted: a read that answered over it, false or the done it read, would send the
-// caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
-// bound (embeddingProjectKeysFilled).
-//
-// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
-// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The fill is recorded done, so a read whose end's error was
-// lost answers true.
-//
-// The last row holds the read behind a lock too, so the read fails with 55P03 before its end
-// fails. The read hands back both errors, and the search classifies them as its bound ending the
-// statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into
-// a failure.
 func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1647,7 +1464,6 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, false},
 		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, true},
 	} {
-		// Not parallel: the last row locks the one progress row every row reads.
 		t.Run(row.name, func(t *testing.T) {
 			if row.locked {
 				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()

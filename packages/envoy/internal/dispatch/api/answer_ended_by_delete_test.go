@@ -266,7 +266,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			refreshTermStats(t, database, "TEST")
 			return related(t, match), func() (string, string) {
 				deleteIssueMessage(t, handler, message.ID, "alice")
-				return "messages", message.ID
+				return "comments", message.ID
 			}
 		}},
 		{"a version a delete renamed: a rename of the document an accept named a version of", func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func() (string, string)) {

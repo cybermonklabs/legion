@@ -413,8 +413,24 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const commentOwner = documentOwnerValidation(true);
+const COMMENT_OWNER_RULE =
+  "Exactly one of issue and project is required, unless session names the session a direct post goes to or reply_to alone names the comment it answers; with project, artifact names the document.";
+const COMMENT_SESSION_RULE =
+  "session stands alone: a direct post belongs to that session's own conversation, so name no issue, project, artifact, quote, ref, reply_to_ask or turn with it.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+
+const COMMENT_SESSION_EXCLUDES = [
+  "issue",
+  "project",
+  "artifact",
+  "quote",
+  "ref",
+  "reply_to_ask",
+  "turn",
+] as const;
+
+const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -447,20 +463,31 @@ function mentionProblem(mentions: unknown): string | undefined {
 }
 
 function commentProblem(value: unknown): string | undefined {
-  const input = value as {
+  const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
+    readonly reply_to?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
+  const bareReply =
+    typeof input.reply_to === "string" &&
+    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined);
   return brokenParts([
-    [commentOwner.check(value), commentOwner.message],
+    [bareReply || commentOwner.check(value), COMMENT_OWNER_RULE],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -474,7 +501,7 @@ const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
-const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a comment before the close is sent, and that comment moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -633,13 +660,17 @@ const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
 const READ_MESSAGE_RULE =
-  "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
+  "message stands alone: it names the conversation, so name no issue, project, artifact, ref or comment with it.";
+const READ_COMMENT_RULE =
+  "comment stands alone: it names the conversation, so name no issue, project, artifact, ref or message with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
+  COMMENT_OWNER_RULE,
   READ_OWNER_RULE,
   MESSAGE_OWNER_RULE,
 ];
@@ -647,6 +678,7 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
 function readProblem(value: unknown): string | undefined {
   const input = value as {
     readonly message?: unknown;
+    readonly comment?: unknown;
     readonly issue?: unknown;
     readonly project?: unknown;
     readonly artifact?: unknown;
@@ -654,7 +686,13 @@ function readProblem(value: unknown): string | undefined {
     readonly history?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  if (typeof input.message !== "string") {
+  const conversation =
+    typeof input.message === "string"
+      ? { other: input.comment, rule: READ_MESSAGE_RULE }
+      : typeof input.comment === "string"
+        ? { other: input.message, rule: READ_COMMENT_RULE }
+        : undefined;
+  if (conversation === undefined) {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
@@ -664,18 +702,18 @@ function readProblem(value: unknown): string | undefined {
     input.issue === undefined &&
     input.project === undefined &&
     input.artifact === undefined &&
-    input.ref === undefined;
+    input.ref === undefined &&
+    conversation.other === undefined;
   return brokenParts([
-    [alone, READ_MESSAGE_RULE],
+    [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
-  refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: READ_RULE,
+  refusal: (value) => readProblem(value) ?? READ_RULE,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -842,6 +880,9 @@ const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWE
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+const MESSAGE_IS_A_COMMENT =
+  "Dispatch stores every message as a comment with the same id, so the comment forms act on the same post:";
 
 const ASK_BOUND_RULE =
   "Dispatch bounds an ask's question and its options together, refuses a longer one and names " +
@@ -1615,15 +1656,17 @@ export const dispatchToolSpecs = [
     name: "dispatch_comment",
     example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
-      "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
+      "Add review feedback to an issue or project document quote, reply to a question asked with dispatch ask, or post to one agent session in its own conversation. " +
       "Do not use it for an exact replacement; use " +
       "dispatch suggest instead. A quote anchor is pinned to its block. " +
       "A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. " +
       "A party reference in the body delivers this comment to an agent session (dispatch://agent/<session id>) or a role (dispatch://role/<token>). " +
-      "This tool sends no delivery mode, so Dispatch steers that party. " +
+      "delivery names how it reaches each party, and Dispatch steers a party when the call names none. " +
       "A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. " +
       "A person-picker link such as [@Bob](dispatch://person/bob@example.com) puts the thread in that person's Inbox if they can read the project and did not write the comment. " +
       "A plain reference to a person does not mention them. References in backticks or in a code block reach nobody. " +
+      "session posts a direct post to that one session, which belongs to no issue: dispatch read --comment <id> reads that conversation back, and a person's direct post reaches a session as a comment whose reply_with is dispatch comment --reply-to <id>. " +
+      "reply_to alone, with no issue, project or ref, reads the comment it answers and posts in its conversation: on its issue or document, or, for a post of a direct conversation, as this session's answer to the post Dispatch delivered to it, or as the person's next post where this session is not the conversation's. " +
       `${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -1646,7 +1689,30 @@ export const dispatchToolSpecs = [
             "ask's clarification thread included). A block reference to one block of the comment " +
             "(dispatch://KEY/comment/<id>#b-<block id>) replies to that comment and names the " +
             "passage the reply answers. To reply to an ask, use reply_to_ask with the ask id, or " +
-            `with a reference to one of its parts, instead. Replies can reach thread participants and the issue's current route. ${WRITE_RECIPIENTS_RULE}`
+            "with a reference to one of its parts, instead. A whole comment id with no issue, " +
+            "project or ref posts in the conversation of the comment it names, which the command " +
+            "reads first, so it answers a post of a direct conversation too. " +
+            `Replies can reach thread participants and the issue's current route. ${WRITE_RECIPIENTS_RULE}`
+        )
+        .optional(),
+      session: z
+        .string({ min: 1 })
+        .describe(
+          "A session id, by itself: post a direct post to that one agent session, in its own " +
+            "conversation, which belongs to no issue or document; name no issue, project, " +
+            "artifact, quote, ref, reply_to_ask or turn with it. With reply_to the post is the " +
+            "person's next post in that conversation. It needs a credential holding the person " +
+            "scope, and one without it is refused 403 OAUTH_SCOPE_REQUIRED. A direct post " +
+            "mentions its session alone: Dispatch refuses any other mention with 400 " +
+            "MENTION_INPUT and stores nothing."
+        )
+        .optional(),
+      delivery: z
+        .enum(["btw", "aside", "steer"])
+        .describe(
+          "How the comment reaches each session it is delivered to: btw waits for its next turn, " +
+            "aside reaches it while a turn runs, and steer goes in as a keystroke at its terminal. " +
+            "Dispatch steers when the call names none."
         )
         .optional(),
       reply_to_ask: z
@@ -1689,7 +1755,10 @@ export const dispatchToolSpecs = [
             `The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
-      images: imagesArgument(z, "the issue (or the project document's project)"),
+      images: imagesArgument(
+        z,
+        "the issue (or the project document's project; for session, and for a reply_to in a direct conversation, that conversation, dispatch://agent/<its session id>)"
+      ),
     }),
     validation: commentValidation,
   },
@@ -1831,6 +1900,7 @@ export const dispatchToolSpecs = [
       "required carries a reply_with command: answer with it, on that issue. One reading false carries none and asks for no answer; where " +
       "you answer one anyway, its card names what to answer. On Oh My Pi an Agents-page Send or Aside " +
       "arrives as a user message: answer in the conversation, with no dispatch message. " +
+      `${MESSAGE_IS_A_COMMENT} dispatch comment --issue posts the same note, dispatch comment --reply-to <id> answers a post of a direct conversation, and dispatch read --comment <id> reads that conversation back. ` +
       `${BODY_BLOCK_RULE} The lines images appends count toward it. ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z
@@ -1875,7 +1945,7 @@ export const dispatchToolSpecs = [
       "actor that replaced it and the time. Use it to correct what you wrote, never to answer: a " +
       "new point is a reply (dispatch message --in-reply-to). The block ids follow the new text, " +
       "so a reply that names a block of this message may name a block the edit removed. A message " +
-      `of a closed issue is edited too, and a deleted message is refused 409 POST_DELETED. ${BODY_BLOCK_RULE}`,
+      `of a closed issue is edited too, and a deleted message is refused 409 POST_DELETED. ${MESSAGE_IS_A_COMMENT} dispatch edit-comment --comment <id> edits it as well. ${BODY_BLOCK_RULE}`,
     arguments: (z) => ({
       message: z.string().describe(MESSAGE_ARGUMENT),
       body: z
@@ -1901,7 +1971,8 @@ export const dispatchToolSpecs = [
       "--history then marks the message deleted and lists no body. Correct a wording with " +
       "dispatch edit-message instead. A message of a closed issue is deleted too, and a second " +
       "delete is refused 409 POST_DELETED. A send its sender moves while the delete is being " +
-      "written is 409 DELETE_CONTENDED, with nothing written: run the same command again.",
+      "written is 409 DELETE_CONTENDED, with nothing written: run the same command again. " +
+      `${MESSAGE_IS_A_COMMENT} dispatch delete-comment --comment <id> withdraws it as well.`,
     arguments: (z) => ({
       message: z.string().describe(MESSAGE_ARGUMENT),
     }),
@@ -1923,7 +1994,7 @@ export const dispatchToolSpecs = [
       "one session. It spends that session a turn, so send once and read the reply with " +
       "dispatch read --message <id> rather than sending again. The call is answered once its first delivery " +
       "attempt has settled. It needs a credential holding the person scope, and one without it is refused " +
-      `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${BODY_BLOCK_RULE}`,
+      `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${MESSAGE_IS_A_COMMENT} dispatch comment --session <id> --delivery <mode> posts the same post to the session, and dispatch read --comment <id> reads its conversation back. ${BODY_BLOCK_RULE}`,
     arguments: (z) => ({
       session: z
         .string({ min: 1 })
@@ -2997,7 +3068,7 @@ export const dispatchToolSpecs = [
       "Read an issue or document summary, targeted ask, or targeted comment reply chain, or the conversation " +
       "a message belongs to. Do not use it for document contents; use dispatch doc-read instead. Supply ref, issue, " +
       "issue plus artifact (one of its documents), project plus artifact, or project alone, which lists the project's documents on no issue and nothing more; or message alone, which reads a human's direct message to this session and every " +
-      "reply to it (they belong to no issue). A document summary names its issue, reference, versions and, once its approval has been asked for, its approval. " +
+      "reply to it (they belong to no issue); or comment alone, which reads that comment and every reply in its thread, so a direct conversation, which belongs to no issue, reads by its root comment. A message is stored as a comment with the same id, so comment reads it too. A document summary names its issue, reference, versions and, once its approval has been asked for, its approval. " +
       "An issue read lists every document, picture and file the issue holds under `Documents:`, each by slug, filename and kind. " +
       "An anchored comment or ask also says where its quote sits, as `Position:`: the block's path from the top, " +
       "and in a table the row (0 is the header), the cells before the anchored one, and the column's header; " +
@@ -3064,6 +3135,15 @@ export const dispatchToolSpecs = [
             "reply. Name no issue, project, artifact or ref with it."
         )
         .optional(),
+      comment: z
+        .string()
+        .describe(
+          "A comment id (uuid): reads that comment and every reply in its thread; a direct " +
+            "conversation, which belongs to no issue, by its root. It reads as this session, as " +
+            "Dispatch reads a direct conversation only for a session in it. Name no issue, " +
+            "project, artifact, ref or message with it."
+        )
+        .optional(),
       events: z
         .number({ int: true, min: 1 })
         .describe(
@@ -3116,18 +3196,23 @@ export const dispatchToolSpecs = [
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
-      "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
+      "Issues and asks are also found by meaning, and so is a post that was a message before " +
+      "Dispatch moved every message to the comment with its id, at the present and at a past time. " +
+      "Until comments and documents have vector indexes of their own, a live search finds every " +
+      "other comment and document by keyword only. It takes the matched " +
       "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
       `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
       `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
       "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
-      "comment's ranking. A search at a past time finds comments and documents by their words alone. " +
-      "At that time, those hits have no own-window meaning score and no block_id. " +
-      "A historical search of only comments, documents or both takes no meaning slot and makes no embedding call. " +
-      "Its keyword answer has no degraded marker, even with no configured embedder. " +
-      "Historical issues, asks and messages still match by words and meaning. " +
+      "comment's ranking. A search at a past time finds documents, and comments but the moved posts, " +
+      "by their words alone. At that time, those hits have no own-window meaning score and no block_id. " +
+      "A historical search of only documents takes no meaning slot and makes no embedding call, and " +
+      "its keyword answer has no degraded marker, even with no configured embedder; one that names " +
+      "comments takes a meaning slot and embeds the query for the moved posts. " +
+      "Historical issues, asks and moved posts still match by words and meaning. " +
+      "An answer marked meaning_partial left the moved posts of a large project out of its meaning " +
+      "half while their index is built; its keyword half still searched them. " +
       "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
       "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
       "on without it, since dispatch issue and dispatch ask check for related items on their own.",
@@ -3156,7 +3241,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Documents, and comments but the posts that were messages, match by words alone, without own-window meaning scores or block_id. Issues, asks and the posts that were messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
     validation: {
@@ -3181,7 +3266,9 @@ export const dispatchToolSpecs = [
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "comments and documents have vector indexes of their own it finds them by their words only, " +
+      "but for a post that was a message, which it finds by meaning too, and says when it left a large " +
+      "project's such posts out of its meaning half while their index is built. " +
       "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
       `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
       `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +

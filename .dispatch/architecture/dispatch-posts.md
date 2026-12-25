@@ -4,6 +4,8 @@ parent: dispatch-server
 depends_on: {dispatch-asks: build}
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
+  - packages/envoy/internal/dispatch/releaseonepin
+  - packages/envoy/internal/contracts/release_one_frames_test.go
   - packages/envoy/internal/dispatch/model/posts_model.go
   - packages/envoy/internal/dispatch/api/apicode/posts_codes.go
   - packages/envoy/internal/dispatch/api/apicode/posts_conditions.go

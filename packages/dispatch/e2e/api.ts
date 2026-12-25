@@ -543,6 +543,48 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
+export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
+  const page = await get(
+    "/api/v1/agents/{session_id}/comments",
+    { params: { session_id: sessionID } },
+    options
+  );
+  return page.items ?? [];
+}
+
+export function createDirectPost(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/comments", "post">,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/agents/{session_id}/comments",
+    { body: input, params: { session_id: sessionID } },
+    options
+  );
+}
+
+export function replyToDirectPost(
+  commentID: string,
+  input: Body<"/api/v1/comments/{id}/direct-replies", "post">,
+  actor: Actor,
+  { followUp = false }: { followUp?: boolean } = {}
+) {
+  return post(
+    "/api/v1/comments/{id}/direct-replies",
+    { body: input, params: { id: commentID }, query: followUp ? { follow_up: true } : {} },
+    { actor, as: "agent" }
+  );
+}
+
+export function takeDirectPost(commentID: string, attempt: number, actor: Actor) {
+  return put(
+    "/api/v1/comments/{id}/deliveries/{attempt}/state",
+    { body: { state: "accepted" }, params: { attempt: String(attempt), id: commentID } },
+    { actor, as: "agent" }
+  );
+}
+
 export type SessionAnswersRead = Exclude<
   Result<"/api/v1/agents/{session_id}/answers", "get">,
   { changed: unknown }

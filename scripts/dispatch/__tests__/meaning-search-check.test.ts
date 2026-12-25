@@ -250,7 +250,7 @@ describe("A2", () => {
       owned("document", "ACME-7"),
       owned("comment", "ACME-41"),
       projectDocument(),
-      owned("message", "ACME-7"),
+      owned("ask", "ACME-7"),
       issueRow("ACME-7"),
     ];
     const result = await run(["--pair", pair], { dispatch: searching(results), lexer: lexer() });

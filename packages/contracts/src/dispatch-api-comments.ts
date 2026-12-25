@@ -21,6 +21,7 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+import { ASK_URGENCIES } from "./dispatch-tools";
 
 export const commentMentionFields = {
   target: z.string(),
@@ -45,6 +46,13 @@ export const commentDeliveryFields = {
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  requested_by: InboundActorSchema.nullable().optional(),
+  accepted_as: z.enum(["user_turn"]).nullable().optional(),
+  accepted_at: z.string().nullable().optional(),
+  withdrawn_at: z.string().nullable().optional(),
+  urgency: z.enum(ASK_URGENCIES).nullable().optional(),
+  connected_only: z.boolean().optional(),
+  command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
 };
 
 export const WrittenCommentDeliverySchema = z.strictObject(commentDeliveryFields).readonly();
@@ -65,6 +73,8 @@ export const commentFields = {
   id: z.string(),
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullable().optional(),
+  direct_session_id: z.string().nullish(),
+  broadcast_id: z.string().nullish(),
   author: ActorSchema,
   body: z.string(),
   anchor: AnchorSchema.nullable(),
@@ -127,6 +137,8 @@ export const CommentEventPayloadSchema = z
   .object({
     id: commentFields.id.optional(),
     artifact_id: commentFields.artifact_id,
+    direct_session_id: commentFields.direct_session_id,
+    broadcast_id: commentFields.broadcast_id,
     artifact_name: commentEventPayloadFields.artifact_name.optional(),
     project_key: commentEventPayloadFields.project_key,
     artifact_slug: commentEventPayloadFields.artifact_slug,
@@ -174,10 +186,37 @@ export const CommentDeliveryEventPayloadSchema = z
     duplicate: z.boolean().optional(),
     error: z.string().optional(),
     reply_id: z.string().nullable(),
+    direct_session_id: z.string().optional(),
   })
   .readonly();
 
 export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPayloadSchema>;
+
+export const CommentAcceptedEventPayloadSchema = z
+  .strictObject({
+    comment_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    accepted_as: z.literal("user_turn"),
+    target: z.string(),
+    direct_session_id: z.string().optional(),
+  })
+  .readonly();
+
+export type CommentAcceptedEventPayload = z.output<typeof CommentAcceptedEventPayloadSchema>;
+
+export const CommentWithdrawnEventPayloadSchema = z
+  .strictObject({
+    comment_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    target: z.string(),
+    turn_id: z.string(),
+    direct_session_id: z.string().optional(),
+  })
+  .readonly();
+
+export type CommentWithdrawnEventPayload = z.output<typeof CommentWithdrawnEventPayloadSchema>;
 
 export const threadFollowerEventPayloadFields = {
   comment_id: z.string(),

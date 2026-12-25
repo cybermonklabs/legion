@@ -119,14 +119,9 @@ const (
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
 	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
-	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
+	systemCommentSite  = "api/comment_create.go#queueIssueCommentAs queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
-	messageSite        = "api/messages.go#createStoredMessage insert messages"
-	issueMessageSite   = "api/messages.go#postIssueMessage createStoredMessage"
-	agentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
-	systemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
-	sessionMessageSite = "api/message_delivery.go#insertSessionReply insert messages"
-	broadcastSite      = "api/broadcasts.go#writeBroadcast insert messages"
+	ownDirectPostSite  = "api/direct_posts.go#queueDirectPost queueCommentRow"
 )
 
 func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
@@ -254,30 +249,30 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "session's comment reply", site: sessionCommentSite, route: "POST /api/v1/comments/{id}/reply", drive: f.sessionCommentReply("v1")},
 		{name: "session's comment reply v2", site: sessionCommentSite, route: "POST /api/v2/comments/{id}/replies", drive: f.sessionCommentReply("v2")},
-		{name: "issue message reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededByBob)},
-		{name: "issue message reply v2", site: issueMessageSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v2", seededByBob)},
-		{name: "issue message reply after a session's reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededBySession)},
-		{name: "root issue message", site: messageSite, route: "POST /api/v1/issues/{key}/messages",
+		{name: "issue message reply", site: commentSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededByBob)},
+		{name: "issue message reply v2", site: commentSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v2", seededByBob)},
+		{name: "issue message reply after a session's reply", site: commentSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededBySession)},
+		{name: "root issue message", site: queueCommentSite, route: "POST /api/v1/issues/{key}/messages",
 			drive: func(t *testing.T) ownWrite {
 				root := ownDismissMessage(t, f.handler, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		{name: "reply to a session's direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v1", "")},
-		{name: "reply to a session's direct message v2", site: agentMessageSite, route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v2", "")},
-		{name: "root direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages",
+		{name: "reply to a session's direct message", site: commentSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v1", "")},
+		{name: "reply to a session's direct message v2", site: commentSite, route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v2", "")},
+		{name: "root direct message", site: commentSite, route: "POST /api/v1/agents/{session_id}/messages",
 			drive: func(t *testing.T) ownWrite {
 				response := postAgentMessage(t, f.handler, "s1", map[string]any{"body": "Start the canary.", "delivery": "btw"}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
 				return ownWrite{person: "alice", rootID: decodeBody[model.Message](t, response).ID, agent: true}
 			}},
-		{name: "reply through a personal token", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", drive: f.agentReply("v1", f.token)},
-		{name: "session's message reply", site: sessionMessageSite, route: "POST /api/v1/messages/{id}/reply",
+		{name: "reply through a personal token", site: commentSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", drive: f.agentReply("v1", f.token)},
+		{name: "session's message reply", site: sessionCommentSite, route: "POST /api/v1/messages/{id}/reply",
 			drive: func(t *testing.T) ownWrite {
 				root, _ := agentThread(t, f.handler, "btw", "Did the migration run?", "It ran.")
 				f.requireInboxThread(t, root.ID)
 				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		{name: "session's message reply v2", site: sessionMessageSite, route: "POST /api/v2/messages/{id}/replies",
+		{name: "session's message reply v2", site: sessionCommentSite, route: "POST /api/v2/messages/{id}/replies",
 			drive: func(t *testing.T) ownWrite {
 				response := postAgentMessage(t, f.handler, "s1", map[string]any{"body": "Did the migration run?", "delivery": "btw"}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
@@ -289,7 +284,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				f.requireInboxThread(t, root.ID)
 				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		{name: "broadcast message", site: broadcastSite, route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
+		{name: "broadcast copy", site: ownDirectPostSite, route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
 			drive: func(t *testing.T) ownWrite {
 				response := postBroadcast(t, f.handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1"}}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
@@ -313,9 +308,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: id}
 			}},
-		{name: "system message", site: systemMessageSite, route: "no HTTP route",
+		{name: "system note", site: systemCommentSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
-		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
+		{name: "rewrite's side question", site: ownDirectPostSite,
 			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
@@ -331,11 +326,26 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's decline", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved"},
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
-		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
-		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages"},
+		{"seed's thread post", "cmd/dispatch-seed/write_items.go#writeMessages insert comments"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert comments"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
+	}
+	for _, shape := range []struct{ name, site string }{
+		{"moved posts' fixture ask", "store/storetest/message_shapes.go#SeedMessageShapes insert asks"},
+		{"moved posts' fixture cited message", "store/storetest/message_shapes.go#SeedMessageShapes insert messages"},
+		{"moved posts' fixture message", "store/storetest/message_shapes.go#message insert messages"},
+	} {
+		rows = append(rows, ownDismissRow{name: shape.name, site: shape.site, route: "no HTTP route (storetest)",
+			reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
+	}
+	for _, copied := range []struct{ name, site string }{
+		{"moved posts' copy of a thread's message", "store/moved_posts_copy.go#(package level) insert comments"},
+		{"moved posts' copy of a message no root reaches", "store/moved_posts_copy_rootless.go#(package level) insert comments"},
+	} {
+		rows = append(rows, ownDismissRow{name: copied.name, site: copied.site, route: "no HTTP route (the release pass moved-posts-copy)",
+			reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
 	}
 	return rows
 }
@@ -697,8 +707,8 @@ func requireOwnDismissalClears(t *testing.T) {
 				select login, thread_id as id, dismissed_at, xmin::text as written_by from user_threads
 				where dismissed_at is not null and thread_id <> $1
 				union all
-				select login, message_id, dismissed_at, xmin::text from user_agent_thread_dismissed
-				where message_id <> $2
+				select login, comment_id, dismissed_at, xmin::text from user_agent_comment_thread_dismissed
+				where comment_id <> $2
 			) marks order by login, id
 		`, ask.ID, root.ID)
 	}

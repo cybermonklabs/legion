@@ -2,7 +2,7 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { agentRow, commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   BODY,
   drawInboxColumn,
@@ -26,7 +26,6 @@ import type {
   CommentRead,
   IssueDetails,
   Message,
-  MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
@@ -137,7 +136,7 @@ function plannerMessage(id: string, body: string, overrides: Partial<Message> = 
   };
 }
 
-function plannerThread(replies: readonly string[]): MessageRead[] {
+function plannerThread(replies: readonly string[]) {
   return [
     {
       message: plannerMessage("message-1", "Have a look at the build"),
@@ -149,7 +148,7 @@ function plannerThread(replies: readonly string[]): MessageRead[] {
         })
       ),
     },
-  ];
+  ].map(agentRow);
 }
 
 const commentReply = sentRequest(BODY, {
@@ -158,23 +157,23 @@ const commentReply = sentRequest(BODY, {
   id: "comment-1",
   parentKind: "comment",
 });
+
 const agentReply = sentRequest(
   BODY,
   {
     actor: { id: "planner", kind: "session" },
     excerpt: "Answer reply-1",
     id: "reply-1",
-    parentKind: "message",
-    thread: { delivery: "steer", target: "session:planner" },
+    parentKind: "comment",
   },
   { owner: { kind: "session", sessionId: "planner" } }
 );
 
 interface Column {
   readonly client: QueryClient;
-  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createDirectPost: Mock<typeof api.createDirectPost>;
   readonly createComment: Mock<typeof api.createComment>;
-  readonly listAgentMessages: Mock<typeof api.listAgentMessages>;
+  readonly listAgentComments: Mock<typeof api.listAgentComments>;
   readonly move: (row: MyReplyRow) => void;
   readonly reload: (row: MyReplyRow) => void;
   readonly restore: () => void;
@@ -208,31 +207,31 @@ async function openColumn(
     spyOn(api, "listAgents").mockResolvedValue([planner]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
     plannerThread(["reply-1"])
   );
   const createComment = spyOn(api, "createComment");
-  const createAgentMessage = spyOn(api, "createAgentMessage");
+  const createDirectPost = spyOn(api, "createDirectPost");
   if (stopped !== undefined) {
-    await stopSend(client, stopped.key, stopped.request, [createComment, createAgentMessage]);
+    await stopSend(client, stopped.key, stopped.request, [createComment, createDirectPost]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  createAgentMessage.mockRejectedValue(REFUSAL);
+  createDirectPost.mockRejectedValue(REFUSAL);
   const column = drawInboxColumn(client, row, commentsClient);
   return {
     get client() {
       return column.client;
     },
-    createAgentMessage,
     createComment,
-    listAgentMessages,
+    createDirectPost,
+    listAgentComments,
     move: column.move,
     reload: column.reload,
     restore: () => {
       column.unmount();
       createComment.mockRestore();
-      createAgentMessage.mockRestore();
-      listAgentMessages.mockRestore();
+      createDirectPost.mockRestore();
+      listAgentComments.mockRestore();
       for (const read of reads) read.mockRestore();
     },
     user,
@@ -287,7 +286,7 @@ for (const held of HELD) {
 }
 
 async function newerAnswer(column: Column): Promise<void> {
-  column.listAgentMessages.mockResolvedValue(plannerThread(["reply-1", "reply-2"]));
+  column.listAgentComments.mockResolvedValue(plannerThread(["reply-1", "reply-2"]));
   await act(() => column.client.invalidateQueries());
   await within(inboxPane()).findByText(MOVED_ON);
 }

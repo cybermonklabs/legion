@@ -123,7 +123,7 @@ export async function statusChangeCommand(
     `${before.key}: ${[
       ...(closingNote === undefined
         ? []
-        : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
+        : [`reason posted as comment ${closingNote.id} (${closingNote.ref})`]),
       `status ${before.status} -> ${after}`,
     ].join("; ")}${suffix}`;
   const changed = answer.changed ?? [];
@@ -140,7 +140,7 @@ export async function statusChangeCommand(
         status: answer.issue.status,
         external_links: (answer.issue.external_links ?? []).map((link) => link.url),
         changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
-        ...(closingNote === undefined ? {} : { message: closingNote.id }),
+        ...(closingNote === undefined ? {} : { comment: closingNote.id }),
       },
     },
     answer,

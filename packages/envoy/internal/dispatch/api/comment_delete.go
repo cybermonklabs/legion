@@ -17,6 +17,9 @@ import (
 )
 
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -216,7 +219,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	WriteJSON(w, http.StatusOK, answer)
+	answerPost(w, r, http.StatusOK, answer)
 }
 
 func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment) (*model.RenamedVersion, error) {

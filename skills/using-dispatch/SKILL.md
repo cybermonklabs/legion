@@ -37,10 +37,13 @@ Ask again only when the facts that decided the answer change.
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
 | Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |
-| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
-| Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
+| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block; an answer to a person, or information they need now. Link recorded decisions instead of making a comment their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
 | Result | The observed outcome of a check at the revision you examined. |
+
+A comment reaches each agent session or role it mentions in the mode that `dispatch comment --delivery btw|aside|steer` names; Dispatch steers when the call names none.
+To write to one agent session in its own conversation, which belongs to no issue, use `dispatch comment --session <id>`: it needs a credential holding the person scope, and it mentions that session alone.
+`dispatch comment --reply-to <id>`, a whole comment id with no issue, project or ref, posts in the conversation of the comment it names, a direct conversation's included.
 
 Record accepted work in its plan before you start.
 If a new issue's creation reply suggests related issues, run `dispatch read --issue KEY` for each before creating the plan.

@@ -178,7 +178,7 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 		t.Fatalf("thread %s is still unread, want a dismissal to mark it read too", seed.first)
 	}
 	rows := countRows(t, database, `
-		select count(*) from user_agent_thread_dismissed where login = 'alice' and message_id = $1
+		select count(*) from user_agent_comment_thread_dismissed where login = 'alice' and comment_id = $1
 	`, seed.agent)
 	if rows != 1 {
 		t.Fatalf("%d dismissal rows for the agent thread, want the one the request wrote", rows)

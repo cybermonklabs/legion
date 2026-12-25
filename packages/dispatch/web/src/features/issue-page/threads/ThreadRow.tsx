@@ -12,7 +12,6 @@ import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
-import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 
@@ -70,7 +69,7 @@ export function ThreadRow({
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
             <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
-              <KindWords text={text} />
+              {text.kind}
             </span>
             {}
             <span className={pageQuietText} data-thread-activity="">
@@ -102,16 +101,5 @@ export function ThreadRow({
         </span>
       </Link>
     </li>
-  );
-}
-
-export function KindWords({ text }: { readonly text: RowText }): ReactNode {
-  return text.agent === undefined ? (
-    text.kind
-  ) : (
-    <>
-      {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
-    </>
   );
 }

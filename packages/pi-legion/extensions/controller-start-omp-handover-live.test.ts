@@ -108,7 +108,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let unavailable = true;
-    let threadPath: string | undefined;
+    let storedPaths: ReadonlySet<string> = new Set();
     let refusedCalls = 0;
     const { session, live, listener, controller, taken } = await startDispatchController(
       outageDirectories,
@@ -119,7 +119,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
             port: 0,
             fetch(request) {
               const url = new URL(request.url);
-              if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+              if (unavailable && request.method === "GET" && storedPaths.has(url.pathname)) {
                 refusedCalls += 1;
                 return Response.json(
                   { code: "UNAVAILABLE", message: "Dispatch restarting" },
@@ -141,7 +141,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       `/api/v1/agents/${controller}/messages`,
       { body: words, delivery: "steer" }
     );
-    threadPath = `/api/v1/messages/${sent.id}`;
+    storedPaths = new Set([`/api/v1/messages/${sent.id}`, `/api/v1/comments/${sent.id}`]);
     const frame = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]

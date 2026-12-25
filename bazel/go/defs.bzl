@@ -68,9 +68,11 @@ of its own (each wrapper names the inner in its args).
   (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
   (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
   which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
+  testwait gives up its margin before the alarm: 30 s, or a quarter of the -test.timeout where that
+  is shorter, in packages/envoy and in packages/daemon's Receive and Returns, so a 60-second test's
+  binary keeps three quarters of its time for its waits. The TERM reaches every process of the run:
+  the inner ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test
+  started stop, and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.

@@ -3,11 +3,9 @@
 package main
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newTwoBuilds(t *testing.T) *twoBuilds {
@@ -42,18 +40,6 @@ func twoBuildsOn(t *testing.T, build previousBuild, current twoBuildExecutable, 
 		dispatchPair: newPairOn(t, database),
 		build:        build,
 		executable:   current,
-	}
-}
-
-func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) {
-	t.Helper()
-	var steps []string
-	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
-		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
-		t.Fatalf("read the two-build order witness: %v", err)
-	}
-	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
-		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
 	}
 }
 

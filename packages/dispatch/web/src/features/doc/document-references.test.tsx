@@ -455,8 +455,9 @@ test("the live editor is told to draw a deleted comment as deleted and an edited
     },
     replies: [],
   });
-  queryClient.setQueryData(["issue-message", "CORE-1", edited], {
-    message: {
+  // A message is the comment with its id, so its reference reads that comment.
+  queryClient.setQueryData(["comment", edited], {
+    comment: {
       author: { id: "alice", kind: "user" },
       body: "Shipped it, as corrected.",
       deleted_at: null,

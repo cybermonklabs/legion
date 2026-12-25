@@ -307,10 +307,10 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const agentMessagesQuery = (sessionId: string) =>
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 export const broadcastQuery = (id: string) =>

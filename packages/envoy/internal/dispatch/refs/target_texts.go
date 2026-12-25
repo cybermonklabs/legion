@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,21 +40,13 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
 		}
 	}
-	for _, item := range itemKinds {
-		kind := item.BlockKind()
-		nodes := ids[kind]
-		if len(nodes) == 0 {
-			continue
-		}
-		tables, err := item.tables()
+	if err := itemBlockTexts(ctx, q, ids, texts); err != nil {
+		return nil, nil, err
+	}
+	if nodes := ids[ItemAsk.BlockKind()]; len(nodes) > 0 {
+		tables, err := ItemAsk.tables()
 		if err != nil {
 			return nil, nil, err
-		}
-		if !tables.revisions() {
-			if err := messageBlockTexts(ctx, q, kind, nodes, texts); err != nil {
-				return nil, nil, err
-			}
-			continue
 		}
 		rows, err := q.Query(ctx, `
 			select b.node_id, held.text
@@ -67,10 +58,10 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			) held on true
 			where b.node_id = any($1) and b.position is not null and held.text is not null`, nodes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+			return nil, nil, fmt.Errorf("read the texts of ask blocks: %w", err)
 		}
-		if err := scanBlockTexts(rows, kind, texts); err != nil {
-			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+		if err := scanBlockTexts(rows, ItemAsk.BlockKind(), texts); err != nil {
+			return nil, nil, fmt.Errorf("read the texts of ask blocks: %w", err)
 		}
 	}
 	if nodes := ids[graphstore.KindLensBlock]; len(nodes) > 0 {
@@ -115,31 +106,29 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 	return rows.Err()
 }
 
-func messageBlockTexts(ctx context.Context, q store.Queryer, kind string, nodes []string, texts map[Target]string) error {
-	rows, err := q.Query(ctx, `
-		select b.node_id, b.position, b.text_sha256, b.excerpt, m.id::text, m.body
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.node_id = any($1) and b.position is not null and m.issue_key is not null`, nodes)
+func itemBlockTexts(ctx context.Context, q store.Queryer, ids map[string][]string, texts map[Target]string) error {
+	asked := map[string][]Target{}
+	var nodes []string
+	for _, kind := range []ItemKind{ItemComment, ItemMessage} {
+		for _, id := range ids[kind.BlockKind()] {
+			comment := movedPostBlockNode(id)
+			if _, held := asked[comment]; !held {
+				nodes = append(nodes, comment)
+			}
+			asked[comment] = append(asked[comment], Target{Kind: kind.BlockKind(), ID: id})
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	read, err := commentBlockTexts(ctx, q, nodes)
 	if err != nil {
-		return fmt.Errorf("read the texts of message blocks: %w", err)
+		return fmt.Errorf("read the texts of comment blocks: %w", err)
 	}
-	defer rows.Close()
-	split := map[string][]itemblocks.Block{}
-	for rows.Next() {
-		var nodeID, sum, excerpt, messageID, body string
-		var position int
-		if err := rows.Scan(&nodeID, &position, &sum, &excerpt, &messageID, &body); err != nil {
-			return fmt.Errorf("read the texts of message blocks: %w", err)
+	for comment, text := range read {
+		for _, target := range asked[comment] {
+			texts[target] = text
 		}
-		blocks, held := split[messageID]
-		if !held {
-			blocks = itemblocks.Split(body)
-			split[messageID] = blocks
-		}
-		texts[Target{Kind: kind, ID: nodeID}] = messageBlockText(blocks, position, sum, excerpt)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the texts of message blocks: %w", err)
 	}
 	return nil
 }

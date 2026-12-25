@@ -908,6 +908,11 @@ const refusals: readonly RefusalCase[] = [
   },
   {
     tool: "dispatch_read",
+    call: "comment that is no whole comment id",
+    args: { comment: "01234567" },
+  },
+  {
+    tool: "dispatch_read",
     call: "events beside all_events",
     args: { issue: ISSUE, events: 5, all_events: true },
   },

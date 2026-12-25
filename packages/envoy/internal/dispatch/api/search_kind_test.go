@@ -38,13 +38,14 @@ func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title str
 	}
 }
 
-func kindOf(corpus searchCorpus) map[string]string {
-	return map[string]string{
-		"issue":    corpus.issueKey,
-		"document": corpus.primaryArtifactID,
-		"comment":  corpus.commentID,
-		"ask":      corpus.askID,
-		"message":  corpus.messageID,
+func kindOf(corpus searchCorpus) map[string][]string {
+	comments := []string{corpus.commentID, corpus.messageID}
+	return map[string][]string{
+		"issue":    {corpus.issueKey},
+		"document": {corpus.primaryArtifactID},
+		"comment":  comments,
+		"ask":      {corpus.askID},
+		"message":  comments,
 	}
 }
 
@@ -69,21 +70,32 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	if every.Degraded != contracts.SearchDegradedEmbedderUnavailable {
 		t.Fatalf("Degraded = %q, want %q: no embedder is configured", every.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	wantEvery := []string{"ask", "comment", "document", "issue", "message"}
+	wantEvery := []string{"ask", "comment", "comment", "document", "issue"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 5 || every.Reachable != 5 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 5 and 5",
 			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
 	}
 
-	for kind, id := range kindOf(corpus) {
+	for kind, ids := range kindOf(corpus) {
 		t.Run(kind, func(t *testing.T) {
 			body := searchResponse(t, handler, "q=astrolabe&kind="+kind)
-			if len(body.Results) != 1 || body.Results[0].Kind != kind || body.Results[0].ID != id {
-				t.Fatalf("results = %v, want the one %s %s", resultKinds(body.Results), kind, id)
+			hitKind := kind
+			if kind == "message" {
+				hitKind = "comment"
 			}
-			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchDefaultLimit || body.Offset != 0 {
-				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want 1, 1, %d and 0",
-					body.Total, body.Reachable, body.Limit, body.Offset, searchDefaultLimit)
+			var found []string
+			for _, result := range body.Results {
+				if result.Kind != hitKind {
+					t.Fatalf("kind=%s answers a %s hit %s", kind, result.Kind, result.ID)
+				}
+				found = append(found, result.ID)
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(found)), slices.Sorted(slices.Values(ids))) {
+				t.Fatalf("results = %v, want %v", found, ids)
+			}
+			if body.Total != len(ids) || body.Reachable != len(ids) || body.Limit != searchDefaultLimit || body.Offset != 0 {
+				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want %d, %d, %d and 0",
+					body.Total, body.Reachable, body.Limit, body.Offset, len(ids), len(ids), searchDefaultLimit)
 			}
 		})
 	}
@@ -95,14 +107,15 @@ func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	corpus := seedKindSearchCorpus(t, handler, "KIND", "Astrolabe survey")
 
 	body := searchResponse(t, handler, "q=astrolabe&kind=issue&kind=message")
-	want := []string{"issue", "message"}
-	if !slices.Equal(resultKinds(body.Results), want) || body.Total != 2 || body.Reachable != 2 {
-		t.Fatalf("kinds=%v total=%d reachable=%d, want %v, 2 and 2",
-			resultKinds(body.Results), body.Total, body.Reachable, want)
+	want := []string{"comment", "comment", "issue"}
+	if !slices.Equal(kindsPresent(body.Results), want) || body.Total != 3 || body.Reachable != 3 {
+		t.Fatalf("kinds=%v total=%d reachable=%d, want %v, 3 and 3",
+			kindsPresent(body.Results), body.Total, body.Reachable, want)
 	}
-	if body.Results[0].ID != corpus.issueKey || body.Results[1].ID != corpus.messageID {
-		t.Fatalf("results = %s then %s, want the issue %s then the message %s",
-			body.Results[0].ID, body.Results[1].ID, corpus.issueKey, corpus.messageID)
+	for _, id := range []string{corpus.issueKey, corpus.commentID, corpus.messageID} {
+		if !slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
+			t.Fatalf("results = %v, want %s among them", resultKinds(body.Results), id)
+		}
 	}
 }
 
@@ -157,15 +170,16 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", title, spec)
-	messageID := searchIssueMessage(t, handler, issue.Key, "alice", "The rete turns freely again.")
+	messageID := baseIssueMessage(t, database, issue.Key, "alice", "The rete turns freely again.")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+messageID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, messageID)
 
 	every := searchResponse(t, handler, "q=wibbleflorp")
 	if every.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", every.Degraded)
 	}
-	wantEvery := []string{"issue", "message"}
+	wantEvery := []string{"comment", "issue"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 2 || every.Reachable != 2 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 2 and 2",
 			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
@@ -175,8 +189,8 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	if only.Degraded != "" {
 		t.Fatalf("kind=message Degraded = %q, want empty", only.Degraded)
 	}
-	if len(only.Results) != 1 || only.Results[0].Kind != "message" || only.Results[0].ID != messageID {
-		t.Fatalf("kind=message results = %#v, want the one message %s", only.Results, messageID)
+	if len(only.Results) != 1 || only.Results[0].Kind != "comment" || only.Results[0].ID != messageID {
+		t.Fatalf("kind=message results = %#v, want the one moved post %s", only.Results, messageID)
 	}
 	if only.Total != 1 || only.Reachable != 1 {
 		t.Fatalf("kind=message total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",

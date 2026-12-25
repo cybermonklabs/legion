@@ -45,7 +45,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		var err error
-		page, err = parseThreadPage(r.URL.Query(), "in")
+		page, err = parseThreadPage(r.URL.Query(), "in", "none")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -237,10 +237,16 @@ func commentOwnerColumn(owner owner) (column, value string, err error) {
 }
 
 func commentHasOwner(comment model.Comment, owner owner) bool {
-	if owner.IssueKey != nil {
+	switch {
+	case owner.IssueKey != nil:
 		return comment.IssueKey != nil && *comment.IssueKey == *owner.IssueKey
+	case owner.ArtifactID != nil:
+		return comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	case owner.SessionID != nil:
+		return comment.IssueKey == nil && comment.ArtifactID == nil &&
+			comment.DirectSessionID != nil && *comment.DirectSessionID == *owner.SessionID
 	}
-	return owner.ArtifactID != nil && comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	return false
 }
 
 type commentRead struct {
@@ -257,6 +263,10 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
+	replaced, ok := s.admitsDirectPostReadAs(w, r)
+	if !ok {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -273,6 +283,9 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if replaced != "" {
+		read.ReplacedSession = replaced
 	}
 	WriteJSON(w, http.StatusOK, read)
 }
@@ -483,6 +496,11 @@ func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.C
 func (s *server) loadOwnedComment(
 	ctx context.Context, tx pgx.Tx, owner owner, id string,
 ) (model.Comment, error) {
+	if owner.SessionID != nil {
+		if err := lockDirectPost(ctx, tx, id); err != nil {
+			return model.Comment{}, err
+		}
+	}
 	comment, err := s.loadComment(ctx, tx, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
@@ -500,6 +518,7 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
+		&comment.DirectSessionID, &comment.BroadcastID,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -688,11 +707,13 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	if status == http.StatusCreated {
+	switch {
+	case status == http.StatusAccepted && s.replayDefinitionAnswer(w, r, id, status, stored):
+	case status == http.StatusCreated:
 		s.rereadComment(w, r, id, status, stored)
-		return
+	default:
+		s.rereadDeletedComment(w, r, id, status, stored)
 	}
-	s.rereadDeletedComment(w, r, id, status, stored)
 }
 
 func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -739,7 +760,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]com
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]

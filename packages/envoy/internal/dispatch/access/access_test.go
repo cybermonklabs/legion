@@ -217,7 +217,6 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
-		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
@@ -401,8 +400,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
-		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
-			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

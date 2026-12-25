@@ -491,36 +491,52 @@ export function sessionAnswerHeld(
   return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
 }
 
-export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot): SessionAnswer[] {
-  const printed = new Set(
-    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
-  );
+function identityKey({ kind, id }: SessionAnswerIdentity): string {
+  return JSON.stringify([kind, id]);
+}
+
+const NOTHING_RECEIVED: ReadonlySet<string> = new Set();
+
+/** Whether the session's own attempt reached `item`: the list marks it, or the caller received its
+ *  delivery, which a list from a process of a build before `targeted_comments` leaves unmarked. */
+export function sessionAnswerTargeted(
+  item: Pick<SessionAnswer, "id" | "targeted">,
+  received: ReadonlySet<string>
+): boolean {
+  return item.targeted === true || received.has(item.id);
+}
+
+export function sessionAnswersPrintedTargeted(
+  snapshot: SessionAnswersSnapshot,
+  received: ReadonlySet<string> = NOTHING_RECEIVED
+): SessionAnswer[] {
+  const printed = new Set(snapshot.shown.map(identityKey));
   return snapshot.items.filter(
-    (item) => item.kind === "message" && printed.has(item.id) && item.targeted === true
+    (item) => sessionAnswerTargeted(item, received) && printed.has(identityKey(item))
   );
 }
 
 export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   taken: ReadonlySet<string>,
-  newInput?: ReadonlySet<string>
+  newInput?: ReadonlySet<string>,
+  received: ReadonlySet<string> = NOTHING_RECEIVED
 ): Read {
   const snapshot = read.snapshot;
   if (snapshot === undefined) return read;
   const takes: SessionAnswersTakes = { taken, newInput };
   const held = new Set<string>();
-  for (const item of sessionAnswersPrintedTargeted(snapshot)) {
-    if (sessionAnswerHeld(item, takes)) held.add(item.id);
+  for (const item of sessionAnswersPrintedTargeted(snapshot, received)) {
+    if (sessionAnswerHeld(item, takes)) held.add(identityKey(item));
   }
   if (held.size === 0) return read;
-  const isHeld = (identity: SessionAnswerIdentity): boolean =>
-    identity.kind === "message" && held.has(identity.id);
+  const isHeld = (identity: SessionAnswerIdentity): boolean => held.has(identityKey(identity));
   const { options } = snapshot;
   const inWindow = sessionAnswersWithinWindow(snapshot.items, options.now);
   const leftOut = listedCount(snapshot.items, inWindow, options.total) - snapshot.shown.length;
-  const shownKeys = new Set(snapshot.shown.map(({ kind, id }) => JSON.stringify([kind, id])));
+  const shownKeys = new Set(snapshot.shown.map(identityKey));
   const blocks = inWindow
-    .filter((item) => shownKeys.has(JSON.stringify([item.kind, item.id])) && !isHeld(item))
+    .filter((item) => shownKeys.has(identityKey(item)) && !isHeld(item))
     .map((item) => renderSessionAnswerItemAt(item, options.asOf));
   const items = snapshot.items.filter((item) => !isHeld(item));
   const kept = {
@@ -671,6 +687,7 @@ export async function readSessionAnswers(
           ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
           commandOutcomes: true,
+          targetedComments: true,
         },
         cut
       );

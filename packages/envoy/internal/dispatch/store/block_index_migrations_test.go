@@ -126,12 +126,13 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		returning id::text`)
 	const queue = "block_grammar_owed"
 	comment := owedSource{"comment", blockComment}
-	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
+	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin)
 
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin)
 	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
 		t.Fatalf("drain comment: %v", err)
 	}
@@ -214,7 +215,7 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 
 	owed := assertOwedIn(t, store, "block_grammar_owed",
 		owedSource{"comment", blockComment}, owedSource{"comment", raced},
-		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage}, owedSource{"comment", blockMessage})
 	if at := owed[owedSource{"comment", raced}]; !at.Equal(past) {
 		t.Fatalf("the seed moved the raced comment's enqueued_at to %v, want %v kept", at, past)
 	}

@@ -11,7 +11,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { deliveryAttempts } from "../agents/attempts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
@@ -128,18 +127,16 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   const attempts = deliveryAttempts(
     [
       {
-        ...messageDeliveryFields(),
         accepted_as: "user_turn",
-        accepted_at: "2026-10-12T01:00:05Z",
         attempt: 1,
         created_at: "2026-10-12T01:00:00Z",
         delivery: "steer",
+        duplicate: false,
         envelope_id: "envelope-1",
         error: null,
-        message_id: "message-1",
-        reply_id: null,
         session_id: "planner",
         state: "sent",
+        target: "session:planner",
         withdrawn_at: "2026-10-12T01:00:06Z",
       },
     ],

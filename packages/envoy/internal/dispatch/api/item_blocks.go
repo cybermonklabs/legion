@@ -20,24 +20,32 @@ import (
 )
 
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writeItemBlocks(w, r, refs.ItemComment)
-}
-
-func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
-		return
-	}
-	s.writeItemBlocks(w, r, refs.ItemMessage)
-}
-
-func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	_, session, _, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if session != nil {
+		who = model.Actor{Kind: "session", ID: *session, Proven: true}
+	}
+	s.writeItemBlocks(w, r, refs.ItemComment, who)
+}
+
+func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
+	s.getCommentBlocks(w, asMessageRoute(r, true))
+}
+
+func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, who model.Actor) {
 	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -48,7 +56,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 }
 
 func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
-	stored, err := readItemBlockRows(ctx, q, kind, id)
+	stored, err := readItemBlockRows(ctx, q, id)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
@@ -178,8 +186,7 @@ type itemBlockRow struct {
 	changedAt                     *time.Time
 }
 
-var itemBlockRowsQueries = map[refs.ItemKind]string{
-	refs.ItemComment: `
+const itemBlockRowsQuery = `
 		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
 		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
 		from comments c
@@ -190,43 +197,30 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
 			from comment_blocks where comment_id = c.id and position is not null
 		) b
-		where c.id = $1`,
-	refs.ItemMessage: `
-		select m.body, null::integer, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[], null::jsonb
-		from messages m
-		left join message_block_state st on st.message_id = m.id
-		cross join lateral (
-			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
-			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions
-			from message_blocks where message_id = m.id and position is not null
-		) b
-		where m.id = $1`,
-}
+		where c.id = $1`
 
-func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+func readItemBlockRows(ctx context.Context, q queryer, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
 	var authorJSON []byte
-	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+	err := q.QueryRow(ctx, itemBlockRowsQuery, id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
 		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err
 	}
 	if err != nil {
-		return storedItemBlocks{}, fmt.Errorf("read the blocks of %s %s: %w", kind, id, err)
+		return storedItemBlocks{}, fmt.Errorf("read the blocks of comment %s: %w", id, err)
 	}
 	for index := range ids {
-		row := itemBlockRow{blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index]}
-		if revisions != nil {
-			row.changedRevision, row.changedAt = revisions[index], ats[index]
-		}
-		stored.rows = append(stored.rows, row)
+		stored.rows = append(stored.rows, itemBlockRow{
+			blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index],
+			changedRevision: revisions[index], changedAt: ats[index],
+		})
 	}
-	if kind == refs.ItemComment && viewerHidesRows(ctx) {
+	if viewerHidesRows(ctx) {
 		var author model.Actor
 		if err := json.Unmarshal(authorJSON, &author); err != nil {
 			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)

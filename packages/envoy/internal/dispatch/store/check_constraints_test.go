@@ -89,6 +89,8 @@ var checkKinds = map[string]checkClass{
 	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
 	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
+	"comment_deliveries.comment_deliveries_accepted_as_check":      words("api.MessageDeliveryAcceptances, the words a take stores, which the attempt of a comment holds as the attempt of a message does", goWords(&api.MessageDeliveryAcceptances), true),
+	"comment_deliveries.comment_deliveries_connected_only_check":   words("model.ConnectedOnlyMarks, which the attempt of a comment holds as the attempt of a message does", goWords(&model.ConnectedOnlyMarks), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"component_depends.component_depends_kind_check":               words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
@@ -140,7 +142,7 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
-	"search_items.search_items_kind_check":                                     words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+	"search_items.search_items_kind_check":                                     searchItemKindsCheck,
 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
 	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
@@ -165,13 +167,19 @@ var checkKinds = map[string]checkClass{
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
 		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
 	},
-	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
-	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_commit_sha_check": testedBy("commitid.Valid", commitIDRows("commit_sha")),
+	"check_results.check_results_excluded_check":   testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_failed_check":     testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_skipped_check":    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_verdict_check":    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"comment_deliveries.comment_deliveries_command_outcome_check": {
+		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, the rule of a reply's command outcome, which the attempt of a comment holds as the attempt of a message does",
+		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
+		clauseReason: "the reply that records an outcome checks acceptance inline and writes command_outcome_at with now(); no Go predicate checks stored timestamp coherence",
+	},
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"comment_deliveries.comment_deliveries_urgency_check":  testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"deploys.deploys_commit_sha_check":                     testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
@@ -269,10 +277,11 @@ var checkKinds = map[string]checkClass{
 	"ci_workflow_runs.ci_workflow_runs_whole":                                         rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
+	"comment_deliveries.comment_deliveries_accepted_check":                            rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
 	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
 	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
-	"comments.comments_one_owner":                                                     rowInvariant,
+	"comments.comments_one_owner_or_session":                                          rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
 	"core_outage_effects.core_outage_effects_effect_check":                            onlySQL("api.postLegionOutage refuses a nonpositive effect inline before it writes; no standalone Go predicate checks the stored value"),
@@ -289,6 +298,7 @@ var checkKinds = map[string]checkClass{
 	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
 	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
+	"embeddings_copy.embeddings_copy_singleton_check":                                 singleton,
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
 	"embeddings_write_counts.embeddings_write_counts_class_check":                     onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
@@ -360,6 +370,7 @@ var checkKinds = map[string]checkClass{
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
 	"messages.messages_issue_or_target":                                               rowInvariant,
+	"mirror_carry_armed.mirror_carry_armed_id_check":                                  singleton,
 	"near_copy_checks.near_copy_checks_check":                                         rowInvariant,
 	"near_copy_checks.near_copy_checks_check1":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
@@ -369,8 +380,8 @@ var checkKinds = map[string]checkClass{
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
-	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_check":               rowInvariant,
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_keeps_check":         numericInvariant,
+	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_posted_check":        rowInvariant,
 	"owner_lock_legacy_mark.owner_lock_legacy_mark_singleton_check":                   singleton,
 	"parent_status_fix.parent_status_fix_id_check":                                    singleton,
 	"parent_status_fix.parent_status_fix_moved_check":                                 numericInvariant,
@@ -467,6 +478,11 @@ var (
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
+
+// searchItemKindsCheck holds message reserved: a base build's fill and worker write rows of kind
+// message while it serves beside this one, which reads none of them.
+var searchItemKindsCheck = reserving(words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+	"a base build's fill and worker write rows of kind message while it serves beside this one", "message")
 
 func onlySQL(reason string) checkClass {
 	return checkClass{kind: unmirrored, reason: reason}

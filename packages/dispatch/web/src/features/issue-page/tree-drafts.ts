@@ -351,7 +351,6 @@ interface Turn {
   readonly deleted: PostDeletion | null;
   readonly editedAt: string | null;
   readonly id: string;
-  readonly kind: "comment" | "message";
   readonly replyTo: string | null;
 }
 
@@ -366,12 +365,12 @@ function addTurns(
   asks: ReadonlyMap<string, string>,
   changeOf: ReadonlyMap<string, string>
 ): void {
-  const history = historyIds(reads.comments, reads.messages, [
+  const history = historyIds(reads.comments, [
     ...(reads.issue.open_asks ?? []),
     ...(reads.asks ?? []),
   ]);
-  const turns: Turn[] = [
-    ...(reads.comments ?? []).map((comment) => ({
+  const turns: Turn[] = (reads.comments ?? [])
+    .map((comment) => ({
       at: comment.created_at,
       author: comment.author,
       body: comment.body,
@@ -379,35 +378,21 @@ function addTurns(
       deleted: postDeletion(comment),
       editedAt: comment.edited_at,
       id: comment.id,
-      kind: "comment" as const,
       replyTo:
         comment.answers ??
         comment.reply_to ??
         (comment.ask_id === null
           ? (context.nodeIdOf(changeOf.get(comment.id) ?? "") ?? null)
           : (asks.get(comment.ask_id) ?? comment.ask_id)),
-    })),
-    ...(reads.messages ?? [])
-      .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-      .map((message) => ({
-        at: message.created_at,
-        author: message.author,
-        body: message.body,
-        bodyTree: message.body_tree,
-        deleted: postDeletion(message),
-        editedAt: message.edited_at,
-        id: message.id,
-        kind: "message" as const,
-        replyTo: message.in_reply_to,
-      })),
-  ].filter((turn) => !history.has(turn.id));
+    }))
+    .filter((turn) => !history.has(turn.id));
   for (const turn of turns) {
-    const draft = add(drafts, blank(turn.id, turn.kind, ROOT_ORDER.conversation));
+    const draft = add(drafts, blank(turn.id, "comment", ROOT_ORDER.conversation));
     draft.at = turn.at;
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
-    draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: turn.kind });
-    draft.source = textSourceOf(turn.kind, turn.id, context.key);
+    draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: "comment" });
+    draft.source = textSourceOf("comment", turn.id, context.key);
     if (turn.deleted === null) {
       draft.text = turn.body;
       draft.tree = turn.bodyTree;

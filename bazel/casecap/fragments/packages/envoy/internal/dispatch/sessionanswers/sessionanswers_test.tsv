@@ -23,4 +23,3 @@
 ["TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex"]	300
 ["TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow"]	300
 ["TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached"]	300
-["TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange"]	300

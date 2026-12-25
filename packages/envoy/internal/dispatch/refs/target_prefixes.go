@@ -21,7 +21,7 @@ type ShortID struct {
 }
 
 func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
-	var asks, comments, messages, documents, latest, pinned, order []ShortID
+	var asks, comments, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
 	for _, id := range ids {
 		if seen[id] || !mentions.IsIDPrefix(id.Prefix) {
@@ -36,7 +36,7 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		case id.Kind == "comment" && item && (scope.IssueKey == "" || scope.Document == ""):
 			comments = append(comments, id)
 		case id.Kind == "message" && item && scope.IssueKey != "" && scope.Document == "":
-			messages = append(messages, id)
+			comments = append(comments, id)
 		case id.Kind == "artifact" && item && scope.Document == "":
 			documents = append(documents, id)
 		case id.Kind == "block" && scope.Document != "" && scope.IssueKey == "" && scope.Version == 0:
@@ -53,7 +53,6 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 	for _, read := range []func() error{
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
-		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, origins, found) },
 		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, origins, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, origins, found) },
@@ -103,7 +102,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+		return ownerlessCommentOr(kind, access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound), bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
@@ -123,46 +122,6 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			return fmt.Errorf("scan the %ss that %d short ids name: %w", kind, len(ids), err)
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
-		if err != nil {
-			return err
-		}
-		short := ids[ordinal-1]
-		found[short] = append(found[short], candidate)
-	}
-	return rows.Err()
-}
-
-func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	lows, highs, issues := shortIDRanges(ids)
-	args := queryArgs{values: []any{lows, highs, issues}}
-	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
-		       m.edited_at, m.deleted_at, m.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
-		cross join lateral (
-			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
-			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
-		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
-			order by m.id limit `+prefixLimit+`
-		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
-		left join issues i on i.key = m.issue_key
-		order by p.n, m.id`, args.values...)
-	if err != nil {
-		return fmt.Errorf("read the messages that %d short ids name: %w", len(ids), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ordinal int64
-		var id, project, body string
-		var issueKey *string
-		var marks postMarks
-		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...)...); err != nil {
-			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ids), err)
-		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, origins, marks)
 		if err != nil {
 			return err
 		}

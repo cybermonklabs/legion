@@ -82,20 +82,6 @@ export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
   return DELIVERY_ATTEMPT_STATES.find((known) => known === value) ?? "sent";
 }
 
-export function plainDelivery(capabilities: readonly (readonly string[])[]): MessageDeliveryMode {
-  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
-  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
-  return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
-}
-
-export function broadcastDelivery(
-  capabilities: readonly (readonly string[])[]
-): MessageDeliveryMode {
-  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
-  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
-  return taking.length > 0 && !everyone("btw") && everyone("aside") ? "aside" : "btw";
-}
-
 export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
   readonly createdAt: string;
@@ -134,6 +120,7 @@ export const duplicateText = `Delivered by an earlier attempt, so not delivered 
 
 export const endedByDeleteText = "Ended by the post's delete";
 
+export const withdrawnText = "A stop withdrew this message before it ran.";
 export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
 
 export function queuedParts(session: AgentPart): AgentPart[] {

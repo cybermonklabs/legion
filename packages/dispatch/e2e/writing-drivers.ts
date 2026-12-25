@@ -23,9 +23,9 @@ import {
   selectEditorText,
 } from "./editor";
 import { listTrigger } from "./filters";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
+import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
@@ -127,7 +127,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     drive: async (page, world) => {
       const sent: string[] = [];
       page.on("request", (request) => {
-        if (new URL(request.url()).pathname.endsWith("/messages") && request.method() === "POST") {
+        if (new URL(request.url()).pathname.endsWith("/comments") && request.method() === "POST") {
           sent.push(request.url());
         }
       });
@@ -135,8 +135,8 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = page.getByTestId("agent-composer").locator("textarea");
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(field, "agent-live-composer", "agent-message");
-      expect(sent, "Enter on a picker row sent a message").toEqual([]);
+      await expectRow(field, "agent-live-composer", "direct-post");
+      expect(sent, "Enter on a picker row sent a post").toEqual([]);
       await field.fill("/");
       await expect(page.getByRole("listbox", { name: "Slash commands" })).toBeVisible();
       await field.fill("");
@@ -170,15 +170,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = row.getByRole("textbox", { name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(field, "agents-row-composer", "agent-message");
+      await expectRow(field, "agents-row-composer", "direct-post");
       await row.getByRole("button", { name: "Choose issue" }).click();
       await issueOption(row, world.host).click();
       await expectRow(field, "agents-row-composer", "comment", () =>
         composerSend(page, "Comment", row).click()
       );
-      await expect(field).toHaveValue(`${SESSION_MENTION} `);
-      await row.getByRole("button", { exact: true, name: "Reply" }).first().click();
-      await expectRow(field, "agents-row-composer", "message-reply");
     },
   },
   "approval-reason": {
@@ -314,13 +311,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await issueOption(dialog, world.host).click();
       const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
       await walkBox(comment, world);
-      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
       await expectRow(
         comment,
         "broadcast",
         "comment",
         () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
-        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+        { mode: "steer", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
       );
     },
     extraSessions: [BROADCAST_RECIPIENT],
@@ -333,13 +329,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "conversation-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
-      await expect(field).toHaveValue("");
-      await page
-        .locator(`[data-turn="message:${world.message}"]`)
-        .getByRole("button", { name: "Reply" })
-        .first()
-        .click();
-      await expectRow(field, "conversation-composer", "message-reply");
     },
   },
   "create-issue-spec": {
@@ -468,15 +457,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      await expect(field).toHaveValue("");
-      await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
-        "data-inbox-selected",
-        "true"
-      );
-      await selectRow(page, replyRowId(world.message));
-      const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
-      await expect(onMessage).toBeVisible();
-      await expectRow(onMessage, "inbox-thread-reply", "message-reply");
     },
   },
   "issue-page-composer": {
@@ -496,10 +476,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await question.click();
       await expect(question).toHaveAttribute("aria-pressed", "true");
       await expectRow(field, "issue-page-composer", "ask");
-      await focusRow(page, world.message);
-      await page.keyboard.press("r");
-      await expect(field).toBeFocused();
-      await expectRow(field, "issue-page-composer", "message-reply");
     },
   },
   "margin-comment-edit": {

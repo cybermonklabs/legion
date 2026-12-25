@@ -79,7 +79,7 @@ func (match ifMatch) names(etag string) bool {
 }
 
 func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+	stored, err := readItemBlockRows(ctx, q, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
@@ -100,6 +100,9 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 }
 
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -124,6 +127,9 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}

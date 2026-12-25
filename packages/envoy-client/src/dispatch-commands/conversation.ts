@@ -1,9 +1,7 @@
 import {
   type Artifact,
   type Comment,
-  type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  type MessageDelivery,
   type MessageDeliveryMode,
 } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
@@ -16,14 +14,8 @@ import {
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
-import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
-import {
-  type CommandContext,
-  type DispatchToolResult,
-  optionalString,
-  optionalStringArray,
-  stringArg,
-} from "./context";
+import { setAskFollow } from "./asks";
+import { type CommandContext, type DispatchToolResult, optionalString, stringArg } from "./context";
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
 import {
   dispatchAnswered,
@@ -33,7 +25,6 @@ import {
   throughPostCorrections,
 } from "./failures";
 import {
-  itemReplyTo,
   messageArgumentId,
   messageArgumentProblem,
   messageInReplyTo,
@@ -44,7 +35,6 @@ import {
 } from "./refs";
 import {
   commentOwnerResult,
-  followsAsk,
   notSubscribed,
   resolvedTopic,
   withWriteRecipients,
@@ -407,103 +397,6 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
   );
 }
 
-export async function commentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, documentOwner, resolveDocument, writePictures, issue } =
-    context;
-  const artifactReference = optionalString(args, "artifact");
-  const owner = documentOwner();
-  const resolved =
-    owner.kind === "project" || artifactReference === undefined
-      ? owner.kind === "project"
-        ? await resolveDocument(owner, artifactReference)
-        : undefined
-      : await resolveDocument(owner, artifactReference);
-  const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
-  const replyTo = itemReplyTo(args, "reply_to");
-  const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
-  const replyToAsk =
-    replyToAskTarget === undefined
-      ? undefined
-      : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
-  const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
-  const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
-  const mentions = optionalStringArray(args, "mentions");
-  const body = await writePictures(resolved, stringArg(args, "body"));
-  const commentInput: CreateCommentInput = {
-    body,
-    ...(anchored === undefined ? {} : { anchor: anchored }),
-    ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
-    ...(replyToBlock === undefined ? {} : { reply_to_block: replyToBlock }),
-    ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
-    ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
-    ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
-    actor,
-  };
-  const comment =
-    resolved?.owner.kind === "project"
-      ? await client.artifactComment(resolved.artifact.id, commentInput)
-      : await client.comment(issue(), commentInput);
-  const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
-  const commentDetails =
-    resolved === undefined
-      ? { issue: comment.issue_key, comment: comment.id }
-      : writeResultDetails(resolved, { comment: comment.id });
-  const isAskReply = replyToAsk !== undefined;
-  const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
-    isAskReply,
-    replyToOwnAsk:
-      replyToAsk !== undefined &&
-      (comment.advice?.your_open_asks?.some((ask) => ask.id === replyToAsk) ?? false),
-    legionRunsIssue: await legionRunsPostedIssue(
-      client,
-      input.tool,
-      comment.issue_key,
-      comment.advice,
-      isAskReply
-    ),
-  });
-  if (replyToAsk !== undefined) {
-    const askState =
-      comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
-    const moved =
-      requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
-        ? await movedApprovalLine(client, replyToAsk)
-        : undefined;
-    return withWriteRecipients(
-      {
-        text: [
-          `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
-          ...(moved === undefined ? [] : [moved]),
-          ...adviceLines,
-        ].join("\n"),
-        details: {
-          ...commentDetails,
-          ask: replyToAsk,
-          follows: { ask: replyToAsk },
-          ...(comment.ask_waiting_on === undefined
-            ? {}
-            : { ask_waiting_on: comment.ask_waiting_on }),
-          ...(comment.advice === undefined ? {} : { advice: comment.advice }),
-        },
-      },
-      comment
-    );
-  }
-  return withWriteRecipients(
-    {
-      text: [
-        `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
-        ...adviceLines,
-      ].join("\n"),
-      details: {
-        ...commentDetails,
-        ...(comment.advice === undefined ? {} : { advice: comment.advice }),
-      },
-    },
-    comment
-  );
-}
-
 export async function suggestCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, resolveDocument, issue } = context;
   const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
@@ -627,14 +520,23 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
-function arrivalText(attempt: MessageDelivery | undefined): string {
+export function arrivalText(
+  attempt:
+    | {
+        readonly state: string;
+        readonly error?: string | null | undefined;
+        readonly delivery: string;
+      }
+    | undefined,
+  post: "message" | "post" = "message"
+): string {
   if (attempt === undefined) return "Dispatch recorded no delivery attempt for it";
   if (attempt.state === "failed") {
     return `its delivery failed: ${attempt.error ?? "the listener gave no reason"}`;
   }
   if (attempt.state === "pending") return "its delivery is still on its way";
   if (attempt.state === "queued") {
-    return `that session is stopped, so its delivery is queued: it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+    return `that session is stopped, so its delivery is queued: it gets the ${post} if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
   }
   return `it reached that session as ${attempt.delivery}`;
 }

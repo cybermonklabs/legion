@@ -72,9 +72,12 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Projects, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer)
 	case "message":
-		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
+		if scope.Document != "" {
+			return nil, nil
+		}
+		return itemPrefixCandidates(ctx, q, &who, "comment", scope, prefix, viewer)
 	case "artifact":
 		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Projects, viewer.Origins)
 	case "block":
@@ -112,7 +115,8 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 	return Candidate{}, false
 }
 
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+	reads, origins := viewer.Projects, viewer.Origins
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -131,10 +135,16 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, func(bound string) string {
-		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
+		return ownerlessCommentOr(kind, access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound), bound)
 	})
+	hidden := "false"
+	if kind == "comment" && !viewer.Human {
+		visible += ` and (item.issue_key is not null or item.artifact_id is not null or item.direct_session_id is not null)`
+		hidden = `(item.issue_key is null and item.artifact_id is null and not ` +
+			directPostParty("item", "false", args.param(viewer.Session), args.param(confirmedSuccessorsOf(ctx))) + `)`
+	}
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
-		       `+ItemKind(kind).postMarkColumns("item")+`
+		       `+ItemKind(kind).postMarkColumns("item")+`, `+hidden+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -149,79 +159,15 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		var id, project, slug, body string
 		var issueKey *string
 		var marks postMarks
-		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		var outside bool
+		if err := rows.Scan(append(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...), &outside)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
 		if err != nil {
 			return nil, err
 		}
-		found = append(found, candidate)
-	}
-	return found, rows.Err()
-}
-
-func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	lower, upper, ok := uuidRange(prefix)
-	if !ok || scope.Version != 0 || scope.Document != "" {
-		return nil, nil
-	}
-	var args queryArgs
-	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
-			from messages m
-			where m.id >= ` + args.param(lower) + `::uuid and m.id <= ` + args.param(upper) + `::uuid`
-	if scope.IssueKey != "" {
-		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
-	}
-	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
-		return access.MessageClause("m", bound)
-	}) + ` order by m.id limit ` + prefixLimit
-	threads, inConversation := "", "false"
-	if !viewer.Human && viewer.Session != "" {
-		threads = `,
-		up as (
-			select c.id as candidate, m.id as node, m.target, m.in_reply_to
-			from candidates c join messages m on m.id = c.id
-			where c.issue_key is null
-			union all
-			select u.candidate, m.id, m.target, m.in_reply_to
-			from up u join messages m on m.id = u.in_reply_to
-		),
-		root as (select candidate, node, target from up where in_reply_to is null),
-		thread as (
-			select candidate, node from root
-			union all
-			select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node
-		)`
-		inConversation = `coalesce((select r.target from root r where r.candidate = c.id) = ` + args.param("session:"+viewer.Session) + `, false)
-		       or exists (
-		         select 1 from thread t join messages m on m.id = t.node
-		         where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ` + args.param(viewer.Session) + `
-		       )`
-	}
-	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+`
-		from candidates c
-		left join issues i on i.key = c.issue_key
-		order by c.id`, args.values...)
-	if err != nil {
-		return nil, fmt.Errorf("read the messages an id prefix names: %w", err)
-	}
-	defer rows.Close()
-	var found []Candidate
-	for rows.Next() {
-		var id, project, body string
-		var issueKey *string
-		var marks postMarks
-		var inThread bool
-		if err := rows.Scan(append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)...); err != nil {
-			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
-		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
-		if err != nil {
-			return nil, err
-		}
-		if issueKey == nil && !viewer.Human && !inThread {
+		if outside {
 			candidate.FirstLine, candidate.FirstLineTree = "", nil
 		}
 		found = append(found, candidate)
@@ -399,6 +345,13 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	return ` and ` + clause(a.reads)
 }
 
+func ownerlessCommentOr(kind, owned, viewerParam string) string {
+	if kind != "comment" {
+		return owned
+	}
+	return `(case when item.issue_key is null and item.artifact_id is null then ` +
+		access.PartyClause(access.DirectPostPartiesSQL("item.id"), viewerParam) + ` else ` + owned + ` end)`
+}
 func uuidRange(prefix string) (lower, upper string, ok bool) {
 	const canonical = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 	if len(prefix) > len(canonical) {

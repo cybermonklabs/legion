@@ -790,7 +790,7 @@ type LivePressKind =
   | "a Snooze refused in one commit with the live read"
   | "a refused hand-on"
   | "a click on no control while a Reply is out"
-  | "a composer Reply waiting on an agent's state"
+  | "a composer Reply out before its agent's state is read"
   | "a composer Reply out";
 
 interface LivePress {
@@ -1173,7 +1173,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
       x: "reply:ask-done",
     };
   },
-  "a composer Reply waiting on an agent's state": (ys) => {
+  "a composer Reply out before its agent's state is read": (ys) => {
     const states = spyOn(api, "listAgentStates").mockReturnValue(new Promise(() => {}));
     const agents = spyOn(api, "listAgents").mockReturnValue(new Promise(() => {}));
     const thread = composerThread(
@@ -1182,14 +1182,15 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     );
     return {
       ...thread,
+      answer: thread.land,
       press: async (user, pane) => {
         await thread.press(user, pane);
+        await waitFor(() => expect(thread.createComment).toHaveBeenCalledTimes(1));
         await waitFor(() =>
           expect(states.mock.calls.flatMap(([sessions]) => sessions)).toContain(
             "01a0e0c1-0000-7000-8000-00000000f00d"
           )
         );
-        expect(thread.createComment).not.toHaveBeenCalled();
       },
       restore: () => {
         thread.restore();

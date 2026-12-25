@@ -34,16 +34,16 @@ func decodedIssueEvents(t *testing.T, handler http.Handler, issueKey string) []s
 	return read
 }
 
-func onePayloadOfType(t *testing.T, handler http.Handler, issueKey, eventType string) map[string]any {
+func onePayloadOf(t *testing.T, handler http.Handler, issueKey, eventType, id string) map[string]any {
 	t.Helper()
 	var found []map[string]any
 	for _, event := range decodedIssueEvents(t, handler, issueKey) {
-		if event.Type == eventType {
+		if event.Type == eventType && event.Payload["id"] == id {
 			found = append(found, event.Payload)
 		}
 	}
 	if len(found) != 1 {
-		t.Fatalf("the issue holds %d %s events, want the one the write appended", len(found), eventType)
+		t.Fatalf("the issue holds %d %s events of %s, want the one the write appended", len(found), eventType, id)
 	}
 	return found[0]
 }
@@ -60,45 +60,37 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	if payload := onePayloadOfType(t, handler, issue.Key, "comment.edited"); payload["body"] != "the comment body that replaces it" {
-		t.Fatalf("the comment.edited payload body = %v, want the new body", payload["body"])
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", comment.ID); payload["body"] != "the comment body that replaces it" {
+		t.Fatalf("the comment's comment.edited payload body = %v, want the new body", payload["body"])
 	}
 	deleteThreadComment(t, handler, comment.ID, "alice")
 	editIssueMessage(t, handler, message.ID, "the message body that replaces it", "alice")
-	if payload := onePayloadOfType(t, handler, issue.Key, "message.edited"); payload["body"] != "the message body that replaces it" {
-		t.Fatalf("the message.edited payload body = %v, want the new body", payload["body"])
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", message.ID); payload["body"] != "the message body that replaces it" {
+		t.Fatalf("the message's comment.edited payload body = %v, want the new body", payload["body"])
 	}
 	deleteIssueMessage(t, handler, message.ID, "alice")
 
+	posts := map[string]string{comment.ID: "comment", message.ID: "message"}
 	var order []string
-	corrections := map[string]bool{
-		"comment.edited": true, "comment.deleted": true, "message.edited": true, "message.deleted": true,
-	}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
-		if corrections[event.Type] {
-			order = append(order, event.Type)
+		if event.Type != "comment.edited" && event.Type != "comment.deleted" {
+			continue
 		}
+		id, _ := event.Payload["id"].(string)
+		order = append(order, posts[id]+" "+event.Type)
 	}
-	want := []string{"comment.edited", "comment.deleted", "message.edited", "message.deleted"}
+	want := []string{"comment comment.edited", "comment comment.deleted", "message comment.edited", "message comment.deleted"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("the issue's correction events = %v, want %v in the order they were written", order, want)
 	}
 
-	commentDeleted := onePayloadOfType(t, handler, issue.Key, "comment.deleted")
-	requireNoBody(t, "comment.deleted", commentDeleted)
-	requirePayloadKeys(t, "comment.deleted", commentDeleted, "id", "issue_key", "author", "reply_to", "ask_id")
-	if commentDeleted["id"] != comment.ID {
-		t.Fatalf("the comment.deleted payload names %v, want the comment %s", commentDeleted["id"], comment.ID)
+	for _, post := range []struct{ name, id string }{{"comment", comment.ID}, {"message", message.ID}} {
+		deleted := onePayloadOf(t, handler, issue.Key, "comment.deleted", post.id)
+		eventType := post.name + "'s comment.deleted"
+		requireNoBody(t, eventType, deleted)
+		requirePayloadKeys(t, eventType, deleted, "id", "issue_key", "author", "reply_to", "ask_id")
+		requireDeletedMark(t, eventType, deleted, "alice")
 	}
-	requireDeletedMark(t, "comment.deleted", commentDeleted, "alice")
-
-	messageDeleted := onePayloadOfType(t, handler, issue.Key, "message.deleted")
-	requireNoBody(t, "message.deleted", messageDeleted)
-	requirePayloadKeys(t, "message.deleted", messageDeleted, "id", "issue_key", "author", "in_reply_to", "target")
-	if messageDeleted["id"] != message.ID {
-		t.Fatalf("the message.deleted payload names %v, want the message %s", messageDeleted["id"], message.ID)
-	}
-	requireDeletedMark(t, "message.deleted", messageDeleted, "alice")
 }
 
 func requireNoBody(t *testing.T, eventType string, payload map[string]any, more ...string) {
@@ -249,7 +241,7 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\n" + paragraphBody(3, 15_000)}, "alice")
 	editIssueMessage(t, handler, message.ID, phrase+", corrected once", "alice")
 	reply := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "the reply that quotes it", "in_reply_to": message.ID,
+		"body": "the reply that quotes it", "in_reply_to": message.ID, "in_reply_to_block": "b1",
 	}, "bob")
 	carried := map[string]bool{}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
@@ -277,8 +269,10 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 			continue
 		}
 		if event.Payload["id"] == reply.ID {
-			if preview, _ := event.Payload["reply_body"].(string); strings.Contains(preview, phrase) {
-				frozen++
+			if block, _ := event.Payload["reply_block"].(map[string]any); block != nil {
+				if text, _ := block["text"].(string); strings.Contains(text, phrase) {
+					frozen++
+				}
 			}
 		}
 	}
@@ -293,9 +287,6 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "A reply's delete event", "A spec")
 	const phrase = "the standing parent whose words its replies quote"
 	parent := createIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\nIts second paragraph."}, "alice")
-	plain := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "a plain reply to withdraw", "in_reply_to": parent.ID,
-	}, "bob")
 	block := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "a block reply to withdraw", "in_reply_to": parent.ID, "in_reply_to_block": "b1",
 	}, "bob")
@@ -311,7 +302,7 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 		}
 		return strings.Contains(preview, phrase) || strings.Contains(blockText, phrase)
 	}
-	replies := []string{plain.ID, block.ID, commentReply.ID}
+	replies := []string{block.ID, commentReply.ID}
 	for _, id := range replies {
 		froze := false
 		for _, event := range decodedIssueEvents(t, handler, issue.Key) {
@@ -324,20 +315,24 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 		}
 	}
 
-	deleteIssueMessage(t, handler, plain.ID, "bob")
 	deleteIssueMessage(t, handler, block.ID, "bob")
 	deleteThreadComment(t, handler, commentReply.ID, "bob")
 
+	deleted := map[string]int{}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
-		if id, _ := event.Payload["id"].(string); !slices.Contains(replies, id) {
+		id, _ := event.Payload["id"].(string)
+		if event.Type != "comment.deleted" || !slices.Contains(replies, id) {
 			continue
 		}
-		if event.Type != "message.deleted" && event.Type != "comment.deleted" {
-			continue
-		}
+		deleted[id]++
 		if quotes(event.Payload) {
 			t.Fatalf("the %s of reply %s carries reply_body %q and reply_block %v, its parent's text: a delete event writes no copy of another post's text",
-				event.Type, event.Payload["id"], event.Payload["reply_body"], event.Payload["reply_block"])
+				event.Type, id, event.Payload["reply_body"], event.Payload["reply_block"])
+		}
+	}
+	for _, id := range replies {
+		if deleted[id] != 1 {
+			t.Fatalf("the log holds %d comment.deleted events of reply %s, want the one its delete appended", deleted[id], id)
 		}
 	}
 }

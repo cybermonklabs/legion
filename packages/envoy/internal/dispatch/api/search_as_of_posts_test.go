@@ -24,18 +24,24 @@ type cutItem struct {
 	deleted, sameText, changedText bool
 }
 
+func (item cutItem) stored() string {
+	if item.kind == "message" {
+		return "comment"
+	}
+	return item.kind
+}
+
 func (item cutItem) windowKind() string {
-	return searchMeaningArmKinds[item.kind]
+	return searchMeaningArmKinds[item.stored()]
 }
 
 func (item cutItem) owner() string {
 	if item.kind == "issue" || item.kind == "document" {
 		return item.id
 	}
-	return refs.ItemKind(item.kind).WindowOwnerKey(item.id)
+	return refs.ItemKind(item.stored()).WindowOwnerKey(item.id)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
@@ -106,8 +112,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case item.kind == "ask":
 			item.id = createSearchAsk(t, w.handler, item.issue, question(item.word), "Yes", "No")
 		case item.kind == "message":
-			item.id = decodeBody[model.Message](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
-				map[string]any{"body": text(item.word)}, "alice")).ID
+			item.id = baseIssueMessage(t, w.database, item.issue, "alice", text(item.word))
 		case item.onDocument:
 			item.document = handbook
 			item.id = decodeBody[model.Comment](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
@@ -126,6 +131,11 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		processAllPending(t, w.database, w.embedder)
 	}
 	embed()
+	for _, item := range items {
+		if item.kind == "message" {
+			requireMovedPostCopied(t, w.database, item.id)
+		}
+	}
 	since := databaseCut(t, w.database)
 	awaitDatabasePast(t, w.database, since.Time())
 
@@ -147,7 +157,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		if item.kind != "comment" && item.kind != "message" {
 			continue
 		}
-		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.kind+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
+		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.stored()+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
 			t.Fatalf("read the edit time of %s at the cut: %v", item.name, err)
 		}
 	}
@@ -183,19 +193,17 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			with present as (
 			  select case $5
 			           when 'comment' then (select body from comments where id::text = $3)
-			           when 'message' then (select body from messages where id::text = $3)
 			           when 'ask' then (select question || ' ' || ask_search_suffix(options, answer) from asks where id::text = $3)
 			         end as body)
 			select coalesce(bool_or(e.embedded_at <= $2), false),
 			       coalesce((select edited_at > $2 from comments where id::text = $3), false)
-			        or coalesce((select edited_at > $2 from messages where id::text = $3), false)
 			        or coalesce((select edited_at > $2 from asks where id::text = $3), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 order by n.event_seq desc limit 1), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 and n.started_at <= $2 order by n.event_seq desc limit 1), true)
 			  from embeddings e where e.kind = $4 and split_part(e.id, '#', 1) = $1`,
-			item.owner(), cut.Time(), item.id, item.windowKind(), item.kind).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
+			item.owner(), cut.Time(), item.id, item.windowKind(), item.stored()).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
 			t.Fatalf("read the windows and the versions of %s: %v", item.name, err)
 		}
 		if !embedded && !item.deleted {
@@ -211,16 +219,17 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 
 	for _, scope := range []struct {
-		name  string
-		query url.Values
-		kinds []string
+		name    string
+		query   url.Values
+		kinds   []string
+		meaning bool
 	}{
-		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
-		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
+		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}, true},
+		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}, true},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment"}, false},
 		{"keywords naming no project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment"}, false},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
@@ -236,7 +245,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			at := search(nil)
 			for _, item := range items {
-				hit := at.hit(item.kind, item.id)
+				if !scope.meaning && item.kind == "message" {
+					continue
+				}
+				hit := at.hit(item.stored(), item.id)
 				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
 					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
 				}
@@ -281,7 +293,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
+					if !scope.meaning && item.kind == "message" {
+						continue
+					}
+					if found, want := answer.hit(item.stored(), item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
 						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}
 				}

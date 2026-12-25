@@ -35,7 +35,7 @@ The three share one module, which pins their dependency versions, and one image;
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
-  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
+  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to eight of the ten counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
@@ -78,6 +78,12 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+
+- A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
+  Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  While a build that reads messages may still serve on the database, triggers of the migrations keep each moved post's two sides equal; they make no twin until the arm, after every trigger, sets `mirror_carry_armed`.
+  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it carries every message and each row that names one to the comment side in batches that each commit, so it holds no base row past one batch, and this build serves only once it is done.
+  No Go code of this build reads or writes a message table, but that copy and the copy of the moved posts' vectors (`docs.CopyMovedEmbeddings`), until the message tables are deleted (`internal/lint/messagetables`); the store's README, "Every stored message is a comment with the same id", has the mirror's rules and the copy's.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

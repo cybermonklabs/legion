@@ -429,7 +429,7 @@ test("each item is acted on in place and leaves the list and the count", async (
 
   await expect(
     itemOf(waiting, { id: seed.threads.message, kind: "thread" }).locator(
-      `a[href$="/issues/${seed.key}/messages/${seed.threads.message}"]`
+      `a[href$="/issues/${seed.key}/comments/${seed.threads.message}"]`
     )
   ).not.toHaveCount(0);
   await expect(
@@ -730,11 +730,8 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard's first load sent reads R8 does not name"
   ).toEqual([]);
   expect(
-    dashboards.filter((sent) =>
-      /^\/api\/v1\/(?:comments\/[^/?]+|issues\/[^/]+\/messages\/[^/?]+|asks\/[^/?]+)$/.test(
-        sent.path
-      )
-    ).length,
+    dashboards.filter((sent) => /^\/api\/v1\/(?:comments\/[^/?]+|asks\/[^/?]+)$/.test(sent.path))
+      .length,
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
 

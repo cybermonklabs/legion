@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -34,6 +35,20 @@ func intentAddressee(target string) string {
 	return strings.TrimPrefix(target, "session:")
 }
 
+func committedIntentNamesSession(ctx context.Context, tx pgx.Tx, attempt model.CommentDelivery, session string) (bool, error) {
+	if attempt.SessionID != nil || attempt.State != model.DeliveryStatePending {
+		return false, nil
+	}
+	var named bool
+	err := tx.QueryRow(ctx, `
+		select exists (
+			select 1 from delivery_intents
+			where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and addressee = $5
+		)
+	`, model.IntentPostComment, attempt.CommentID, attempt.Target, attempt.Attempt, session).Scan(&named)
+	return named, err
+}
+
 func mentionForTarget(target, delivery string) model.Mention {
 	var sessionID *string
 	if id, named := model.MentionSession("", target); named {
@@ -43,6 +58,9 @@ func mentionForTarget(target, delivery string) model.Mention {
 }
 
 func commentEventOwnerKey(comment model.Comment) string {
+	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
+		return "agent:" + *comment.DirectSessionID
+	}
 	owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID)
 	if owner == nil {
 		return ""
@@ -57,15 +75,33 @@ func messageEventOwnerKey(message model.Message, target string) string {
 	return "agent:" + intentAddressee(target)
 }
 
+type attemptDelivery struct {
+	urgency              *string
+	connectedOnly        bool
+	requestedBy          *model.Actor
+	queuesUnknownSession bool
+	createdAt            *time.Time
+}
+
 func queueMentionAttempt(
-	ledger *docs.Ledger, commentID string, mention model.Mention, attempt *model.CommentDelivery,
+	ledger *docs.Ledger, commentID string, mention model.Mention, delivery attemptDelivery, attempt *model.CommentDelivery,
 ) error {
+	var requester []byte
+	if delivery.requestedBy != nil {
+		encoded, err := json.Marshal(delivery.requestedBy)
+		if err != nil {
+			return err
+		}
+		requester = encoded
+	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-			values ($1, $2, 1, $3, null, null, 'pending', now())
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
+			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)
+			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6, $7, coalesce($8::timestamptz, now()))
 			returning `+inboxsql.CommentDeliveryColumns,
-			commentID, mention.Target, mention.Delivery,
+			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly), requester,
+			delivery.queuesUnknownSession, delivery.createdAt,
 		).QueryRow(func(row pgx.Row) error {
 			read, err := scanCommentDelivery(row)
 			*attempt = read
@@ -76,21 +112,22 @@ func queueMentionAttempt(
 }
 
 func queueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, delivery attemptDelivery, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		for _, mention := range mentions {
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-				postKind:   model.IntentPostComment,
-				postID:     comment.ID,
-				target:     mention.Target,
-				attempt:    1,
-				eventOwner: ownerKey,
-				addressee:  intentAddressee(mention.Target),
-				reason:     model.IntentReasonMention,
-				delivery:   mention.Delivery,
-				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				postKind:      model.IntentPostComment,
+				postID:        comment.ID,
+				target:        mention.Target,
+				attempt:       1,
+				eventOwner:    ownerKey,
+				addressee:     intentAddressee(mention.Target),
+				reason:        model.IntentReasonMention,
+				delivery:      mention.Delivery,
+				connectedOnly: delivery.connectedOnly,
+				dedupeID:      model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
 			}, ids)
 		}
 		return nil

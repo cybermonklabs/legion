@@ -5,8 +5,9 @@ import type {
   CommentThreadPage,
   CommentThreadRow,
   MessageThreadPage,
-  MessageThreadRow,
 } from "@legion/contracts";
+
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 
 import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
@@ -22,9 +23,9 @@ const COMMENT_ROWS = [
   ...((commentsInBody as unknown as CommentThreadPage).threads ?? []),
   ...((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []),
 ];
-const MESSAGE_ROWS = [
-  ...((messagesInBody as unknown as MessageThreadPage).threads ?? []),
-  ...((messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
+const MOVED_ROWS = [
+  ...(movedThreadPage(messagesInBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
 ];
 const ASK_ROWS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
 
@@ -34,8 +35,8 @@ function commentRow(prefix: string): CommentThreadRow {
   return row;
 }
 
-function messageRow(prefix: string): MessageThreadRow {
-  const row = MESSAGE_ROWS.find((one) => one.message.id.startsWith(prefix));
+function movedRow(prefix: string): CommentThreadRow {
+  const row = MOVED_ROWS.find((one) => one.comment.id.startsWith(prefix));
   if (row === undefined) throw new Error(`No message page of the fixtures holds ${prefix}.`);
   return row;
 }
@@ -99,16 +100,16 @@ test("a reply with a quote to a record that a quoting reply began joins that rec
   ]);
 });
 
-test("answers in a chain stand in one record of a message thread, at every depth", () => {
-  const records = threadRecords(messageRow("2dc5b959"));
+test("answers in a chain stand in one record of a thread written as messages, at every depth", () => {
+  const records = threadRecords(movedRow("2dc5b959"));
   expect(shape(records)).toEqual([
     { id: "2dc5b959", replies: ["077c7fbb", "5dde05a0", "5d027993", "ada59c63"] },
   ]);
 });
 
 test("answers in a chain that leads to a quoting reply stand in that reply's record", () => {
-  const row = messageRow("2dc5b959");
-  const block = messageRow("0d7bfef6").replies?.[0]?.reply_block ?? null;
+  const row = movedRow("2dc5b959");
+  const block = movedRow("0d7bfef6").replies?.[0]?.reply_block ?? null;
   const quoted = {
     ...row,
     replies: (row.replies ?? []).map((reply) =>
@@ -121,31 +122,31 @@ test("answers in a chain that leads to a quoting reply stand in that reply's rec
   ]);
 });
 
-test("a message thread is one record of its root and every message under it", () => {
-  const row = messageRow("2dc5b959");
+test("a thread written as messages is one record of its root and every post under it", () => {
+  const row = movedRow("2dc5b959");
   const [only] = threadRecords(row);
-  expect(only?.kind).toBe("message");
-  expect(only?.thread).toBe(row.message.id);
+  expect(only?.kind).toBe("comment");
+  expect(only?.thread).toBe(row.comment.id);
   expect(only?.lastActivity).toBe(row.last_activity_at);
   expect(only?.writes.map((write) => write.id)).toEqual([
-    row.message.id,
+    row.comment.id,
     ...(row.replies ?? []).map((reply) => reply.id),
   ]);
 });
 
-test("a message reply with a quote begins a record of its own in its root's thread", () => {
-  const row = messageRow("0d7bfef6");
+test("a reply with a quote in a thread written as messages begins a record of its own in its root's thread", () => {
+  const row = movedRow("0d7bfef6");
   const records = threadRecords(row);
   expect(shape(records)).toEqual([
     { id: "b788d337", replies: [] },
     { id: "0d7bfef6", replies: [] },
   ]);
   const [quoting, root] = records;
-  expect(quoting?.kind).toBe("message");
+  expect(quoting?.kind).toBe("comment");
   expect(quoting?.onText).toBe(true);
   expect(quoting?.quote).toBe("cut at a word");
-  expect(quoting?.thread).toBe(row.message.id);
-  expect(root?.lastActivity).toBe(row.message.created_at);
+  expect(quoting?.thread).toBe(row.comment.id);
+  expect(root?.lastActivity).toBe(row.comment.created_at);
 });
 
 test("a deleted entry stays in its record, and its time counts toward the record's last activity", () => {
@@ -199,11 +200,11 @@ test("the people who wrote in a thread are those the server keeps a read mark fo
   expect(writers(quoting)).toEqual(["alice", "bob"]);
   expect(writers(post)).toEqual(writers(quoting));
   expect(writers(threadRecords(askRow("59ab65ed"))[0])).toEqual(["alice"]);
-  expect(writers(threadRecords(messageRow("cc32fc53"))[0])).toEqual(["bob", "alice"]);
+  expect(writers(threadRecords(movedRow("cc32fc53"))[0])).toEqual(["bob", "alice"]);
 });
 
 test("no entry of any page is in two records, and every entry is in one", () => {
-  const sources = [...COMMENT_ROWS, ...MESSAGE_ROWS, ...ASK_ROWS];
+  const sources = [...COMMENT_ROWS, ...MOVED_ROWS, ...ASK_ROWS];
   for (const source of sources) {
     const records = threadRecords(source);
     const held = records.flatMap((record) => [
@@ -213,9 +214,7 @@ test("no entry of any page is in two records, and every entry is in one", () => 
     const entries =
       "comment" in source
         ? [source.comment.id, ...(source.replies ?? []).map((reply) => reply.id)]
-        : "message" in source
-          ? [source.message.id, ...(source.replies ?? []).map((reply) => reply.id)]
-          : (source.thread?.replies ?? []).map((reply) => reply.id);
+        : (source.thread?.replies ?? []).map((reply) => reply.id);
     expect([...held].sort()).toEqual([...entries].sort());
   }
 });
@@ -237,13 +236,13 @@ test("a record that a reply with a quote begins links to the post that reply ans
   const quoting = recordOf(threadRecords(post), "b6099daa");
   expect(quoting.node).toEqual({ id: post.comment.id, kind: "comment" });
   expect(nodeLink(quoting, KEY)).toBe(`/issues/${KEY}/comments/${post.comment.id}`);
-  const message = messageRow("0d7bfef6");
-  const quotingMessage = recordOf(threadRecords(message), "b788d337");
-  expect(quotingMessage.node).toEqual({ id: message.message.id, kind: "message" });
-  expect(nodeLink(quotingMessage, KEY)).toBe(`/issues/${KEY}/messages/${message.message.id}`);
+  const moved = movedRow("0d7bfef6");
+  const quotingMoved = recordOf(threadRecords(moved), "b788d337");
+  expect(quotingMoved.node).toEqual({ id: moved.comment.id, kind: "comment" });
+  expect(nodeLink(quotingMoved, KEY)).toBe(`/issues/${KEY}/comments/${moved.comment.id}`);
   for (const root of [
     recordOf(threadRecords(post), "18ddeb81"),
-    recordOf(threadRecords(message), "0d7bfef6"),
+    recordOf(threadRecords(moved), "0d7bfef6"),
   ]) {
     expect(root.node, `${root.id} is on a node`).toBeUndefined();
     expect(nodeLink(root, KEY), `${root.id} links to a node`).toBeUndefined();
@@ -277,9 +276,9 @@ test("a quoting reply's record in a thread no person wrote in links to no node, 
     replies: (comments.replies ?? []).map((reply) => ({ ...reply, author: planner })),
   };
   expect(recordOf(threadRecords(agentsComments), "b6099daa").node).toBeUndefined();
-  const messages = messageRow("0d7bfef6");
-  const agentsMessages = { ...messages, message: { ...messages.message, author: planner } };
-  expect(recordOf(threadRecords(agentsMessages), "b788d337").node).toBeUndefined();
+  const moved = movedRow("0d7bfef6");
+  const agentsMoved = { ...moved, comment: { ...moved.comment, author: planner } };
+  expect(recordOf(threadRecords(agentsMoved), "b788d337").node).toBeUndefined();
 });
 
 test("under a question a quoting reply's record links to the entry it answers, and under an approval request only to a comment of a thread a person wrote in", () => {

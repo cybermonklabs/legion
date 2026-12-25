@@ -415,6 +415,9 @@ func (s *server) runRelatedCheck(
 	}
 	if answered {
 		suggestions.Search = relatedMeaningAndKeywords
+		if answer.response.Degraded == contracts.SearchDegradedMeaningPartial {
+			suggestions.SearchNote = relatedMovedPostsPartialNote
+		}
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
 		select {
 		case stage := <-keyword:
@@ -540,7 +543,7 @@ func (s *server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, trees)
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, trees, nil)
 }
 
 func (s *server) relatedMeaningSearch(
@@ -561,24 +564,40 @@ func (s *server) relatedMeaningSearch(
 			return displaymodel.SearchResponse{}, err
 		}
 	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	var named []string
+	if project != "" {
+		named = []string{project}
+	}
+	moved, err := s.readMovedCommentPlan(ctx, tx, viewer, named, project == "")
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	response, err := s.relatedSearch(ctx, tx, s.relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
+		movedCommentArguments(moved.paths), embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	if err == nil && moved.partial() {
+		response.Degraded = contracts.SearchDegradedMeaningPartial
+	}
+	return response, err
 }
 
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+func (s *server) relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+	statements := relatedMeaningStatements
+	if len(s.commentMeaningArms) > 0 {
+		statements = s.ownRelatedStatements
+	}
 	switch {
 	case project == "":
-		return relatedMeaningStatement
+		return statements.meaning
 	case filled:
-		return relatedMeaningScopedStatement
+		return statements.meaningScoped
 	default:
-		return relatedMeaningJoinedStatement
+		return statements.meaningJoined
 	}
 }
 
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	excluded []string, trees bool, meaning ...any,
+	excluded []string, trees bool, moved []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -600,13 +619,20 @@ func (s *server) relatedSearch(
 		query, args = statement.excluding, append(args, excluded)
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-	args = appendSearchOrigins(ctx, args, false)
+	args = append(appendSearchOrigins(ctx, args, false), moved...)
+	if tx, observed := q.(pgx.Tx); observed && s.searchStatementObserved != nil && moved != nil {
+		s.searchStatementObserved(ctx, tx, query, args)
+	}
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	response, picks, err := scanSearchPage(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	return response, pickCoveredCommentBlocks(ctx, q, &response, picks)
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {
@@ -632,6 +658,8 @@ func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) stri
 	}
 	return ""
 }
+
+const relatedMovedPostsPartialNote = "the moved posts of a large project were left out of the meaning half until their index is built"
 
 func milliseconds(d time.Duration) *int {
 	ms := int(d.Milliseconds())

@@ -222,7 +222,7 @@ type userAgentStates map[string]userAgentState
 const agentStateCutoffSkew = time.Minute
 
 const userAgentStatesQuery = `
-	with recursive` + unreadDirectRepliesCTE + `,
+	with` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	),
@@ -436,9 +436,9 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		err := tx.QueryRow(ctx, `
 			select wanted.id::text from unnest($1::uuid[]) as wanted(id)
 			where not exists (
-				select 1 from messages
-				where messages.id = wanted.id
-				  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2
+				select 1 from comments
+				where comments.id = wanted.id
+				  and comments.author->>'kind' = 'session' and comments.author->>'id' = $2
 			)
 			limit 1
 		`, readReplies, sessionID).Scan(&foreign)
@@ -454,9 +454,9 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			select $1, $2, wanted.id
 			from unnest($3::uuid[]) with ordinality as wanted(id, position)
 			where not exists (
-				select 1 from messages
+				select 1 from comments
 				join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = $2
-				where messages.id = wanted.id and messages.created_at <= user_agent_read.read_through
+				where comments.id = wanted.id and comments.created_at <= user_agent_read.read_through
 			)
 			order by wanted.position
 			on conflict do nothing
@@ -501,11 +501,11 @@ func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMa
 const pruneAgentReplies = `
 	with locked as materialized (
 		select user_agent_reply_read.reply_id
-		from user_agent_reply_read, messages, user_agent_read
+		from user_agent_reply_read, comments, user_agent_read
 		where user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
 		  and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
-		  and messages.id = user_agent_reply_read.reply_id
-		  and messages.created_at <= user_agent_read.read_through
+		  and comments.id = user_agent_reply_read.reply_id
+		  and comments.created_at <= user_agent_read.read_through
 		order by user_agent_reply_read.reply_id
 		for no key update of user_agent_reply_read
 	)

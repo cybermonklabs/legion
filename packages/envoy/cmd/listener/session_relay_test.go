@@ -1158,7 +1158,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 			EventID string `json:"event_id"`
 		}](t, rr).EventID
 	} else {
-		try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
+		try := dispatch.awaitTry(t, "the direct Send to settle", settled, message.ID, "session:"+sessionID)
 		if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
 			t.Fatalf("direct Send: %s, want sent to %s", try, sessionID)
 		}

@@ -23,7 +23,7 @@ var eventsOweObjectPass = `
 		select coalesce(array_agg(e.issue_key) filter (where e.type = 'issue.created'), '{}') as issues,
 		       coalesce(array_agg(e.payload->'artifact'->>'id') filter (where e.type = 'artifact.created'), '{}') as documents,
 		       coalesce(array_agg(e.payload->>'id') filter (where e.type = 'ask.opened'), '{}') as asks,
-		       coalesce(array_agg(e.payload->>'id') filter (where e.type in ('message.created', 'message.answered')), '{}') as messages,
+		       coalesce(array_agg(` + store.CastableUUID(`e.payload->>'id'`) + `) filter (where e.type in ('message.created', 'message.answered')), '{}') as posts,
 		       coalesce(array_agg(e.payload->'artifact'->>'ref_key') filter (where e.type = 'artifact.removed'), '{}') as removed,
 		       coalesce(array_agg(e.payload->'artifact'->>'ref_key') filter (where e.type = 'artifact.created'), '{}') as created
 		from events e
@@ -36,7 +36,8 @@ var eventsOweObjectPass = `
 	    or exists (select 1 from named c join artifacts a on a.id::text = any(c.documents)
 		where octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument("a") + `)
 	    or exists (select 1 from named c join asks k on k.id::text = any(c.asks) where ` + unmarked(graphstore.KindAsk, "k.id::text") + `)
-	    or exists (select 1 from named c join messages m on m.id::text = any(c.messages) where ` + unmarked(graphstore.KindMessage, "m.id::text") + `)
+	    or exists (select 1 from named n join comments c on c.id = any(n.posts)` + refs.CommentStoreJoins + `
+		where c.node_kind is null and ` + refs.CommentInTheStore + `)
 	    or exists (select 1 from named c join graph_nodes n on n.kind = '` + graphstore.KindArtifact + `' and n.id = any(c.removed)
 		where ` + orphanedDocumentNode("n") + `)
 	    or exists (select 1 from (

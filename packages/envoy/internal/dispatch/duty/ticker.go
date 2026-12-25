@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -102,29 +103,59 @@ func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases L
 }
 
 func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
+	RunLeasedPassesAfterEachOn(ctx, c, logger, leases, interval, LeasedPass{Lease: name, Pass: pass})
+}
+
+// LeasedPass is one pass of a RunLeasedPassesAfterEach loop: the lease it runs under, and the pass,
+// which answers the wait before its own next tick, as RunLeasedAfterEachPass's pass does.
+type LeasedPass struct {
+	Lease string
+	Pass  func(ctx context.Context, period time.Duration) time.Duration
+}
+
+func RunLeasedPassesAfterEachTo(ctx context.Context, logger *slog.Logger, leases Leases, interval time.Duration, passes ...LeasedPass) {
+	RunLeasedPassesAfterEachOn(ctx, clock.Real(), logger, leases, interval, passes...)
+}
+
+// RunLeasedPassesAfterEachOn ticks each of passes as RunLeasedAfterEachPassOn ticks its one, under
+// the pass's own lease and at the wait the pass's own last tick asked for, so a lease another
+// process holds, or a period it served, holds back that pass alone. The passes take turns on the
+// caller's goroutine, so the loop holds one lease connection at a time: the one its caller
+// reserved.
+func RunLeasedPassesAfterEachOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, interval time.Duration, passes ...LeasedPass) {
 	c = orReal(c)
-	period := interval
-	due := c.Now()
+	woke := c.Now()
+	periods := make([]time.Duration, len(passes))
+	dues := make([]time.Time, len(passes))
+	for index := range passes {
+		periods[index], dues[index] = interval, woke
+	}
 	var timer clock.Timer
 	for ctx.Err() == nil {
-		wait := interval
-		Exclusive(ctx, logger, leases, name, due, period, func(ctx context.Context) {
-			wait = pass(ctx, period)
-		})
-		period = wait
-		if ctx.Err() != nil {
-			return
+		for index, leased := range passes {
+			if dues[index].After(woke) {
+				continue
+			}
+			wait := interval
+			Exclusive(ctx, logger, leases, leased.Lease, woke, periods[index], func(ctx context.Context) {
+				wait = leased.Pass(ctx, periods[index])
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			periods[index], dues[index] = wait, c.Now().Add(wait)
 		}
+		next := slices.MinFunc(dues, time.Time.Compare)
 		if timer == nil {
-			timer = c.NewTimer(wait)
+			timer = c.NewTimerAt(next)
 		} else {
-			timer.Reset(wait)
+			timer.ResetAt(next)
 		}
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case due = <-timer.C():
+		case woke = <-timer.C():
 		}
 	}
 }

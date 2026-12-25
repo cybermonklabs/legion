@@ -1092,15 +1092,16 @@ def _deleted_hits(restore):
 
 
 def _changed_at(client, kind, identifier):
-    table, _ = _SEARCH_ROWS[kind]
+    # A message key names a post that is a comment with the same id, so it reads that comment.
+    route = "comments" if kind == "message" else _SEARCH_ROWS[kind][0]
     try:
-        row = client.get(f"/api/v1/{table}/{quote(identifier, safe='')}")
+        row = client.get(f"/api/v1/{route}/{quote(identifier, safe='')}")
     except DispatchRefused as exc:
         if exc.status in (403, 404, 410):
             return None
         raise
     if kind in ("comment", "ask", "message"):
-        row = ItemReads.record(row, kind, identifier)
+        row = ItemReads.record(row, kind)
     stamps = [row["created_at"], row.get("updated_at"), row.get("edited_at"), row.get("deleted_at")]
     if kind == "document":
         stamps.extend(version["created_at"] for version in row["versions"] or ())

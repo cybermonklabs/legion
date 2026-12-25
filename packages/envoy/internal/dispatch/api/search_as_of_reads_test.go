@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,11 +46,11 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
-var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
+var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2}
 
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
+var cutReadsWalk = map[string]float64{"issue": 4132, "ask": 3799}
 
-var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
+var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000}
 
 const cutReadsWindowStream = 3 << 32
 
@@ -91,10 +92,14 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
 		}
 	}
-	for _, kind := range searchKindsAsked(searchNoKind &^ searchMeaningUnindexedKinds) {
-		if _, held := arms[searchMeaningArmKinds[kind]]; held {
-			problems = append(problems, fmt.Sprintf("the cut's plan holds a %s meaning arm, want keyword matching alone for that kind", kind))
-		}
+	if _, held := arms[searchMeaningArmKinds["document"]]; held {
+		problems = append(problems, "the cut's plan holds a document meaning arm, want keyword matching alone for documents")
+	}
+	if _, held := arms[searchMeaningArmKinds["comment"]]; held {
+		problems = append(problems, "the cut's plan holds a comment window arm, want comments found by meaning as moved posts alone")
+	}
+	if _, held := arms[movedCommentArm]; !held {
+		problems = append(problems, "the cut's plan holds no moved posts' arm (searchAsOfMovedCommentArm), want the comment kind's meaning arm over moved_comment_vectors")
 	}
 	_ = writer.Flush()
 	t.Logf("shared buffers hit and read by each meaning arm, the search of %s at the cut %s:\n%s", project, cut, table.String())
@@ -104,7 +109,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	cutReadsWalkControl(t, database, atCut)
 }
 
-var cutReadsWalkPlants = []string{"ask", "message"}
+var cutReadsWalkPlants = []string{"ask"}
 
 func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaintest.Statement) {
 	t.Helper()
@@ -136,7 +141,6 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 	return counts
 }()
 
-// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -188,7 +192,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 		maps.Copy(query, search.narrowed)
 		statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?"+query.Encode(), cut)
 		arms := cutReadsArmBlocks(t, database, statement)
-		for _, kind := range []string{"ask", "message"} {
+		for _, kind := range []string{"ask"} {
 			arm := cutReadsArmOf(t, arms, kind)
 			own, mapped := posts[kind]
 			mapReads := ""
@@ -230,13 +234,9 @@ func cutReadsProjectPosts(t *testing.T, database *store.Store, project string) (
 		       count(*) filter (where coalesce(i.project_key, a.project_key) <> $1)
 		  from public.asks k
 		  left join public.issues i on i.key = k.issue_key
-		  left join public.artifacts a on a.id = k.artifact_id
-		union all
-		select 'message', count(*) filter (where i.project_key = $1), count(*) filter (where i.project_key <> $1)
-		  from public.messages m join public.issues i on i.key = m.issue_key
-		 where m.deleted_at is null`, project)
+		  left join public.artifacts a on a.id = k.artifact_id`, project)
 	if err != nil {
-		t.Fatalf("count the asks and the messages of %s: %v", project, err)
+		t.Fatalf("count the asks of %s: %v", project, err)
 	}
 	defer rows.Close()
 	own, others = map[string]float64{}, map[string]float64{}
@@ -244,12 +244,12 @@ func cutReadsProjectPosts(t *testing.T, database *store.Store, project string) (
 		var kind string
 		var mine, theirs int64
 		if err := rows.Scan(&kind, &mine, &theirs); err != nil {
-			t.Fatalf("scan the asks and the messages of %s: %v", project, err)
+			t.Fatalf("scan the asks of %s: %v", project, err)
 		}
 		own[kind], others[kind] = float64(mine), float64(theirs)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("count the asks and the messages of %s: %v", project, err)
+		t.Fatalf("count the asks of %s: %v", project, err)
 	}
 	return own, others
 }
@@ -293,10 +293,6 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 		    left join public.issues i on i.key = k.issue_key
 		    left join public.artifacts a on a.id = k.artifact_id
 		   where k.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
-		  union all
-		  select 'message', coalesce(`+searchAsOfEditedAt("messages", "m.id")+`, m.created_at)
-		    from public.messages m join public.issues i on i.key = m.issue_key
-		   where m.deleted_at is null and m.created_at <= `+at+` and i.project_key = $1
 		), median as (
 		  select percentile_disc(0.5) within group (order by at) as at from written
 		)
@@ -329,7 +325,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the median of the times the posts of %s were last written at the cut: %v", project, err)
 	}
-	for _, kind := range []string{"comment", "ask", "message"} {
+	for _, kind := range []string{"comment", "ask"} {
 		if !split[kind] {
 			t.Fatalf("%s holds no %s at the cut, want some written at or after the median of its posts' times and some before", project, kind)
 		}
@@ -368,14 +364,12 @@ func cutReadsMapReads(kind string, arm cutReadsArm) string {
 func cutReadsMapControl(t *testing.T, database *store.Store, statement explaintest.Statement, own map[string]float64, project string) {
 	t.Helper()
 	planted := statement
-	for _, test := range []string{searchAsOfAsksOfProject, searchAsOfMessagesOfProject} {
-		if count := strings.Count(planted.SQL, test); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, test)
-		}
-		planted.SQL = strings.Replace(planted.SQL, test, "true", 1)
+	if count := strings.Count(planted.SQL, searchAsOfAsksOfProject); count != 1 {
+		t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, searchAsOfAsksOfProject)
 	}
+	planted.SQL = strings.Replace(planted.SQL, searchAsOfAsksOfProject, "true", 1)
 	arms := cutReadsArmBlocks(t, database, planted)
-	for _, kind := range []string{"ask", "message"} {
+	for _, kind := range []string{"ask"} {
 		arm := cutReadsArmOf(t, arms, kind)
 		problems := cutReadsMapProblems(kind, arm, own[kind], project)
 		if len(problems) == 0 {
@@ -516,7 +510,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
-	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsLoadTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -528,7 +522,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			}
 		}
 	}
-	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	carryCorpusWindows(t, database)
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsLoadTriggers...)
+	requireCorpusPostsCarried(t, database)
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -550,7 +546,48 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 }
 
-var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
+func carryCorpusWindows(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update embeddings_copy set cursor = null, ended = false, done = false`); err != nil {
+		t.Fatalf("start the copy of the corpus's message windows from its first row: %v", err)
+	}
+	for run := 0; ; run++ {
+		done, err := docs.CopyMovedEmbeddings(t.Context(), database.Pool)
+		if err != nil {
+			t.Fatalf("copy the corpus's message windows: %v", err)
+		}
+		if done {
+			return
+		}
+		if run == 100 {
+			t.Fatalf("the copy of the corpus's message windows is not done after %d runs", run+1)
+		}
+	}
+}
+
+func requireCorpusPostsCarried(t *testing.T, database *store.Store) {
+	t.Helper()
+	var messages, uncarried, windows, uncopied int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from public.messages),
+		       (select count(*) from public.messages m
+		         where not exists (select from public.comments c where c.id = m.id and c.moved)),
+		       count(*),
+		       count(*) filter (where not exists (
+		         select from public.moved_comment_vectors v where v.id = 'comment/' || substr(e.id, 9)))
+		  from public.embeddings e
+		  join public.messages m on m.id = split_part(substr(e.id, 9), '#', 1)::uuid
+		 where e.kind = 'message_block' and e.embedding is not null and m.issue_key is not null and m.deleted_at is null`).
+		Scan(&messages, &uncarried, &windows, &uncopied); err != nil {
+		t.Fatalf("read whether the corpus's messages are carried: %v", err)
+	}
+	if messages == 0 || uncarried != 0 || windows == 0 || uncopied != 0 {
+		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, and %d embedded windows of standing messages of an issue, %d of them with no copy: want every message carried and every such window copied",
+			messages, uncarried, windows, uncopied)
+	}
+}
+
+var cutReadsLoadTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear", "embeddings_mirror"}
 
 func cutReadsTableStates(t *testing.T, database *store.Store) string {
 	t.Helper()
@@ -646,7 +683,7 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target string, cut asof.Cut) explaintest.Statement {
 	t.Helper()
 	return searchStatementSent(t, statements, handler, withAsOf(t, target, cut), cut.String(), "meaning statements",
-		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
+		func(sql string) bool { return strings.Contains(sql, cutMeaningStatementMarker) },
 		cutRoutedPageCheck(0))
 }
 
@@ -660,7 +697,7 @@ type cutReadsArm struct {
 	catalogReads                 []int64
 }
 
-var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": "messages"}
+var cutReadsPostTables = map[string]string{"ask_part": "asks"}
 
 var cutReadsVersionTables = map[string]string{"issue": "search_text_versions"}
 

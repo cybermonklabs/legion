@@ -358,7 +358,7 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 	for _, example := range []struct{ parent, id, kind string }{
 		{ref, ref + "#chosen", "block"},
 		{ask.ID, discussion.ID, "comment"},
-		{post.ID, reply.ID, "message"},
+		{post.ID, reply.ID, "comment"},
 	} {
 		got, _ := readAsAlice[branchPageTestAnswer](t, handler,
 			"/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(example.parent))

@@ -414,6 +414,10 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 		return 1
 	}
 	defer database.Pool.Close()
+	if err := database.MigrateDeferredIndexes(ctx); err != nil {
+		fmt.Fprintf(out, "backfill-graph-store: build the optional indexes: %v\n", err)
+		return 1
+	}
 	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
@@ -761,8 +765,8 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 }
 
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
-	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
-		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
+	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
+		report.Documents, report.Asks, report.Comments, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {

@@ -11,7 +11,7 @@ import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssuePins } from "./IssuePins";
 import { CONTROL_LABELS } from "./page-words";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 
@@ -43,7 +43,6 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>

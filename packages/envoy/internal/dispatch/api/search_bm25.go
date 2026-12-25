@@ -93,13 +93,11 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
+	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + searchCommentOwned("c") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
 	  when 'ask' then exists (select from asks k
 	    left join issues i on i.key = k.issue_key
 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
 	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
-	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
-	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  else false end)`
 }
 
@@ -598,18 +596,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
    where b.kind = 'ask'`
-	message := `
-  select 'message' as kind, b.list, m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, b.r
-    from keyword_top b
-    join messages m on m.id = ` + store.CastableUUID("b.id") + `
-    join issues i on i.key = m.issue_key
-   where b.kind = 'message'
-     -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the message row this arm joined.
-     and m.deleted_at is null`
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask})
 }
 
 func searchNamedKeyMeets(matches string) string {
@@ -694,21 +681,33 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
+	return countBM25With(ctx, tx, parameters, read, nil)
+}
+
+func countBM25With(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, also func(*pgx.Batch)) (searchBM25Read, error) {
 	statement := parameters.bm25Count()
-	if statement == "" {
+	if statement == "" && also == nil {
 		return read, nil
 	}
-	scan := parameters.countScan()
 	batch := &pgx.Batch{}
-	for _, setting := range scan {
-		store.QueueExec(batch, "set the capped count's settings", setting)
-	}
 	var matched int64
-	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&matched)
-	})
-	if len(scan) > 0 {
-		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+	if statement != "" {
+		scan := parameters.countScan()
+		for _, setting := range scan {
+			store.QueueExec(batch, "set the capped count's settings", setting)
+		}
+		batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&matched)
+		})
+		if len(scan) > 0 {
+			store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+		}
+	}
+	if also != nil {
+		also(batch)
+	}
+	if batch.Len() == 0 {
+		return read, nil
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{}, err
@@ -716,7 +715,9 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return searchBM25Read{}, err
 	}
-	read.matched = &matched
+	if statement != "" {
+		read.matched = &matched
+	}
 	return read, nil
 }
 
@@ -739,7 +740,7 @@ const searchBM25LegsUnique = `legs_unique as (
 ),
 `
 
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, comments []string, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -749,15 +750,22 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 		}
 	}
 	must := searchParam(p.must)
-	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchMeaningListCTE(arms.String(), comments, exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds k
+    from listed k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from search_items s
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+}
+
+func searchBM25MovedParams(p searchBM25Params, missing store.SearchIndexSet) searchMovedParams {
+	if missing.Has(searchBM25CountIndex) {
+		return searchMovedParamsAfter(p.count - 1)
+	}
+	return searchMovedParamsAfter(p.count)
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`

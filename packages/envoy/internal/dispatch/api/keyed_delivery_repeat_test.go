@@ -75,7 +75,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'live-1'`,
+		`select coalesce(recovery ->> 'comment_id', '') from request_keys where idempotency_key = 'live-1'`,
 	).Scan(&recovered); err != nil {
 		t.Fatalf("read the live send's key: %v", err)
 	}

@@ -1,0 +1,12 @@
+# settle-one-side: the mirror carries a mark but not its settle, so a drain leaves the twin owed and owedTogether fails.
+--- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
++++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
+@@ -186,7 +186,7 @@ module post_mirror {
+     if (f.side == MESSAGE) toComment(p, f, src, dst) else toMessage(f, src, dst)
+ 
+   /// A drain's settle reaches the twin of a paired mark (mirror_owed on the delete).
+-  pure def settleTwin(twin: Side): Side = { ...twin, owed: false }
++  pure def settleTwin(twin: Side): Side = twin
+ 
+   /// A batch of the copy of messages writes each comment from its message row as it locks it
+   /// (`for share`), so a write that committed after the batch's snapshot is the one it reads.

@@ -97,9 +97,9 @@ func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 			where o.n between $2 and $3 and o.kind <> 'agent' and u.login = $1 and u.thread_id = o.id
 			returning 1
 		), roots as (
-			update user_agent_thread_dismissed d set dismissed_at = (select at from tie)
+			update user_agent_comment_thread_dismissed d set dismissed_at = (select at from tie)
 			from ordered o
-			where o.n between $2 and $3 and o.kind = 'agent' and d.login = $1 and d.message_id = o.id
+			where o.n between $2 and $3 and o.kind = 'agent' and d.login = $1 and d.comment_id = o.id
 			returning 1
 		)
 		select (select count(*) from threads) + (select count(*) from roots), (select count(*) from roots)
@@ -119,7 +119,7 @@ const dismissedNarrowingMarks = `
 	select dismissed_at as at, kind, thread_id as id from user_threads
 	where login = $1 and dismissed_at is not null
 	union all
-	select dismissed_at, 'agent', message_id from user_agent_thread_dismissed where login = $1`
+	select dismissed_at, 'agent', comment_id from user_agent_comment_thread_dismissed where login = $1`
 
 func dismissedNarrowingOrder(t *testing.T, shape *dismissedScaleShape) []string {
 	t.Helper()

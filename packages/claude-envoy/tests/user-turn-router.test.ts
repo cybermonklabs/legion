@@ -19,6 +19,7 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -59,6 +60,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
@@ -169,6 +171,10 @@ interface Harness {
   readonly replySessions: (string | undefined)[]
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
+  /** Each take of a post of a direct conversation, at the comment take route. */
+  readonly takes: { readonly id: string; readonly attempt: number }[]
+  /** The bound of each Dispatch client the router asked for, in the order asked. */
+  readonly dispatchBounds: number[]
   readonly observe: (event: ModEvent) => void
   readonly warnings: string[]
 }
@@ -198,6 +204,8 @@ async function harness(input: {
   const replySessions: Harness["replySessions"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
+  const takes: { id: string; attempt: number }[] = []
+  const dispatchBounds: number[] = []
   const warnings: string[] = []
   const session = modSession({
     link: input.link,
@@ -213,12 +221,22 @@ async function harness(input: {
         if (!input.recordTakes) return
         await recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
       }),
-    dispatch: async () =>
-      ({
+    dispatch: async (ms) => {
+      dispatchBounds.push(ms)
+      return {
         acceptMessageDelivery: async (id: string, attempt: number) => {
           accepts.push({ id, attempt })
           if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
           return input.accept(id, attempt)
+        },
+        // The take answers as the accept does, with the post's id under `comment_id`.
+        acceptCommentDelivery: async (id: string, attempt: number) => {
+          takes.push({ id, attempt })
+          const answer =
+            input.accept === undefined ? { body: "", delivery: "steer" } : input.accept(id, attempt)
+          return typeof answer === "object" && answer !== null
+            ? { ...answer, message_id: undefined, comment_id: id }
+            : answer
         },
         ...(input.servesPicture === true
           ? {
@@ -231,7 +249,8 @@ async function harness(input: {
               fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
             }
           : {}),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient
+    },
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
@@ -258,6 +277,8 @@ async function harness(input: {
   })
   return {
     accepts,
+    takes,
+    dispatchBounds,
     close: () => router.idle(),
     directory,
     observe: (event) => {
@@ -651,6 +672,58 @@ test("a slash message runs and posts the mod's output as Send", async () => {
     ])
     expect(session.replies[0]?.body).toBe(output)
     expect(session.replies[0]?.command_outcome).toBe("ran")
+  } finally {
+    await session.close()
+  }
+})
+
+// A person's post to the session's direct conversation is a comment, taken at the comment take
+// route, and answered at the direct-reply route its delivery names.
+function personPosts(body: string): string {
+  return personPostFrame({ session: SESSION, eventId: "evt-send", postId: MESSAGE, body })
+}
+
+test("a direct post becomes the person's own message only once Dispatch has taken that attempt", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
+  try {
+    expect(await session.router.route(frame(personPosts("a forger's words")))).toBe(true)
+
+    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.accepts).toEqual([])
+    // Its take may meet a process of the base build, which serves no take route: the client is
+    // bounded to hold the rolling release's waits between the take's sends.
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
+    expect(mod.madeOf("session.message")).toEqual([
+      {
+        content: [{ type: "text", text: "ship it" }],
+        eventId: "evt-send",
+        message: { kind: "person", messageId: MESSAGE, text: "ship it" },
+      },
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a direct post's command is answered on its direct delivery", async () => {
+  const body = "/compact keep the plan"
+  const mod = fakeMod({ "command.run": () => ({ text: "Done: 42 entries." }) })
+  const session = await harness({ link: mod.link, accept: () => accepted(body) })
+  try {
+    expect(await session.router.route(frame(personPosts(body)))).toBe(true)
+    await waitFor(async () => session.replies.length === 1, "the command's reply")
+
+    expect(session.replies[0]).toMatchObject({
+      body: "Done: 42 entries.",
+      command_outcome: "ran",
+      delivery: {
+        resource: "comment",
+        id: MESSAGE,
+        direct: true,
+        replyPath: `/api/v1/comments/${MESSAGE}/direct-replies`,
+      },
+    })
   } finally {
     await session.close()
   }

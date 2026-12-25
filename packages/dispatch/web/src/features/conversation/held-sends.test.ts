@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
+import type { AgentCommentRow } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
   type MutationKey,
@@ -14,14 +14,15 @@ import { createElement, type ReactNode } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
+  type KeptTab,
   keptTab,
   keyMinted,
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
-import type { Comment, Message } from "../../api/types";
+import { agentCommentsQuery } from "../../api/queries";
+import type { Comment, CommentWithTrees } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -32,6 +33,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { editBlocks } from "./block-spans";
 import {
   type HeldSend,
@@ -49,11 +51,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const sentMessage = {
+const sentPost = {
   body: "Status please",
   deliveries: [],
   id: "message-1",
-} as unknown as Message;
+} as unknown as CommentWithTrees;
 
 const READ_ETAG = '"3"';
 
@@ -130,12 +132,12 @@ test("one send per composer name: out refuses another, refused gives way", async
 
 test("a send that lands, with or without its answer, refreshes its session", async () => {
   for (const answer of [
-    () => Promise.resolve(sentMessage),
+    () => Promise.resolve(sentPost),
     () => Promise.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" })),
   ]) {
     const client = signedIn();
     const invalidate = spyOn(client, "invalidateQueries");
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementationOnce(answer);
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementationOnce(answer);
     const { held } = heldOf(keptTab(), client);
     const outcomes: string[] = [];
     const stop = held.onOutcome((outcome) => outcomes.push(outcome.kind));
@@ -144,22 +146,22 @@ test("a send that lands, with or without its answer, refreshes its session", asy
       await waitFor(() => expect(held.get(agentKey)).toBeUndefined());
       expect(outcomes).toEqual(["landed"]);
       expect(invalidate).toHaveBeenCalledWith({
-        queryKey: agentMessagesQuery("planner-session").queryKey,
+        queryKey: agentCommentsQuery("planner-session").queryKey,
       });
     } finally {
       stop();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   }
 });
 
 test("a send to a session lands with its press and the read of its conversation", async () => {
   const client = signedIn();
-  const conversation = agentMessagesQuery("planner-session");
+  const conversation = agentCommentsQuery("planner-session");
   client.setQueryData(conversation.queryKey, []);
-  const reread = Promise.withResolvers<AgentConversationRead[]>();
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockReturnValue(reread.promise);
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(sentMessage);
+  const reread = Promise.withResolvers<AgentCommentRow[]>();
+  const listAgentComments = spyOn(api, "listAgentComments").mockReturnValue(reread.promise);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(sentPost);
   const reading = new QueryObserver(client, { ...conversation, staleTime: Infinity }).subscribe(
     () => {}
   );
@@ -184,7 +186,7 @@ test("a send to a session lands with its press and the read of its conversation"
       read = true;
     });
     await settle();
-    expect(listAgentMessages).toHaveBeenCalledTimes(1);
+    expect(listAgentComments).toHaveBeenCalledTimes(1);
     expect(read).toBe(false);
     reread.resolve([]);
     await settle();
@@ -194,15 +196,15 @@ test("a send to a session lands with its press and the read of its conversation"
     send.remove();
     stop();
     reading();
-    createAgentMessage.mockRestore();
-    listAgentMessages.mockRestore();
+    createDirectPost.mockRestore();
+    listAgentComments.mockRestore();
   }
 });
 
 test("a refusal survives a reload with the draft written over it, until it is discarded", async () => {
   const tab = keptTab();
   const refused = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValueOnce(refused);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValueOnce(refused);
   const before = heldOf(tab).held;
   try {
     before.send(agentKey, agentSend);
@@ -220,11 +222,11 @@ test("a refusal survives a reload with the draft written over it, until it is di
       code: "KEY_REUSED",
       status: 422,
     });
-    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(createDirectPost).toHaveBeenCalledTimes(1);
     expect(after.discard(agentKey)).toBe(true);
     expect(tab.kept("send-1")).toBeUndefined();
   } finally {
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
     tab.close();
   }
 });
@@ -245,8 +247,8 @@ test("a reply to a thread is kept and resumed whole", async () => {
     },
     sendKey: "send-9",
   };
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(
-    Promise.withResolvers<Message>().promise
+  const createDirectPost = spyOn(api, "createDirectPost").mockReturnValue(
+    Promise.withResolvers<CommentWithTrees>().promise
   );
   try {
     heldOf(tab).held.send(agentKey, threaded);
@@ -258,14 +260,14 @@ test("a reply to a thread is kept and resumed whole", async () => {
       anchor: undefined,
       edit: undefined,
     });
-    expect(createAgentMessage.mock.calls.at(-1)?.[1]).toEqual({
+    expect(createDirectPost.mock.calls.at(-1)?.[1]).toEqual({
       body: "Status please",
       delivery: "aside",
-      in_reply_to: "message-9",
+      reply_to: "message-9",
     });
-    expect(createAgentMessage.mock.calls.at(-1)?.[2]?.key).toBe("send-9");
+    expect(createDirectPost.mock.calls.at(-1)?.[2]?.key).toBe("send-9");
   } finally {
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
     tab.close();
   }
 });
@@ -507,24 +509,24 @@ test("a refused reply the reader carries off its reply keeps none of its box's m
 
 test("leaving asks for confirmation only while a send is unconfirmed", async () => {
   const unload = new UnloadTarget();
-  const answer = Promise.withResolvers<Message>();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValueOnce(answer.promise);
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  const createDirectPost = spyOn(api, "createDirectPost").mockReturnValueOnce(answer.promise);
   const { held } = heldOf(keptTab(), signedIn(), unload);
   try {
     expect(unload.asks()).toBe(false);
     held.send(agentKey, agentSend);
     expect(unload.asks()).toBe(true);
-    answer.resolve(sentMessage);
+    answer.resolve(sentPost);
     await waitFor(() => expect(unload.asks()).toBe(false));
   } finally {
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("a send pressed offline is tried, goes late, holds its name, and lands", async () => {
   const online = onlineManager.isOnline();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
+    new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
   );
   const client = signedIn();
   const { held } = heldOf(keptTab(), client);
@@ -533,7 +535,7 @@ test("a send pressed offline is tried, goes late, holds its name, and lands", as
     await onFakeClock(async () => {
       held.send(agentKey, agentSend);
       await settle();
-      expect(createAgentMessage).toHaveBeenCalledTimes(1);
+      expect(createDirectPost).toHaveBeenCalledTimes(1);
       expect(client.isMutating({ mutationKey: agentKey })).toBe(1);
       for (let left = SEND_DEADLINE_MS; left > 0; left -= 500) {
         jest.advanceTimersByTime(500);
@@ -543,7 +545,7 @@ test("a send pressed offline is tried, goes late, holds its name, and lands", as
       expect(stoppable(held.get(agentKey))).toBe(true);
       expect(client.isMutating({ mutationKey: agentKey })).toBe(1);
 
-      createAgentMessage.mockResolvedValueOnce(sentMessage);
+      createDirectPost.mockResolvedValueOnce(sentPost);
       onlineManager.setOnline(true);
       for (let left = 31_000; left > 0; left -= 500) {
         jest.advanceTimersByTime(500);
@@ -552,10 +554,10 @@ test("a send pressed offline is tried, goes late, holds its name, and lands", as
       expect(held.get(agentKey)).toBeUndefined();
       expect(client.isMutating({ mutationKey: agentKey })).toBe(0);
     });
-    expect(new Set(createAgentMessage.mock.calls.map(([, , bounds]) => bounds?.key)).size).toBe(1);
+    expect(new Set(createDirectPost.mock.calls.map(([, , bounds]) => bounds?.key)).size).toBe(1);
   } finally {
     onlineManager.setOnline(online);
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
@@ -563,11 +565,13 @@ test("a session's sends are one line, shown and acted on from every surface of i
   await onFakeClock(async () => {
     const client = signedIn();
     const bodies: string[] = [];
-    const first = Promise.withResolvers<Message>();
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const first = Promise.withResolvers<CommentWithTrees>();
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
       (_session, input) => {
         bodies.push(input.body);
-        return input.body === "one" ? first.promise : Promise.withResolvers<Message>().promise;
+        return input.body === "one"
+          ? first.promise
+          : Promise.withResolvers<CommentWithTrees>().promise;
       }
     );
     const wrapper = ({ children }: { children: ReactNode }) =>
@@ -606,21 +610,21 @@ test("a session's sends are one line, shown and acted on from every surface of i
         "Status please",
         "one",
       ]);
-      expect(
-        createAgentMessage.mock.calls.every(([session]) => session === "planner-session")
-      ).toBe(true);
+      expect(createDirectPost.mock.calls.every(([session]) => session === "planner-session")).toBe(
+        true
+      );
     } finally {
       live.unmount();
       row.unmount();
       rowHold.unmount();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 });
 
 test("a late send can be stopped, and its Retry goes under its key", async () => {
   await onFakeClock(async () => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+    const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "down" })
     );
     const { held } = heldOf();
@@ -633,19 +637,19 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
       await settle();
       const stopped = held.get(agentKey);
       expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
-      const calls = createAgentMessage.mock.calls.length;
+      const calls = createDirectPost.mock.calls.length;
       jest.advanceTimersByTime(30 * 60_000);
       await settle();
-      expect(createAgentMessage).toHaveBeenCalledTimes(calls);
+      expect(createDirectPost).toHaveBeenCalledTimes(calls);
 
-      createAgentMessage.mockResolvedValue(sentMessage);
+      createDirectPost.mockResolvedValue(sentPost);
       retryHeld(held, agentKey);
       await settle();
-      expect(createAgentMessage).toHaveBeenCalledTimes(calls + 1);
-      expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(agentSend.sendKey);
+      expect(createDirectPost).toHaveBeenCalledTimes(calls + 1);
+      expect(createDirectPost.mock.calls.at(-1)?.[2].key).toBe(agentSend.sendKey);
       expect(held.get(agentKey)).toBeUndefined();
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 });
@@ -662,21 +666,21 @@ const MESSAGE_NOT_CONFIRMED =
   "If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +
   "Retry is a new write, and it can be delivered twice.";
 
-function messagesAnswered(answer: () => Promise<Message>) {
+function postsAnswered(answer: () => Promise<CommentWithTrees>) {
   const keys: string[] = [];
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/comments` });
       keys.push(bounds.key);
       return answer();
     }
   );
-  return { createAgentMessage, keys };
+  return { createDirectPost, keys };
 }
 
 const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
 
-const unanswered = () => Promise.withResolvers<Message>().promise;
+const unanswered = () => Promise.withResolvers<CommentWithTrees>().promise;
 
 async function pastTheDeadline(): Promise<void> {
   for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
@@ -687,7 +691,7 @@ async function pastTheDeadline(): Promise<void> {
 
 test("unknown outcome: a message past its deadline says on its turn that it is still sending, and once stopped that Dispatch has not confirmed it", async () => {
   await onFakeClock(async () => {
-    const { createAgentMessage } = messagesAnswered(down);
+    const { createDirectPost } = postsAnswered(down);
     const { held } = heldOf();
     const sends = { discard: () => {}, retry: () => {}, stop: () => void held.stop(agentKey) };
     try {
@@ -715,7 +719,7 @@ test("unknown outcome: a message past its deadline says on its turn that it is s
         stopped.unmount();
       }
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 });
@@ -723,8 +727,8 @@ test("unknown outcome: a message past its deadline says on its turn that it is s
 test("unknown outcome: a message a reload interrupted after its request went out is not confirmed, and its Retry keeps its key", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
-    let answer: () => Promise<Message> = unanswered;
-    const { createAgentMessage, keys } = messagesAnswered(() => answer());
+    let answer: () => Promise<CommentWithTrees> = unanswered;
+    const { createDirectPost, keys } = postsAnswered(() => answer());
     try {
       heldOf(tab).held.send(agentKey, agentSend);
       await settle();
@@ -741,14 +745,14 @@ test("unknown outcome: a message a reload interrupted after its request went out
       expect(refusal?.message).toBe(MESSAGE_NOT_CONFIRMED);
       expect(keys).toEqual(["send-1"]);
 
-      answer = () => Promise.resolve(sentMessage);
+      answer = () => Promise.resolve(sentPost);
       retryHeld(held, agentKey);
       await settle();
       expect(resumed?.request.sendKey).toBe("send-1");
       expect(keys).toEqual(["send-1", "send-1"]);
       expect(held.get(agentKey)).toBeUndefined();
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       tab.close();
     }
   });
@@ -757,7 +761,7 @@ test("unknown outcome: a message a reload interrupted after its request went out
 test("nothing went out: a message a reload interrupted while it waited its turn says it was not sent", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
-    const { createAgentMessage, keys } = messagesAnswered(unanswered);
+    const { createDirectPost, keys } = postsAnswered(unanswered);
     const waitingKey: MutationKey = ["agent-live", "planner-session"];
     const waiting: SentRequest = {
       ...agentSend,
@@ -798,7 +802,7 @@ test("nothing went out: a message a reload interrupted while it waited its turn 
       expect(aheadRefusal).toBeInstanceOf(SendStoppedError);
       expect(aheadRefusal).not.toBeInstanceOf(SendInterruptedError);
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       tab.close();
     }
   });
@@ -806,8 +810,8 @@ test("nothing went out: a message a reload interrupted while it waited its turn 
 
 test("a send held for a sign-out in another tab says so, and goes on once released", async () => {
   await onFakeClock(async () => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
-      new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
+    const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
+      new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
     );
     const { held, writes } = heldOf();
     const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
@@ -821,33 +825,33 @@ test("a send held for a sign-out in another tab says so, and goes on once releas
       const turn = heldTurn(waiting as HeldSend, sends);
       expect(turn.getByRole("status").textContent).toBe("Waiting for a sign-out in another tab");
       turn.unmount();
-      const calls = createAgentMessage.mock.calls.length;
+      const calls = createDirectPost.mock.calls.length;
       jest.advanceTimersByTime(10_000);
       await settle();
-      expect(createAgentMessage).toHaveBeenCalledTimes(calls);
+      expect(createDirectPost).toHaveBeenCalledTimes(calls);
 
       writes.release("alice");
       await settle();
       const going = held.get(agentKey);
       expect(going?.signingOutElsewhere).toBe(false);
-      expect(createAgentMessage.mock.calls.length).toBeGreaterThan(calls);
+      expect(createDirectPost.mock.calls.length).toBeGreaterThan(calls);
       const again = heldTurn(going as HeldSend, sends);
       expect(again.getByRole("status").textContent).toBe("Sending…");
       again.unmount();
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 });
 
 test("a send whose key has run out says so on its turn, with Retry and Discard", async () => {
   await onFakeClock(async () => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
       (sessionID, input, bounds) => {
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/messages`,
+          path: `/api/v1/agents/${sessionID}/comments`,
         });
         return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
       }
@@ -863,7 +867,7 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
       jest.advanceTimersByTime(FIRST_BACKOFF_MS);
       await settle();
       expect(held.get(agentKey)?.status).toBe("refused");
-      expect(createAgentMessage).toHaveBeenCalledTimes(1);
+      expect(createDirectPost).toHaveBeenCalledTimes(1);
       const spent = held.get(agentKey);
       expect(spent?.status === "refused" && spent.refusal).toBeInstanceOf(SendExpiredError);
 
@@ -878,7 +882,7 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
         turn.unmount();
       }
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 });
@@ -886,15 +890,15 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
 test("a send re-pressed under its key sends nothing under it after a reload", async () => {
   const waitingOutTheKey = async (reload: boolean) => {
     const tab = keptTab();
-    const ahead = Promise.withResolvers<Message>();
+    const ahead = Promise.withResolvers<CommentWithTrees>();
     const keys: string[] = [];
     const sendKey = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS + 2 * SEND_DEADLINE_MS);
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
       (sessionID, input, bounds) => {
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/messages`,
+          path: `/api/v1/agents/${sessionID}/comments`,
         });
         keys.push(bounds.key);
         return input.body === "Ahead"
@@ -925,16 +929,16 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
 
       const page = reload ? heldOf(tab) : first;
       if (reload) page.writes.resume("alice");
-      else ahead.resolve(sentMessage);
+      else ahead.resolve(sentPost);
       await settle();
       const refused = page.held.get(agentKey);
       retryHeld(page.held, agentKey);
       await settle();
-      ahead.resolve(sentMessage);
+      ahead.resolve(sentPost);
       await settle();
       return { kept, refused, sentAfterTheWait: sentUnderIt() - beforeTheWait };
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       tab.close();
     }
   };
@@ -947,4 +951,260 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
       expect(kept).toMatchObject({ carried: "POST", request: null, sent: false });
     }
   });
+});
+
+function keptByBaseTab(
+  tab: KeptTab,
+  sent: SentRequest,
+  mutationKey: MutationKey,
+  {
+    carried,
+    longAgo = false,
+    request = null,
+    state = { status: "sending" },
+  }: {
+    readonly carried: "POST" | null;
+    readonly longAgo?: boolean;
+    readonly request?: { body: unknown; method: "POST"; path: string } | null;
+    readonly state?: KeptState;
+  }
+): void {
+  const { anchor: _anchor, edit: _edit, ...rest } = sent;
+  tab.storage.setItem(
+    `dispatch.write:${sent.sendKey}`,
+    JSON.stringify({
+      carried,
+      detail: {
+        draft: { ask: sent.ask, draft: sent.draft },
+        mutationKey,
+        request: { ...rest, asWritten: true, edit: null },
+      },
+      key: sent.sendKey,
+      keyed: true,
+      kind: "composer",
+      label: "Message",
+      login: "alice",
+      made: "delivered",
+      presentation: "composer",
+      pressedAt: longAgo ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+      request,
+      sent: request !== null && carried !== null,
+      state,
+      target: sent.owner.kind === "session" ? `session:${sent.owner.sessionId}` : null,
+      version: 1,
+    })
+  );
+}
+
+function requestsSent() {
+  const sent: { body: unknown; key: string; path: string }[] = [];
+  const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    sent.push({ body: request.body, key: bounds.key, path: request.path });
+    return Promise.withResolvers<never>().promise;
+  });
+  return { send, sent };
+}
+
+const BASE_MESSAGE_PATH = "/api/v1/agents/planner-session/messages";
+const BASE_MESSAGE_BODY = { body: "Status please", delivery: "steer" };
+
+test("a base tab's kept message whose key carried a request resumes on its message route as it went out, and one whose key carried nothing goes on the direct-post route", async () => {
+  const { send, sent } = requestsSent();
+  const went = keptTab();
+  const waited = keptTab();
+  try {
+    keptByBaseTab(went, agentSend, agentKey, {
+      carried: "POST",
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+    });
+    heldOf(went).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+
+    sent.length = 0;
+    keptByBaseTab(waited, agentSend, agentKey, {
+      carried: null,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      state: { status: "queued" },
+    });
+    heldOf(waited).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([
+      {
+        body: { body: "Status please", delivery: "steer" },
+        key: "send-1",
+        path: "/api/v1/agents/planner-session/comments",
+      },
+    ]);
+  } finally {
+    send.mockRestore();
+    went.close();
+    waited.close();
+  }
+});
+
+test("a base tab's Retry kept with nothing sent under a key that carried a message goes on the message route rebuilt from its record", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  try {
+    keptByBaseTab(tab, agentSend, agentKey, { carried: "POST", state: { status: "queued" } });
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("a base tab's message kept past the resume window comes back not confirmed, and its Retry goes on its message route under its key", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  try {
+    keptByBaseTab(tab, agentSend, agentKey, {
+      carried: "POST",
+      longAgo: true,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+    });
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    const resumed = held.get(agentKey);
+    expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+    expect(sent).toEqual([]);
+
+    retryHeld(held, agentKey);
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("a base tab's kept message reply goes on the message route where its key carried one, and else as a comment reply that mentions the thread's target", async () => {
+  const reply: SentRequest = {
+    ...request,
+    draft: { body: "/aside Is it in?", replacement: "" },
+    replyTo: {
+      actor: { id: "planner-session", kind: "session", origin: { session_title: "Planner" } },
+      excerpt: "Shipped.",
+      id: "message-9",
+      parentKind: "message",
+      thread: { delivery: "btw", target: "session:planner-session" },
+    },
+    sendKey: "send-reply",
+  };
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const { send, sent } = requestsSent();
+  const carried = keptTab();
+  const unsent = keptTab();
+  try {
+    keptByBaseTab(carried, reply, name, { carried: "POST", state: { status: "queued" } });
+    heldOf(carried).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([
+      {
+        body: {
+          body: "Is it in?",
+          delivery: "aside",
+          in_reply_to: "message-9",
+          target: "session:planner-session",
+        },
+        key: "send-reply",
+        path: "/api/v1/issues/CORE-1/messages",
+      },
+    ]);
+
+    sent.length = 0;
+    keptByBaseTab(unsent, reply, name, { carried: null, state: { status: "queued" } });
+    heldOf(unsent).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([
+      {
+        body: {
+          body: "Is it in?",
+          delivery: "aside",
+          mentions: [{ target: "session:planner-session" }],
+          reply_to: "message-9",
+        },
+        key: "send-reply",
+        path: "/api/v1/issues/CORE-1/comments",
+      },
+    ]);
+  } finally {
+    send.mockRestore();
+    carried.close();
+    unsent.close();
+  }
+});
+
+test("this build's direct post kept past the resume window retries on the direct-post route under its key", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  try {
+    heldOf(tab).held.send(agentKey, agentSend);
+    await settle();
+    expect(tab.kept("send-1")).toMatchObject({ carried: "POST", sent: true });
+    pressedLongAgo(tab, "send-1");
+
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    retryHeld(held, agentKey);
+    await settle();
+    const direct = "/api/v1/agents/planner-session/comments";
+    expect(sent.map(({ key, path }) => ({ key, path }))).toEqual([
+      { key: "send-1", path: direct },
+      { key: "send-1", path: direct },
+    ]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("this build's reply into an agent thread kept past the resume window retries with the thread's mention under its key", async () => {
+  const reply: SentRequest = {
+    ...request,
+    draft: { body: "/btw Is it in?", replacement: "" },
+    replyTo: {
+      actor: { id: "planner-session", kind: "session", origin: { session_title: "Planner" } },
+      excerpt: "Shipped.",
+      id: "comment-9",
+      parentKind: "comment",
+      thread: { delivery: "steer", target: "session:planner-session" },
+    },
+    sendKey: "send-thread",
+  };
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  try {
+    heldOf(tab).held.send(name, reply);
+    await settle();
+    expect(tab.kept("send-thread")).toMatchObject({ carried: "POST", sent: true });
+    pressedLongAgo(tab, "send-thread");
+
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    retryHeld(held, name);
+    await settle();
+    const comment = {
+      body: {
+        body: "Is it in?",
+        delivery: "btw",
+        mentions: [{ target: "session:planner-session" }],
+        reply_to: "comment-9",
+      },
+      key: "send-thread",
+      path: "/api/v1/issues/CORE-1/comments",
+    };
+    expect(sent).toEqual([comment, comment]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
 });

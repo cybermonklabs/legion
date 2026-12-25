@@ -3,9 +3,11 @@ import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type AgentMessageSource,
   type ArtifactOwner,
+  agentMessageRequest,
   api,
   commentBodyRequest,
   isPreconditionFailed,
+  issueMessageRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -14,7 +16,6 @@ import type {
   AnchorInput,
   AskOption,
   AskUrgency,
-  CreateAgentMessageInput,
   CreateCommentInput,
   DeliveryCapability,
 } from "../../api/types";
@@ -97,7 +98,9 @@ export interface SentRequest {
   readonly edit: SentEdit | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  readonly mentions?: readonly string[];
   readonly messageSource?: AgentMessageSource;
+  readonly messageRoute?: true;
   readonly plainDelivery: DeliveryCapability;
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
@@ -128,10 +131,16 @@ export function sendMethod(request: SentRequest): WriteMethod {
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
   for (const mode of ["btw", "aside"] as const) {
-    const command = `${DELIVERY_COMMANDS[mode]} `;
-    if (body.startsWith(command)) return { body: body.slice(command.length), delivery: mode };
+    const command = DELIVERY_COMMANDS[mode];
+    if (body.trimEnd() === command) return { body: "", delivery: mode };
+    if (body.startsWith(`${command} `))
+      return { body: body.slice(command.length + 1), delivery: mode };
   }
   return { body, delivery: "steer" };
+}
+
+export function commandedBody(body: string, delivery: DeliveryCapability): string {
+  return delivery === "steer" ? body : `${DELIVERY_COMMANDS[delivery]} ${body}`;
 }
 
 export interface DeliveryPlan {
@@ -160,22 +169,35 @@ export function commandWithoutTextRefusal(
     : undefined;
 }
 
-export function agentMessage({
+function sessionWords({
   draft,
   pickedDelivery,
   plainDelivery,
   replyTo,
-}: Pick<
-  SentRequest,
-  "draft" | "pickedDelivery" | "plainDelivery" | "replyTo"
->): CreateAgentMessageInput {
-  const reply = replyTo === null ? {} : { in_reply_to: replyTo.id };
-  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery, ...reply };
+}: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">): {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+} {
+  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery };
   const inheritedDelivery = replyTo?.thread?.delivery ?? plainDelivery;
   const plan = deliveryPlan(draft.body, inheritedDelivery);
-  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery, ...reply };
+  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery };
 }
 
+export interface DirectPost {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+  readonly reply_to?: string;
+}
+
+export function directPost(
+  sent: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">
+): DirectPost {
+  return {
+    ...sessionWords(sent),
+    ...(sent.replyTo === null ? {} : { reply_to: sent.replyTo.id }),
+  };
+}
 function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): boolean {
   if (
     refused.owner.kind !== "session" ||
@@ -184,12 +206,12 @@ function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): 
   ) {
     return false;
   }
-  const before = agentMessage(refused);
-  const after = agentMessage(next);
+  const before = directPost(refused);
+  const after = directPost(next);
   return (
     before.body === after.body &&
     before.delivery === after.delivery &&
-    before.in_reply_to === after.in_reply_to
+    before.reply_to === after.reply_to
   );
 }
 
@@ -283,6 +305,7 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
     sameAddress(refused, next) &&
     refused.draft.body === next.draft.body &&
     refused.draft.replacement === next.draft.replacement &&
+    (refused.mentions ?? []).join("\n") === (next.mentions ?? []).join("\n") &&
     (next.kind !== "ask" || JSON.stringify(refused.ask) === JSON.stringify(next.ask))
   );
 }
@@ -302,7 +325,12 @@ export function requestFor(
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
   if (underItsKey && sameMessage(refused, next)) {
-    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+    return {
+      ...next,
+      ...(refused.messageRoute === true ? { messageRoute: true } : {}),
+      messageSource: refused.messageSource,
+      sendKey: refused.sendKey,
+    };
   }
   return { ...next, sendKey: newSendKey() };
 }
@@ -311,8 +339,18 @@ function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
-    sent;
+  const {
+    anchor,
+    ask,
+    draft,
+    kind,
+    mentions = [],
+    owner,
+    pickedDelivery,
+    plainDelivery,
+    replyTo,
+    statement,
+  } = sent;
   const { body, replacement } = draft;
   const selection: AnchorInput | undefined =
     anchor === undefined
@@ -334,25 +372,15 @@ function attempt(
       ? api.createAsk(owner.issueKey, input, bounds)
       : api.createArtifactAsk(owner.artifactId, input, bounds);
   }
-  if (replyTo?.parentKind === "message" && owner.kind === "issue") {
-    const plan = deliveryPlan(body, replyTo.thread?.delivery);
-    return api.createMessage(
-      owner.issueKey,
-      {
-        body: plan.body,
-        in_reply_to: replyTo.id,
-        ...(replyTo.thread === undefined
-          ? {}
-          : { delivery: plan.delivery, target: replyTo.thread.target }),
-      },
-      bounds
-    );
-  }
   const parties = draftParties(body);
+  const thread = replyTo?.thread;
+  const targets = [...(thread === undefined ? [] : [thread.target]), ...mentions];
+  const addressed = parties.named || targets.length > 0;
+  const plainMode = thread?.delivery ?? plainDelivery;
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
-    !parties.named || pickedDelivery === undefined
-      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+    !addressed || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, addressed ? plainMode : undefined)
       : { body: baseBody, delivery: pickedDelivery };
   const comment: CreateCommentInput = {
     body: plan.body,
@@ -362,7 +390,8 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(targets.length === 0 ? {} : { mentions: targets.map((target) => ({ target })) }),
+    ...(addressed ? { delivery: plan.delivery ?? plainMode } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
@@ -457,8 +486,30 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, messageSource, owner, replyTo } = sent;
+export function keptMessageRequest(sent: SentRequest): WriteRequest | undefined {
+  const { messageSource, owner, replyTo } = sent;
+  if (isSessionSend(sent)) {
+    return agentMessageRequest(
+      sent.owner.sessionId,
+      { ...sessionWords(sent), ...(replyTo === null ? {} : { in_reply_to: replyTo.id }) },
+      messageSource
+    );
+  }
+  if (replyTo?.parentKind !== "message" || owner.kind !== "issue") return undefined;
+  const { thread } = replyTo;
+  const plan = deliveryPlan(sent.draft.body, thread?.delivery);
+  return issueMessageRequest(owner.issueKey, {
+    body: plan.body,
+    in_reply_to: replyTo.id,
+    ...(thread === undefined ? {} : { delivery: plan.delivery, target: thread.target }),
+  });
+}
+
+export function sendAttempt(
+  sent: SentRequest,
+  carried: WriteMethod | null
+): (bounds: WriteBounds) => Promise<unknown> {
+  const { edit, messageSource, owner } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {
       return () =>
@@ -468,16 +519,16 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
     }
     return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
   }
+  const kept =
+    sent.messageRoute === true && carried !== null ? keptMessageRequest(sent) : undefined;
+  if (kept !== undefined) return (bounds) => api.send(kept, bounds);
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;
-    const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
+    const post = directPost(sent);
+    return (bounds) => api.createDirectPost(sessionId, post, bounds, messageSource);
   }
   if (owner.kind === "session") {
     return () => Promise.reject(new Error("The direct session channel does not support asks."));
-  }
-  if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
-    return () => Promise.reject(new Error("Legacy message replies belong to an issue."));
   }
   return (bounds) => attempt({ ...sent, owner }, bounds);
 }

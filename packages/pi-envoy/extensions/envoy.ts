@@ -212,6 +212,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
@@ -232,11 +233,14 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  recordsTake,
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
+  withAnswerRoute,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
   dropInjectedUserTurn,
@@ -582,8 +586,6 @@ const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
-
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
@@ -844,6 +846,9 @@ type AgentStreamTurn = {
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
     readonly withdrawn: string[];
+    /** The inputs whose take was in flight when the stop came: its answer waits for each take to
+     *  settle, and names each that Dispatch accepted, since the stop withdraws it then. */
+    readonly taking: Set<PendingDispatchInput>;
     phase: "withdrawing" | "ended" | "waiting";
     timer?: NodeJS.Timeout;
     failure?: string;
@@ -1432,6 +1437,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
     handCard,
     cardNotShown,
+    recordTake,
     handNotice: (content) => {
       void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
@@ -2204,10 +2210,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             : thread.replies?.find((message) => message.id === delivery.id);
         return { stored, replacedSession: thread.replaced_session };
       }
+      // A post of a direct conversation is read as the session it is to: Dispatch reads one by
+      // its id for no other caller but a person.
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -2306,9 +2315,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const renderFrame = (raw: string, session: string, subject: string, wholeBody?: WholeBody) =>
-    renderInbound(raw, session, subject, wholeBody, {
-      skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
-    });
+    withAnswerRoute(
+      renderInbound(raw, session, subject, wholeBody, {
+        skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+      })
+    );
 
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
@@ -2465,16 +2476,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
+            const reserved = input;
             try {
               accepted = await accepting;
+              if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
+                claim.releaseReservation();
+                input = undefined;
+              } else if (input !== undefined && relayOpen(owner)) {
+                input.state = "accepted";
+              }
             } finally {
               acceptingDispatchAttempts.delete(scoped);
-            }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
-              claim.releaseReservation();
-              input = undefined;
-            } else if (input !== undefined && relayOpen(owner)) {
-              input.state = "accepted";
+              if (reserved !== undefined) settleStopTake(owner, held, reserved);
             }
             if (relayOpen(owner) && owner.pendingCommands.has(key)) {
               await activeSessionContext?.sessionManager.ensureOnDisk();
@@ -2572,8 +2585,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let rendered = initial;
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
+    const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
+    // A card tagged with its post is already that post's take record; every other card a delivery
+    // becomes records the take once the host writes it.
+    const cardTake =
+      deliveredMessage === undefined && recordsTake(rendered.delivery)
+        ? rendered.delivery.id
+        : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -2759,7 +2777,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "inert",
           identity,
           claim,
-          deliveredMessage
+          deliveredMessage,
+          cardTake
         );
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(identity?.event_id);
@@ -2777,7 +2796,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             try {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
-              if (delivery.resource === "message") recordTake(session, delivery.id);
+              if (recordsTake(delivery)) recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               if (writeStillRunning(error)) {
@@ -2834,7 +2853,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            deliveredMessage
+            deliveredMessage,
+            cardTake
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
@@ -4237,14 +4257,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
   };
 
-  const settleAgentStreamTurn = (): void => {
-    const turn = agentStreamTurn;
+  /** Ends `turn`, the running turn unless named: a turn whose stop still withdraws ends once the
+   *  withdrawal does (`endStopWithdrawal`), which names the turn, since another session's turn may
+   *  have begun by then. */
+  const settleAgentStreamTurn = (turn = agentStreamTurn): void => {
     if (turn === undefined) return;
     if (turn.stop !== undefined && turn.stop.phase !== "waiting") {
       turn.stop.phase = "ended";
       return;
     }
-    agentStreamTurn = undefined;
+    if (agentStreamTurn === turn) agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (shuttingDown) return;
     publishAgentStreamTurn(turn.session);
@@ -4357,6 +4379,41 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  /** The turn whose stop waits for each input's take (`stop.taking`), by input. */
+  const stopTakes = new Map<PendingDispatchInput, AgentStreamTurn>();
+
+  const endStopWithdrawal = (
+    turn: AgentStreamTurn,
+    stop: NonNullable<AgentStreamTurn["stop"]>
+  ): void => {
+    const ended = stop.phase === "ended";
+    stop.phase = "waiting";
+    if (ended) settleAgentStreamTurn(turn);
+  };
+
+  /**
+   * Ends a stop's wait for the take of `input`, held under `held` by `owner`: an input that
+   * Dispatch accepted is withdrawn as `withdrawForStop` withdraws an accepted one, before its
+   * handoff reaches the host, and the stop answers once no take it waits for is left. Dispatch
+   * records the withdrawal of only the posts the answer names, so a take that failed names none.
+   */
+  const settleStopTake = (owner: Relay, held: DeliveryClaim, input: PendingDispatchInput): void => {
+    const turn = stopTakes.get(input);
+    const stop = turn?.stop;
+    if (turn === undefined || stop === undefined) return;
+    stopTakes.delete(input);
+    stop.taking.delete(input);
+    if (input.state === "accepted" && owner.pendingInputs.get(held) === input) {
+      const messageID = input.address.message_id;
+      input.cancellation.abort();
+      input.claim.releaseReservation();
+      owner.waitingHandoffs.delete(held);
+      stop.withdrawn.push(messageID);
+      finishStopWithdrawal(turn, new Map([[messageID, input]]), true);
+    }
+    if (stop.taking.size === 0) endStopWithdrawal(turn, stop);
+  };
+
   const interruptAgentStreamTurn = (
     session: string,
     turnId: string,
@@ -4390,7 +4447,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const abortCalled = turn.stop !== undefined;
-    turn.stop ??= { replies: [], withdrawn: [], phase: "withdrawing" };
+    turn.stop ??= { replies: [], withdrawn: [], taking: new Set(), phase: "withdrawing" };
     const stop = turn.stop;
     expireAgentStreamInterrupts(turn, stop);
     if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
@@ -4408,12 +4465,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (abortCalled) return;
     const withdrawal = withdrawForStop(context, turn);
     stop.withdrawn.push(...withdrawal.keys());
+    // A take still in flight has no accepted input to withdraw yet: the abort goes on now, and
+    // the stop's answer waits for the take (`settleStopTake`), within the take's own bound.
+    const owner = relay?.sessionID === turn.session ? relay : undefined;
+    for (const input of owner?.pendingInputs.values() ?? []) {
+      if (input.state !== "reserved") continue;
+      if (!acceptingDispatchAttempts.has(commandAnswerKey(input.address))) continue;
+      stop.taking.add(input);
+      stopTakes.set(input, turn);
+    }
     try {
       const pending = abort.call(context);
       finishStopWithdrawal(turn, withdrawal, true);
-      const ended = stop.phase === "ended";
-      stop.phase = "waiting";
-      if (ended) settleAgentStreamTurn();
+      if (stop.taking.size === 0) endStopWithdrawal(turn, stop);
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
           logger.warn("envoy: Oh My Pi's abort rejected", {
@@ -4425,6 +4489,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       finishStopWithdrawal(turn, withdrawal, false);
       stop.withdrawn.length = 0;
+      for (const input of stop.taking) stopTakes.delete(input);
+      stop.taking.clear();
       const ended = stop.phase === "ended";
       stop.phase = "waiting";
       clearTimeout(stop.timer);

@@ -205,15 +205,15 @@ export interface ClosingNote {
 }
 
 export function closeAccount(error: unknown, closingNote: ClosingNote): string {
-  const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
+  const posted = `the reason already landed as comment ${closingNote.id} (${closingNote.ref})`;
   const fix =
     error instanceof DispatchGatewayError && error.transient
       ? ""
       : "fix what refused the close, then ";
   const uncertain = writeMayHaveLanded(error);
   const account = uncertain
-    ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`
-    : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+    ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at comment ${closingNote.id}, since retrying this call posts its reason again`
+    : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at comment ${closingNote.id}`;
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
     additional: uncertain ? [undefined] : [],
   }).text;

@@ -18,40 +18,57 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	if message.ID == "" {
 		return "", errors.New("a system message needs the id it is stored under")
 	}
-	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
+	if posted, err := s.systemCommentPosted(ctx, actor, message); err != nil || posted {
 		return message.ID, err
 	}
-	input := createMessageInput{Body: message.Body}
-	delivery, err := validateCreateMessage(&input)
-	if err != nil {
-		return "", err
-	}
-	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	err := s.writeSystemComment(poolguard.WithTransactionTracking(ctx), actor, message)
 	if isUniqueViolation(err) {
-		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
+		if posted, readErr := s.systemCommentPosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("post a message on %s: %w", message.IssueKey, err)
+		return "", fmt.Errorf("post a comment on %s: %w", message.IssueKey, err)
 	}
-	return stored.ID, nil
+	return message.ID, nil
 }
 
-func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
+func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, message model.SystemMessage) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := s.lockIssue(ctx, tx, message.IssueKey); err != nil {
+		return err
+	}
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	created, stored, err := s.queueIssueCommentAs(ctx, tx, ledger, message.ID, message.IssueKey, actor, message.Body)
+	if err != nil {
+		return err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return err
+	}
+	s.publish(ctx, appendedEvents(created)...)
+	s.storeBodyDisplayTrees(ctx, message.ID, stored)
+	return nil
+}
+
+func (s *server) systemCommentPosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue *string
 	var kind, id string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
+		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from comments where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("read message %s: %w", message.ID, err)
+		return false, fmt.Errorf("read comment %s: %w", message.ID, err)
 	case issue == nil || *issue != message.IssueKey || kind != actor.Kind || id != actor.ID:
-		return false, fmt.Errorf("message %s is not %s's post on %s", message.ID, actor.ID, message.IssueKey)
+		return false, fmt.Errorf("comment %s is not %s's post on %s", message.ID, actor.ID, message.IssueKey)
 	}
 	return true, nil
 }

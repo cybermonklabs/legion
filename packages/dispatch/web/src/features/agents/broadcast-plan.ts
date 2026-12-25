@@ -6,6 +6,7 @@ import {
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { MODE_LABELS } from "../conversation/delivery";
+import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import type { AgentPart } from "../refs/AgentName";
 import { ownWords } from "../threads/quote-reply";
 
@@ -133,15 +134,15 @@ export interface RestoredBroadcast {
 
 export function composedBroadcast(
   composition: {
+    readonly body: string;
     readonly delivery: MessageDeliveryMode;
-    readonly draft: string;
     readonly restored: RestoredBroadcast | null;
     readonly selected: ReadonlySet<string>;
     readonly sendKey: string;
   },
   roster: BroadcastRoster
 ): ComposedBroadcast {
-  const { delivery, draft, restored, selected, sendKey } = composition;
+  const { body, delivery, restored, selected, sendKey } = composition;
   if (restored !== null) {
     return {
       input: restored.input,
@@ -151,7 +152,7 @@ export function composedBroadcast(
   }
   const plan = broadcastPlan(selected, roster, delivery);
   return {
-    input: { body: draft, delivery, session_ids: [...plan.recipients] },
+    input: { body, delivery, session_ids: [...plan.recipients] },
     key: sendKey,
     plan,
   };
@@ -198,6 +199,35 @@ function uncheckedLine(unchecked: readonly BroadcastUncheckedRecipient[]): Agent
   return parts;
 }
 
+function modeHint(
+  delivery: MessageDeliveryMode,
+  mode: MessageDeliveryMode,
+  count: number,
+  excluded: number
+): string {
+  const reach = excluded === 1 ? "which would reach it" : `which would reach ${count} of them`;
+  if (mode !== "steer") {
+    return `Starting the message with ${DELIVERY_COMMANDS[mode]} sends it as ${MODE_LABELS[mode]}, ${reach}.`;
+  }
+  const command = delivery === "steer" ? "" : `${DELIVERY_COMMANDS[delivery]} `;
+  return `Without ${command}in front it goes as ${MODE_LABELS.steer}, ${reach}.`;
+}
+
+function exclusionHint(
+  excluded: readonly BroadcastExclusionPlan[],
+  delivery: MessageDeliveryMode
+): string | null {
+  const lacking = excluded.flatMap(({ agent }) =>
+    agent === undefined || (agent.capabilities ?? []).includes(delivery) ? [] : [agent]
+  );
+  let best: { count: number; mode: MessageDeliveryMode } | undefined;
+  for (const mode of DELIVERY_CAPABILITIES) {
+    if (mode === delivery) continue;
+    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
+    if (count > (best?.count ?? 0)) best = { count, mode };
+  }
+  return best === undefined ? null : modeHint(delivery, best.mode, best.count, excluded.length);
+}
 export function broadcastSendState(
   { excluded, recipients, unchecked }: BroadcastPlan,
   delivery: MessageDeliveryMode,
@@ -208,9 +238,10 @@ export function broadcastSendState(
     const limit = `At most ${MAX_BROADCAST_RECIPIENTS} recipients per broadcast; this one would reach ${recipients.length}.`;
     return { label, notice: [limit], refusal: [limit], refusalOnNotice: true };
   }
+  const hint = exclusionHint(excluded, delivery);
   if (recipients.length > 0) {
     const lines = [
-      ...(excluded.length === 0 ? [] : [exclusionLine(excluded, null)]),
+      ...(excluded.length === 0 ? [] : [exclusionLine(excluded, hint)]),
       ...(unchecked.length === 0 ? [] : [uncheckedLine(unchecked)]),
     ];
     return {
@@ -223,19 +254,6 @@ export function broadcastSendState(
       refusalOnNotice: false,
     };
   }
-  const lacking = excluded.flatMap((item) => (item.agent === undefined ? [] : [item.agent]));
-  let best: { count: number; mode: MessageDeliveryMode } | undefined;
-  for (const mode of DELIVERY_CAPABILITIES) {
-    if (mode === delivery) continue;
-    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
-    if (count > (best?.count ?? 0)) best = { count, mode };
-  }
-  const hint =
-    best === undefined
-      ? null
-      : excluded.length === 1
-        ? `Sending as ${MODE_LABELS[best.mode]} would reach it.`
-        : `Sending as ${MODE_LABELS[best.mode]} would reach ${best.count} of them.`;
   const nobody = exclusionLine(excluded, hint);
   return { label: "No recipient", notice: nobody, refusal: nobody, refusalOnNotice: true };
 }

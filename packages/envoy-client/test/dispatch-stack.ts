@@ -29,7 +29,24 @@ export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 export interface DispatchStack {
   readonly url: string;
   readonly token: string;
+  readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
+  startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
+  /** Stops the first server, the one `url` and `log` name; the database and each server
+   *  `startProcess` started go on. */
+  stopFirst(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface DispatchProcessOptions {
+  readonly binary: string;
+  readonly identity?: DispatchIdentity;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface DispatchProcess {
+  readonly url: string;
+  readonly log: string;
   stop(): Promise<void>;
 }
 
@@ -50,6 +67,8 @@ export interface DispatchStackOptions {
   readonly work: string;
   readonly identity?: DispatchIdentity;
   readonly binary?: string;
+  readonly webDist?: string;
+  readonly nats?: string;
   readonly checkout?: string;
   readonly server?: string;
   readonly buildEnv?: Readonly<Record<string, string>>;
@@ -113,7 +132,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
   const module = path.join(root, "packages", "envoy");
-  const webDist = path.join(root, "packages", "dispatch", "web", "dist");
+  const webDist = options.webDist ?? path.join(root, "packages", "dispatch", "web", "dist");
   if (options.server !== undefined && options.buildEnv !== undefined) {
     throw new Error(
       "the Dispatch stack builds nothing when it is given a prebuilt server, so it takes no buildEnv"
@@ -132,33 +151,34 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
     throw error;
   }
-  let child: Subprocess | undefined;
+  const token = fixtureSecret("dsp");
+  // Every server the stack runs, the first one last: a later one stops before the server whose
+  // database it shares, and all of them before the database goes.
+  const children: Subprocess[] = [];
+  const stopChild = async (child: Subprocess): Promise<void> => {
+    const at = children.indexOf(child);
+    if (at === -1) return;
+    children.splice(at, 1);
+    // SIGINT is the stop the server takes: it closes its listener and its pool on it.
+    await stopProcess(child, "SIGINT");
+  };
   const stop = async (): Promise<void> => {
     try {
-      if (child !== undefined) {
-        const stopping = child;
-        child = undefined;
-        await stopProcess(stopping, "SIGINT");
-      }
+      for (const child of [...children].reverse()) await stopChild(child);
     } finally {
       await database.drop();
     }
   };
-  try {
-    const server =
-      prebuilt ??
-      options.binary ??
-      (await buildDispatchServer({
-        bin: path.join(work, "bin"),
-        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
-        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }));
-    options.signal?.throwIfAborted();
-    const token = fixtureSecret("dsp");
-    const home = path.join(work, "home");
-    mkdirSync(home);
-    const log = path.join(work, "dispatch.log");
+  /** Starts `server` in `directory` (its home and its log) and resolves once it answers. */
+  const serve = async (
+    server: string,
+    directory: string,
+    identity: DispatchIdentity | undefined,
+    env: Readonly<Record<string, string>>
+  ): Promise<{ readonly child: Subprocess; readonly url: string; readonly log: string }> => {
+    const home = path.join(directory, "home");
+    mkdirSync(home, { recursive: true });
+    const log = path.join(directory, "dispatch.log");
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
@@ -171,9 +191,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           token,
           port,
           webDist,
-          identity: options.identity,
+          identity,
+          nats: options.nats,
         });
-        for (const [name, value] of Object.entries(options.env ?? {})) {
+        for (const [name, value] of Object.entries(env)) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
               `the Dispatch stack sets ${name} itself; a caller's env may not replace it`
@@ -189,7 +210,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         };
       }
     );
-    child = started.child;
+    children.push(started.child);
     const url = `http://127.0.0.1:${started.port}`;
     await untilStopped(options.signal, () =>
       untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
@@ -199,9 +220,25 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
+    return { child: started.child, url, log };
+  };
+  try {
+    const server =
+      prebuilt ??
+      options.binary ??
+      (await buildDispatchServer({
+        bin: path.join(work, "bin"),
+        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
+        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }));
+    options.signal?.throwIfAborted();
+    const first = await serve(server, work, options.identity, options.env ?? {});
+    let processes = 0;
     return {
-      url,
+      url: first.url,
       token,
+      log: first.log,
       async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
         const connection = new SQL(database.url);
         try {
@@ -210,6 +247,17 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           await connection.close();
         }
       },
+      async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
+        processes += 1;
+        const started = await serve(
+          prebuiltServer(added.binary),
+          path.join(work, `process-${processes}`),
+          added.identity ?? options.identity,
+          { ...options.env, ...added.env }
+        );
+        return { url: started.url, log: started.log, stop: () => stopChild(started.child) };
+      },
+      stopFirst: () => stopChild(first.child),
       stop,
     };
   } catch (error) {

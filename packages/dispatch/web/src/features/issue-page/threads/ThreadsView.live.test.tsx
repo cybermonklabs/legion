@@ -11,7 +11,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
@@ -35,12 +35,17 @@ import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
-import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  releaseOneFirstPage,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 const READER = "alice";
 
@@ -224,18 +229,14 @@ function answerServer(start: Partial<Server>): Server {
   answerThreads();
   answerRequests(
     http.get("/api/v1/issues/:key/comments", async ({ request }) => {
-      if (new URL(request.url).searchParams.has("before")) {
+      const query = new URL(request.url).searchParams;
+      if (query.get("person") === "none") return Response.json(movedThreadPage(server.agents));
+      if (query.has("before")) {
         return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
       }
       await server.commentsHeld;
-      return Response.json(server.comments);
-    }),
-    http.get("/api/v1/issues/:key/messages", async ({ request }) => {
-      if (new URL(request.url).searchParams.get("person") === "none") {
-        return Response.json(server.agents);
-      }
       await server.messagesHeld;
-      return Response.json(server.messages);
+      return Response.json(releaseOneFirstPage(server.comments, server.messages));
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
@@ -447,11 +448,7 @@ describe("live updates (R14)", () => {
   test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
-    const lookups = [
-      spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getMessageThread"),
-    ];
+    const lookups = [spyOn(api, "getAsk"), spyOn(api, "getComment")];
     const joined = Promise.withResolvers<void>();
     const reply: MessageThreadRow["message"] = {
       ...(AGENTS_ROW?.replies?.[0] as MessageThreadRow["message"]),
@@ -507,7 +504,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a thread between agents whose message lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
+  test("a thread between agents whose comment lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -515,15 +512,13 @@ describe("live updates (R14)", () => {
         },
       })
     );
-    let messageReads = 0;
+    let commentReads = 0;
     answerRequests(
       http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-      http.get("/api/v1/comments/:id", ({ params }) =>
-        params.id === AGENTS ? Response.json(comment404Body, { status: 404 }) : undefined
-      ),
-      http.get("/api/v1/messages/:id", () => {
-        messageReads += 1;
-        return Response.json(message404Body, { status: 503 });
+      http.get("/api/v1/comments/:id", ({ params }) => {
+        if (params.id !== AGENTS) return undefined;
+        commentReads += 1;
+        return Response.json(comment404Body, { status: 503 });
       })
     );
     const drawn = drawAt(threadsAt(AGENTS), client);
@@ -554,7 +549,7 @@ describe("live updates (R14)", () => {
           ANSWER_LINES.threads_unreadable
         )
       );
-      expect(messageReads, "the message lookup was not read past its retries").toBe(3);
+      expect(commentReads, "the comment lookup was not read past its retries").toBe(3);
       await user.click(choice(THREADS_WORDS.choices.agents));
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
       const opened = record();
@@ -584,7 +579,7 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
       expect(slips, "the main column drew the failed read or no record for a moment").toEqual([]);
-      expect(messageReads, "the failed lookup was read again while a page held the record").toBe(3);
+      expect(commentReads, "the failed lookup was read again while a page held the record").toBe(3);
     } finally {
       watch?.disconnect();
       joined.resolve();
@@ -708,7 +703,12 @@ describe("live updates (R14)", () => {
     const event = commentEvent(reply, []);
     let watch: RowWatch | undefined;
     try {
-      const paged = await pageAll(user);
+      await pageAll(user);
+      await user.click(showNext());
+      await waitFor(() =>
+        expect(rowIds(), "the comments' second page was not read").toContain(POST.comment.id)
+      );
+      const paged = rowIds();
       watch = watchRows();
       drawn.server.comments = commentsWith(QUIET, reply);
       drawn.server.commentsNext = null;

@@ -105,11 +105,6 @@ export function IssueHistory({
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
   const asks = useQuery({
     queryFn: () => api.listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
@@ -157,7 +152,6 @@ export function IssueHistory({
       lastReadSeq: visitMark,
       ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
-      messages: messages.data,
       runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
@@ -173,7 +167,6 @@ export function IssueHistory({
     issueKey,
     kept,
     loadedFrom,
-    messages.data,
     refusesCheck,
     results.data,
     runs.data,
@@ -192,7 +185,6 @@ export function IssueHistory({
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
-    messages.status !== "pending" &&
     asks.status !== "pending" &&
     timelineAnswered;
   const [asked, setAsked] = useState(false);
@@ -253,7 +245,6 @@ export function IssueHistory({
   const seeksThread =
     ((item !== undefined && itemPlace === undefined) || landingUnread) &&
     comments.data !== undefined &&
-    messages.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
     !readFailed;

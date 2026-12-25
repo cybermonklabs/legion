@@ -3,10 +3,13 @@ package model
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
@@ -68,7 +71,8 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent, and the relay checks the clock again before sending.
+	// when it selects an intent (IntentBoundSQL), and the relay checks the clock again before
+	// sending (Bound).
 	PastBound bool
 }
 
@@ -77,9 +81,44 @@ func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
-// settles failed without another send, whether or not it was tried before.
+// IntentMaxRetryAge is the bound of an intent the relay first tried within it of the intent's
+// commit: still pending at its commit plus IntentMaxRetryAge, it settles failed with no further
+// send. It lies inside the stream's duplicate window (contracts.DeliveryDuplicateWindow), so a send
+// the relay makes before it gives up stores no second copy. Every other intent - one never tried,
+// or one first tried later, held while a process of a build before release 1 served - keeps the
+// duplicate window's bound (Bound), one bound for both builds.
 const IntentMaxRetryAge = 24 * time.Hour
+
+// Bound is the moment the relay gives intent up, and the length of the bound that applies, given
+// its first try (firstTry; nil for an intent never tried) and its attempt row's creation
+// (attemptCreated; zero where the caller has not read it): its commit plus IntentMaxRetryAge for
+// an intent first tried before that moment, and otherwise the earlier of its commit and its
+// attempt's creation plus contracts.DeliveryDuplicateWindow, inside which the listener still
+// drops a repeat of its key. IntentBoundSQL is the same rule on the database.
+func (intent DeliveryIntent) Bound(firstTry *time.Time, attemptCreated time.Time) (time.Time, time.Duration) {
+	if firstTry != nil && firstTry.Before(intent.CreatedAt.Add(IntentMaxRetryAge)) {
+		return intent.CreatedAt.Add(IntentMaxRetryAge), IntentMaxRetryAge
+	}
+	from := intent.CreatedAt
+	if !attemptCreated.IsZero() && attemptCreated.Before(from) {
+		from = attemptCreated
+	}
+	return from.Add(contracts.DeliveryDuplicateWindow), contracts.DeliveryDuplicateWindow
+}
+
+// IntentBoundSQL is Bound over the delivery_intents row named row, on the database's clock: the
+// moment its relay gives it up, its attempt's creation read from comment_deliveries, which holds
+// every attempt of every post kind (a message's and a broadcast copy's under its target, by the
+// mirror).
+func IntentBoundSQL(row string) string {
+	day := strconv.FormatInt(int64(IntentMaxRetryAge/time.Second), 10)
+	return `(case when ` + row + `.first_tried_at is not null and ` + row + `.first_tried_at < ` + row + `.created_at + interval '` + day + ` seconds'
+		then ` + row + `.created_at + interval '` + day + ` seconds'
+		else least(` + row + `.created_at, (select bound_attempt.created_at from comment_deliveries bound_attempt
+		      where bound_attempt.comment_id = ` + row + `.post_id and bound_attempt.target = ` + row + `.target
+		        and bound_attempt.attempt = ` + row + `.attempt)) + interval '` +
+		strconv.FormatInt(int64(contracts.DeliveryDuplicateWindow/time.Second), 10) + ` seconds' end)`
+}
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (

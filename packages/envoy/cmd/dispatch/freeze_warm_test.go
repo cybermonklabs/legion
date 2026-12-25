@@ -172,7 +172,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+		"comment_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
 	}
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
@@ -281,9 +281,11 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
 		},
 		{
+			// A message is a moved post: the mirror carries its owed windows to its comment, whose
+			// window probe reads them.
 			name:  "message_windows",
 			id:    items[refs.ItemMessage],
-			probe: "message_windows_empty",
+			probe: "comment_windows_empty",
 			owe:   `update message_block_state set windows_owed_at = now() where message_id = $1::uuid`,
 			clear: `update message_block_state set windows_owed_at = null where message_id = $1::uuid`,
 		},

@@ -24,9 +24,8 @@ func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 	documentKind := refs.DocumentWindowKind
 	askKind := refs.ItemAsk.WindowKind()
 	commentKind := refs.ItemComment.WindowKind()
-	messageKind := refs.ItemMessage.WindowKind()
 	counts := searchPlan{Scale: sizes.Scale, Kinds: map[string]int{
-		"issue": 0, documentKind: 0, askKind: 0, commentKind: 0, messageKind: 0,
+		"issue": 0, documentKind: 0, askKind: 0, commentKind: 0,
 	}}
 
 	for range r.plan.components {
@@ -83,12 +82,14 @@ func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 		}
 		counts.Kinds[commentKind] += itemWindowCount(title, itemblocks.Split(body))
 	}
+	// A post of an issue thread is an issue comment (writeMessages), so its windows are of the
+	// comment kind.
 	for _, message := range r.plan.messages {
 		if err := ctx.Err(); err != nil {
 			return searchPlan{}, err
 		}
 		body, _ := r.drawMessage(message)
-		counts.Kinds[messageKind] += itemWindowCount(issueTitles[message.Issue], itemblocks.Split(body))
+		counts.Kinds[commentKind] += itemWindowCount(issueTitles[message.Issue], itemblocks.Split(body))
 	}
 
 	deliveries := r.expertPressDeliveries

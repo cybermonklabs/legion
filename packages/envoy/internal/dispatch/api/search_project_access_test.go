@@ -64,20 +64,26 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	if vault {
 		projects = append(projects, "VAULT")
 	}
-	axis := 2
-	near := func() []float32 {
-		axis++
-		return angledVector(0.9, axis)
+	// Each item takes the vector of its place in its project, each nearer the query than the next,
+	// so no two of a project's items tie on meaning: a tie falls to the items' random ids, which
+	// the two fixtures do not share. The fake embedder keys a vector by its text, and the two
+	// projects' items share their texts, so a place takes one vector in both projects, and OPEN's
+	// items take the same vectors in both fixtures.
+	near := func(place int) []float32 {
+		return angledVector(0.95-0.002*float64(place), place+3)
 	}
 	type window struct{ kind, owner string }
-	var windows []window
+	var windows [][]window
+	title, spec := "The "+projectAccessWord+" survey", "Notes on the "+projectAccessWord+" survey."
+	embedder.vectors[issueEmbeddingText(title, spec)] = near(0)
 	for _, project := range projects {
-		title, spec := "The "+projectAccessWord+" survey", "Notes on the "+projectAccessWord+" survey."
 		issue := createInteractionIssue(t, handler, project, title, spec)
-		embedder.vectors[issueEmbeddingText(title, spec)] = near()
 		ask := createSearchAsk(t, handler, issue.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")
 		answerSearchAsk(t, handler, ask, map[string]any{"text": "In the " + projectAccessWord + " shed."})
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + projectAccessWord + " arrived."}, "alice")
+		// The message is a comment of the issue, as the comment below is, with its issue's recency;
+		// its body differs in length from the comment's so their keyword scores never tie, and their
+		// order is no matter of their random ids, which the two fixtures do not share.
+		message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + projectAccessWord + " arrived at the north quay."}, "alice")
 		comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A note on the " + projectAccessWord + "."}, "alice")
 		document := createProjectDocument(t, handler, project, "Handbook", "# Handbook\n\nThe "+projectAccessWord+" handbook.\n")
 		documentComment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
@@ -93,17 +99,19 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		documentCommentID := decodeBody[model.Comment](t, documentComment).ID
 		documentAskID := decodeBody[model.Ask](t, documentAsk).ID
 		fixture.items[project] = []string{
-			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "message " + message.ID,
+			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "comment " + message.ID,
 			"comment " + comment.ID, "document " + document.ID, "comment " + documentCommentID, "ask " + documentAskID,
 		}
-		windows = append(windows, window{"ask_part", "ask/" + ask}, window{"message_block", "message/" + message.ID},
-			window{"comment_block", "comment/" + comment.ID}, window{"comment_block", "comment/" + documentCommentID},
-			window{"ask_part", "ask/" + documentAskID}, window{"document_block", issue.PrimaryArtifactID},
-			window{"document_block", document.ID})
+		windows = append(windows, []window{{"ask_part", "ask/" + ask}, {"comment_block", "comment/" + message.ID},
+			{"comment_block", "comment/" + comment.ID}, {"comment_block", "comment/" + documentCommentID},
+			{"ask_part", "ask/" + documentAskID}, {"document_block", issue.PrimaryArtifactID},
+			{"document_block", document.ID}})
 	}
 	windowOwedOwners(t, deps)
-	for _, window := range windows {
-		embedWindowsAs(t, database, embedder, window.kind, window.owner, near())
+	for _, project := range windows {
+		for place, window := range project {
+			embedWindowsAs(t, database, embedder, window.kind, window.owner, near(place+1))
+		}
 	}
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
@@ -393,7 +401,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false, nil)
 			return err
 		}},
 		{"other projects", func() error {

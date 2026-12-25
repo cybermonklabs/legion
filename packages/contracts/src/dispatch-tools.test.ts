@@ -199,6 +199,13 @@ const ISSUE_UPDATE_DONE_RULE =
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
+const COMMENT_OWNER_RULE =
+  "Exactly one of issue and project is required, unless session names the session a direct post goes to or reply_to alone names the comment it answers; with project, artifact names the document.";
+const COMMENT_SESSION_RULE =
+  "session stands alone: a direct post belongs to that session's own conversation, so name no issue, project, artifact, quote, ref, reply_to_ask or turn with it.";
+const READ_COMMENT_RULE =
+  "comment stands alone: it names the conversation, so name no issue, project, artifact, ref or message with it.";
+
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
     expect(schemaApi.number({ int: true }).safeParse(1.5).success).toBe(false);
@@ -737,6 +744,87 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_comment takes session alone as its owner, with reply_to, a delivery mode and a mention", () => {
+    const schema = schemaFor("dispatch_comment");
+    const post = { session: "ses-b", body: "Is the dashboard still down?" };
+
+    expect(schema.safeParse(post).success).toBe(true);
+    expect(schema.safeParse({ ...post, delivery: "btw" }).success).toBe(true);
+    expect(schema.safeParse({ ...post, reply_to: "comment-1" }).success).toBe(true);
+    expect(schema.safeParse({ ...post, mentions: ["session:ses-c"] }).success).toBe(true);
+    expect(schema.safeParse({ ...post, mentions: ["role:architect"] }).success).toBe(true);
+    expect(schema.safeParse({ ...post, session: "" }).success).toBe(false);
+    expect(schema.safeParse({ ...post, delivery: "shout" }).success).toBe(false);
+    for (const beside of [
+      { issue: "DSP-1" },
+      { project: "CORE" },
+      { artifact: "spec" },
+      { quote: "the dashboard" },
+      { ref: "dispatch://DSP-1" },
+      { reply_to_ask: "ask-1" },
+      { turn: "agent" },
+    ]) {
+      const refused = schema.safeParse({ ...post, ...beside });
+      expect(refused.success, JSON.stringify(beside)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(beside)
+      ).toEqual([COMMENT_SESSION_RULE]);
+    }
+  });
+
+  test("dispatch_comment takes a bare reply_to as its owner", () => {
+    const schema = schemaFor("dispatch_comment");
+    const reply = { reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c", body: "On it." };
+
+    expect(schema.safeParse(reply).success).toBe(true);
+    expect(schema.safeParse({ ...reply, delivery: "aside" }).success).toBe(true);
+    expect(schema.safeParse({ ...reply, issue: "DSP-1" }).success).toBe(true);
+    for (const call of [
+      { ...reply, artifact: "spec" },
+      { ...reply, quote: "the dashboard" },
+      { reply_to_ask: "ask-1", body: "On it." },
+    ]) {
+      const refused = schema.safeParse(call);
+      expect(refused.success, JSON.stringify(call)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual([COMMENT_OWNER_RULE]);
+    }
+  });
+
+  test("dispatch_comment takes the delivery mode its mentions are sent in", () => {
+    const schema = schemaFor("dispatch_comment");
+    const comment = { issue: "DSP-1", body: "Over to you.", mentions: ["role:architect"] };
+
+    for (const delivery of ["btw", "aside", "steer"]) {
+      expect(schema.safeParse({ ...comment, delivery }).success, delivery).toBe(true);
+    }
+    expect(schema.safeParse({ ...comment, delivery: "shout" }).success).toBe(false);
+  });
+
+  test("dispatch_read reads a comment's conversation by comment id alone", () => {
+    const schema = schemaFor("dispatch_read");
+    const comment = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+
+    expect(schema.safeParse({ comment }).success).toBe(true);
+    for (const beside of [
+      { issue: "DSP-1" },
+      { project: "CORE", artifact: "runbook" },
+      { ref: "dispatch://DSP-1" },
+    ]) {
+      const refused = schema.safeParse({ comment, ...beside });
+      expect(refused.success, JSON.stringify(beside)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(beside)
+      ).toEqual([READ_COMMENT_RULE]);
+    }
+    expect(schema.safeParse({ comment, history: true }).success).toBe(false);
+    expect(schema.safeParse({ comment, message: comment }).success).toBe(false);
+  });
+
   test("dispatch_read reads a direct-message conversation by message id alone", () => {
     const schema = schemaFor("dispatch_read");
     const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
@@ -944,17 +1032,18 @@ describe("dispatchToolSpecs", () => {
       "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
     const artifactOwner =
       "Exactly one of issue and project is required; with project, artifact names the document.";
+    const commentOwner = COMMENT_OWNER_RULE;
     const notMarkdownName =
       "a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and \"rows.jsonl\" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.";
     const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
     const readOwner =
       "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
     const readMessage =
-      "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
+      "message stands alone: it names the conversation, so name no issue, project, artifact, ref or comment with it.";
     for (const [tool, args, refusal] of [
       ["dispatch_comment", { issue: "DSP-1", body: "y", turn: "agent" }, turn],
-      ["dispatch_comment", { body: "y", turn: "agent" }, `${artifactOwner} ${turn}`],
-      ["dispatch_comment", { body: "y" }, artifactOwner],
+      ["dispatch_comment", { body: "y", turn: "agent" }, `${commentOwner} ${turn}`],
+      ["dispatch_comment", { body: "y" }, commentOwner],
       ["dispatch_doc_edit", { issue: "DSP-1", ...edit, precondition: {} }, precondition],
       ["dispatch_doc_edit", { ...edit }, artifactOwner],
       ["dispatch_artifact", { issue: "DSP-1", name: "n", path: "p", content: "c" }, source],
@@ -967,6 +1056,7 @@ describe("dispatchToolSpecs", () => {
       ],
       ["dispatch_read", { issue: "DSP-1", message: "m" }, readMessage],
       ["dispatch_read", {}, readOwner],
+      ["dispatch_read", { issue: "DSP-1", comment: "c" }, READ_COMMENT_RULE],
     ] as const) {
       const result = schemaFor(tool).safeParse(args);
       expect(result.success, `${tool} ${JSON.stringify(args)}`).toBe(false);

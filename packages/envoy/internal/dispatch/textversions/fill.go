@@ -394,11 +394,12 @@ const askBodySQL = `(e.payload->>'question') || ' ' || ask_search_suffix(e.paylo
 // readEventsQuery reads one batch's events: those above the cursor ($1) and at or below the safe
 // horizon ($2), in id order, at most $3 of them, and of those the first whose bytes come to at
 // most $4, the first one whatever its size. Of an event of a type a rule reads ($5) it counts the
-// bytes of its payload and, of a post whose event cut its body, that body as the post's present
-// row holds it: the read's part of the batch's bound, which batchBytes states. Of an ask's event
-// ($6, askTypes) it reads the ask's body (askBodySQL), and null of every other event. Each read
-// of a payload's value as a uuid is guarded by Postgres's own uuid input (pg_input_is_valid), so
-// a payload no rule can read reaches the rules, which name it, rather than failing the statement.
+// bytes of its payload and, of a post whose event cut its body, that body as its comment's present
+// row holds it, a message's included: the read's part of the batch's bound, which batchBytes
+// states. Of an ask's event ($6, askTypes) it reads the ask's body (askBodySQL), and null of every
+// other event. Each read of a payload's value as a uuid is guarded by Postgres's own uuid input
+// (pg_input_is_valid), so a payload no rule can read reaches the rules, which name it, rather than
+// failing the statement.
 // The rules' guard (isUUID) passes only the canonical form, a subset of the forms Postgres reads
 // that holds each form a Dispatch writer writes: an id of any other form, even one Postgres
 // reads, stops the fill at its event, named. Its project is the one the log names for it: its
@@ -432,13 +433,9 @@ with candidates as (
               case when e.type = any($5::text[])
                         and e.payload->>'body_truncated' = 'true'
                         and pg_input_is_valid(e.payload->>'id', 'uuid')
-                   then coalesce(case when e.type like 'comment.%'
-                                        then (select octet_length(c.body) from public.comments c
-                                               where c.id = (e.payload->>'id')::uuid)
-                                      when e.type like 'message.%'
-                                        then (select octet_length(m.body) from public.messages m
-                                               where m.id = (e.payload->>'id')::uuid)
-                                 end, 0)
+                        and (e.type like 'comment.%' or e.type like 'message.%')
+                   then coalesce((select octet_length(c.body) from public.comments c
+                                   where c.id = (e.payload->>'id')::uuid), 0)
                    else 0 end as row_body_size
          from public.events e
         where e.id > $1 and e.id <= $2`
@@ -584,8 +581,8 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 // made with the functions the items' own search triggers call, so the vector of a version of an
 // unchanged item equals the item's search column: an issue's from its key, its title and the text
 // of the version of its primary document the row names (issue_search_vector, 20261105145242;
-// versions.Form.TextOf), and a comment's, a message's or an ask's from its body (search_vector
-// over search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
+// versions.Form.TextOf), and a comment's or an ask's from its body (search_vector over
+// search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
 // options and the answer that the ask's trigger reads too, as readEventsQuery made it
 // (askBodySQL).
 func insertVersionsQuery(form versions.Form) string {

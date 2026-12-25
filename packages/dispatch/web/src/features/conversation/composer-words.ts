@@ -14,11 +14,6 @@ export const COMPOSER_WORDS = {
       many: " advertise no delivery mode, so sending it records a failed attempt. ",
       one: " advertises no delivery mode, so sending it records a failed attempt. ",
     },
-    plain: {
-      after: { many: " do not advertise Send.", one: " does not advertise Send." },
-      before: "Sending as ",
-      between: ": ",
-    },
     unsupported: {
       after: ", so sending it records a failed attempt.",
       before: { many: " do not advertise ", one: " does not advertise " },

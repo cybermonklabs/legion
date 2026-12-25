@@ -1085,7 +1085,6 @@ func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 
 const answerEndedQuery = `
 	select exists (select 1 from comments where id = any($1::uuid[]) and deleted_at is not null)
-	    or exists (select 1 from messages where id = any($1::uuid[]) and deleted_at is not null)
 	    or exists (
 	        select 1 from unnest($2::uuid[], $3::bigint[]) held (artifact_id, number)
 	        join artifact_versions v on v.artifact_id = held.artifact_id and v.number = held.number

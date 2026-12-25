@@ -2,14 +2,16 @@ package censustest
 
 var ProjectedColumns = map[string]map[string]string{
 	"comments": {
-		"id":           "the comment's node, as its address",
-		"node_kind":    "the row's node",
-		"node_address": "the row's node",
-		"created_at":   "the comment's node, as its made_at, and its tuples, as their time",
-		"author":       "the comment's authored_by tuple, and its node, as its made_by",
-		"anchor":       "the comment's anchored_to tuple",
-		"artifact_id":  "the comment's owned_by tuple",
-		"issue_key":    "the comment's tuples, as the event that is their cause",
+		"id":                "the comment's node, as its address",
+		"node_kind":         "the row's node",
+		"node_address":      "the row's node",
+		"created_at":        "the comment's node, as its made_at, and its tuples, as their time",
+		"author":            "the comment's authored_by tuple, and its node, as its made_by",
+		"anchor":            "the comment's anchored_to tuple",
+		"artifact_id":       "the comment's owned_by tuple",
+		"issue_key":         "the comment's tuples, as the event that is their cause",
+		"direct_session_id": "the comment's node, as one of its parties",
+		"moved":             "the comment's node, as the one the comment pass owes a row that names none",
 	},
 	"document_blocks": {
 		"node_kind":       "the row's node",

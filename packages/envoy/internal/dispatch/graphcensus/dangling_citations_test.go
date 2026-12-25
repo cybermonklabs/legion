@@ -288,3 +288,50 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 		t.Fatalf("after the move and the return the counter reads moved %v and returning %v, want none of either", moved, returning)
 	}
 }
+
+// Every stored message is a comment with the same id, and the mirror gives a moved post's own
+// references and its blocks' links the comment side as well, so the counter reads a moved post's
+// citation once, as the comment's. Of two moved issue messages that cite the returning ask's old
+// address, one cites it from its text and the other from one of its blocks.
+func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	fixture := seedRestoreFixture(t, database)
+	returningAddress := fixture.spec.refKey + "#ask-a"
+	message := func(body string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1) returning id::text
+		`, body).Scan(&id); err != nil {
+			t.Fatalf("write the message %q: %v", body, err)
+		}
+		return id
+	}
+	fromText := message("Its text cites the returning ask.")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'block', $2)
+	`, fromText, returningAddress); err != nil {
+		t.Fatalf("cite %s from the text of message %s: %v", returningAddress, fromText, err)
+	}
+	fromBlock := message("Its block cites the returning ask.")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'Its block cites', now(), now())
+	`, fromBlock); err != nil {
+		t.Fatalf("index the block of message %s: %v", fromBlock, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'block', $2)
+	`, fromBlock, returningAddress); err != nil {
+		t.Fatalf("cite %s from the block of message %s: %v", returningAddress, fromBlock, err)
+	}
+
+	_, returning := danglingOf(t, database, declining())
+	want := []string{"comment:" + fromText + " -> " + returningAddress, "comment:" + fromBlock + " -> " + returningAddress}
+	slices.Sort(want)
+	if !reflect.DeepEqual(returning, want) {
+		t.Fatalf("the counter reads the returning set %v, want each moved post once, as its comment: %v", returning, want)
+	}
+}

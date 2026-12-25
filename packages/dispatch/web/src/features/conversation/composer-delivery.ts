@@ -4,7 +4,7 @@ import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
-import { deliveryModesOf, plainDelivery } from "./delivery";
+import { deliveryModesOf } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
 export function oneOrMany(named: readonly unknown[]): "many" | "one" {
@@ -20,9 +20,7 @@ export function effectiveTargetsOf(
   parties: Pick<DraftParties, "targets">
 ): readonly string[] {
   if (owner.kind === "session") return [`session:${owner.sessionId}`];
-  if (replyTo?.parentKind === "message" && replyTo.thread !== undefined) {
-    return [replyTo.thread.target];
-  }
+  if (replyTo?.thread !== undefined) return [replyTo.thread.target];
   return parties.targets;
 }
 
@@ -38,8 +36,7 @@ export function resolvePlainDelivery(
     const option = options.find((candidate) => candidate.target === target);
     if (option !== undefined) targetOptions.push(option);
   }
-  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
-  return { targetOptions, plainMode };
+  return { targetOptions, plainMode: "steer" as const };
 }
 
 interface InheritedDeliveryInput {
@@ -50,11 +47,6 @@ interface InheritedDeliveryInput {
   readonly replyTo: DeliveryReply;
 }
 
-interface OutboundDeliveryInput extends InheritedDeliveryInput {
-  readonly body: string;
-  readonly targetOptions: readonly DeliveryOption[];
-}
-
 function inheritedDeliveryOf({
   heldPicked,
   owner,
@@ -63,8 +55,9 @@ function inheritedDeliveryOf({
   replyTo,
 }: InheritedDeliveryInput): DeliveryCapability | undefined {
   if (heldPicked !== undefined) return heldPicked;
-  if (owner.kind === "session") return replyTo?.thread?.delivery ?? plainMode;
-  if (replyTo?.parentKind === "message") return replyTo.thread?.delivery;
+  if (owner.kind === "session" || replyTo?.thread !== undefined) {
+    return replyTo?.thread?.delivery ?? plainMode;
+  }
   return parties.named ? plainMode : undefined;
 }
 
@@ -75,34 +68,10 @@ export function resolveOutbound(preparedBody: string, input: InheritedDeliveryIn
     : { body: preparedBody, delivery: heldPicked };
 }
 
-function plainNoticeOf(
-  sendsPlain: boolean,
-  plainMode: DeliveryCapability,
+export function resolveOutboundDelivery(
   outbound: DeliveryPlan,
-  body: string,
   targetOptions: readonly DeliveryOption[]
-): DeliveryOption[] {
-  if (
-    !sendsPlain ||
-    plainMode === "steer" ||
-    outbound.delivery !== plainMode ||
-    outbound.body !== body
-  ) {
-    return [];
-  }
-  return targetOptions.filter(
-    (option) =>
-      deliveryModesOf(option.capabilities).length > 0 && !option.capabilities.includes("steer")
-  );
-}
-
-export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
-  const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions } = input;
-  const sendsPlain =
-    heldPicked === undefined &&
-    (owner.kind === "session"
-      ? replyTo?.thread?.delivery === undefined
-      : replyTo?.parentKind !== "message" && parties.named);
+) {
   const outboundMode = outbound.delivery;
   const unsupportedOptions =
     outboundMode === undefined
@@ -112,7 +81,6 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
   const deaf =
     unsupported &&
     unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
-  const plainNotice = plainNoticeOf(sendsPlain, plainMode, outbound, body, targetOptions);
   const alternatives = (["btw", "aside"] as const).filter(
     (mode) =>
       unsupported &&
@@ -124,7 +92,6 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
     unsupportedOptions,
     unsupported,
     deaf,
-    plainNotice,
     alternatives,
   };
 }

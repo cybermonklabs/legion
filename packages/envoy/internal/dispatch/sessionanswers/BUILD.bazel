@@ -34,6 +34,7 @@ go_test(
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
+        "answers_flag_test.go",
         "changes_test.go",
         "latency_test.go",
         "main_query_test.go",

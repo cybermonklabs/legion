@@ -167,9 +167,6 @@ function serve(store: Store): void {
     }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
-      throw new Error("no thread read here");
     })
   );
   answerRequests(

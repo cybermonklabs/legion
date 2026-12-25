@@ -77,6 +77,9 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		{"comment", ids.Reply, "replies_to", "comment", ids.AnchoredComment, false},
 		{"comment", ids.AskReply, "replies_to", "ask", ids.PlainAsk, false},
 		{"message", ids.MessageReply, "replies_to", "message", ids.Message, false},
+		{"comment", ids.Message, "mentions", "issue", "CORE-2", true},
+		{"comment", ids.MessageReply, "replies_to", "comment", ids.Message, false},
+		{"comment", ids.MessageReply, "answers", "comment", ids.Message, false},
 		{"ask", ids.PlainAsk, "followed_by", "session", "s1", false},
 		{"issue", "CORE-2", "affects", "component", "CORE/web", false},
 	}
@@ -244,6 +247,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	}
 	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
 	askBlock := "ask/" + ask + "#b1"
+	movedBlock := "comment/" + message + "#b1"
 	want := []graphEdgeRow{
 		{"comment_block", commentBlock, "part_of", "comment", comment, false},
 		{"comment_block", commentBlock, "mentions", "issue", "CORE-2", true},
@@ -251,6 +255,9 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 		{"message_block", messageBlock, "part_of", "message", message, false},
 		{"message_block", messageBlock, "mentions", "issue", "CORE-2", true},
 		{"message", messageReply, "replies_to", "message_block", messageBlock, false},
+		{"comment_block", movedBlock, "part_of", "comment", message, false},
+		{"comment_block", movedBlock, "mentions", "issue", "CORE-2", true},
+		{"comment", messageReply, "replies_to", "comment_block", movedBlock, false},
 		{"ask_block", askBlock, "part_of", "ask", ask, false},
 		{"ask_block", askBlock, "mentions", "issue", "CORE-2", true},
 		{"comment", askReply, "replies_to", "ask_block", askBlock, false},

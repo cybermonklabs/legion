@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
@@ -81,6 +82,8 @@ function comment(overrides: Partial<Comment> & Pick<Comment, "id" | "created_at"
     anchor: null,
     answers: null,
     artifact_id: null,
+    direct_session_id: null,
+    broadcast_id: null,
     reply_block: null,
     ask_id: null,
     author: bob,
@@ -140,8 +143,7 @@ const build = (input: {
 }) =>
   buildConversations({
     asks: input.asks ?? [],
-    comments: input.comments ?? [],
-    messages: input.messages ?? [],
+    comments: [...(input.comments ?? []), ...movedThreads(input.messages ?? [])],
     handoffs: input.handoffs ?? [],
   });
 
@@ -173,7 +175,7 @@ test("a reply carries its thread above an older conversation, and an edit moves 
     id: "message-1",
   });
   const conversations = build({ comments: [root, reply], messages: [thread(edited)] });
-  expect(conversations.map((item) => item.id)).toEqual(["comment:comment-1", "message:message-1"]);
+  expect(conversations.map((item) => item.id)).toEqual(["comment:comment-1", "comment:message-1"]);
 
   const afterEdit = build({
     comments: [{ ...root, edited_at: "2026-09-13T09:00:00Z" }, reply],
@@ -195,7 +197,7 @@ test("conversations at the same moment break their tie on the card's id", () => 
   expect(conversations.map((item) => item.id)).toEqual([
     "comment:comment-a",
     "comment:comment-b",
-    "message:message-1",
+    "comment:message-1",
   ]);
 });
 
@@ -279,7 +281,7 @@ test("a reply under an ask belongs to the ask's card, not a comment card of its 
   expect(conversations[0]?.at).toBe("2026-09-10T09:06:00Z");
 });
 
-test("a targeted message and its replies are one card, answered by the first session reply", () => {
+test("a thread written as a targeted message is one comment card, its root mentioning the target", () => {
   const root = message({
     created_at: "2026-09-10T09:00:00Z",
     id: "message-1",
@@ -301,9 +303,11 @@ test("a targeted message and its replies are one card, answered by the first ses
 
   expect(conversations).toHaveLength(1);
   const card = conversations[0];
-  if (card?.kind !== "targeted-message") throw new Error("expected one targeted-message card");
+  if (card?.kind !== "comment") throw new Error("expected one comment card");
+  expect(card.root.mentions).toEqual([
+    { delivery: "steer", session_id: null, target: "session:s1" },
+  ]);
   expect(card.replies.map((reply) => reply.id)).toEqual(["message-2", "message-3"]);
-  expect(card.answer?.id).toBe("message-3");
   expect(card.at).toBe("2026-09-10T09:02:00Z");
   expect(conversations.filter((item) => matchesFilter(item, "open"))).toHaveLength(1);
   expect(conversations.filter((item) => matchesFilter(item, "closed"))).toHaveLength(0);
@@ -333,8 +337,7 @@ test("an item id resolves to the conversation that holds it", () => {
   });
   const lists = {
     asks: [askRow({}, [askReply])],
-    comments: [root, threadReply],
-    messages: [thread(messageRoot, [messageReply])],
+    comments: [root, threadReply, ...movedThreads([thread(messageRoot, [messageReply])])],
     handoffs: [handoff({ created_at: "2026-09-10T09:03:00Z", id: "handoff-1" })],
   };
 
@@ -346,7 +349,7 @@ test("an item id resolves to the conversation that holds it", () => {
     replyId: "comment-2",
   });
   expect(focusConversation("message-2", lists)).toEqual({
-    id: "message:message-1",
+    id: "comment:message-1",
     replyId: "message-2",
   });
   expect(focusConversation("handoff-1", lists)).toEqual({ id: "handoff:handoff-1" });
@@ -362,7 +365,10 @@ test("a conversation rebuilt over the same records is the same card, and one ove
   });
   const messageRoot = message({ created_at: "2026-09-10T09:02:00Z", id: "message-1" });
   const ask = askRow({ created_at: "2026-09-10T09:03:00Z" });
-  const lists = { asks: [ask], comments: [root, reply], messages: [thread(messageRoot)] };
+  const lists = {
+    asks: [ask],
+    comments: [root, reply, ...movedThreads([thread(messageRoot)])],
+  };
   const before = build(lists);
   const same = build(lists);
   const pairs = before.map((card, index) => [card, same[index]] as const);
@@ -384,20 +390,18 @@ test("a conversation rebuilt over the same records is the same card, and one ove
   }).toEqual({ newReply: false, newRoot: false });
 });
 
-test("the replies a host lists are every comment and message it reads, a deleted one as deleted", () => {
+test("the replies a host lists are every comment it reads, a deleted one as deleted", () => {
   const deleted = { deleted_at: "2026-09-10T09:30:00Z", deleted_by: bob };
-  const listed = listedReplies(
-    [
+  const listed = listedReplies([
+    ...movedThreads([
       thread(message({ created_at: "2026-09-10T09:00:00Z", id: "message-1" }), [
         message({ created_at: "2026-09-10T09:01:00Z", id: "message-2", ...deleted }),
       ]),
       thread(message({ created_at: "2026-09-10T09:02:00Z", id: "message-3", ...deleted })),
-    ],
-    [
-      comment({ created_at: "2026-09-10T09:03:00Z", id: "comment-1" }),
-      comment({ created_at: "2026-09-10T09:04:00Z", id: "comment-2", ...deleted }),
-    ]
-  );
+    ]),
+    comment({ created_at: "2026-09-10T09:03:00Z", id: "comment-1" }),
+    comment({ created_at: "2026-09-10T09:04:00Z", id: "comment-2", ...deleted }),
+  ]);
 
   expect(Object.fromEntries(listed)).toEqual({
     "comment-1": "standing",

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,23 +39,11 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	}
 	want := map[string]string{root: "press-1", decodeBody[model.Message](t, replied).ID: "press-reply"}
 
-	rows, err := database.Pool.Query(ctx, `select message_id::text, send_request_key from message_send_request_keys`)
-	if err != nil {
-		t.Fatalf("read message_send_request_keys: %v", err)
+	if inTable := sendRequestKeysIn(t, database, "comment_send_request_keys", "comment_id"); !maps.Equal(inTable, want) {
+		t.Fatalf("comment_send_request_keys holds %v, want %v", inTable, want)
 	}
-	inTable := map[string]string{}
-	for rows.Next() {
-		var id, key string
-		if err := rows.Scan(&id, &key); err != nil {
-			t.Fatalf("read a row of message_send_request_keys: %v", err)
-		}
-		inTable[id] = key
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read message_send_request_keys: %v", err)
-	}
-	if !maps.Equal(inTable, want) {
-		t.Fatalf("message_send_request_keys holds %v, want %v", inTable, want)
+	if inTable := sendRequestKeysIn(t, database, "message_send_request_keys", "message_id"); len(inTable) != 0 {
+		t.Fatalf("message_send_request_keys holds %v, want no message-side keys for new posts", inTable)
 	}
 
 	gives := func(key *string) string {
@@ -101,7 +91,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	for id, key := range want {
 		var atCut string
 		if err := database.Pool.QueryRow(atNow, `
-			select k.send_request_key from messages m join message_send_request_keys k on k.message_id = m.id where m.id = $1
+			select k.send_request_key from comments c join comment_send_request_keys k on k.comment_id = c.id where c.id = $1
 		`, id).Scan(&atCut); err != nil {
 			t.Fatalf("read the key of message %s at a cut of now: %v", id, err)
 		}
@@ -109,4 +99,25 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 			t.Errorf("the key of message %s at a cut of now is %q, want %q", id, atCut, key)
 		}
 	}
+}
+
+func sendRequestKeysIn(t *testing.T, database *store.Store, table, column string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select `+column+`::text, send_request_key from `+table)
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		err := row.Scan(&pair[0], &pair[1])
+		return pair, err
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	inTable := make(map[string]string, len(keys))
+	for _, pair := range keys {
+		inTable[pair[0]] = pair[1]
+	}
+	return inTable
 }

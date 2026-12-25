@@ -21,9 +21,11 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
+	// The rows are read whatever the run answered: its own count check runs after every row is
+	// written (reportExpertPressCounts), so a count it refuses is named by the row below that reads it.
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
 		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
+		t.Errorf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 
 	r := seedRun{database: database, sizes: newExpertPressSizes(scale)}
@@ -31,14 +33,44 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every post of an issue thread is an issue comment, so the comments hold the profile's
+	// comments and its thread posts, 211 and 35.
 	for table, want := range map[string]int{
-		"issues": 16, "artifacts": 110, "asks": 12, "comments": 211, "messages": 35,
+		"issues": 16, "artifacts": 110, "asks": 12, "comments": 246,
 		"refs": 992, "block_refs": 1303, "events": 1671,
 		"document_blocks": 4460, "artifact_versions": 602,
 	} {
 		if got := counts[table]; got != want {
 			t.Errorf("%s: got %d rows, want %d", table, got, want)
 		}
+	}
+	// Each of them holds the thread post's id, on its issue, in its thread, with its own node.
+	plan := newPlan(r.sizes, newLegionPlan(r.sizes))
+	ids, issueKeys, threads := make([]string, 0, len(plan.messages)), make([]string, 0, len(plan.messages)), make([]*string, 0, len(plan.messages))
+	for _, post := range plan.messages {
+		var thread *string
+		if post.InReplyTo >= 0 {
+			thread = &plan.messages[post.InReplyTo].ID
+		}
+		ids, issueKeys, threads = append(ids, post.ID), append(issueKeys, plan.issues[post.Issue].Key), append(threads, thread)
+	}
+	var messages, threadPosts int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from messages),
+		       (select count(*) from comments c
+		          join unnest($1::uuid[], $2::text[], $3::uuid[]) as p (id, issue_key, thread) on p.id = c.id
+		         where c.issue_key = p.issue_key and c.artifact_id is null and c.ask_id is null
+		           and c.reply_to is not distinct from p.thread
+		           and exists (select 1 from graph_nodes n where n.kind = 'comment' and n.id = c.id::text))
+	`, ids, issueKeys, threads).Scan(&messages, &threadPosts); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 0 {
+		t.Errorf("the seed wrote %d messages rows, want none: it writes every post of an issue thread as an issue comment", messages)
+	}
+	if len(plan.messages) != 35 || threadPosts != len(plan.messages) {
+		t.Errorf("%d of the plan's %d thread posts are issue comments in their threads with their nodes, want all of 35",
+			threadPosts, len(plan.messages))
 	}
 	if counts["document_block_texts"] <= 2*counts["document_blocks"] ||
 		counts["graph_nodes"] <= counts["document_blocks"] || counts["graph_tuples"] <= counts["graph_nodes"] {
@@ -54,8 +86,8 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		from refs`).Scan(&docRefs, &askRefs, &commentRefs, &messageRefs, &repeats); err != nil {
 		t.Fatal(err)
 	}
-	if docRefs != 900 || askRefs != 10 || commentRefs != 65 || messageRefs != 17 || repeats != 403 {
-		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 17, 403",
+	if docRefs != 900 || askRefs != 10 || commentRefs != 82 || messageRefs != 0 || repeats != 403 {
+		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 82, 0, 403",
 			docRefs, askRefs, commentRefs, messageRefs, repeats)
 	}
 

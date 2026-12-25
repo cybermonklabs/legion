@@ -23,7 +23,7 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 	plain := createIssueMessage(t, f.handler, f.issue, map[string]any{"body": "A plain answer.", "in_reply_to": message}, "bob")
 	reference := "dispatch://" + f.issue + "/message/" + message
 
-	thread := postCopies{kind: "message", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
+	thread := postCopies{kind: "comment", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
 	node := postCopies{kind: "message", id: message, by: "alice", posts: 1, edited: true}
 	rows := []struct {
 		read, path string

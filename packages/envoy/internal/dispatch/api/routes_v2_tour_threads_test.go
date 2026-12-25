@@ -33,6 +33,11 @@ func threadsTourSteps() []tourStep {
 	comment := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
 	mentioned := func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.issue(t)) }
 	targeted := func(t *testing.T, tour *routeTour) string { return tour.targetedMessage(t, tour.issue(t)) }
+	directPost := func(t *testing.T, tour *routeTour) string {
+		return writtenPostID(t, "the tour's direct post", dispatchRequest(t, tour.handler, http.MethodPost,
+			"/api/v1/agents/"+tourRecipient+"/comments", map[string]any{"body": "A direct post the tour answers.", "delivery": "btw"}, "alice"),
+			http.StatusCreated)
+	}
 	issueKey := func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }
 	commentState := func(name string, object func(*testing.T, *routeTour) string, body map[string]any) tourStep {
 		return tourStep{
@@ -224,6 +229,45 @@ func threadsTourSteps() []tourStep {
 					Path: map[string]string{"session_id": tourRecipient},
 					Body: map[string]any{"body": "A BTW the tour sends.", "delivery": "btw"}, As: alice,
 				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				directPost(t, tour)
+				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": tourRecipient},
+					Body: map[string]any{"body": "A direct post the tour sends.", "delivery": "btw"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Status: http.StatusCreated,
+			Setup: on("id", directPost, nil, map[string]any{
+				"actor": asRecipient, "attempt": 1, "body": "The tour's direct post is answered.",
+			}, recipient),
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				post := writtenPostID(t, "the tour's direct post to take", dispatchRequest(t, tour.handler, http.MethodPost,
+					"/api/v1/agents/"+tourRecipient+"/comments", map[string]any{"body": "A direct post the tour takes.", "delivery": "steer"}, "alice"),
+					http.StatusCreated)
+				return tourRequest{
+					Path: map[string]string{"id": post, "attempt": "1"},
+					Body: map[string]any{"state": "accepted", "actor": asRecipient}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.DeliveryNotFound},
 			},
 		},
 		{
@@ -532,12 +576,12 @@ func TestV2PostCorrections(t *testing.T) {
 	}
 
 	for _, post := range []struct {
-		kind, pattern, corrections, column string
-		make                               func(*testing.T) string
-		missing                            apicode.Code
+		kind, pattern, corrections string
+		make                       func(*testing.T) string
+		missing                    apicode.Code
 	}{
-		{"comment", "/comments/{id}", "/comments/{id}/corrections", "comment_id", func(t *testing.T) string { return tour.comment(t, tour.issue(t)) }, apicode.CommentNotFound},
-		{"message", "/messages/{id}", "/messages/{id}/corrections", "message_id", func(t *testing.T) string { return tour.targetedMessage(t, tour.issue(t)) }, apicode.MessageNotFound},
+		{"comment", "/comments/{id}", "/comments/{id}/corrections", func(t *testing.T) string { return tour.comment(t, tour.issue(t)) }, apicode.CommentNotFound},
+		{"message", "/messages/{id}", "/messages/{id}/corrections", func(t *testing.T) string { return tour.targetedMessage(t, tour.issue(t)) }, apicode.MessageNotFound},
 	} {
 		t.Run(post.kind, func(t *testing.T) {
 			id := post.make(t)
@@ -585,7 +629,7 @@ func TestV2PostCorrections(t *testing.T) {
 
 			tied := newer.EditedAt.Add(time.Hour)
 			if _, err := tour.database.Pool.Exec(t.Context(), `
-				insert into post_body_history (`+post.column+`, body, edited_by, edited_at)
+				insert into post_body_history (comment_id, body, edited_by, edited_at)
 				values ($1, 'tied one', '{"kind":"user","id":"alice"}', $2), ($1, 'tied two', '{"kind":"user","id":"alice"}', $2)
 			`, id, tied); err != nil {
 				t.Fatalf("write two corrections at one time: %v", err)

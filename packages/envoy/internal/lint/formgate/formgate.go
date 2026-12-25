@@ -24,12 +24,13 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var AskOpeningWriterCensus = map[string]string{
-	"openApprovalAsk": "internal/dispatch/api/reviews.go",
-	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
-	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
-	"writeAsks":       "cmd/dispatch-seed/write_items.go",
-	"writeEvalAsks":   "going/eval/write.go",
+	"openApprovalAsk":   "internal/dispatch/api/reviews.go",
+	"Queue":             "internal/dispatch/asks/settle.go",
+	"openAsk":           "internal/dispatch/api/asks.go",
+	"createAskBlock":    "internal/dispatch/docs/ask_blocks.go",
+	"writeAsks":         "cmd/dispatch-seed/write_items.go",
+	"SeedMessageShapes": "internal/dispatch/store/storetest/message_shapes.go",
+	"writeEvalAsks":     "going/eval/write.go",
 }
 
 var AskOpeningChangeCensus = map[string]string{

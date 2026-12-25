@@ -9,29 +9,13 @@ export const THREADS_PAGE = 20;
 
 export const EVENTS_PAGE = 200;
 
-export const commentThreadsQuery = (key: string, author?: string) =>
+export const commentThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", { author, person: "in" }],
+    queryKey: ["comments", key, "threads", { author, person }],
     queryFn: ({ pageParam }) =>
       api.listCommentThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: THREADS_PAGE,
-        person: "in",
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
-export const messageThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: ["issue-messages", key, "threads", { author, person }],
-    queryFn: ({ pageParam }) =>
-      api.listMessageThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,

@@ -2,9 +2,11 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -37,6 +39,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	// While a live process of a build before release 1 still writes messages, the intent pass
+	// and the adoption leave to its senders what it sends.
+	deps.EarlierCommentPosts = func(ctx context.Context) (bool, error) {
+		return processes.EarlierCommentPosts(ctx, database.Pool)
+	}
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient

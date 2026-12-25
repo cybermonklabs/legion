@@ -687,18 +687,18 @@ const writes = () =>
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
-  test("posts the source's input in time order, the messages and answers as alice", async () => {
+  test("posts the source's input in time order, the comments and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
       "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v1/issues/<id>/comments",
     ]);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
     expect(posts[0]?.body).toEqual({
@@ -724,7 +724,7 @@ describe("spec-writing", () => {
       text: "The wait is the cost.",
       expected_edited_at: null,
     });
-  });
+  }, 5_000);
 
   test("writes the fixture and, beside it, seeded.json with each seeded ask's id", async () => {
     const dir = freshDir("seed");
@@ -797,8 +797,8 @@ describe("spec-writing", () => {
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
         "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/issues/<id>/messages",
+        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v1/issues/<id>/comments",
         "alice /api/v1/asks/<id>/answer",
       ]);
     }

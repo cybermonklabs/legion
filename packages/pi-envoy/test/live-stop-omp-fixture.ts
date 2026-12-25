@@ -235,6 +235,18 @@ async function openSession<H>(
         attempt: Number(accept[2]),
       });
     }
+    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    if (take?.[1] !== undefined) {
+      const post = stored.get(take[1]);
+      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
+      return Response.json({
+        comment_id: take[1],
+        body: post,
+        delivery: "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
+      });
+    }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: sid,
@@ -400,6 +412,60 @@ async function openSession<H>(
         trace_id: label,
       };
       sentAt.set(id, performance.now());
+      await relay(JSON.stringify(envelope));
+      return id;
+    },
+    async post(body: string) {
+      const id = randomUUID();
+      const label = `post-${id.slice(0, 8)}`;
+      stored.set(id, body);
+      const actor = { id: "alice", kind: "user" };
+      const target = `session:${sid}`;
+      const createdAt = new Date().toISOString();
+      const envelope = {
+        dedupe_key: label,
+        event_id: `dispatch-${label}`,
+        issued_at: Date.now(),
+        payload: JSON.stringify({
+          event: {
+            id: 0,
+            seq: 0,
+            type: "comment.created",
+            issue_key: null,
+            artifact_id: null,
+            project: "",
+            actor,
+            notify: false,
+            created_at: createdAt,
+            payload: {
+              id,
+              issue_key: null,
+              artifact_id: null,
+              artifact_name: "",
+              direct_session_id: sid,
+              broadcast_id: null,
+              author: actor,
+              body,
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: createdAt,
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target, delivery: "steer", session_id: sid }],
+              deliveries: [],
+              reply_block: null,
+            },
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+        }),
+        payload_summary: body,
+        source: "dispatch",
+        source_event_id: "1",
+        topic: subject,
+        trace_id: label,
+      };
       await relay(JSON.stringify(envelope));
       return id;
     },

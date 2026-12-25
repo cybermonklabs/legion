@@ -184,3 +184,24 @@ func ThreadParties(rootAuthor model.Actor, rootTarget *string) []string {
 	}
 	return parties
 }
+
+// CommentScope is the project, or the parties, of a comment's node (CommentFacts): the project of
+// the issue or the document it belongs to, the session of the conversation whose file it is on
+// (SessionScope), and for a comment on neither, a post of a direct conversation or a post carried
+// from a message to a role, the parties of its conversation as ThreadParties reads a message's:
+// its thread head's author, and its owner as the target, the conversation's session
+// (`session:<direct session>`) or, while no attempt has brought a carried post to a session, the
+// role its mark names (`role:<name>`, carriedRole). A comment with none of them is in no scope.
+func CommentScope(project, fileSession, directSession, carriedRole string, head model.Actor) (string, []string) {
+	if project != "" || fileSession != "" {
+		return SessionScope(project, fileSession)
+	}
+	owner := carriedRole
+	if directSession != "" {
+		owner = PartySession(directSession)
+	}
+	if owner == "" {
+		return "", nil
+	}
+	return "", ThreadParties(head, &owner)
+}

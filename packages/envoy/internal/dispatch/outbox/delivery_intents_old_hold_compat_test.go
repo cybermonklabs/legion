@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -149,8 +150,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -293,9 +292,9 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	}
 }
 
-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
-// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
-// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
+// oldHoldListener substitutes only the listener's HTTP/registry. Each send is stored on the real
+// stream as the listener's keyed send stores it (listenertest.StoreSend); its response reflects
+// JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
 func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -312,16 +311,7 @@ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStrea
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-		})
-		data, err := json.Marshal(item)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		key := bus.ForwardMsgID(item.DedupeKey, item.Topic)
-		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
+		_, ack, err := listenertest.StoreSend(r.Context(), js, send)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return

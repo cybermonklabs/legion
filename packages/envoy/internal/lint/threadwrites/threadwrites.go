@@ -20,36 +20,30 @@ var Analyzer = newAnalyzer(Sites)
 func newAnalyzer(sites []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "threadwrites",
-		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a bare call of queueCommentRow, a call of the method closeAskTx or createStoredMessage, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
+		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a bare call of queueCommentRow, a call of the method closeAskTx, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
 		Run:  func(pass *analysis.Pass) (any, error) { return nil, run(pass, sites) },
 	}
 }
 
 var Sites = []string{
-	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 	"api/ask_transitions.go#answerTransition asks.Answered",
 	"api/ask_transitions.go#closeAsk closeAskTx",
 	"api/asks.go#openAsk insert asks",
-	"api/broadcasts.go#writeBroadcast insert messages",
 	"api/comment_create.go#queueCommentRow insert comments",
-	"api/comment_create.go#queueIssueComment queueCommentRow",
+	"api/comment_create.go#queueIssueCommentAs queueCommentRow",
 	"api/comment_create.go#writeComment queueCommentRow",
 	"api/comment_delivery.go#answerCommentDelivery insert comments",
-	"api/message_delivery.go#insertSessionReply insert messages",
-	"api/messages.go#createStoredMessage insert messages",
-	"api/messages.go#postIssueMessage createStoredMessage",
-	"api/messages.go#sendAgentMessage createStoredMessage",
+	"api/direct_posts.go#queueDirectPost queueCommentRow",
 	"api/reviews.go#openApprovalAsk insert asks",
 	"api/reviews.go#recordReview closeAskTx",
-	"api/system_message.go#postSystemMessage createStoredMessage",
 	"asks/settle.go#Queue set asks.answer",
-	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages",
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert comments",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved",
 	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",
 	"cmd/dispatch-seed/write_items.go#writeAsks insert asks",
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
-	"cmd/dispatch-seed/write_items.go#writeMessages insert messages",
+	"cmd/dispatch-seed/write_items.go#writeMessages insert comments",
 	"docs/approval_carry.go#answerApprovalAsk asks.Answered",
 	"docs/ask_blocks.go#createAskBlock insert asks",
 	"docs/ask_blocks.go#restoreRetractedAsk asks.Restored",
@@ -57,6 +51,11 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
+	"store/moved_posts_copy.go#(package level) insert comments",
+	"store/moved_posts_copy_rootless.go#(package level) insert comments",
+	"store/storetest/message_shapes.go#SeedMessageShapes insert asks",
+	"store/storetest/message_shapes.go#SeedMessageShapes insert messages",
+	"store/storetest/message_shapes.go#message insert messages",
 	"store/storetest/send_request_key_column.go#(package level) insert messages",
 }
 
@@ -171,7 +170,7 @@ func writesAt(node ast.Node) []string {
 			}
 		case *ast.SelectorExpr:
 			switch name := called.Sel.Name; {
-			case name == "closeAskTx" || name == "createStoredMessage":
+			case name == "closeAskTx":
 				return []string{name}
 			case slices.Contains(askCalls, name):
 				if qualifier, ok := called.X.(*ast.Ident); ok && qualifier.Name == "asks" {

@@ -1686,7 +1686,380 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("Body: Done.");
   });
 
-  // If this test fails because it is brittle, delete it.
+  function commentAt(
+    id: string,
+    owner: { readonly issue_key: string | null; readonly direct_session_id: string | null },
+    fields: Record<string, unknown> = {}
+  ) {
+    return {
+      id,
+      ...owner,
+      artifact_id: null,
+      broadcast_id: null,
+      author: { kind: "user", id: "sami" },
+      body: "Is the dashboard still down?",
+      anchor: null,
+      reply_to: null,
+      answers: null,
+      ask_id: null,
+      turn: null,
+      resolved: false,
+      resolved_by: null,
+      resolved_at: null,
+      edited_at: null,
+      deleted_at: null,
+      deleted_by: null,
+      suggestion: null,
+      created_at: "2026-12-21T00:00:00Z",
+      mentions: [],
+      deliveries: [],
+      reply_block: null,
+      ...fields,
+    };
+  }
+
+  const SESSION_CREDENTIAL = {
+    kind: "agent",
+    owner: "sami@example.com",
+    service: null,
+    session: "ses_reader",
+    project: null,
+    scopes: ["person"],
+    cut: null,
+    sign_in_required: false,
+  };
+  const PERSON_TOKEN = { ...SESSION_CREDENTIAL, session: null };
+  const SHARED_TOKEN = { ...SESSION_CREDENTIAL, owner: null, session: null, scopes: [] };
+
+  function recordingDispatch(
+    answer: (method: string, path: string, body: unknown) => Response,
+    { layer, whoami = SESSION_CREDENTIAL }: { layer?: KeyedLayerOptions; whoami?: object } = {}
+  ) {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/whoami") return response(whoami);
+      const method = init?.method ?? "GET";
+      const path = `${target.pathname}${target.search}`;
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+      calls.push({ method, path, ...(body === undefined ? {} : { body }) });
+      return answer(method, path, body);
+    };
+    return { calls, fetchImpl: keyedLayer(fetchImpl, layer) as typeof fetch };
+  }
+
+  const commentCall = (args: Record<string, unknown>, fetchImpl: typeof fetch) =>
+    executeTool({
+      tool: "dispatch_comment",
+      args,
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "ses_reader",
+      config,
+      env: { LEGION_ISSUE: "LEGION-3" },
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+    });
+
+  const dispatchRefusal = (status: number, code: string, error: string) =>
+    response({ code, error }, status);
+  const refusalsJudged: KeyedLayerOptions = {
+    judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
+  };
+
+  test("dispatch comment sends the delivery it was given", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ id: "comment-2", issue_key: "DSP-42", ask_id: null, reply_to: null }, 201)
+    );
+
+    await commentCall(
+      {
+        issue: "DSP-42",
+        body: "Over to you.",
+        mentions: ["role:architect"],
+        delivery: "btw",
+      },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toMatchObject([
+      {
+        method: "POST",
+        path: "/api/v1/issues/DSP-42/comments",
+        body: { body: "Over to you.", mentions: [{ target: "role:architect" }], delivery: "btw" },
+      },
+    ]);
+  });
+
+  test("dispatch comment --session posts a direct post with no issue", async () => {
+    const post = commentAt(
+      "comment-9",
+      { issue_key: null, direct_session_id: "ses-b" },
+      {
+        deliveries: [
+          {
+            comment_id: "comment-9",
+            target: "session:ses-b",
+            attempt: 1,
+            delivery: "aside",
+            session_id: "ses-b",
+            envelope_id: "envelope-1",
+            state: "sent",
+            error: null,
+            resolve_error: null,
+            reply_id: null,
+            created_at: "2026-12-21T00:00:00Z",
+          },
+        ],
+      }
+    );
+    const dispatch = recordingDispatch(() => response(post, 201));
+
+    const result = await commentCall(
+      { session: "ses-b", body: "Is the dashboard still down?", delivery: "aside" },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/agents/ses-b/comments",
+        body: { body: "Is the dashboard still down?", delivery: "aside" },
+      },
+    ]);
+    expect(result.details).toMatchObject({
+      session: "ses-b",
+      comment: "comment-9",
+      delivery: "sent",
+    });
+    expect(result.text).toContain("dispatch read --comment comment-9");
+  });
+
+  test("dispatch comment --session with a mention sends it and prints the server's 400", async () => {
+    const words =
+      "a direct post mentions its session alone (session:ses-b), and this one names session:ses-c: post on an issue to reach another party";
+    const dispatch = recordingDispatch(() => dispatchRefusal(400, "MENTION_INPUT", words), {
+      layer: refusalsJudged,
+    });
+
+    const failure = await commentCall(
+      { session: "ses-b", body: "Ask C too.", mentions: ["session:ses-c"] },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/agents/ses-b/comments",
+        body: { body: "Ask C too.", mentions: [{ target: "session:ses-c" }] },
+      },
+    ]);
+    expect(failure).toMatchObject({ code: "MENTION_INPUT", status: 400 });
+    expect(messageFor(failure)).toContain(words);
+  });
+
+  test("a bare --reply-to to a direct post answers at the direct-reply route though LEGION_ISSUE names an issue", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({
+            comment: commentAt(parent, { issue_key: null, direct_session_id: "ses_reader" }),
+            replies: [],
+          })
+        : response(
+            commentAt(
+              "reply-1",
+              { issue_key: null, direct_session_id: "ses_reader" },
+              {
+                author: { kind: "session", id: "ses_reader" },
+                body: "On it.",
+                reply_to: parent,
+                answers: parent,
+              }
+            ),
+            201
+          )
+    );
+
+    const result = await commentCall({ reply_to: parent, body: "On it." }, dispatch.fetchImpl);
+
+    expect(dispatch.calls).toMatchObject([
+      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      {
+        method: "POST",
+        path: `/api/v1/comments/${parent}/direct-replies?follow_up=true`,
+        body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(result.details).toMatchObject({ comment: "reply-1", reply_to: parent, posted: true });
+    expect(result.text).toContain(`dispatch read --comment ${parent}`);
+  });
+
+  test("a bare --reply-to to a direct post under a person's token posts the person's next post in its conversation", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const dispatch = recordingDispatch(
+      (method) =>
+        method === "GET"
+          ? response({
+              comment: commentAt(parent, { issue_key: null, direct_session_id: "ses-b" }),
+              replies: [],
+            })
+          : response(
+              commentAt(
+                "comment-10",
+                { issue_key: null, direct_session_id: "ses-b" },
+                { body: "And the deploy after it.", reply_to: parent, answers: parent }
+              ),
+              201
+            ),
+      { whoami: PERSON_TOKEN }
+    );
+
+    const result = await commentCall(
+      { reply_to: parent, body: "And the deploy after it." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      {
+        method: "POST",
+        path: "/api/v1/agents/ses-b/comments",
+        body: { body: "And the deploy after it.", reply_to: parent },
+      },
+    ]);
+    expect(result.details).toMatchObject({ session: "ses-b", comment: "comment-10" });
+  });
+
+  test("a bare --reply-to to a direct post under the shared token decides by the post's session", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const routes = async (session: string) => {
+      const dispatch = recordingDispatch(
+        (method) =>
+          method === "GET"
+            ? response({
+                comment: commentAt(parent, { issue_key: null, direct_session_id: session }),
+                replies: [],
+              })
+            : response(
+                commentAt(
+                  "reply-1",
+                  { issue_key: null, direct_session_id: session },
+                  { body: "On it.", reply_to: parent, answers: parent }
+                ),
+                201
+              ),
+        { whoami: SHARED_TOKEN }
+      );
+      await commentCall({ reply_to: parent, body: "On it." }, dispatch.fetchImpl);
+      return dispatch.calls.map(({ method, path }) => `${method} ${path}`);
+    };
+
+    expect(await routes("ses_reader")).toEqual([
+      `GET /api/v1/comments/${parent}?session=ses_reader`,
+      `POST /api/v1/comments/${parent}/direct-replies?follow_up=true`,
+    ]);
+    expect(await routes("ses-b")).toEqual([
+      `GET /api/v1/comments/${parent}?session=ses_reader`,
+      "POST /api/v1/agents/ses-b/comments",
+    ]);
+  });
+
+  test("a bare --reply-to to an issue comment replies on its issue as before", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({
+            comment: commentAt(parent, { issue_key: "DSP-42", direct_session_id: null }),
+            replies: [],
+          })
+        : response({ id: "comment-2", issue_key: "DSP-42", ask_id: null, reply_to: parent }, 201)
+    );
+
+    const result = await commentCall({ reply_to: parent, body: "Agreed." }, dispatch.fetchImpl);
+
+    expect(dispatch.calls).toMatchObject([
+      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      {
+        method: "POST",
+        path: "/api/v1/issues/DSP-42/comments",
+        body: { body: "Agreed.", reply_to: parent, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(result.details).toMatchObject({ issue: "DSP-42", comment: "comment-2" });
+  });
+
+  test("a bare --reply-to from a session outside a direct conversation prints the server's REPLY_FORBIDDEN", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const words = "session ses_reader may not answer this direct post";
+    const dispatch = recordingDispatch(
+      (method) =>
+        method === "GET"
+          ? dispatchRefusal(
+              403,
+              "THREAD_FORBIDDEN",
+              "session ses_reader is not in this direct conversation and did not replace its session"
+            )
+          : dispatchRefusal(403, "REPLY_FORBIDDEN", words),
+      { layer: refusalsJudged }
+    );
+
+    const failure = await commentCall(
+      { reply_to: parent, body: "Me too." },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(dispatch.calls).toMatchObject([
+      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      {
+        method: "POST",
+        path: `/api/v1/comments/${parent}/direct-replies?follow_up=true`,
+        body: { body: "Me too.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
+    expect(messageFor(failure)).toContain(words);
+  });
+
+  test("dispatch read --comment reads a direct conversation by its root", async () => {
+    const root = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const direct = { issue_key: null, direct_session_id: "ses_reader" };
+    const dispatch = recordingDispatch(() =>
+      response({
+        comment: commentAt(root, direct),
+        replies: [
+          commentAt("reply-1", direct, {
+            author: { kind: "session", id: "ses_reader" },
+            body: "Green since noon.",
+            reply_to: root,
+            answers: root,
+          }),
+        ],
+      })
+    );
+
+    const result = await executeTool({
+      tool: "dispatch_read",
+      args: { comment: root },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "ses_reader",
+      config,
+      env: { LEGION_ISSUE: "LEGION-3" },
+      exec: repoExec("owner/repo"),
+      fetchImpl: dispatch.fetchImpl,
+    });
+
+    expect(dispatch.calls).toEqual([
+      { method: "GET", path: `/api/v1/comments/${root}?session=ses_reader` },
+    ]);
+    expect(result.details).toMatchObject({ comment: root });
+    expect(result.text).toContain(`${root} · user sami`);
+    expect(result.text).toContain("Body: Is the dashboard still down?");
+    expect(result.text).toContain("reply-1 · session ses_reader");
+    expect(result.text).toContain("Body: Green since noon.");
+  });
+
   test("says nothing was posted when the delivery was already answered", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -2803,7 +3176,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
+    expect(requests).toEqual([
+      "/api/v1/agents/session-1/answers?command_outcomes=true&targeted_comments=true",
+    ]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
@@ -5941,7 +6316,7 @@ describe("executeDispatchTool", () => {
   });
 
   function closingServer(
-    answers: { message: () => Response; patch: () => Response },
+    answers: { reason: () => Response; patch: () => Response },
     closedAt: string | null = null
   ) {
     const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
@@ -5953,7 +6328,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
-      if (pathname === "/api/v1/issues/ACME-175/messages") return answers.message();
+      if (pathname === "/api/v1/issues/ACME-175/comments") return answers.reason();
       if (pathname !== "/api/v1/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
@@ -5995,9 +6370,9 @@ describe("executeDispatchTool", () => {
       writeRetry,
     });
 
-  test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
+  test("dispatch_issue_update posts the reason as a comment, then closes the issue", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () =>
         response({
           key: "ACME-175",
@@ -6013,7 +6388,7 @@ describe("executeDispatchTool", () => {
 
     expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
       "GET /api/v1/issues/ACME-175",
-      "POST /api/v1/issues/ACME-175/messages",
+      "POST /api/v1/issues/ACME-175/comments",
       "PATCH /api/v1/issues/ACME-175",
     ]);
     expect(server.requests[1]?.body).toMatchObject({
@@ -6023,18 +6398,18 @@ describe("executeDispatchTool", () => {
     expect(server.requests[2]?.body).toMatchObject({ status: "done" });
     expect(server.requests[2]?.body).not.toHaveProperty("reason");
     expect(result.text).toStartWith(
-      "ACME-175: reason posted as message message-7 (dispatch://ACME-175/message/message-7); status retro -> done"
+      "ACME-175: reason posted as comment comment-7 (dispatch://ACME-175/comment/comment-7); status retro -> done"
     );
     expect(result.details).toMatchObject({
       issue: "ACME-175",
       status: "done",
-      message: "message-7",
+      comment: "comment-7",
     });
   });
 
   test("dispatch_issue_update leaves the issue open when the reason cannot be posted", async () => {
     const server = closingServer({
-      message: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
+      reason: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
       patch: () => {
         throw new Error("the close must not be sent");
       },
@@ -6050,7 +6425,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue_update refuses to close an issue already closed, posting nothing", async () => {
     const server = closingServer(
       {
-        message: () => {
+        reason: () => {
           throw new Error("the reason must not be posted");
         },
         patch: () => {
@@ -6115,25 +6490,25 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
     const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v1/issues/ACME-175/messages answered ${status} with a body ` +
+      `POST http://dispatch.test/api/v1/issues/ACME-175/comments answered ${status} with a body ` +
       `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
       "rather than Dispatch's own answer";
     const answered = (status: string, text: string) =>
       `HTTP_${status.slice(0, 3)}: ${page(status, text)}`;
     const unknown =
       "; the reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
+      "issue's comments before retrying, since retrying this call posts its reason again";
     const unknownSentence =
       " The reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
+      "issue's comments before retrying, since retrying this call posts its reason again";
     const notPosted = "; the reason was not posted, so the close was not sent";
     const retry = ", so the write did not reach Dispatch, and a retry may succeed";
-    const post = "POST http://dispatch.test/api/v1/issues/ACME-175/messages";
+    const post = "POST http://dispatch.test/api/v1/issues/ACME-175/comments";
     const refused = "Unable to connect. Is the computer able to access the url?";
     const reset =
       "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
       "in the second argument to fetch()";
-    for (const [message, expected, attempts] of [
+    for (const [reason, expected, attempts] of [
       [
         () => gatewayPage(408, "Request Timeout"),
         `${page("408 Request Timeout", "408 Request Timeout")}${unknown}`,
@@ -6179,7 +6554,7 @@ describe("executeDispatchTool", () => {
       ],
     ] as const) {
       const server = closingServer({
-        message,
+        reason,
         patch: () => {
           throw new Error("the close must not be sent");
         },
@@ -6201,20 +6576,20 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update names the posted reason when the close fails after it", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
     });
 
     await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "ISSUE_CLAIMED: claimed by session other; the reason already landed as message message-7 " +
-        "(dispatch://ACME-175/message/message-7) but the issue did not close. Retrying this call " +
+      "ISSUE_CLAIMED: claimed by session other; the reason already landed as comment comment-7 " +
+        "(dispatch://ACME-175/comment/comment-7) but the issue did not close. Retrying this call " +
         "posts its reason again, so fix what refused the close, then retry with a reason that " +
-        "points at message message-7"
+        "points at comment comment-7"
     );
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
 
     const gateway = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () => gatewayPage(404, "Not Found"),
     });
     await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
@@ -6222,9 +6597,9 @@ describe("executeDispatchTool", () => {
         'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
         "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
         "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
-        "message message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
+        "comment comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
         "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
-        "a reason that points at message message-7"
+        "a reason that points at comment comment-7"
     );
   });
 
@@ -6232,7 +6607,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue_update says a gateway's 429 on the close left the issue open", async () => {
     for (const [status, statusText] of [[429, "Too Many Requests"]] as const) {
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch: () => gatewayPage(status, statusText),
       });
 
@@ -6245,10 +6620,10 @@ describe("executeDispatchTool", () => {
         `HTTP_${status}: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered ${status} ` +
           `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
           "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
-          "did not reach Dispatch, and a retry may succeed; the reason already landed as message " +
-          "message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
+          "did not reach Dispatch, and a retry may succeed; the reason already landed as comment " +
+          "comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
           "Retrying this call posts its reason again, so retry with a reason that points at " +
-          "message message-7"
+          "comment comment-7"
       );
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
@@ -6261,14 +6636,14 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
     const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     const unknownSentence =
-      " The reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      " The reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     for (const [patch, expected, attempts] of [
       ...unanswered.map(
@@ -6296,7 +6671,7 @@ describe("executeDispatchTool", () => {
       ],
     ] as const) {
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch,
       });
 
@@ -6318,7 +6693,7 @@ describe("executeDispatchTool", () => {
     const committed = () =>
       errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost");
     const closed = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: committed,
     });
     const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
@@ -6326,7 +6701,7 @@ describe("executeDispatchTool", () => {
     expect(closed.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
 
     const reasoned = closingServer({
-      message: committed,
+      reason: committed,
       patch: () => {
         throw new Error("the close must not be sent");
       },
@@ -6334,10 +6709,10 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
     expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v1/issues/ACME-175/messages was made, but its answer was " +
+      "POST http://dispatch.test/api/v1/issues/ACME-175/comments was made, but its answer was " +
         "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
         "back with `dispatch read`, or with the matching list for something it created. That was " +
-        "the closing reason, so the close was not sent: read the issue's messages for it, then " +
+        "the closing reason, so the close was not sent: read the issue's comments for it, then " +
         "close with a reason that points at it, since retrying this call posts its reason again."
     );
     expect(reasoned.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
@@ -6346,9 +6721,9 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when an earlier attempt may have reached Dispatch", async () => {
     const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     for (const [first, then, expected, asked] of [
       [
@@ -6370,7 +6745,7 @@ describe("executeDispatchTool", () => {
     ] as const) {
       let patches = 0;
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch: () => (++patches === 1 ? first() : then()),
       });
 

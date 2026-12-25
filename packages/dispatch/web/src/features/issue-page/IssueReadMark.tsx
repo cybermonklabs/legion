@@ -7,7 +7,7 @@ import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const queryClient = useQueryClient();
@@ -20,9 +20,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const headSeq = head.data?.[0]?.seq ?? 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), refetchOnMount: false });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), refetchOnMount: false });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), refetchOnMount: false });
-  const outlineHeld =
-    asks.data !== undefined && comments.data !== undefined && messages.data !== undefined;
+  const outlineHeld = asks.data !== undefined && comments.data !== undefined;
   const [readThrough, setReadThrough] = useState<{
     readonly issueKey: string;
     readonly seq: number;

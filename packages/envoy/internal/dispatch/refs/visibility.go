@@ -185,12 +185,12 @@ func init() {
 		"artifact":      resolvedKind(loadArtifactNodes),
 		"ask":           resolvedKind(loadAskNodes),
 		"comment":       resolvedKind(loadCommentNodes),
-		"message":       resolvedKind(loadMessageNodes),
+		"message":       resolvedKind(loadMovedPostNodes),
 		"component":     resolvedKind(loadComponentNodes),
 		"block":         resolvedKind(loadBlockNodes),
 		"ask_block":     resolvedKind(loadAskBlockNodes),
 		"comment_block": resolvedKind(loadCommentBlockNodes),
-		"message_block": resolvedKind(loadMessageBlockNodes),
+		"message_block": resolvedKind(loadMovedPostBlockNodes),
 		ResultNodeKind:  resolvedKind(loadResultNodes),
 		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
 		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
@@ -444,16 +444,16 @@ const StoredState = storedNodeAlias + ".stored_state"
 // of the same row. That is a choice for a loader that answers a handful of nodes. The block
 // loader answers thousands - every block of an 8,001-block document, the 5,000 blocks a list of
 // links points from - where the second probe cost a read of 5,001 blocks a fifth of its time
-// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loaders of an
-// item's and a message's blocks do.
+// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loader of an
+// item's blocks does.
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
 
 // visibleStoredKind is VisibleKind and storedNode of the node of kind whose id address names,
 // read in one probe of the node's `graph_nodes` row rather than two, for a loader that answers
-// many nodes at once: the block loader (loadBlockNodes), the loader of an item's blocks
-// (itemBlockNodes) and the loader of a message's blocks (loadMessageBlockNodes). It answers the
+// many nodes at once: the block loader (loadBlockNodes) and the loader of an item's blocks
+// (itemBlockNodes). It answers the
 // lateral join over that row the loader adds to its from list, after every relation address
 // names; the two columns that answer storedNode's state and visibility from it (StoredRowOf),
 // null where the store holds no row; and the predicate over it, VisibleKind's test of the same row

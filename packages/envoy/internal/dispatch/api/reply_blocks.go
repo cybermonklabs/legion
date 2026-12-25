@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func replyBlockOwner(nodeID string) refs.ItemKind {
@@ -104,7 +103,11 @@ func (s *server) planReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		return refs.ItemRepair{}, nil, errorf(code, "%s %s is not a block of %s %s", field, blockID, kind, itemID)
+		noun := string(kind)
+		if kind == refs.ItemComment && onMessageRoute(ctx) {
+			field, noun = "in_reply_to_block", "message"
+		}
+		return refs.ItemRepair{}, nil, errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)
 	}
 	block := &namedBlock{kind: kind, node: node, item: itemID, id: blockID, excerpt: excerpt}
 	if quote == nil {
@@ -175,17 +178,6 @@ func (block *namedBlock) nodeID() *string {
 	return &block.node
 }
 
-func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
-}
-
-func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueReplyParentMessageLock(b, id)
-		return nil
-	})
-}
-
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
@@ -212,35 +204,6 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	return nil
-}
-
-func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, messages ...*model.Message) error {
-	ids := make([]string, 0, len(messages))
-	for _, message := range messages {
-		if message.RepliesToBlock != nil {
-			ids = append(ids, message.ID)
-		}
-	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
-	if err != nil {
-		return err
-	}
-	for _, message := range messages {
-		message.ReplyBlock = blocks[message.ID]
-	}
-	return nil
-}
-
-func hydrateThreadReplyBlocks(ctx context.Context, q queryer, who model.Actor, roots []model.Message, chains map[string][]model.Message) error {
-	messages := make([]*model.Message, 0, len(roots))
-	for index := range roots {
-		messages = append(messages, &roots[index])
-		chain := chains[roots[index].ID]
-		for reply := range chain {
-			messages = append(messages, &chain[reply])
-		}
-	}
-	return hydrateMessageReplyBlocks(ctx, q, who, messages...)
 }
 
 func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {

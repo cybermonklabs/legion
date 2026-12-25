@@ -1,10 +1,23 @@
 {
   "properties": {
+    "accepted_as": {
+      "type": "string"
+    },
+    "accepted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "attempt": {
       "type": "integer"
     },
+    "command_outcome": {
+      "type": "string"
+    },
     "comment_id": {
       "type": "string"
+    },
+    "connected_only": {
+      "type": "boolean"
     },
     "created_at": {
       "format": "date-time",
@@ -34,6 +47,9 @@
         "string"
       ]
     },
+    "requested_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "resolve_error": {
       "type": [
         "null",
@@ -50,6 +66,13 @@
       "type": "string"
     },
     "target": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
       "type": "string"
     },
     "write_recipients": {

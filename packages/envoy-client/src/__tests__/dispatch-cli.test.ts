@@ -995,7 +995,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v1/issues/DSP-1/messages";
+            : "/api/v1/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1012,7 +1012,7 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : { id: "comment-1", issue_key: "DSP-1", body: "Completed." }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);

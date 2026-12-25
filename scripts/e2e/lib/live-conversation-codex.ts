@@ -224,13 +224,13 @@ async function sendEnvoy(step: CodexStep, message: string): Promise<string> {
 export async function sendPerson(step: CodexStep, body: string): Promise<StoredSend> {
   const stored = await post(
     step.rig.url,
-    `/api/v1/agents/${encodeURIComponent(step.codex.id)}/messages`,
+    `/api/v1/agents/${encodeURIComponent(step.codex.id)}/comments`,
     { body, delivery: "steer" },
     step.signal,
     { "X-Dispatch-User": step.rig.person }
   );
   if (typeof stored.id !== "string" || stored.body !== body) {
-    throw new Error("Dispatch did not store the person's exact message to the Codex session");
+    throw new Error("Dispatch did not store the person's exact post to the Codex session");
   }
   return { body, id: stored.id };
 }

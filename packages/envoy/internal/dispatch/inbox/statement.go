@@ -591,7 +591,8 @@ func buildThreadParts(sh shape, login string) []string {
 	return []string{
 		`array(select row(listed.*) from (
 				with recursive page as (
-					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+					select kept.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+					       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
 					from user_threads kept
 					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The skill-scenario harnesses know a direct post's routes: the controller scorer reads a person's
+  direct post and its direct reply as text, leaves the take's timing and the reply routes'
+  `follow_up` out of the judge's input, and counts a top-level comment on the report issue as the
+  daily report. The replay stand-in answers the closing reason `dispatch issue-update --reason`
+  posts as a comment, and `seed.ts spec-writing` posts the source's entries as the person's
+  comments.
+time: 2026-12-21T21:00:00Z
+custom:
+    Issue: INFRA-9373

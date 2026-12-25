@@ -1,6 +1,10 @@
 package access
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode"
+)
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
@@ -29,15 +33,40 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
-func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
-		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+func DirectPostPartiesSQL(idExpr string) string {
+	return fragment("DirectPostPartiesSQL", `(select array_remove(array[
+			case
+				when direct_root.author->>'kind' = 'user' and coalesce(direct_root.author->>'id', '') <> ''
+					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'id'`)+`
+				when direct_root.author->>'kind' = 'session' and coalesce(direct_root.author->>'id', '') <> ''
+					then 'session:' || (direct_root.author->>'id')
+				when coalesce(direct_root.author->>'owner', '') <> ''
+					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'owner'`)+`
+			end,
+			'session:' || direct_root.direct_session_id], null)
+		from comments direct_post
+		join comments direct_root on direct_root.id = coalesce(direct_post.reply_to, direct_post.id)
+		where direct_post.id = (`+idExpr+`))::text[]`)
 }
 
-func MessageClause(alias, viewerParam string) string {
-	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+func canonicalLoginSQL(login string) string {
+	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
+
+var whiteSpaceSQL = func() string {
+	var set strings.Builder
+	for _, span := range unicode.White_Space.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	for _, span := range unicode.White_Space.R32 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	return set.String()
+}()
 
 func BroadcastClause(idExpr, viewerParam string) string {
 	return clause("BroadcastClause", fmt.Sprintf(`exists (
@@ -45,12 +74,12 @@ func BroadcastClause(idExpr, viewerParam string) string {
 		where clause_broadcast.id = (%[1]s)
 			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
 			and not exists (
-				select 1 from messages clause_broadcast_copy
+				select 1 from comments clause_broadcast_copy
 				where clause_broadcast_copy.broadcast_id = clause_broadcast.id
 					and not %[4]s
 				offset 0)
 		offset 0)`, idExpr, ViewerFlag(viewerParam, "open"), ViewerPerson(viewerParam),
-		SessionClause("substr(clause_broadcast_copy.target, 9)", viewerParam)))
+		SessionClause("clause_broadcast_copy.direct_session_id", viewerParam)))
 }
 
 func issueProjectSQL(keyExpr string) string {

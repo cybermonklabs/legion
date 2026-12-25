@@ -196,8 +196,8 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
-      return Response.json({ id: "message-1", issue_key: "DSP-1" });
+    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+      return Response.json({ id: "comment-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
@@ -321,8 +321,7 @@ describe("the priorities an issue advances", () => {
     );
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a refused set after the closing reason names the reason's message too", async () => {
+  test("a refused set after the closing reason names the reason's comment too", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -341,7 +340,7 @@ describe("the priorities an issue advances", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
+      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as comment comment-1 `
     );
   });
 

@@ -354,7 +354,12 @@ function accessFilter(
       201
     ),
     requestMatch([logRoute(ROUTES.accept)], "POST", "session", 200),
-    requestMatch([logRoute(ROUTES.acceptV2)], "PUT", "session", 200),
+    requestMatch(
+      [ROUTES.acceptV2, ROUTES.take, ROUTES.takeV2].map(logRoute),
+      "PUT",
+      "session",
+      200
+    ),
   ];
   if (group === "telemetry-supplement") {
     groups.push(

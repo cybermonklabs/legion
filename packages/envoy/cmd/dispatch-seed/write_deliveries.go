@@ -19,14 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
+var deliveryTurns = []struct{ pool, eventType string }{
+	{"answer", "ask.answered"},
+	{"root", "comment.created"},
+	{"reply", "comment.created"},
+	{"comment", "comment.created"},
+	{"decline", "ask.resolved"},
+}
 
 const documentTopicPrefix = "notifications.dispatch.document."
-
-const messageReplyPreviewRunes = 160
 
 const oldDeliverySpan = 60 * 24 * time.Hour
 
@@ -36,6 +39,7 @@ type eventOwner struct {
 }
 
 type delivery struct {
+	pool      string
 	eventType string
 	item      int
 	at        time.Time
@@ -60,17 +64,17 @@ func (s deliverySpan) draw(random *rand.Rand) time.Time {
 
 type deliveryPools map[string]*[]int
 
-func (p deliveryPools) draw(turn int) (string, int, bool) {
-	for step := range deliveryTypes {
-		eventType := deliveryTypes[(turn+step)%len(deliveryTypes)]
-		pool := p[eventType]
+func (p deliveryPools) draw(turn int) (string, string, int, bool) {
+	for step := range deliveryTurns {
+		next := deliveryTurns[(turn+step)%len(deliveryTurns)]
+		pool := p[next.pool]
 		if held := len(*pool); held > 0 {
 			item := (*pool)[held-1]
 			*pool = (*pool)[:held-1]
-			return eventType, item, true
+			return next.pool, next.eventType, item, true
 		}
 	}
-	return "", 0, false
+	return "", "", 0, false
 }
 
 func (p *seedPlan) deliverableComment(index int) bool {
@@ -130,18 +134,18 @@ func (r *seedRun) planDeliveries() []delivery {
 	for _, set := range spans {
 		pools := r.deliveryPools(random, set.span, &askPool)
 		for turn := range set.count {
-			eventType, item, ok := pools.draw(turn)
+			pool, eventType, item, ok := pools.draw(turn)
 			if !ok {
 				break
 			}
-			planned := delivery{eventType: eventType, item: item}
-			switch eventType {
-			case "comment.created":
+			planned := delivery{pool: pool, eventType: eventType, item: item}
+			switch pool {
+			case "comment":
 				comment := plan.comments[item]
 				planned.at, planned.owner = comment.CreatedAt, eventOwner{comment.Issue, comment.Document}
-			case "message.created", "message.answered":
-				message := plan.messages[item]
-				planned.at, planned.owner = message.CreatedAt, eventOwner{message.Issue, -1}
+			case "root", "reply":
+				post := plan.messages[item]
+				planned.at, planned.owner = post.CreatedAt, eventOwner{post.Issue, -1}
 			default:
 				ask := plan.asks[item]
 				planned.at, planned.owner = set.span.draw(random), eventOwner{ask.Issue, ask.Document}
@@ -162,11 +166,11 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 			comments = append(comments, index)
 		}
 	}
-	for index, message := range r.plan.messages {
-		if !span.holds(message.CreatedAt) || message.RepliesTo >= 0 {
+	for index, post := range r.plan.messages {
+		if !span.holds(post.CreatedAt) || post.RepliesTo >= 0 {
 			continue
 		}
-		if message.InReplyTo < 0 {
+		if post.InReplyTo < 0 {
 			roots = append(roots, index)
 		} else {
 			replies = append(replies, index)
@@ -176,8 +180,8 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 		shuffle(random, pool)
 	}
 	return deliveryPools{
-		"ask.answered": askPool, "ask.resolved": askPool,
-		"comment.created": &comments, "message.created": &roots, "message.answered": &replies,
+		"answer": askPool, "decline": askPool,
+		"comment": &comments, "root": &roots, "reply": &replies,
 	}
 }
 
@@ -307,11 +311,11 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 }
 
 func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (any, error) {
-	switch planned.eventType {
-	case "comment.created":
+	switch planned.pool {
+	case "comment":
 		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
-	case "message.created", "message.answered":
-		return messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+	case "root", "reply":
+		return commentCreatedPayload(ctx, tx, r.plan.messages[planned.item].ID, hasAnswers)
 	default:
 		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
 	}
@@ -379,44 +383,6 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 	logins, err := events.ThreadLogins(ctx, tx, thread)
 	if err != nil {
 		return model.CommentEventPayload{}, err
-	}
-	payload.ThreadLogins = logins
-	return payload, nil
-}
-
-func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEventPayload, error) {
-	var message model.Message
-	var author []byte
-	if err := tx.QueryRow(ctx, `
-		select id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at
-		from messages where id = $1
-	`, id).Scan(&message.ID, &message.IssueKey, &author, &message.Body, &message.Target, &message.InReplyTo,
-		&message.BroadcastID, &message.CreatedAt); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("read message %s: %w", id, err)
-	}
-	if err := json.Unmarshal(author, &message.Author); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("decode the author of message %s: %w", id, err)
-	}
-	message.Deliveries = []model.MessageDelivery{}
-	payload := model.MessageEventPayload{Message: message}
-	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
-	root := message.ID
-	if message.InReplyTo != nil {
-		root = *message.InReplyTo
-		var parentBody string
-		var rootTarget *string
-		if err := tx.QueryRow(ctx, `select body, target from messages where id = $1`, root).
-			Scan(&parentBody, &rootTarget); err != nil {
-			return model.MessageEventPayload{}, fmt.Errorf("read the message %s answers: %w", id, err)
-		}
-		payload.ReplyBody = text.HeadRunes(parentBody, messageReplyPreviewRunes)
-		if rootTarget != nil {
-			payload.ThreadTarget = *rootTarget
-		}
-	}
-	logins, err := events.ThreadLogins(ctx, tx, root)
-	if err != nil {
-		return model.MessageEventPayload{}, err
 	}
 	payload.ThreadLogins = logins
 	return payload, nil

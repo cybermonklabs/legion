@@ -15,13 +15,12 @@ import {
   setSessionSendStatus,
 } from "./agents";
 import {
-  createAgentMessage,
   createBroadcast,
+  createDirectPost,
   getBroadcast,
   listBroadcasts,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
-import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
@@ -85,7 +84,6 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await expect(composer.getByText("Excluded: Reviewer (does not advertise Send)")).toBeVisible();
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 3 of 4 selected" })
@@ -122,7 +120,7 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       (recipient) => recipient.session_id === planner.session_id
     );
     if (plannerMessage === undefined) throw new Error("the planner received no message");
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       plannerMessage.message.id,
       { attempt: 1, body: "Standing down; build is green." },
       { id: planner.session_id, kind: "session" }
@@ -189,7 +187,6 @@ test("a broadcast written as a numbered list renders as a list on the broadcast 
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -311,8 +308,7 @@ test("a session that goes away before the send is excluded by the server and nam
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
     const send = composer.getByRole("button", { name: "Send to 3" });
     await expect(send).toBeEnabled();
     await setSessionRecord(observer.session_id, "absent");
@@ -366,8 +362,7 @@ test("a broadcast reaches sessions the listener's list has dropped while their r
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     for (const session of [planner, tester]) {
@@ -503,7 +498,7 @@ async function answeredBroadcast(sessions: readonly string[]): Promise<string> {
   });
   expect(sent.excluded).toEqual([]);
   for (const recipient of sent.recipients ?? []) {
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       recipient.message.id,
       { attempt: 1, body: `${recipient.session_id} reporting.` },
       { id: recipient.session_id, kind: "session" }
@@ -558,21 +553,21 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, tester, observer]);
-  const older = await createAgentMessage(planner.session_id, {
+  const older = await createDirectPost(planner.session_id, {
     body: "Where is the dashboard?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     older.id,
     { attempt: 1, body: "At /dash." },
     { id: planner.session_id, kind: "session" }
   );
   const id = await answeredBroadcast([tester.session_id, observer.session_id, planner.session_id]);
-  const newer = await createAgentMessage(tester.session_id, {
+  const newer = await createDirectPost(tester.session_id, {
     body: "Did the rerun pass?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     newer.id,
     { attempt: 1, body: "Two passed." },
     { id: tester.session_id, kind: "session" }
@@ -624,7 +619,6 @@ test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox"
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     const notice = composer.locator("p").filter({ hasText: /^Excluded: / });
     await expect(notice, "the composer draws no Excluded line").toBeVisible();
     await expect(

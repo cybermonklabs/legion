@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -55,9 +54,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			defer stop()
 			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
 
-			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
 			queue := func(key string) (sendOutcome, error) {
-				return served.queueForUnknownSession(t.Context(), model.Message{Body: "queue this"}, pending,
+				return served.queueForUnknownSession(t.Context(), queuedSend{sessionID: "ses_stalled", delivery: "send", body: "queue this"},
 					key, contracts.ExpectsReplyOptional, "no live session ses_stalled")
 			}
 			type result struct {

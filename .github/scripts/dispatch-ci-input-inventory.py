@@ -24,15 +24,25 @@ def releases():
         direct = re.findall(r'(?m)^    commit = "([a-f0-9]{40})",$', release)
         indirect = re.findall(r'(?m)^    pin = "([A-Z_]+)",$', release)
         include = re.findall(r'(?m)^    include_pi_shared = (True|False),$', release)
-        if len(names) != 1 or names[0] in seen or len(direct) + len(indirect) != 1 or len(include) > 1:
+        envoy = re.findall(r'(?m)^    include_pi_envoy = (True|False),$', release)
+        if (len(names) != 1 or names[0] in seen or len(direct) + len(indirect) != 1 or len(include) > 1
+                or len(envoy) > 1):
             sys.exit('Invalid Dispatch release declaration')
+        if envoy == ['True'] and include != ['True']:
+            sys.exit(f'{names[0]} installs pi-envoy without pi-shared, which no archive variant names')
         commit = direct[0] if direct else pins.get(indirect[0], '')
         if not re.fullmatch('[a-f0-9]{40}', commit):
             sys.exit(f'{names[0]} does not name a full Dispatch commit')
         seen.add(names[0])
-        rows.append((names[0], commit, 'with-pi-shared' if include == ['True'] else 'without-pi-shared'))
-    if len(rows) != 10:
-        sys.exit(f'Expected ten Dispatch releases, found {len(rows)}')
+        if envoy == ['True']:
+            variant = 'with-pi-envoy-and-pi-shared'
+        elif include == ['True']:
+            variant = 'with-pi-shared'
+        else:
+            variant = 'without-pi-shared'
+        rows.append((names[0], commit, variant))
+    if len(rows) != 11:
+        sys.exit(f'Expected eleven Dispatch releases, found {len(rows)}')
     return rows
 
 
@@ -46,7 +56,7 @@ def main(args):
                     for name, commit, variant in releases() for platform in PLATFORMS}
         found = {path.name: path for path in assets.iterdir()}
         if found.keys() != expected:
-            sys.exit('Archive inventory does not match the ten pinned Dispatch releases on both platforms')
+            sys.exit('Archive inventory does not match the eleven pinned Dispatch releases on both platforms')
         for name in sorted(expected):
             path = found[name]
             if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < 2**31:

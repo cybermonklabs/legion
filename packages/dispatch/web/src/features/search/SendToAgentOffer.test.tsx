@@ -10,7 +10,7 @@ import { realClock } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
-import type { IssueClaim, IssueDetails, Message } from "../../api/types";
+import type { CommentWithTrees, IssueClaim, IssueDetails } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -98,7 +98,7 @@ function issueDetails(
 }
 
 interface Stubs {
-  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createDirectPost: Mock<typeof api.createDirectPost>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
 }
@@ -107,9 +107,9 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
-  } as Message);
+  } as CommentWithTrees);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
@@ -121,10 +121,10 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
     </MemoryRouter>
   );
   return {
-    createAgentMessage,
+    createDirectPost,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
+      for (const stub of [search, getIssue, listAgentStates, createDirectPost]) {
         stub.mockRestore();
       }
       view.unmount();
@@ -170,7 +170,7 @@ test("offers the words to the agent holding the claim, and sends nothing until t
   try {
     await typeWords(user);
     await waitFor(() => expect(screen.getByText(offerLabel)).toBeDefined());
-    expect(bar.createAgentMessage).not.toHaveBeenCalled();
+    expect(bar.createDirectPost).not.toHaveBeenCalled();
   } finally {
     bar.restore();
   }
@@ -179,17 +179,17 @@ test("offers the words to the agent holding the claim, and sends nothing until t
 test(`${offerLabel} hands the focus on at its press`, async () => {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
-  const answer = Promise.withResolvers<Message>();
-  bar.createAgentMessage.mockImplementation(() => answer.promise);
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  bar.createDirectPost.mockImplementation(() => answer.promise);
   const stopFixup = emulateChromiumFocusFixup();
   try {
     await typeWords(user);
     await user.click(await screen.findByRole("option", { name: offerLabel }));
-    await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bar.createDirectPost).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("option", { name: offerLabel })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => {
-      answer.resolve({ deliveries: [{ delivery: "aside", state: "sent" }] } as Message);
+      answer.resolve({ deliveries: [{ delivery: "aside", state: "sent" }] } as CommentWithTrees);
     });
     await screen.findByTestId("search-send-to-agent-said");
   } finally {
@@ -198,16 +198,16 @@ test(`${offerLabel} hands the focus on at its press`, async () => {
   }
 });
 
-test("approving sends one message naming the issue and the words, and the bar says it was sent", async () => {
+test("approving sends one direct post naming the issue and the words, and the bar says it was sent", async () => {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
     await typeWords(user);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
 
-    await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalled());
-    expect(bar.createAgentMessage.mock.calls[0]?.[0]).toBe(session);
-    expect(bar.createAgentMessage.mock.calls[0]?.[1]).toEqual({
+    await waitFor(() => expect(bar.createDirectPost).toHaveBeenCalled());
+    expect(bar.createDirectPost.mock.calls[0]?.[0]).toBe(session);
+    expect(bar.createDirectPost.mock.calls[0]?.[1]).toEqual({
       body: `${issueKey}: ${words}`,
       delivery: "aside",
     });
@@ -217,7 +217,7 @@ test("approving sends one message naming the issue and the words, and the bar sa
       )
     );
     expect(screen.queryByText(offerLabel)).toBeNull();
-    expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(bar.createDirectPost).toHaveBeenCalledTimes(1);
   } finally {
     bar.restore();
   }
@@ -226,9 +226,9 @@ test("approving sends one message naming the issue and the words, and the bar sa
 test("a send the listener queued for a session that has stopped says so, and is not offered again", async () => {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
-  bar.createAgentMessage.mockResolvedValue({
+  bar.createDirectPost.mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "queued" }],
-  } as Message);
+  } as CommentWithTrees);
   try {
     await typeWords(user);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
@@ -239,7 +239,7 @@ test("a send the listener queued for a session that has stopped says so, and is 
       )
     );
     expect(screen.queryByText(offerLabel)).toBeNull();
-    expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(bar.createDirectPost).toHaveBeenCalledTimes(1);
   } finally {
     bar.restore();
   }
@@ -278,7 +278,7 @@ test("Backspace widens the chip to the project, which no agent holds, so the row
 
     expect(screen.getByTestId("search-scope").textContent).toContain("the project CORE");
     expect(screen.queryByText(offerLabel)).toBeNull();
-    expect(bar.createAgentMessage).not.toHaveBeenCalled();
+    expect(bar.createDirectPost).not.toHaveBeenCalled();
   } finally {
     bar.restore();
   }
@@ -295,8 +295,8 @@ test("Tab narrows the chip to the block, and the message names that block before
     expect(screen.getByTestId("search-scope").textContent).toContain(block.chip);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
 
-    await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalled());
-    expect(bar.createAgentMessage.mock.calls[0]?.[1]).toEqual({
+    await waitFor(() => expect(bar.createDirectPost).toHaveBeenCalled());
+    expect(bar.createDirectPost.mock.calls[0]?.[1]).toEqual({
       body: `${issueKey}, ${block.chip}: ${words}`,
       delivery: "aside",
     });
@@ -310,8 +310,8 @@ test("a send the person stopped says it may have been sent, not that it could no
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
-    bar.createAgentMessage.mockRejectedValue(
-      new NetworkError("/api/v1/agents/session-one/messages", new TypeError("Failed to fetch"))
+    bar.createDirectPost.mockRejectedValue(
+      new NetworkError("/api/v1/agents/session-one/comments", new TypeError("Failed to fetch"))
     );
     await typeWords(user);
     const row = await waitFor(() => screen.getByText(offerLabel));

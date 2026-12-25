@@ -11,7 +11,8 @@
 import { expect } from "@playwright/test";
 import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
-import { createIssue, createMessage, createProject } from "./api";
+import { createComment, createIssue, createProject } from "./api";
+import { openedTurnThread } from "./editor";
 import { askCard } from "./inbox-pane";
 import { stubbed } from "./stub/stub-test";
 
@@ -22,16 +23,15 @@ const longNameTest = stubbed(async () => {
   await createProject({ key: "AGT", name: "Agents" });
   const issue = await createIssue({ project: "AGT", title: "Long agent name" });
   await setLiveSessions([{ session_id: runId, title }]);
-  const root = await createMessage(issue.key, { body: "Root turn" }, writer(runId, title));
-  const reply = await createMessage(
+  const root = await createComment(issue.key, { body: "Root turn" }, writer(runId, title));
+  const reply = await createComment(
     issue.key,
-    { body: "Reply turn", in_reply_to: root.id },
+    { body: "Reply turn", reply_to: root.id },
     writer(runId, title)
   );
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
   page,
   scene,
@@ -73,7 +73,6 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// If this test fails because it is brittle, delete it.
 test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent", async ({
   page,
   scene,
@@ -116,7 +115,6 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// If this test fails because it is brittle, delete it.
 test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only", async ({
   page,
   scene,
@@ -130,7 +128,6 @@ test("a tap on a board card's agent link opens the agent rather than dragging th
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// If this test fails because it is brittle, delete it.
 longNameTest(
   "a long agent name with no space never widens the Conversation tab",
   async ({ page, scene }) => {
@@ -140,8 +137,9 @@ longNameTest(
     ]) {
       await page.setViewportSize({ height, width });
       await page.goto(`/issues/${scene.issue}/conversation`);
-      for (const id of [scene.root, scene.reply]) {
-        const agent = agentIn(messageTurn(page, id), runId);
+      const thread = await openedTurnThread(page, messageTurn(page, scene.root));
+      const authors = [agentIn(thread, runId), agentIn(thread.locator("li[data-reply]"), runId)];
+      for (const agent of authors) {
         await expect(agent).toHaveAttribute("data-agent-state", "running");
         await expect(agent.getByRole("link", { name: scene.title })).toBeVisible();
       }

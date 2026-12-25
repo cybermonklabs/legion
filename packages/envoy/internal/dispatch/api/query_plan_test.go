@@ -66,7 +66,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		{
 			name: "select comment thread page",
 			sql:  commentThreadPageQuery,
-			args: append((threadPage{limit: 20}).args("TEST-1"), "", "in"),
+			args: append((threadPage{limit: 20}).args("TEST-1"), "", "in", legionDaemonSessionOf("TEST-1")),
 		},
 		{
 			name: "load comment reply chain",

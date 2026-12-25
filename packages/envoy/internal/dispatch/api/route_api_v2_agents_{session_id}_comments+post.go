@@ -1,0 +1,35 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Auth: authAny,
+		Sight: sightUntilPrivate,
+		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
+			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
+			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +
+			"steer (default steer), urgency low, med, high or blocking, and connected_only asks for a session running " +
+			"now. Its one mention is the session: a mention of any other session or of a role is 400 MENTION_INPUT and " +
+			"stores nothing, and a party the body names stays a plain reference. The person is recorded with the " +
+			"credential's act, so a post an agent's token writes is a card and never the person's turn. Answers 201 " +
+			"the post with its attempt as the relay settled it within a second, or pending. A repeat under its " +
+			"Idempotency-Key answers the post as it stands, and the person's own Send keeps its key, which only they " +
+			"read back (send_request_key). " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+		Handler:  s.createDirectPost,
+		Resource: "comments", Kind: kindCollection, Key: "{id}",
+		Body:        requestBody{Kind: bodyJSON, Type: directPostInput{}},
+		Shape:       routeShape{Status: http.StatusCreated, Response: shapedComment{}},
+		OAuthScopes: v2PersonScope,
+		Scope:       scopeSession, SessionPath: "session_id",
+		Replay: replayRecovered(s, s.replayComment),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, commentInvalidRefusal, mentionInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
+			postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal, sessionIDMalformedRefusal,
+		},
+	}
+})

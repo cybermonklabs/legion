@@ -32,9 +32,10 @@ function aimedAt(aim: PointAim): ((node: TreeNode) => boolean) | undefined {
   const { reply, statement } = aim;
   if (statement !== undefined) return (node) => node.id === statement.row;
   if (reply !== null) {
+    const kind = reply.parentKind === "message" ? "comment" : reply.parentKind;
     return (node) => {
       const item = conversationItem(node);
-      return item !== undefined && item.id === reply.id && item.kind === reply.parentKind;
+      return item !== undefined && item.id === reply.id && item.kind === kind;
     };
   }
   return undefined;

@@ -116,11 +116,18 @@ export type DispatchDelivery = {
   readonly body: string;
   readonly bodyTruncated?: boolean;
   readonly broadcastId?: string;
+  /** A post of a direct conversation, its frame's `direct_session_id` says: a comment no issue or
+   *  document owns, answered at `POST /api/v1/comments/{id}/direct-replies`. */
+  readonly direct?: true;
 };
 
 function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): string {
   const collection = resource === "message" ? "messages" : "comments";
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
+}
+
+function dispatchDirectReplyPath(id: string): string {
+  return `/api/v1/comments/${encodeURIComponent(id)}/direct-replies`;
 }
 
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
@@ -150,7 +157,10 @@ export async function postDeliveryReply(
       ...delivery.replyFields,
       ...reply,
     },
-    followUp === undefined ? {} : { followUp }
+    {
+      ...(followUp === undefined ? {} : { followUp }),
+      ...(delivery.direct === true ? { direct: true } : {}),
+    }
   );
 }
 
@@ -414,7 +424,14 @@ export async function wholeCarriedBody(
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
-      const answer = await client.getComment(item.id, read);
+      // A comment of no issue may be a post of a direct conversation, which Dispatch reads by id
+      // only for a session in it, so it is read as the session it was delivered to.
+      const answer = await client.getComment(
+        item.id,
+        read,
+        undefined,
+        item.issueKey === null ? session : undefined
+      );
       posts = [answer.comment, ...(answer.replies ?? [])];
     } else {
       if (item.issueKey === null && session === undefined) return undefined;
@@ -1216,17 +1233,35 @@ export function renderInbound(
           const comment = DispatchTargetedCommentPayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (comment.success && requested !== undefined && isCommentTargetedDelivery(requested)) {
+            // A post of a direct conversation names its session in `direct_session_id`: it
+            // belongs to no issue or document, so it is answered at the direct-reply route, and
+            // `dispatch comment --reply-to` alone answers it there.
+            const direct = typeof comment.data.direct_session_id === "string";
             delivery = {
               resource: "comment",
               id: requested.comment_id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("comment", requested.comment_id),
+              replyPath: direct
+                ? dispatchDirectReplyPath(requested.comment_id)
+                : dispatchReplyPath("comment", requested.comment_id),
               replyFields: { target: requested.target },
               issueKey: frame.event.issue_key,
               body: comment.data.body,
               ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+              ...(direct ? { direct: true as const } : {}),
+              ...(typeof comment.data.broadcast_id === "string"
+                ? { broadcastId: comment.data.broadcast_id }
+                : {}),
             };
+            if (direct) {
+              dispatchReply = {
+                command: commandLine("dispatch_comment", {
+                  reply_to: requested.comment_id,
+                  body: "...",
+                }),
+              };
+            }
           }
         }
         const mentioned = delivery !== undefined;

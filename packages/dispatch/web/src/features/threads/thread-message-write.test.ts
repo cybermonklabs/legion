@@ -14,7 +14,7 @@ function signedIn(): QueryClient {
   return client;
 }
 
-test("a message of a box of Threads a reload interrupted is made again once, under its key", async () => {
+test("a message of a box of Threads a reload interrupted is made again once, under its key, on its route", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const hang = Promise.withResolvers<never>();
@@ -34,7 +34,14 @@ test("a message of a box of Threads a reload interrupted is made again once, und
           method: "POST",
           presentation: "indicator",
           write: (bounds) =>
-            api.createMessage("ACME-1", { body: "Under the root.", in_reply_to: "m-0" }, bounds),
+            api.send(
+              {
+                body: { body: "Under the root.", in_reply_to: "m-0" },
+                method: "POST",
+                path: "/api/v1/issues/ACME-1/messages",
+              },
+              bounds
+            ),
         })
         .catch(() => {});
       await settle();

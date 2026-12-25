@@ -14,11 +14,12 @@ import (
 )
 
 // renewPendingIntentClaims renews claimed_at on every pending delivery_intent whose claim is due
-// for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries or
-// message_deliveries row, to the exact same now() value, in one statement fenced by the
-// publisher hold (Decision 1, plan v9 W4). Its caller marks it for the relay's own pool
-// (keepIntentClaimsRenewed, store.OnRelayPool), where the relay writes, so it takes no connection
-// of the outbox's two and waits behind no request.
+// for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries row, to
+// the exact same now() value, in one statement fenced by the publisher hold (Decision 1, plan v9
+// W4). Every intent's attempt is a comment's: a message's or a broadcast copy's intent of the
+// release before names the comment with its id, whose attempt the relay settles (commentRelay).
+// Its caller marks it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where
+// the relay writes, so it takes no connection of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
 	err := o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -40,20 +41,8 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 			update comment_deliveries d
 			set claimed_at = (select at from stamp)
 			from due
-			where due.post_kind = 'comment'
-			  and d.comment_id = due.post_id
+			where d.comment_id = due.post_id
 			  and d.target = due.target
-			  and d.attempt = due.attempt
-			  and d.state = 'pending'
-			  and d.claimed_at = due.claimed_at
-			returning due.id
-		),
-		upd_messages as (
-			update message_deliveries d
-			set claimed_at = (select at from stamp)
-			from due
-			where due.post_kind in ('message', 'broadcast')
-			  and d.message_id = due.post_id
 			  and d.attempt = due.attempt
 			  and d.state = 'pending'
 			  and d.claimed_at = due.claimed_at
@@ -62,7 +51,7 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 		upd_intents as (
 			update delivery_intents i
 			set claimed_at = (select at from stamp)
-			where i.id in (select id from upd_comments union all select id from upd_messages)
+			where i.id in (select id from upd_comments)
 			  and i.state = 'pending'
 		)
 		select mine from hold

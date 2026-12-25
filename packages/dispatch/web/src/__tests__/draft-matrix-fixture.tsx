@@ -199,7 +199,6 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "listCommentThreads").mockImplementation(async () =>
       commentThreadPage(lists.comments ?? [])
     ),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
       const found = lists.handoffs?.find((row) => row.id === id);

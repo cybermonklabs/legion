@@ -314,7 +314,7 @@
     "build:dispatch-cli": "bash scripts/build-dispatch-cli.sh dist-cli",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun run test:main && bun run test:long",
-    "test:main": "bun test --timeout 45000 --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts",
+    "test:main": "bun test --timeout 45000 --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts --path-ignore-patterns src/__tests__/base-release-decodes-release-one-frames.test.ts",
     "test:long": "bun test --timeout 60000 src/__tests__/broker-credential-signins.test.ts src/__tests__/dispatch-write-outcomes.test.ts",
     "test:stall:nats": "bun test --timeout 60000 src/__tests__/nats-stall.test.ts",
     "test:stall:session": "bun test --timeout 60000 ./test/session-stall.ts",

@@ -4,6 +4,7 @@ import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createHandoff,
   createIssue,
   createIssueArtifact,
@@ -130,7 +131,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const steps: Step[] = entries.map((entry) => ({
     at: entry.at,
     write: async () => {
-      await createMessage(issue.key, { body: entry.body }, person);
+      await createComment(issue.key, { body: entry.body }, person);
     },
   }));
   const seeded: string[] = [];

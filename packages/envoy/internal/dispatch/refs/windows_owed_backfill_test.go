@@ -30,10 +30,7 @@ func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string)
 
 func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []string {
 	t.Helper()
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatalf("tables of %s: %v", kind, err)
-	}
+	tables := testTables(t, kind)
 	rows, err := database.Pool.Query(context.Background(),
 		`select `+tables.item+`::text from `+tables.state+` where windows_owed_at is not null order by 1`)
 	if err != nil {
@@ -154,6 +151,9 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 		want := fixture.owedIDs(kind)
 		if marked := markedItemsOfKind(t, fixture.database, kind); !slices.Equal(marked, want) {
 			t.Errorf("the backfills marked these %ss: %v, want %v:\n%s", kind, marked, want, fixture.describe(kind, marked))
+		}
+		if kind == ItemMessage {
+			continue
 		}
 		listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, "", 1000)
 		if err != nil {

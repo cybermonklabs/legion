@@ -44,8 +44,12 @@ export function relatedCheckFormOf(suggestions: Suggestions): RelatedCheckForm {
 export function relatedCheckModeWords(suggestions: Suggestions): string | undefined {
   const { search, search_note: note } = suggestions;
   if (search === undefined) return undefined;
-  if (search === "meaning_and_keywords") return "meaning and keywords";
-  const words = search === "keywords_only" ? "keywords only" : String(search);
+  const words =
+    search === "meaning_and_keywords"
+      ? "meaning and keywords"
+      : search === "keywords_only"
+        ? "keywords only"
+        : String(search);
   return note === undefined || note === "" ? words : `${words}: ${note}`;
 }
 

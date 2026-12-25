@@ -346,27 +346,27 @@ await runCase("case2-thread-reply", async () => {
   return topics.includes(topic(sessionP)) ? undefined : `expected ${topic(sessionP)} among them`;
 });
 
-await runCase("untargeted-message", async () => {
+await runCase("untargeted-comment", async () => {
   const after = await newestSeq(claimedKey);
-  const message = (await asPerson("POST", issuePath(claimedKey, "/messages"), {
+  const comment = (await asPerson("POST", issuePath(claimedKey, "/comments"), {
     body: "Ship it once the build is green.",
   })) as Json;
-  note(`the person posted untargeted message ${message.id} on ${claimedKey}`);
-  const event = await eventOf(claimedKey, after, "message.created", String(message.id));
+  note(`the person posted comment ${comment.id} on ${claimedKey}, mentioning nobody`);
+  const event = await eventOf(claimedKey, after, "comment.created", String(comment.id));
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
   return topics.join(" ") === topic(sessionP) ? undefined : `expected exactly ${topic(sessionP)}`;
 });
 
-await runCase("targeted-message", async () => {
+await runCase("mention-other-session", async () => {
   const after = await newestSeq(claimedKey);
-  const message = (await asPerson("POST", issuePath(claimedKey, "/messages"), {
+  const comment = (await asPerson("POST", issuePath(claimedKey, "/comments"), {
     body: "Q, can you check the retry?",
     delivery: "aside",
-    target: `session:${sessionQ}`,
+    mentions: [{ target: `session:${sessionQ}` }],
   })) as Json;
-  note(`the person sent message ${message.id} targeted at session:${sessionQ} on ${claimedKey}`);
-  const event = await eventOf(claimedKey, after, "message.created", String(message.id));
+  note(`the person commented ${comment.id} on ${claimedKey} mentioning session:${sessionQ}`);
+  const event = await eventOf(claimedKey, after, "comment.created", String(comment.id));
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
   return topics.includes(topic(sessionP)) ? `${topic(sessionP)} carried it` : undefined;

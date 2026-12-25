@@ -271,6 +271,10 @@ function describe(
       return "took a message as its own turn";
     case "message.withdrawn":
       return "withdrew a queued message";
+    case "comment.accepted":
+      return "took a post as its own turn";
+    case "comment.withdrawn":
+      return "withdrew a queued post";
     case "message.answered":
       return "answered a message";
     case "message.edited":

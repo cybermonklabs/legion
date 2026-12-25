@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
+import type {
+  AgentCommentRow,
+  CommentWithTrees,
+  DirectPostInput,
+  DisplayTree,
+} from "../../api/types";
+import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import { rowAnsweredWithError } from "../conversation/delivery";
-import { storedMessages } from "./stored-messages";
 
 const SWITCH_ANSWER_DEADLINE_MS = 30_000;
 
@@ -11,7 +16,7 @@ export interface SwitchRequest {
   readonly value: string;
 }
 
-export function switchMessageInput(request: SwitchRequest): CreateAgentMessageInput {
+export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   return {
     body: request.kind === "model" ? `/model ${request.value}` : `/effort ${request.value}`,
     connected_only: true,
@@ -43,8 +48,8 @@ export interface SessionSwitch {
   readonly status: SwitchStatus | undefined;
   readonly run: (
     request: SwitchRequest,
-    post: () => Promise<Message | null>
-  ) => Promise<Message | null>;
+    post: () => Promise<CommentWithTrees | null>
+  ) => Promise<CommentWithTrees | null>;
 }
 
 const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
@@ -53,15 +58,15 @@ const ANSWER_LOST =
   "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
 
 function storedAnswer(
-  stored: readonly MessageRead[],
+  stored: readonly AgentCommentRow[],
   sessionId: string,
   messageId: string,
   waiting: boolean
 ): SwitchStatus | undefined {
-  const messages = storedMessages(stored);
+  const messages = stored.flatMap(rowPosts);
   const reply = messages.find(
     (message) =>
-      message.in_reply_to === messageId &&
+      answeredId(message) === messageId &&
       message.author.kind === "session" &&
       message.author.id === sessionId
   );
@@ -87,7 +92,7 @@ function storedAnswer(
 
 export function useSessionSwitch(
   sessionId: string,
-  stored: readonly MessageRead[] | undefined
+  stored: readonly AgentCommentRow[] | undefined
 ): SessionSwitch {
   const [current, setCurrent] = useState<SwitchState | null>(null);
   const latest = useRef(0);
@@ -115,8 +120,8 @@ export function useSessionSwitch(
   const run = useCallback(
     async (
       request: SwitchRequest,
-      post: () => Promise<Message | null>
-    ): Promise<Message | null> => {
+      post: () => Promise<CommentWithTrees | null>
+    ): Promise<CommentWithTrees | null> => {
       latest.current += 1;
       const id = latest.current;
       window.clearTimeout(deadline.current);
@@ -131,7 +136,7 @@ export function useSessionSwitch(
               : `Switching thinking level to ${request.value}…`,
         },
       });
-      let answer: Message | null;
+      let answer: CommentWithTrees | null;
       try {
         answer = await post();
       } catch (error) {

@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
 		IDs:   v2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal,
+			undeclaredKeyRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, commentMissingRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

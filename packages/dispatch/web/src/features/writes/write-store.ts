@@ -6,6 +6,7 @@ import {
   ApiError,
   api,
   goesUnderKey,
+  isMessageRouteRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -124,7 +125,11 @@ export interface WriteKind<D, K = D> {
   readonly kept: Shape<K>;
   readonly keep?: (detail: D) => K;
   readonly restore?: (kept: K) => D;
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    carried: WriteMethod | null
+  ) => Attempt<unknown> | undefined;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
   readonly named?: (detail: D) => readonly string[];
@@ -423,6 +428,8 @@ export class Writes {
 
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
+
+  readonly carried = (key: string): WriteMethod | null => this.#carried.get(key) ?? null;
 
   readonly subscribe = (listener: () => void, picks?: readonly WritePick[]): (() => void) =>
     this.#groups.subscribe(listener, picks);
@@ -872,7 +879,7 @@ export class Writes {
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request, kept.carried);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const refused =
       kept.state.status === "refused" &&
@@ -900,7 +907,14 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
-      request: checks ? null : request,
+      request:
+        checks ||
+        (kind.resume !== undefined &&
+          kept.carried === null &&
+          request !== null &&
+          isMessageRouteRequest(request))
+          ? null
+          : request,
       stop: new AbortController(),
       replaces: [],
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,

@@ -2215,7 +2215,8 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+// null: a write outside /api/v1, which no dispatch command sends.
+const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2247,6 +2248,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  // `dispatch comment --session`, and a bare `--reply-to` to a direct post: a person's post at
+  // `POST /api/v1/agents/{session}/comments`, a session's answer at its direct-reply route.
+  agentComment: "comment",
+  directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
@@ -2281,13 +2286,14 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
+  acceptCommentDelivery: null,
   nameArtifactVersion: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2304,7 +2310,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call] ?? "";
+    const command = COMMAND_OF[call];
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({
@@ -2313,7 +2319,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: command === null ? [] : [command ?? ""],
       methodNamed: true,
     });
   }

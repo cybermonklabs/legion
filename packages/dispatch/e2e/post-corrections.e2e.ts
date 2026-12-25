@@ -5,14 +5,10 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   deleteComment,
-  deleteMessage,
   editComment,
-  editMessage,
   getCommentHistory,
-  getMessageHistory,
 } from "./api";
 import { marginCard, openSpec } from "./editor";
 import { answerEntries, inboxPane, openAnswered, selectRow } from "./inbox-pane";
@@ -52,12 +48,12 @@ test("the issue page and the document margin mark an edited message and a delete
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec, title: "The export window" });
-  const message = await createMessage(
+  const message = await createComment(
     issue.key,
     { body: "The export runs at 02:00 local." },
     asPlanner
   );
-  await editMessage(message.id, { body: "Corrected: the export runs at 02:00 UTC." }, asPlanner);
+  await editComment(message.id, { body: "Corrected: the export runs at 02:00 UTC." }, asPlanner);
   const comment = await createComment(issue.key, {
     anchor: { artifact: "spec", quote: "brown" },
     body: "The ledger replays twice at 02:00.",
@@ -68,7 +64,7 @@ test("the issue page and the document margin mark an edited message and a delete
     asPlanner
   );
   await deleteComment(comment.id);
-  const citing = await createMessage(
+  const citing = await createComment(
     issue.key,
     {
       body: `The replay was dispatch://${issue.key}/comment/${comment.id} and the window is dispatch://${issue.key}/message/${message.id} now.`,
@@ -76,7 +72,7 @@ test("the issue page and the document margin mark an edited message and a delete
     asPlanner
   );
 
-  const edits = await getMessageHistory(message.id);
+  const edits = await getCommentHistory(message.id);
   expect(edits.entries?.map((entry) => entry.body)).toEqual(["The export runs at 02:00 local."]);
   const withdrawn = await getCommentHistory(comment.id);
   expect(withdrawn.deleted_at).not.toBeNull();
@@ -87,7 +83,7 @@ test("the issue page and the document margin mark an edited message and a delete
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    const messageTurn = page.locator(`[data-turn="message:${message.id}"]`);
+    const messageTurn = page.locator(`[data-turn="comment:${message.id}"]`);
     await expect(messageTurn).toContainText("Corrected: the export runs at 02:00 UTC.");
     await expect(messageTurn.getByText("edited")).toBeVisible();
     await expect(page.getByText("The export runs at 02:00 local.")).toHaveCount(0);
@@ -99,7 +95,7 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(replies.getByText("I will read the replay window.")).toBeVisible();
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
 
-    const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
+    const citingTurn = page.locator(`[data-turn="comment:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`
     );
@@ -116,7 +112,7 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(card.getByText(/^1 reply · last reply/)).toBeVisible();
 
     const linking = await createIssue({ project: "CORE", title: "The replay audit" });
-    await createMessage(
+    await createComment(
       linking.key,
       {
         body: `The audit reads dispatch://${issue.key}/comment/${comment.id} and dispatch://${issue.key}/message/${message.id} again.`,
@@ -200,12 +196,12 @@ test("an open Inbox marks a thread's root edited and then deleted without a relo
     await expect(commentRow).not.toContainText("edited");
 
     await editComment(comment, { body: "How far back does the nightly replay go?" });
-    await editMessage(message, { body: "Is the mirror caught up yet?" });
+    await editComment(message, { body: "Is the mirror caught up yet?" });
     await expect(commentRow).toContainText("How far back does the nightly replay go? · edited");
     await expect(messageRow).toContainText("Is the mirror caught up yet? · edited");
 
     await deleteComment(comment);
-    await deleteMessage(message);
+    await deleteComment(message);
     await expect(deletedLine(commentRow)).toHaveText("Deleted by alice");
     await expect(deletedLine(messageRow)).toHaveText("Deleted by alice");
     await expect(commentRow).not.toContainText("replay go");
@@ -250,16 +246,16 @@ test("the agent conversation page marks an edited issue message", async ({ brows
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "The nightly export" });
-  const message = await createMessage(
+  const message = await createComment(
     issue.key,
     {
       body: "Planner, the export failed at 02:00 local.",
       delivery: "btw",
-      target: `session:${planner.session_id}`,
+      mentions: [{ target: `session:${planner.session_id}` }],
     },
     { login: "bob" }
   );
-  await editMessage(
+  await editComment(
     message.id,
     { body: "Planner, the export failed at 02:00 UTC." },
     { login: "bob" }

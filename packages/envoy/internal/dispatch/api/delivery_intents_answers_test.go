@@ -125,7 +125,17 @@ func (rig *answersRig) requireCommentAnswersPendingAtOnce(t *testing.T, body, ta
 
 func (rig *answersRig) requireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	const body = "a broadcast whose copies' attempts answer pending at once"
-	release := rig.listener.stall(t, body, 0)
+	// The relay pins the copy's session from its own lookup of s-connected before it sends, so a
+	// stall at the send leaves the read below racing that pin. The create's lookup comes before its
+	// write, so a hold set inside the write's transaction holds the relay's lookup alone.
+	var release func()
+	rig.served.beforeDeliveryCommit = func(context.Context, pgx.Tx, deliveryWrite) error {
+		if release == nil {
+			release = rig.listener.holdLookups(t, listenerLookupPath("session:s-connected"))
+		}
+		return nil
+	}
+	defer func() { rig.served.beforeDeliveryCommit = nil }()
 	response := postBroadcast(t, rig.handler, map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"s-connected"}}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("the broadcast: status=%d body=%s, want 201", response.Code, response.Body.String())

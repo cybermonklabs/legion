@@ -24,6 +24,7 @@ go_test(
     size = "small",
     srcs = [
         "fixtures_test.go",
+        "moved_post_test.go",
         "page_test.go",
     ],
     data = [

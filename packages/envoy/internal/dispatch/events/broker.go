@@ -137,7 +137,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $4 in ('message.withdrawn', 'comment.withdrawn') then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
 		), issue as (
@@ -282,6 +282,14 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.CommentEventPayload:
+		target = directSessionTarget(payload.DirectSessionID)
+	case model.CommentDeliveryEventPayload:
+		target = directSessionTarget(payload.DirectSessionID)
+	case model.CommentAcceptedEventPayload:
+		target = directSessionTarget(&payload.DirectSessionID)
+	case model.CommentWithdrawnEventPayload:
+		target = directSessionTarget(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -290,6 +298,12 @@ func agentEventSessionID(e model.Event) (string, error) {
 	return route.ID, nil
 }
 
+func directSessionTarget(session *string) string {
+	if session == nil || *session == "" {
+		return ""
+	}
+	return "session:" + *session
+}
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
 	if owner := store.OwnerOf(e.IssueKey, e.ArtifactID); owner != nil {
 		return *owner, true
@@ -333,11 +347,15 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 }
 
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	switch e.Type {
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
 		return true
-	}
-	if e.Type == "message.created" || e.Type == "message.answered" {
+	case "message.created", "message.answered":
 		if targetedMessage(e.Payload) {
+			return true
+		}
+	case "comment.created", "comment.answered":
+		if directPost(e.Payload) {
 			return true
 		}
 	}
@@ -424,6 +442,17 @@ func targetedMessage(payload any) bool {
 	}
 }
 
+func directPost(payload any) bool {
+	switch comment := payload.(type) {
+	case model.CommentEventPayload:
+		return comment.DirectSessionID != nil
+	case map[string]any:
+		_, direct := comment["direct_session_id"].(string)
+		return direct
+	default:
+		return false
+	}
+}
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:

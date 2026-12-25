@@ -39,6 +39,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
 			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'message' then 'comment'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -96,9 +97,9 @@ const inboxReadMarkAgentReplies = `
 	select $1, wanted.session_id, wanted.reply_id
 	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
 	where not exists (
-		select 1 from messages
+		select 1 from comments
 		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where messages.id = wanted.reply_id and messages.created_at <= user_agent_read.read_through
+		where comments.id = wanted.reply_id and comments.created_at <= user_agent_read.read_through
 	)
 	order by wanted.position
 	on conflict do nothing
@@ -215,7 +216,7 @@ func (s *server) markInboxReadUnder(
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (createStoredMessage, own_dismiss.go).
+// writes the individual reply read marks and no dismissal (writeComment, own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -223,14 +224,14 @@ func (s *server) markInboxReadUnder(
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
-//  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
+//  2. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
 //     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
-//  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
+//  4. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
+//     comment_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
 //     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
@@ -239,14 +240,14 @@ func (s *server) markInboxReadUnder(
 //     before the first append.
 //
 // Step 2 comes before the caller's rows because that is the order a session's reply takes those
-// two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// two in. Postgres fires a table's row triggers in name order, so on comments
+// user_agent_comment_thread_dismissed_clear (migration 20261224170007) runs before
+// user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
+// the two that does anything at all: that other trigger records no row for a comment with no
+// issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
+// thread's root - the row the clear trigger locks before its delete - before any row of this
+// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock

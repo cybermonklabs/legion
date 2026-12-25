@@ -23,7 +23,7 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 		id, created, deleted string
 		routing              []string
 	}{
-		{id: message.ID, created: "message.answered", deleted: "message.deleted", routing: []string{"in_reply_to"}},
+		{id: message.ID, created: "comment.created", deleted: "comment.deleted", routing: []string{"reply_to", "answers", "thread_root_id"}},
 		{id: comment.ID, created: "comment.created", deleted: "comment.deleted", routing: []string{"reply_to", "thread_root_id"}},
 	} {
 		var created, deleted map[string]any
@@ -60,11 +60,6 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 			}
 			if deleted[field] != created[field] {
 				t.Fatalf("the %s of reply %s carries %s %v, want %v as its creation carried it", reply.deleted, reply.id, field, deleted[field], created[field])
-			}
-		}
-		if reply.deleted == "message.deleted" {
-			if preview, _ := deleted["reply_body"].(string); preview != "" {
-				t.Fatalf("the message.deleted of reply %s carries reply_body %q, want none", reply.id, preview)
 			}
 		}
 	}

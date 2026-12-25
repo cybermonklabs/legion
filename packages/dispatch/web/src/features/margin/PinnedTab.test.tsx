@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { movedMessage } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -404,8 +405,11 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       },
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
-    spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
+    spyOn(api, "getComment").mockImplementation(async (id) => {
+      if (failing) throw new Error("the margin's read failed");
+      const comment = id === PINNED_MESSAGE ? movedMessage(pinnedMessage) : pinnedComment;
+      return { comment, replies: [] };
+    }),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
   const client = new QueryClient({
@@ -468,14 +472,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     tab.fail();
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["comment", PINNED_MESSAGE]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["comment", PINNED_MESSAGE]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),

@@ -143,7 +143,7 @@ bun run census:display-read --no-fetch      # minutes: class what was read
 bun run census:display-read --no-fetch --json
 ```
 
-It reads comments, the messages on issues, each ask's question, option labels and descriptions,
+It reads comments, each post on an issue among them, each ask's question, option labels and descriptions,
 answer text and resolution reason, each document's approval reason, each architecture component's
 prose, and every version of every document. Dispatch is resolved as for the ask census, with
 `sessionDispatchSettings`, so it reads with the session's own agent token.
@@ -449,7 +449,7 @@ above (`sessionDispatchSettings` over the envoy.json `command` reads, `DISPATCH_
   `shared` counts the query's distinct lexemes that the issue's row also holds. Then
   `GET /api/v1/search?q=<query>&limit=5`, with nothing else, gives `position`: where the issue's
   own row (kind `issue`, owned by the issue) stands among the first five results. A document,
-  comment, ask or message the issue owns never counts. A pair passes when `shared=0` and the row
+  comment or ask the issue owns never counts. A pair passes when `shared=0` and the row
   is at position 1 to 5, and fails otherwise. Without `--lexeme-database`, or when the database
   fails, it prints `shared=unchecked` and is unavailable. When the issue read fails, it prints
   `A2 <KEY> shared=unchecked position=<1-5|none> unavailable: <category>`. Each pair prints
@@ -608,8 +608,8 @@ The steps print one line each, in this order:
 - **Control**, an assertion: the same edit on `notes.md`, the document of that issue no open
   approval request names, whose answer must carry no report:
   `control document=notes.md report=none|present pass|fail`.
-- **Close**, an assertion, in a `finally`: the closing reason as a message, then the close
-  itself, which is sent whatever that message did, since the close is what withdraws the
+- **Close**, an assertion, in a `finally`: the closing reason as a comment, then the close
+  itself, which is sent whatever that comment did, since the close is what withdraws the
   request: `close issue=<KEY> status=done|other pass|fail`. A reason that could not be posted
   is not reported, and costs the issue its closing words alone.
 

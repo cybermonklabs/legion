@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const scriptTimeout = 2 * time.Minute
@@ -19,8 +21,6 @@ func scriptContext(t testing.TB) context.Context {
 	return ctx
 }
 
-const deadlineMargin = 30 * time.Second
-
 func untilTheTestDeadline(t testing.TB) context.Context {
 	t.Helper()
 	deadline, ok := t.(interface{ Deadline() (time.Time, bool) })
@@ -31,19 +31,19 @@ func untilTheTestDeadline(t testing.TB) context.Context {
 	if !set {
 		return t.Context()
 	}
-	ctx, cancel := context.WithDeadline(t.Context(), at.Add(-deadlineMargin))
+	ctx, cancel := context.WithDeadline(t.Context(), at.Add(-testwait.Margin()))
 	t.Cleanup(cancel)
 	return ctx
 }
 
 func shellCommand(t testing.TB, args ...string) *exec.Cmd {
 	t.Helper()
-	return shellCommandIn(t, scriptContext(t), scriptTimeout.String()+", or "+deadlineMargin.String()+" before go test's -timeout", args...)
+	return shellCommandIn(t, scriptContext(t), scriptTimeout.String()+", or "+testwait.Margin().String()+" before go test's -timeout", args...)
 }
 
 func shellCommandUntilTheTestDeadline(t testing.TB, args ...string) *exec.Cmd {
 	t.Helper()
-	return shellCommandIn(t, untilTheTestDeadline(t), deadlineMargin.String()+" before go test's -timeout", args...)
+	return shellCommandIn(t, untilTheTestDeadline(t), testwait.Margin().String()+" before go test's -timeout", args...)
 }
 
 func shellCommandIn(t testing.TB, ctx context.Context, bound string, args ...string) *exec.Cmd {

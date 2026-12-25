@@ -539,6 +539,77 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  // A direct post is a comment its session owns, and its frame names that session in
+  // `direct_session_id`: the session answers it at the direct-reply route, and the command that
+  // replies names the comment alone, since the conversation has no issue or document. A copy of a
+  // broadcast names its broadcast, as a broadcast message's copy does.
+  test("decodes a direct post with its direct-reply address and an issue-less hint", () => {
+    const id = targetedCommentDeliveryID;
+    const target = `session:${reader}`;
+    const author = { kind: "user", id: "alice" };
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          source: "dispatch",
+          topic: `notifications.agent.${reader}`,
+          payload: JSON.stringify({
+            event: {
+              id: 61,
+              issue_key: null,
+              artifact_id: null,
+              project: "",
+              seq: 2,
+              type: "comment.created",
+              actor: author,
+              notify: true,
+              created_at: "2026-12-21T00:00:01Z",
+              payload: {
+                id,
+                issue_key: null,
+                artifact_id: null,
+                artifact_name: "",
+                direct_session_id: reader,
+                broadcast_id: "66666666-6666-4666-8666-666666666666",
+                author,
+                body: "Look at the build.",
+                reply_to: null,
+                answers: null,
+                ask_id: null,
+                created_at: "2026-12-21T00:00:00Z",
+                edited_at: null,
+                deleted_at: null,
+                deleted_by: null,
+                mentions: [{ target, delivery: "steer", session_id: reader }],
+                deliveries: [],
+                reply_block: null,
+              },
+            },
+            delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+          }),
+        })
+      ),
+      reader
+    );
+    const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+
+    expect(rendered.malformedDelivery).toBeUndefined();
+    expect(rendered.delivery).toEqual({
+      resource: "comment",
+      id,
+      attempt: 1,
+      mode: "steer",
+      replyPath: `/api/v1/comments/${id}/direct-replies`,
+      replyFields: { target },
+      issueKey: null,
+      body: "Look at the build.",
+      direct: true,
+      broadcastId: "66666666-6666-4666-8666-666666666666",
+    });
+    expect(decoded.envoy.reply_with).toEqual({
+      command: `dispatch comment --body ... --reply-to ${id}`,
+    });
+  });
+
   test("reports malformed targeted comments through their delivery-derived reply address", async () => {
     const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
     const server = Bun.serve({
@@ -581,6 +652,55 @@ describe("renderInbound dispatch events", () => {
             attempt: 1,
             target: "session:ses_target",
             error: "Invalid Dispatch targeted delivery frame",
+          },
+        },
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  // The comment reply route refuses an answer to a direct post (400 COMMENT_NOT_DIRECT), so the
+  // session answers the attempt that reached it at the direct-reply route, with the follow-up it
+  // asks for in the query, as an answer to a comment's mention goes.
+  test("answers a direct post's delivery at its direct-reply route", async () => {
+    const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: keyedLayer(async (request: Request) => {
+        const url = new URL(request.url);
+        replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
+        return Response.json({});
+      }),
+    });
+    const delivery: DispatchDelivery = {
+      resource: "comment",
+      id: targetedCommentDeliveryID,
+      attempt: 1,
+      mode: "btw",
+      replyPath: `/api/v1/comments/${targetedCommentDeliveryID}/direct-replies`,
+      replyFields: { target: `session:${reader}` },
+      issueKey: null,
+      body: "status?",
+      direct: true,
+    };
+
+    try {
+      await postDeliveryReply(
+        { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+        reader,
+        delivery,
+        { body: "Green since noon.", followUp: true }
+      );
+
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/comments/${targetedCommentDeliveryID}/direct-replies?follow_up=true`,
+          body: {
+            actor: { kind: "session", id: reader },
+            attempt: 1,
+            target: `session:${reader}`,
+            body: "Green since noon.",
           },
         },
       ]);

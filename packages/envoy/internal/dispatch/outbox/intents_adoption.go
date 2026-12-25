@@ -80,13 +80,15 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // read goes over the pending rows of both attempt tables.
 //
 // An attempt is adopted when the sweep of the build before this one would have sent it - owed
-// (model.OwedMentionAttemptSQL for a mention, owedMessageAttemptSQL for a message or a broadcast
-// copy: pending, its claim lapsed, opened more than a lease and less than the duplicate window
-// ago, with no later attempt standing in its place) - and it has no delivery_intents row of its
-// own. An attempt that sweep would settle rather than send is left to the settle passes that
-// stayed with it (settleOwedDeliveries in internal/dispatch/api): a mention its comment no
-// longer holds, one whose document is gone, and one a later attempt superseded, which is no
-// longer the attempt that stands.
+// (model.OwedMentionAttemptSQL for a mention, owedCarriedAttemptOf for a carried post, which the
+// copy or the mirror made from a message or a broadcast copy: pending, its claim lapsed, opened
+// more than a lease and less than the duplicate window ago, with no later attempt standing in its
+// place) - and no delivery_intents row of any kind names it. An attempt that sweep would settle
+// rather than send is left to the settle passes that stayed with it (settleOwedDeliveries in
+// internal/dispatch/api): a mention its comment no longer holds, one whose document is gone, and
+// one a later attempt superseded, which is no longer the attempt that stands. A carried post's
+// attempt is left to the message senders of a build before release 1 while a live process of
+// one still writes messages (Deps.EarlierCommentPosts), for earlierBuildHold from its creation.
 //
 // Each adoption is one statement, fenced by the publisher hold as every write of this pass is:
 // it claims the attempt row and writes the intent under that same claim, so an older build's
@@ -100,7 +102,11 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done ad
 	if err := o.deps.intentStore().Pool.QueryRow(ctx, `select now()`).Scan(&done.at); err != nil {
 		return done, false, fmt.Errorf("read the database's clock for the adoption: %w", err)
 	}
-	owed, err := o.readOwedAttempts(ctx)
+	earlier, err := o.deps.earlierCommentPosts(ctx)
+	if err != nil {
+		return done, false, err
+	}
+	owed, err := o.readOwedAttempts(ctx, earlier)
 	if err != nil || len(owed) == 0 {
 		return done, false, err
 	}
@@ -143,12 +149,15 @@ type adoptionPass struct {
 }
 
 // readOwedAttempts reads, oldest first, up to batchSize of the pending attempts an older build
-// left with no delivery intent: the owed mention attempts and the owed message and broadcast
-// copy attempts in one statement, each with the post's own event where there is one
-// (events_comment_created_id and events_message_state serve those two reads). In the common
-// case - every attempt of this build carrying the intent its write committed - it reads nothing,
-// and it is the one statement the adoption costs, which the passes that adopt pay and no other.
-func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
+// left with no delivery intent, from the comment side alone: the owed mention attempts of the
+// comments of an issue or a document, and the owed attempts of carried posts, which it adopts as
+// the message's or the broadcast copy's, under the message's key (owedAttempt.intent), each with
+// the post's own event where there is one (events_comment_created_id and events_message_state
+// serve those two reads). earlier leaves a carried attempt younger than earlierBuildHold to a live
+// process of a build before release 1. In the common case - every attempt of this build carrying
+// the intent its write committed - it reads nothing, and it is the one statement the adoption
+// costs, which the passes that adopt pay and no other.
+func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAttempt, error) {
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
 		(
 			select 'comment', d.comment_id::text, d.target, d.attempt, d.delivery, m.delivery,
@@ -163,46 +172,40 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 				order by e.id
 				limit 1
 			) ev on true
-			where d.state = 'pending'
+			where d.state = 'pending' and not c.moved
 			  and `+model.OwedMentionAttemptSQL("d")+`
 			  and (
 			      c.issue_key is not null
 			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 			  )
-			  and not exists (
-			      select 1 from delivery_intents i
-			      where i.post_kind = 'comment' and i.post_id = d.comment_id
-			        and i.target = d.target and i.attempt = d.attempt
-			  )
+			  and not `+attemptHasIntentSQL+`
 			order by d.created_at
 			limit $2
 		)
 		union all
 		(
-			select case when m.broadcast_id is null then 'message' else 'broadcast' end,
-			       m.id::text, m.target, d.attempt, d.delivery, '',
-			       `+model.ConnectedOnlySQL+`, ev.id, ev.seq, ev.owner, d.created_at
-			from message_deliveries d
-			join messages m on m.id = d.message_id
+			select case when c.broadcast_id is null then 'message' else 'broadcast' end,
+			       c.id::text, d.target, d.attempt, d.delivery, '',
+			       d.connected_only is not null, ev.id, ev.seq, ev.owner, d.created_at
+			from comment_deliveries d
+			join comments c on c.id = d.comment_id
 			left join lateral (
 				select e.id, e.seq::bigint as seq, `+intentEventOwnerSQL+`
 				from events e
-				where e.type in ('message.created', 'message.answered') and e.payload ->> 'id' = m.id::text
+				where e.type in ('message.created', 'message.answered') and e.payload ->> 'id' = c.id::text
 				order by e.id
 				limit 1
 			) ev on true
-			where m.target is not null
-			  and `+owedMessageAttemptSQL+`
-			  and not exists (
-			      select 1 from delivery_intents i
-			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
-			  )
+			where c.moved
+			  and `+owedCarriedAttemptOf("d", "$1")+`
+			  and not ($3::boolean and d.created_at > now() - make_interval(secs => $4))
+			  and not `+attemptHasIntentSQL+`
 			order by d.created_at
 			limit $2
 		)
 		order by 11
 		limit $2
-	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize)
+	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize, earlier, earlierBuildHold.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery attempts an older build left: %w", err)
 	}
@@ -215,6 +218,14 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 	})
 }
 
+// attemptHasIntentSQL is whether a delivery_intents row of any kind names the comment_deliveries
+// row named d: a comment's (comment, target, attempt), or a carried post's message or broadcast
+// intent, whose target is the attempt's too.
+const attemptHasIntentSQL = `exists (
+			      select 1 from delivery_intents i
+			      where i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+			  )`
+
 // intentEventOwnerSQL is the ordering owner key of the event read as e, as the delivery writers
 // write it on an intent (commentEventOwnerKey and messageEventOwnerKey in internal/dispatch/api):
 // issue:<key> for an issue's posts and artifact:<id> for a project document's comments. An event
@@ -225,12 +236,18 @@ const intentEventOwnerSQL = `case
 			when e.artifact_id is not null then 'artifact:' || e.artifact_id::text
 		end as owner`
 
-// owedMessageAttemptSQL is what an owed attempt of a targeted message is, read as d, with $1
-// contracts.DeliveryDuplicateWindow in seconds: model.OwedMessageAttemptSQL, the one spelling
-// the delivery sweep of the build before this one reads it by too - its message's latest
-// attempt, pending, no sender holding it, opened more than model.DeliveryClaimLapse ago and
-// less than the duplicate window ago.
-var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
+// owedCarriedAttemptOf is what an owed attempt of a carried post is, read as the comment_deliveries
+// row named row, with windowSeconds the statement's parameter holding
+// contracts.DeliveryDuplicateWindow in seconds: as the base's sweep owes a message's attempt, its
+// latest attempt to the target, pending, no sender holding it, opened more than
+// model.DeliveryClaimLapse ago and less than the duplicate window ago.
+func owedCarriedAttemptOf(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + model.DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from comment_deliveries l
+			      where l.comment_id = ` + row + `.comment_id and l.target = ` + row + `.target))`
+}
 
 // adoptAttempt writes one adopted intent and the claim it is held under, in one statement fenced
 // by the publisher hold: the attempt row's claim is moved to this process's now() and the intent
@@ -239,10 +256,9 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
+	// Every attempt is claimed on the comment side, which the mirror carries onto a carried post's
+	// message side.
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
-	if intent.PostKind != model.IntentPostComment {
-		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
-	}
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
 		with hold as (
@@ -291,7 +307,9 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 
 // adoptableAtSQL is when a pending attempt named d stops being its opener's and becomes one the
 // adoption can take: a lease after the later of its creation and its sender's claim, the moment
-// model.OwedMentionAttemptSQL and owedMessageAttemptSQL first hold of it.
+// model.OwedMentionAttemptSQL and owedCarriedAttemptOf first hold of it, and for a carried post
+// while a live process of a build before release 1 writes messages ($2), earlierBuildHold after
+// its creation, when release 1 takes it from that build's senders.
 var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at)) + ` +
 	model.DeliveryClaimLapseInterval
 
@@ -311,33 +329,18 @@ var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at
 // no adoption. An attempt owed before that clock is one the adoption has read and passed over
 // under its full rule, and arming for it would run the adoption again over a row it will never
 // take; one owed after it - an ordinary pass's find, or an attempt whose claim lapsed while the
-// adoption of this very pass was reading - is still waiting to be taken. Each table is read
-// through its partial index of the pending rows (comment_deliveries_pending and
-// message_deliveries_pending, migration 0138), so the read is over the deliveries in flight
-// rather than over either table, and each row is answered by one probe of
-// delivery_intents_attempt.
+// adoption of this very pass was reading - is still waiting to be taken. The comment side holds
+// every attempt, a carried post's by the mirror, and is read through its partial index of the
+// pending rows (comment_deliveries_pending), so the read is over the deliveries in flight rather
+// than over the table, and each row is answered by one probe of delivery_intents_attempt.
 var nextAdoptableAttemptSQL = `
 			select min(owed) from (
-				(
-					select ` + adoptableAtSQL + ` as owed
-					from comment_deliveries d
-					where d.state = 'pending'
-					  and not exists (
-					      select 1 from delivery_intents i
-					      where i.post_kind = 'comment' and i.post_id = d.comment_id
-					        and i.target = d.target and i.attempt = d.attempt
-					  )
-				)
-				union all
-				(
-					select ` + adoptableAtSQL + ` as owed
-					from message_deliveries d
-					where d.state = 'pending'
-					  and not exists (
-					      select 1 from delivery_intents i
-					      where i.post_kind in ('message', 'broadcast') and i.post_id = d.message_id
-					        and i.attempt = d.attempt
-					  )
-				)
+				select case when $2::boolean and c.moved
+				            then greatest(` + adoptableAtSQL + `, d.created_at + make_interval(secs => $3))
+				            else ` + adoptableAtSQL + ` end as owed
+				from comment_deliveries d
+				join comments c on c.id = d.comment_id
+				where d.state = 'pending'
+				  and not ` + attemptHasIntentSQL + `
 			) adoptable
 			where $1::timestamptz is null or owed > $1`

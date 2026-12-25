@@ -32,11 +32,9 @@ const knownSessionsStatement = `
 	where listed.id is not null
 	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
-	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
-	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
-	   or exists (select 1 from comment_deliveries c
-	              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
+	   or exists (select 1 from comments c where c.direct_session_id = asked.id)
+	   or exists (select 1 from comment_deliveries d
+	              where d.session_id = asked.id or (d.state = 'pending' and d.target = 'session:' || asked.id))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
 	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`

@@ -13,6 +13,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { sidebarInbox } from "./inbox-threads";
 import { tmuxPlace } from "./machines";
@@ -116,9 +117,11 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
 
+    // The reviewer's message draws its agent once its thread is open.
+    const reviewerTurn = await openedTurnThread(page, messageTurn(page, reviewed.id));
     for (const agent of [
       agentIn(page.getByTestId("issue-claim"), builder.session_id),
-      agentIn(messageTurn(page, reviewed.id), reviewer.session_id),
+      agentIn(reviewerTurn, reviewer.session_id),
     ]) {
       await expect(agent).toHaveAttribute("data-agent-state", "running");
     }

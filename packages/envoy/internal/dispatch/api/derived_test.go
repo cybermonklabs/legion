@@ -45,13 +45,13 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 	var author []byte
 	var payloadMatches bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select m.created_at, m.in_reply_to::text, m.author,
-		       (e.payload->>'created_at')::timestamptz = m.created_at
-		         and e.payload->>'in_reply_to' = m.in_reply_to::text
-		         and e.payload->'author' = m.author
-		         and e.payload->>'id' = m.id::text
-		from messages m join events e on e.type = 'message.answered' and e.payload->>'id' = m.id::text
-		where m.id = $1
+		select c.created_at, c.reply_to::text, c.author,
+		       (e.payload->>'created_at')::timestamptz = c.created_at
+		         and e.payload->>'reply_to' = c.reply_to::text
+		         and e.payload->'author' = c.author
+		         and e.payload->>'id' = c.id::text
+		from comments c join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text
+		where c.id = $1
 	`, answered.ID).Scan(&stored.CreatedAt, &stored.InReplyTo, &author, &payloadMatches); err != nil {
 		t.Fatalf("read the stored reply and its event: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 		t.Errorf("answered author %+v, stored %s", answered.Author, author)
 	}
 	if !payloadMatches {
-		t.Errorf("the message.answered event's message differs from the stored row")
+		t.Errorf("the comment.created event's comment differs from the stored row")
 	}
 }
 

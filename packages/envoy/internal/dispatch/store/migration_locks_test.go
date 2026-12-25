@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -28,7 +29,11 @@ import (
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold. The held list is this test's own rule. Each of this change's migrations
 // has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check.
+// selected set without an edit to this test and is held to the held-list check. acceptedHeldLocks
+// admits ACCESS EXCLUSIVE on a held relation for the named migrations alone, each a catalog-only
+// ADD COLUMN that writes no row and sets lock_timeout to 500ms before it names the table, since
+// PostgreSQL adds a column under no weaker lock and such a wait behind a long read ends in half a
+// second and the runner tries again.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -228,6 +233,26 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 	}
 
+	// acceptedHeldLocks is each migration of this change that may take ACCESS EXCLUSIVE on a held
+	// relation, by stem and relation, with the reason.
+	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +
+		"under lock_timeout = '500ms', so it waits at most 500 ms behind a long read and the runner retries it"
+	acceptedHeldLocks := map[string]map[string]string{
+		"20261224170000_comments_direct_posts": {"comments": catalogOnlyColumn},
+		"20261224170016_comments_moved":        {"comments": catalogOnlyColumn},
+		"20261224170017_embeddings_moved":      {"embeddings": catalogOnlyColumn},
+	}
+	wantAboveAccessRead["20261224170000_comments_direct_posts"] = map[string][]string{
+		"broadcasts": {"ShareRowExclusiveLock"},
+		"comments":   {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261224170016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261224170017_embeddings_moved"] = map[string][]string{
+		"embeddings": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+	}
+
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
 	for stem := range wantAboveAccessRead {
 		wantStems = append(wantStems, stem)
@@ -237,6 +262,20 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if !pendingSet[stem] {
 			t.Fatalf("wantAboveAccessRead names %s, which is not among this change's migrations",
 				stem)
+		}
+	}
+	for _, stem := range slices.Sorted(maps.Keys(acceptedHeldLocks)) {
+		if !pendingSet[stem] {
+			t.Fatalf("acceptedHeldLocks names %s, which is not among this change's migrations", stem)
+		}
+		code := sqlLineComment.ReplaceAllString(embeddedByName[stem+".up.sql"].SQL, "")
+		timeout := setHalfSecondLockTimeout.FindStringIndex(code)
+		for _, rel := range slices.Sorted(maps.Keys(acceptedHeldLocks[stem])) {
+			named := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(rel) + `\b`).FindStringIndex(code)
+			if timeout == nil || named == nil || timeout[0] > named[0] {
+				t.Errorf("acceptedHeldLocks admits %s's ACCESS EXCLUSIVE on %s, but the migration does not set lock_timeout = '500ms' before it names %s",
+					stem, rel, rel)
+			}
 		}
 	}
 
@@ -375,7 +414,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition {
+				accepted := acceptedHeldLocks[strings.TrimSuffix(name, ".up.sql")][rel] != ""
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !accepted {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
@@ -728,3 +768,10 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
+
+// sqlLineComment is a `--` comment to the end of its line, which the timeout check takes out of a
+// migration's text so that a header naming the table is not read as a statement on it.
+var sqlLineComment = regexp.MustCompile(`--[^\n]*`)
+
+// setHalfSecondLockTimeout is a migration's `set local lock_timeout = '500ms'`.
+var setHalfSecondLockTimeout = regexp.MustCompile(`(?i)\bset\s+local\s+lock_timeout\s*=\s*'500ms'`)

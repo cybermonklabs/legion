@@ -12,7 +12,7 @@ Read this when a delivery field is unclear, or when a message did not reach a se
 - `clocks`: present when this machine's clock runs 15 minutes or more ahead of or behind the Envoy listener's: which way, and by how much.
 - `urgency`: `low`, `med`, `high` or `blocking`, for you to read; it changes nothing about delivery.
 - `expects_reply`: `false` (do not reply or acknowledge), `optional` (welcome, nothing waits on it) or `required` (the sender waits on your answer).
-- `re`: the delivery this one answers. On a Dispatch frame it names the ask or the message, and `dispatch.question` holds the start of an ask's text; `dispatch read` gives the whole.
+- `re`: the delivery this one answers. On a Dispatch frame it names the ask, or the post a reply answers, and `dispatch.question` holds the start of an ask's text; `dispatch read` gives the whole.
 - `supersedes`: an earlier delivery this one replaces; act on this one instead.
 - `reply_with`: the call that answers the sender; on a Dispatch frame a `command:` line with `...` where your text goes. `reply_role`: the role-publish reply, when the sender holds a role. Both are absent under `expects_reply: false`.
 - `note`: the payload names another session; never send to that id.

@@ -2,14 +2,13 @@ import {
   hashKey,
   type QueryKey,
   type QueryStatus,
-  queryOptions,
   type UseQueryResult,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -44,12 +43,6 @@ function settledRead(query: LookupQuery): boolean {
   return status === "error" && (isRefusal(error) || data === undefined);
 }
 
-const messageThreadQuery = (key: string, id: string | undefined) =>
-  queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
-    queryKey: ["issue-message", key, "thread", id],
-  });
-
 export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
@@ -64,10 +57,8 @@ export function useThreadLookup(
   };
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
-  const messageRead = messageThreadQuery(issueKey, named);
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
-  const message = useQuery({ ...messageRead, ...lookup });
   const reply = comment.data?.comment;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
@@ -94,7 +85,6 @@ export function useThreadLookup(
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
     ...(head === undefined
       ? []
       : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),

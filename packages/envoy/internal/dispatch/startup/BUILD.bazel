@@ -25,6 +25,7 @@ go_test(
     name = "startup_test",
     srcs = [
         "delivery_rank_cutover_test.go",
+        "reads_no_message_table_test.go",
         "started_loop_test.go",
         "started_test.go",
     ],

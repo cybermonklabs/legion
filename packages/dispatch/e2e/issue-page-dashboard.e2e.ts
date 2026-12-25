@@ -699,12 +699,11 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
         .map((sent) => new URL(sent.path, "http://dashboard"))
         .filter(
           (sent) =>
-            (sent.pathname === `/api/v1/issues/${seed.key}/comments` &&
-              !sent.searchParams.has("artifact")) ||
-            sent.pathname === `/api/v1/issues/${seed.key}/messages`
+            sent.pathname === `/api/v1/issues/${seed.key}/comments` &&
+            !sent.searchParams.has("artifact")
         )
         .map((sent) => `${sent.pathname}${sent.search}`),
-      "the press on Dashboard read the issue's whole comments or messages list"
+      "the press on Dashboard read the issue's whole comments list"
     ).toEqual([]);
     expect(
       beyondShell(reads.requests, shellRoutesOf(shell), shellPolls)

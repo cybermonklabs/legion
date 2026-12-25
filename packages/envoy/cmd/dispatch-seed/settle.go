@@ -156,7 +156,6 @@ const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from document_search_backfill where not done)`
@@ -222,7 +221,7 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	if len(documents) > 0 {
 		return fmt.Errorf("the seed left document %s owed its embedding windows", documents[0])
 	}
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		items, err := refs.ItemsOwedWindows(ctx, r.database.Pool, kind, "", 1)
 		if err != nil {
 			return fmt.Errorf("list the %ss owed their windows: %w", kind, err)

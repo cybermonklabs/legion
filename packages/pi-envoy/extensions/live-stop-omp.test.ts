@@ -244,3 +244,44 @@ test.skipIf(skip)(
     ).toEqual([]);
   }
 );
+
+test.skipIf(skip)(
+  "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
+  async () => {
+    const session = await startSession();
+    const first = `Hold this turn until stopped: ${randomUUID()}`;
+    await session.post(first);
+    const held = await session.nextModel("the request the post started");
+    expect(newestMessage(held.request.body)).toContain(first);
+    const turnId = await session.runningAfter(1);
+    const queued = `Withdraw this queued direct post: ${randomUUID()}`;
+    const withdrawnID = await session.post(queued);
+    await session.observe("the second post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({ ...stopped, withdrawn: [withdrawnID] });
+    const stoppedState = await session.waitForIdle();
+    expect(stoppedState.queuedMessages.steering).toEqual([]);
+    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY).map(({ data }) => data)).toEqual([
+      { turnId, messageIds: [withdrawnID], at: expect.any(Number) },
+    ]);
+    const users = afterStop.flatMap((entry) => {
+      const user = UserEntry.safeParse(entry);
+      return user.success ? [user.data.message] : [];
+    });
+    expect(users.filter((message) => message.tag === withdrawnID)).toEqual([]);
+    expect(users.some((message) => JSON.stringify(message.content).includes(queued))).toBe(false);
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/),
+      ])
+    );
+  }
+);

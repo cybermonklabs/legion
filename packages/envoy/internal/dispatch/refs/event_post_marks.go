@@ -58,18 +58,14 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 		if len(ids[kind]) == 0 {
 			continue
 		}
-		items, _, err := kind.ItemTable()
-		if err != nil {
-			return nil, err
-		}
 		quoteCleared := "false"
 		if kind == ItemComment {
 			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
 		}
 		arguments = append(arguments, ids[kind])
 		selects = append(selects, fmt.Sprintf(`
-		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from comments
+		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, len(arguments)))
 	}
 	if len(selects) == 0 {
 		return marks, nil

@@ -41,7 +41,22 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 	})
 }
 
-const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
+func ownAgentReplyLogin(direct *directPost, actor model.Actor, root *model.Comment) string {
+	if direct == nil || root == nil || root.Author.Kind != "user" {
+		return ""
+	}
+	login := directPersonLogin(actor)
+	if login == "" || login != model.CanonicalLogin(root.Author.ID) {
+		return ""
+	}
+	return login
+}
+
+const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`
+
+const ownMessageMarkPrior = `select read_through from user_threads where login = user_threads_login($1) and thread_id = $2::uuid`
+
+const ownMessageMarkAtStart = `update user_threads set read_through = greatest($3::timestamptz, now()) where login = user_threads_login($1) and thread_id = $2::uuid`
 
 func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
 	b.QueueLockWait("lock the Agent thread root", ownAgentReplyLockRoot, root)
@@ -49,8 +64,8 @@ func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
 
 var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + inboxsql.MyAgentRootFilter("m") + `
+		select c.id as root_id from comments c
+		where c.id = $4 and ` + inboxsql.MyAgentRootFilter("c") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts + `
 	)

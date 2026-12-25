@@ -105,17 +105,14 @@ var storeWriteCallSites = map[string]string{
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
 	"api/asks.go#writeAskEdit":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	// An edit or a delete of an issue message and a delete of a comment made for a run
-	// (api/message_corrections.go, api/comment_delete.go), which names the message or the comment
-	// changed, in the same steps: the owner lock of the message's issue, or of the comment - its
-	// issue, or the project document it is on (lockOwnerOfComment) - under which it reads the row,
-	// then, in its write phase, the row's update or its clear (clearDeletedPostBody), then, on a
-	// context that carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its
-	// own event, and what the node states with its changed_by_run under that event (QueueCaused).
-	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// A delete of a comment made for a run (api/comment_delete.go), which names the comment
+	// changed, in the same steps: the owner lock of the comment - its issue, or the project
+	// document it is on (lockOwnerOfComment) - under which it reads the row, then, in its write
+	// phase, the row's clear (clearDeletedPostBody), then, on a context that carries a run alone,
+	// its node as PlanChangedForRun plans it (QueueNodes), its own event, and what the node states
+	// with its changed_by_run under that event (QueueCaused). api's
+	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps.
+	"api/comment_delete.go#deleteCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 	// interaction node, its author's node and their tuples in one Write before the going_requests
 	// row, and each frame, in a transaction of its own, takes the run's interaction node row
@@ -163,20 +160,17 @@ var storeWriteCallSites = map[string]string{
 	// the retractions. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those
 	// steps.
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	// The node of every issue, document, ask and message a request creates, in the project or
-	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
-	// are listed above for their block index and follow, and their drivers hold the node step too;
-	// these are the others. Their order - the owner lock their path already takes, the node before
-	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
+	// The node of every issue, document and ask a request creates, in the project it belongs to:
+	// written before its row, and caused by the event the create appends after it.
+	// createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk are listed above for
+	// their block index and follow, and their drivers hold the node step too; these are the
+	// others. Their order - the owner lock their path already takes, the node before the row, the
+	// event before the tuples - is the order of the write they share (QueueNodes, then
 	// QueueCaused; a route that appends its event at once queues the cause in the event's own
 	// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
 	// each of them through it.
-	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"api/reviews.go#openApprovalAsk":    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"docs/ask_blocks.go#createAskBlock": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause
@@ -214,13 +208,16 @@ var storeWriteCallSites = map[string]string{
 	// The seed's comments, with their author's person node and each comment's authored_by
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
-	// each written in the batch that copies their rows, in its project, before any row of it.
-	"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-	"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
-	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
-	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-	"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",
+	// each written in the batch that copies their rows, in its project, before any row of it. The
+	// inbox reader's direct posts are written the same way, between the reader and each
+	// conversation's session, with the nodes of their authors, in the reader's one transaction.
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations": "cmd/dispatch-seed#TestInboxReaderSeedsAHeavyReadersInbox",
+	"cmd/dispatch-seed/write_core.go#writeIssues":                "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	"cmd/dispatch-seed/write_items.go#writeAsks":                 "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	"cmd/dispatch-seed/write_items.go#writeComments":             "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
+	"cmd/dispatch-seed/write_items.go#writeFollowerNodes":        "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
+	"cmd/dispatch-seed/write_items.go#writeMessages":             "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	"going/eval/write.go#writeComment":                           "going/eval#TestTheSeededStoreHoldsTheSeed",
 	// The backfill command's five batches: the blocks, the block references and the comments
 	// written before the store existed, the role and page nodes of the roles the census holds to
 	// one (addressedRoles), and the session nodes of the sessions it holds to one
@@ -233,8 +230,8 @@ var storeWriteCallSites = map[string]string{
 	"refs/comment_nodes.go#Queue":                           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_roles.go#writeRoleBatch":          "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_sessions.go#writeSessionBatch":    "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	// The backfill's passes over the project of every node: the nodes of the issues, documents,
-	// asks and messages that their marker does not mark, in one node write (PlanUncaused,
+	// The backfill's passes over the project of every node: the nodes of the issues, documents
+	// and asks that their marker does not mark, in one node write (PlanUncaused,
 	// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create
 	// event, or the sentinel), after the owner locks a document's removal takes (lockObjectOwners)
 	// and under them, and the project of the comment and block nodes written before a node named
@@ -242,6 +239,16 @@ var storeWriteCallSites = map[string]string{
 	// under the revision fence (lockBlockDocuments).
 	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// The comment pass of the block-index tick's object pass, beside the comment batch above: the
+	// restatement of the parties of a comment whose owner moved (refs.RestateOwnerMoves), one Write
+	// that keeps the node's cause after the comments' owner locks (a post on no issue and no
+	// document stands under its own row), which the pass runs for each move the mirror's trigger
+	// records for a base write and release 1's own move of an owner runs in the transaction that
+	// moves it (api's moveCarriedOwner, after the comments rows that move holds); and the walk of
+	// the direct posts, which fills the parties of a node that holds none (graphstore.FillScopes, as
+	// writeScopeBatch fills a comment's project).
+	"refs/comment_nodes.go#RestateOwnerMoves":           "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
+	"graphcensus/comment_pass.go#fillDirectPostParties": "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as a release whose removal states the node gone states it: the
 	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.

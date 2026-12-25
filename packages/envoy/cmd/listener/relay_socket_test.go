@@ -1238,7 +1238,7 @@ func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 				client.sendRaw(websocket.TextMessage, []byte(frame))
 			}
 			client.closeQueued()
-			bound := testwait.Remaining(t, 30*time.Second)
+			bound := testwait.Remaining(t, testwait.Margin())
 			if frame := client.next(bound); frame.Op != "err" || frame.Code != relayErrBadFrame {
 				t.Fatalf("%s was answered %s, want err %s", row.frame, frame.raw, relayErrBadFrame)
 			}

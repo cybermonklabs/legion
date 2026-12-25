@@ -103,7 +103,7 @@ func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 
 // killTheRelay is the parent's run of one kill test, named test: a person's comment mentioning
 // s-kill is written through this test's API server, with no relay running, and commits its intent.
-// A copy of this binary (docs/testing.md, "A Go test that starts a copy of its own test binary":
+// A copy of this binary (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md:
 // -test.run names test alone, which reads its marker) runs an API server and an outbox of its own
 // over the same database and the same stand-in listener, whose relay sends the copy SIGKILL at
 // point. The parent then runs a fresh relay. The stand-in applies the listener's rule, one stored

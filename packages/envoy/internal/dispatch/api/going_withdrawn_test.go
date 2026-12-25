@@ -107,10 +107,10 @@ func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *
 	issue := createInteractionIssue(t, rig.handler, "GWM", "Where the answer reads", "The issue the message is on.")
 	const phrase = "zarquonwithdrawnmessage"
 	message := createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
-	run := askQuotingPost(t, rig, answerer, "GWM", "message", message.ID, phrase)
+	run := askQuotingPost(t, rig, answerer, "GWM", "comment", message.ID, phrase)
 
-	if before := rig.readStream(t, run.ID, ""); before != quotingStream("message", message.ID, phrase) {
-		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, quotingStream("message", message.ID, phrase))
+	if before := rig.readStream(t, run.ID, ""); before != quotingStream("comment", message.ID, phrase) {
+		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, quotingStream("comment", message.ID, phrase))
 	}
 	deleteIssueMessage(t, rig.handler, message.ID, "alice")
 

@@ -142,8 +142,8 @@ How a message reaches the agent depends on its mode:
 | **Aside** | Picks it up at its next step. |
 | **BTW** | Answers it in a side turn, without adding it to its main conversation, and the answer is posted back as its reply. |
 
-A message is a Send unless you start it with `/aside ` or `/btw `, or the session does not take
-Send.
+A message is a Send unless you start it with `/aside ` or `/btw `, also to a session that does not
+take Send.
 Each session takes only the modes it advertises, and what it advertises can change while it runs.
 A Claude Code session at a terminal advertises no mode until the plugin's mod has connected to it,
 and Send, Aside and BTW once it has.
@@ -210,13 +210,13 @@ A broadcast sends one message to many agents.
    the folded groups.
 2. A broadcast box appears at the bottom of the page. Its heading counts the recipients, for
    example `Broadcast to 3 of 4 selected`, and each selected agent is a chip you can remove.
-3. Type the message, pick the mode if you want another, and choose **Send to N**.
+3. Type the message and choose **Send to N**.
 
-Until you pick a mode, a broadcast goes as a BTW, or as an Aside when every agent you selected
-that takes any mode takes Aside and one of them does not take BTW.
-The box then says "Sending as Aside" and names that agent.
-An agent that does not take the mode the broadcast goes in is left out, and its chip says why;
-once you pick a mode, Dispatch never switches it to another.
+A broadcast goes as a Send unless its message starts with `/btw ` or `/aside `, which picks that
+mode and is left out of what each agent gets.
+An agent that does not take the mode the broadcast goes in is left out, and its chip says why.
+Dispatch never switches a broadcast to another mode: the box names the command of the mode that
+would reach the most of the agents left out.
 One broadcast reaches at most 100 agents.
 
 Your selection is what you ticked, not what the filters show. Narrowing the filters after you tick
@@ -226,8 +226,8 @@ filter. **Clear selection** empties it.
 Each send gets a row above the broadcast box: `Queued`, `Sending to N…`, `Sent to N agents`, or
 `Could not send to N` with the reason. A queued row, which has not gone out yet, offers
 **Discard**. A failed row offers **Retry**, which sends the same request again, and **Restore
-draft**, which puts the message and the selection back in the box. Once
-Dispatch has made the broadcast, its row says so at once, and then how its delivery stands:
+draft**, which puts the message, with its mode's command in front, and the selection back in the
+box. Once Dispatch has made the broadcast, its row says so at once, and then how its delivery stands:
 `Sent to N agents — delivering to N agents…` while recipients are still being reached, then
 `— delivered`, or `— not delivered to N` when some could not be.
 
@@ -253,6 +253,10 @@ gets it exactly once.
 After a send, Dispatch opens that broadcast's page. It lists every recipient, whether the message
 was delivered, and each reply. A recipient whose delivery failed has a retry. The **Broadcasts**
 link at the top of the Agents page lists earlier broadcasts.
+
+Each recipient gets its copy as a direct post: a post of that agent's own conversation with you,
+which names the broadcast. The agent answers it as it answers any post you send it, and its answer
+is the reply this page shows under that recipient.
 
 ## Unread replies
 

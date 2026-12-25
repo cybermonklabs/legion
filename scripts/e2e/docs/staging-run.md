@@ -59,7 +59,7 @@ The selected version's native blocks are in `plan-version.json` when the daemon 
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
 For a guidance case, return `{entries: [...], composed_prompt: "..."}` with the raw Oh My Pi entries and the composed prompt of that session.
-The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-messages.json` separately holds Dispatch-targeted messages and is not a substitute for the transcript.
+The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-comments.json` separately holds the session's Dispatch direct conversations and is not a substitute for the transcript.
 When configured, `STAGING_RUN_CONTROLLER_READER` names an absolute executable the runner calls with `--issue KEY --label LABEL`.
 Its JSON goes to `controller-receipts.json` without normalization; this allows staging to supply pod identity, raw daemon tick, outbox, and Envoy holder receipts together.
 The corresponding transcript read must retain original agent events, including `agent_end`; the runner does not infer them from step timing.

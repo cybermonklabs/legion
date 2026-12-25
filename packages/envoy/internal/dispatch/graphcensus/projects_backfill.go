@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The backfill of the project of every node: the nodes of the issues, documents, asks and messages
-// written before their kind's writer wrote one (backfillObjectNodes), and the project of the
-// comment and block nodes written before a node named one (backfillScopes). projects.go holds what
-// a node must carry and the census that reads it.
+// The backfill of the project of every node: the nodes of the issues, documents and asks written
+// before their kind's writer wrote one (backfillObjectNodes), and the project of the comment and
+// block nodes written before a node named one (backfillScopes). projects.go holds what a node must
+// carry and the census that reads it.
 
 // objectKind is a kind the backfill writes a node for from its rows.
 type objectKind struct {
@@ -30,11 +30,9 @@ type objectKind struct {
 	kind, start string
 	// read is one batch of its rows its marker does not mark (unmarked), after the id $1 and at
 	// most $2 of them, in the order of the index that keys them, as (id, created_at, author,
-	// project, session, root author, root target, own event, row identity). session is a conversation's, for a
-	// document or an ask on one; the root columns are a message's on no issue alone: the author and
-	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
-	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it.
+	// project, session, own event, row identity). session is a conversation's, for a document or an
+	// ask on one. own event is a document's own create event (ownCreateEvent), null for the other
+	// kinds and for a row that has none; the row's node is stated under it.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -98,13 +96,13 @@ func ownCreateEvent(a string) string {
 // objectKinds are the kinds the backfill writes a node for from their rows.
 var objectKinds = []objectKind{
 	{kind: graphstore.KindIssue, read: `
-		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key
+		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::bigint, i.key
 		from issues i
 		where i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
 		order by i.key limit $2`,
 		rows: `select key, key from issues where key = any($1::text[])`},
 	{kind: graphstore.KindArtifact, read: `
-		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
+		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, ` + ownCreateEvent("a") + `, a.id::text
 		from artifacts a
 		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
 		  and ` + unmarkedDocument("a") + `
@@ -113,37 +111,18 @@ var objectKinds = []objectKind{
 		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
 	{kind: graphstore.KindAsk, start: zeroUUID, read: `
 		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
-		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
+		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::bigint, k.id::text
 		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 		where k.id > $1::uuid and ` + unmarked(graphstore.KindAsk, "k.id::text") + `
 		order by k.id limit $2`,
 		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
-	{kind: graphstore.KindMessage, start: zeroUUID, read: `
-		with recursive batch as (
-			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
-			from messages m
-			where m.id > $1::uuid and ` + unmarked(graphstore.KindMessage, "m.id::text") + `
-			order by m.id limit $2
-		),
-		walk (message, at, in_reply_to) as (
-			select batch.id, batch.id, batch.in_reply_to from batch where batch.issue_key is null
-			union all
-			select walk.message, parent.id, parent.in_reply_to from walk join messages parent on parent.id = walk.in_reply_to
-		)
-		select batch.id::text, batch.created_at, batch.author, i.project_key, null::text, root.author, root.target, null::bigint, batch.id::text
-		from batch
-		left join issues i on i.key = batch.issue_key
-		left join walk on walk.message = batch.id and walk.in_reply_to is null
-		left join messages root on root.id = walk.at
-		order by batch.id`,
-		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`},
 }
 
 // ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
 // node for from its rows (objectKinds), and false for any other kind. The sweep of an orphaned
-// document's node reads it under the node's lock (StateOrphanedGone). An ask's and a message's row
-// is keyed by a uuid, so an id that is no uuid names no row of them; it answers false for it rather
-// than let the cast in objectKind.rows abort its caller's transaction.
+// document's node reads it under the node's lock (StateOrphanedGone). An ask's row is keyed by a
+// uuid, so an id that is no uuid names no row of it; it answers false for it rather than let the
+// cast in objectKind.rows abort its caller's transaction.
 func ObjectRowStands(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
 	for _, known := range objectKinds {
 		if known.kind != kind {
@@ -183,8 +162,8 @@ func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []s
 // zeroUUID is where a walk over a uuid key starts: every id sorts after it.
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
-// backfillObjectNodes writes a live node for every issue, document, ask and message written before
-// its kind's writer wrote one, and for every one a build before this one created at an address
+// backfillObjectNodes writes a live node for every issue, document and ask written before its
+// kind's writer wrote one, and for every one a build before this one created at an address
 // whose node is gone or holds another row's live statement, under the backfill's contract: it
 // walks only the rows its marker does not mark - the marker is a node not gone naming a project or
 // parties (unmarked), and for a document a removal can take such a node whose live statement is
@@ -196,8 +175,8 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // stood live for an earlier row; each is dated at the row's created_at or one microsecond past the
 // newest statement about the node where that is later, so a read as of a time reads the order the
 // store appended in. A document's statements are caused by its own create event where the read
-// finds one, which is what names the row (ownLiveStatement); an issue's, an ask's and a message's,
-// and a document's with no such event, are at the sentinel. It appends no event.
+// finds one, which is what names the row (ownLiveStatement); an issue's and an ask's, and a
+// document's with no such event, are at the sentinel. It appends no event.
 //
 // A row the store refuses because it holds the row's node in another project
 // (graphstore.ErrProjectMoved) is left, and every other row is written: the batch that holds it is
@@ -246,8 +225,8 @@ func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	return batch
 }
 
-// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
-// whether it stopped at its batch budget with rows of its kinds still to read (More), and every
+// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for, or a
+// comment's parties, whether it stopped at a batch budget with rows still to read (More), and every
 // row it left because the store holds its node in another project (Moved, nil where there is
 // none).
 type ObjectPass struct {
@@ -257,32 +236,36 @@ type ObjectPass struct {
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
-// the rows that remain, for docs' block-index tick, which runs it where a build before this one
-// may have written rows with no node (docs' readEventsAfterCursor): on every tick while a process
-// of another build serves and the first tick after one did, on a tick whose events leave the store
-// a row with no node or a node with no row (EventsOweObjectPass), on each process's first tick,
-// and once a process has finished no pass for docs' objectPassInterval. That build
-// creates an issue, a document, an ask and a message with no node, and a conversation's file with
-// no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
-// the node of every row its marker does not mark, as the backfill does.
+// the rows that remain, and its comment pass (writeCommentPass), for docs' block-index tick, which
+// runs it where a build before this one may have written rows with no node (docs'
+// readEventsAfterCursor): on every tick while a process of another build serves and the first tick
+// after one did, on a tick whose events leave the store a row with no node or a node with no row
+// (EventsOweObjectPass), on each process's first tick, and once a process has finished no pass for
+// docs' objectPassInterval. That build creates an issue, a document and an ask with no node, and a
+// conversation's file with no event either, and the copy and the mirror write the comment of each
+// of its messages with no node, so the pass reads rows, not events: it writes, through
+// writeObjectBatch alone, the node of every row its marker does not mark, as the backfill does, and
+// the node of every comment naming none, as the comment backfill does.
 //
-// It writes at most batches batches across the four kinds, zero being no bound, so one tick never
-// holds the block-index lease for the whole backlog a first deploy leaves: it answers More where it
+// It writes at most batches batches across the three kinds, and the comment pass at most
+// commentPassBatches beside them, zero being no bound for either, so one tick never holds the
+// block-index lease for the whole backlog a first deploy leaves: it answers More where either
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
-// rows the last one marked. A kind that fails holds back none of the others: the run goes on to
-// them and answers every failure joined, and the next run reads the failed kind's rows again. A
-// row the store refuses because it holds the row's node in another project is left, before any
-// transaction opens, and answered in Moved, and every other row of its batch is written
-// (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
-// row until a person reads it.
+// rows the last one marked. A kind or an arm of the comment pass that fails holds back none of the
+// others: the run goes on to them and answers every failure joined, and the next run reads the
+// failed one's rows again. A row the store refuses because it holds the row's node in another
+// project is left, before any transaction opens, and answered in Moved, and every other row of its
+// batch is written (writeObjectKind): no second run cures it, so it holds back no run, and the
+// census names that row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
 	// kept for one release: decisions-step
 	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
 	var pass ObjectPass
 	var failed, moved []error
-	budget := &batches
+	budget, commentBudget := &batches, new(int)
+	*commentBudget = commentPassBatches
 	if batches <= 0 {
-		budget = nil
+		budget, commentBudget = nil, nil
 	}
 	for _, kind := range objectKinds {
 		report, more, refused, err := writeObjectKind(ctx, database, kind, budget)
@@ -292,6 +275,12 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 		if err != nil {
 			failed = append(failed, err)
 		}
+	}
+	comments, more, err := writeCommentPass(ctx, database, commentBudget)
+	pass.Rows += comments
+	pass.More = pass.More || more
+	if err != nil {
+		failed = append(failed, err)
 	}
 	pass.Moved = errors.Join(moved...)
 	return pass, errors.Join(failed...)
@@ -489,17 +478,16 @@ func readObjectNodes(ctx context.Context, database *store.Store, kind, read, aft
 		for rows.Next() {
 			var id, identity string
 			var createdAt time.Time
-			var authorJSON, rootAuthorJSON []byte
-			var project, session, rootTarget *string
+			var authorJSON []byte
+			var project, session *string
 			var ownEvent *int64
-			if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
+			if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &ownEvent, &identity); err != nil {
 				return fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
 			}
 			var author model.Actor
 			if err := json.Unmarshal(authorJSON, &author); err != nil {
 				return fmt.Errorf("read the author of %s %s: %w", kind, id, err)
 			}
-			_, parties := graphstore.SessionScope(derefText(project), derefText(session))
 			var node graphstore.Node
 			switch kind {
 			case graphstore.KindIssue:
@@ -507,15 +495,8 @@ func readObjectNodes(ctx context.Context, database *store.Store, kind, read, aft
 			case graphstore.KindArtifact:
 				node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
 			case graphstore.KindAsk:
+				_, parties := graphstore.SessionScope(derefText(project), derefText(session))
 				node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
-			case graphstore.KindMessage:
-				if project == nil {
-					var err error
-					if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
-						return err
-					}
-				}
-				node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
 			default:
 				return fmt.Errorf("the backfill writes no node of kind %q", kind)
 			}
@@ -533,19 +514,6 @@ func readObjectNodes(ctx context.Context, database *store.Store, kind, read, aft
 		return nil, err
 	}
 	return nodes, nil
-}
-
-// threadParties is the parties of message id on no issue: those of its thread's root, whose author
-// and target the read answers (graphstore.ThreadParties). A root author the read did not find is
-// the zero actor.
-func threadParties(id string, rootAuthorJSON []byte, rootTarget *string) ([]string, error) {
-	var root model.Actor
-	if len(rootAuthorJSON) > 0 {
-		if err := json.Unmarshal(rootAuthorJSON, &root); err != nil {
-			return nil, fmt.Errorf("read the thread root's author of message %s: %w", id, err)
-		}
-	}
-	return graphstore.ThreadParties(root, rootTarget), nil
 }
 
 func derefText(value *string) string {
@@ -802,17 +770,14 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 }
 
 // scopeKinds are the kinds whose writers stored nodes before a node named its project, each with
-// the read of one batch of those nodes, after the id $1 and at most $2 of them, as (id, project,
-// session): the comment nodes and the block nodes, whose project is their row's
-// (scopedRows' rule).
+// the read of one batch of those nodes, after the id $1 and at most $2 of them: the comment nodes,
+// as (id, refs.CommentScopeColumns), and the block nodes, as (id, project, session), whose
+// project is their row's (scopedRows' rule).
 var scopeKinds = []struct{ kind, read string }{
 	{graphstore.KindComment, `
-		select n.id, coalesce(i.project_key, owner.project_key),
-		       case when coalesce(i.project_key, owner.project_key) is null then owner.session_id end
+		select n.id, ` + refs.CommentScopeColumns + `
 		from graph_nodes n
-		join comments c on c.id = n.id::uuid
-		left join issues i on i.key = c.issue_key
-		left join artifacts owner on owner.id = c.artifact_id
+		join comments c on c.id = n.id::uuid` + refs.CommentStoreJoins + refs.CommentScopeJoins + `
 		where n.kind = '` + graphstore.KindComment + `' and n.id > $1 and n.project_key is null and n.parties is null
 		order by n.id limit $2`},
 	{refs.BlockNodeKind, `
@@ -901,6 +866,9 @@ func writeScopeBatch(ctx context.Context, database *store.Store, kind string, sc
 	return filled, nil
 }
 
+// readScopes reads one batch of kind's nodes naming no project and no parties (scopeKinds), each
+// with the scope its row gives it: a comment's by graphstore.CommentScope, a block's its
+// document's (graphstore.SessionScope).
 func readScopes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]graphstore.Scope, error) {
 	rows, err := database.Pool.Query(ctx, read, after, limit)
 	if err != nil {
@@ -909,13 +877,22 @@ func readScopes(ctx context.Context, database *store.Store, kind, read, after st
 	defer rows.Close()
 	var scopes []graphstore.Scope
 	for rows.Next() {
-		var scope graphstore.Scope
-		var project, session *string
-		if err := rows.Scan(&scope.ID, &project, &session); err != nil {
-			return nil, fmt.Errorf("read a %s node naming no project: %w", kind, err)
+		scope := graphstore.Scope{Kind: kind}
+		if kind == graphstore.KindComment {
+			var comment refs.CommentScopeRow
+			if err := rows.Scan(append([]any{&scope.ID}, comment.Targets()...)...); err != nil {
+				return nil, fmt.Errorf("read a %s node naming no project: %w", kind, err)
+			}
+			if scope.Project, scope.Parties, err = comment.Scope(); err != nil {
+				return nil, fmt.Errorf("read the scope of comment %s: %w", scope.ID, err)
+			}
+		} else {
+			var project, session *string
+			if err := rows.Scan(&scope.ID, &project, &session); err != nil {
+				return nil, fmt.Errorf("read a %s node naming no project: %w", kind, err)
+			}
+			scope.Project, scope.Parties = graphstore.SessionScope(derefText(project), derefText(session))
 		}
-		scope.Kind = kind
-		scope.Project, scope.Parties = graphstore.SessionScope(derefText(project), derefText(session))
 		scopes = append(scopes, scope)
 	}
 	return scopes, rows.Err()

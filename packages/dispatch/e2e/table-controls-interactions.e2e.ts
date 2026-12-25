@@ -15,7 +15,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createPriority,
   createProject,
   editArtifact,
@@ -144,8 +143,6 @@ test("the Inbox makes every active filter reachable in the overflow or Filter pa
     await expect(firstRow).toBeVisible();
     await showPhoneOptions(page);
     await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
-    // Filter's count was waited for above, so the bar is drawn, and its width follows the
-    // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     if (width >= NARROW_BELOW) {
       await chipsInLineAndPanel(row, 9, at);
@@ -210,8 +207,6 @@ test("the Board makes every active filter reachable in the overflow or Filter pa
       `${at}: the Board's Filter panel stayed open over the row`
     ).toHaveCount(0);
     await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
-    // Filter's count was waited for above, so the bar is drawn, and its width follows the
-    // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     if (width >= NARROW_BELOW) {
       await chipsInLineAndPanel(row, 9, at);
@@ -248,8 +243,6 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   await expect(
     control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
   ).toHaveAccessibleName(/^Filter · \d+$/);
-  // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
-  // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
   if (width >= NARROW_BELOW) return false;
   await expect(
@@ -260,7 +253,6 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
 }
 
 // SLOW(>=2s): twenty-two seeded questions, the bar's keyboard order walked at five widths.
-// If this test fails because it is brittle, delete it.
 test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with its whole name, at every width, and where no whole chip fits +N more stands alone and lists every chip @webkit", async ({
   page,
 }) => {
@@ -307,7 +299,6 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     if (await chipsLeaveLine(row, where)) continue;
     const chips = await chipsInLineAndPanel(row, 9, where);
     const moreName = `${chips.panel.length} more ${chips.panel.length === 1 ? "filter" : "filters"}`;
-    // Every chip the line draws shows its whole words, focused or not.
     const cutInLine = await row.evaluate((node) =>
       [...node.querySelectorAll('[data-chip-strip] [data-control="chip"]')]
         .filter((chip) => {
@@ -321,8 +312,6 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     const walked: string[] = [];
     for (let press = 0; press < 20; press++) {
       await page.keyboard.press("Tab");
-      // The Tab moves the focus while the browser handles the press, and nothing in the row
-      // scrolls or moves when a control takes it, so the instant after it is what the reader sees.
       const reading = await focusedChip('[data-control="control-row"]', shown);
       if (reading === null) break;
       if (!reading.chip) continue;
@@ -342,8 +331,6 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
         `${where}: Enter on ${moreName} put the focus on no chip of its panel`
       ).toBeFocused();
       for (let press = 0; press < 12; press++) {
-        // The panel took the focus above, and each Tab moves it at once, to the panel's next chip
-        // or past the last onto `+N more`, so the instant after it is what the reader sees.
         const reading = await focusedChip('[role="dialog"]', shown);
         if (reading === null) break;
         if (reading.chip) {
@@ -371,7 +358,6 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
 });
 
 // SLOW(>=2s): twenty-two seeded questions, read at five widths.
-// If this test fails because it is brittle, delete it.
 test("Clear filters stays in view in the Inbox's bar however many narrowings are on, wherever the bar is 640 px wide or wider, and is not drawn below", async ({
   page,
 }) => {
@@ -390,7 +376,6 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
     await settledChipsLine(row, 9, where);
     await expect(clear).toHaveCount(1);
     const shown = await functionInPage(page, shownOf);
-    // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
     const reading = await clear.evaluate((button, shown) => shown(button), shown);
     if (reading.shown < reading.width - 1) {
       hidden.push(
@@ -409,7 +394,6 @@ const SIXTEEN_NARROWINGS = `/?${[
 ].join("&")}`;
 
 // SLOW(>=2s): twenty-two seeded questions, the bar's chips read at five widths with the panel of
-// If this test fails because it is brittle, delete it.
 test("the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width its line draws chips @webkit", async ({
   page,
 }) => {
@@ -520,7 +504,6 @@ const CHIP_FOCUS_SURFACES = [
 ] as const;
 
 // SLOW(>=2s): two pages at two widths, every chip of each taken off from the keyboard.
-// If this test fails because it is brittle, delete it.
 test("a chip taken off from the keyboard hands the focus to the next chip, then the previous, then the filter trigger, and Clear filters hands it to the trigger", async ({
   page,
 }) => {
@@ -541,8 +524,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
       const where = `${surface.name} at ${size.width}x${size.height}`;
       if (surface.name === "project List") await openSurface(page, "project List", scene);
       await page.goto(surface.path);
-      // A narrow bar puts removal controls in the Filter panel. Check both directions of
-      // the focus transfer and remove the last chip to check the transfer to the first field.
       const barWidth = await row.evaluate((node) => node.getBoundingClientRect().width);
       if (barWidth < NARROW_BELOW) {
         if (surface.name === "Inbox") await showPhoneOptions(page);
@@ -564,8 +545,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
           listed,
           `${where}: the Filter panel does not list every narrowing`
         ).toHaveCount(surface.chips);
-        // The panel's count of listed chips was waited for above, so the names read here are
-        // those of the panel the press opened.
         let order = await chipNames(filters);
         for (let turn = 0; order.length > 0; turn++) {
           const key = turn === 1 ? "Space" : "Enter";
@@ -597,8 +576,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
             .then(() => true)
             .catch(() => false);
           if (!settled) {
-            // The poll above gave up after two seconds, so this reads where the focus stood when
-            // it did, for the line the failure records.
             const focus = await landed();
             wrong.push(
               `${where}: after ${key} took "${taken}" off in the Filter panel the focus is on "${focus.label}"${focus.panel === "Filter" ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
@@ -656,8 +633,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
           next === undefined
             ? { where: "trigger", label: "the filter trigger" }
             : { where: "chip", label: next };
-        // The chip's going was waited for above, and `ControlRow` hands the focus on in that
-        // commit's layout effect, so the focus read is where the removal left it.
         const focus = await focusInRow(row);
         const right =
           focus.where === expected.where &&
@@ -676,8 +651,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
       await clear.focus();
       await page.keyboard.press("Enter");
       await expect(chips, `${where}: Clear filters left chips on`).toHaveCount(0);
-      // The count above saw Clear filters' commit, and `ControlRow` hands the focus on in that
-      // commit's layout effect, so the focus read is where the press left it.
       const focus = await focusInRow(row);
       if (focus.where !== "trigger") {
         wrong.push(
@@ -690,7 +663,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
 });
 
 // SLOW(>=2s): two pages at two widths, each page's selection bar taken away from the keyboard.
-// If this test fails because it is brittle, delete it.
 test("the selection bar gone from the keyboard hands the focus to the row marked last, or after a snooze to the row after the snoozed rows, never the body, on the Inbox and the project List @webkit", async ({
   page,
 }) => {
@@ -738,8 +710,6 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       .toBe(wanted)
       .then(() => true)
       .catch(() => false);
-    // The poll above waited until the focus landed or its timeout ran out, so this is where the
-    // focus settled.
     const focus = await focusNow();
     if (!landed) {
       wrong.push(`${where}: after ${after} the focus is on ${focus.label}, not on "${wanted}"`);
@@ -824,7 +794,6 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       .toBe(afterMarked)
       .then(() => true)
       .catch(() => false);
-    // The poll above waited for the hand-off to land, so this reads where it settled.
     const handed = await handedTo();
     if (!landed) {
       wrong.push(
@@ -848,10 +817,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
     await expect(inboxBar, `${where}: Escape on a control outside the bar left it up`).toHaveCount(
       0
     );
-    // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
-    // this reads where the Escape left the focus.
     if (!(await trigger.evaluate((node) => node === document.activeElement))) {
-      // The check above found the focus off the trigger, and this names where it went instead.
       const focus = await focusNow();
       wrong.push(`${where}: Escape on a control outside the bar moved the focus to ${focus.label}`);
     }
@@ -865,10 +831,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
     await expect(inboxBar).toContainText("1 selected");
     await page.keyboard.press("x");
     await expect(inboxBar, `${where}: x on the only marked row left the bar up`).toHaveCount(0);
-    // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
-    // this reads where the `x` left the focus.
     if (!(await handRow.evaluate((node) => node === document.activeElement))) {
-      // The check above found the focus off the row, and this names where it went instead.
       const focus = await focusNow();
       wrong.push(`${where}: x on the focused row moved the focus to ${focus.label}, off the row`);
     }
@@ -924,7 +887,6 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
 });
 
 // SLOW(>=2s): two widths, a thread dismissed from the bar and moved back to the Inbox from it.
-// If this test fails because it is brittle, delete it.
 test("a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the item after it or to the view's empty message, never the body", async ({
   page,
 }) => {
@@ -1011,7 +973,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
 });
 
 // SLOW(>=2s): three pages at two widths, a press in each shared control that takes away, hides or
-// If this test fails because it is brittle, delete it.
 test("no press in the shared controls drops the keyboard focus onto the page, at every width @webkit", async ({
   page,
 }) => {
@@ -1158,7 +1119,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     ).toHaveAttribute("aria-pressed", "true");
     const pager = control(main, CONTROL.pager);
     await expect(pager, `${where}: the List draws no first page`).toContainText(/Page 1 of \d/);
-    // The pager was waited for above until it read `Page 1 of N`, so the count of pages is drawn.
     const pages = Number(/Page 1 of (\d+)/.exec((await pager.textContent()) ?? "")?.[1] ?? "1");
     expect(pages, `${where}: the seed fills fewer than two pages`).toBeGreaterThan(1);
     for (const [step, name, last] of [
@@ -1280,7 +1240,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
 });
 
 // SLOW(>=2s): four pages, one press of each page's own controls that disables, takes away or
-// If this test fails because it is brittle, delete it.
 test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -1301,8 +1260,6 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
       .poll(async () => (await focusOutcome(page)).lost)
       .toBe(false)
       .catch(() => undefined);
-    // The poll above waited up to the expect timeout for the focus to land, so this reads where
-    // it settled.
     const outcome = await focusOutcome(page);
     if (outcome.lost) lost.push(`${where}: after ${press} the focus is on ${outcome.label}`);
     else if (!outcome.inView) {
@@ -1389,7 +1346,6 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
   expect(lost, lost.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit", async ({
   page,
 }) => {
@@ -1399,12 +1355,9 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 
   const tabOutOf = async (last: Locator) => {
     await last.focus();
-    // `focus` above waited for the control to attach and focused it, so the handle names it.
     const handle = await last.elementHandle();
     for (let press = 0; press < 5; press++) {
       await page.keyboard.press("Tab");
-      // A Tab moves the focus while the browser handles the press, so the instant after it shows
-      // whether the focus has left the control.
       if (!(await handle?.evaluate((node) => node === document.activeElement))) break;
     }
     await handle?.dispose();
@@ -1485,7 +1438,6 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 });
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
-// If this test fails because it is brittle, delete it.
 test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser", async ({
   page,
 }) => {
@@ -1510,8 +1462,6 @@ test("the search bar's key over an open shared panel closes the panel first, and
   await expect(search, "Inbox: Escape did not close the search bar").toHaveCount(0);
   await expect.soft(viewMenu, "Inbox: Escape in the bar left the View menu open").toHaveCount(0);
 
-  // Each panel's check is soft, so a panel left open on the Inbox still lets the row read the
-  // chooser; the row fails on every check that fails.
   if ((await viewMenu.count()) > 0) await page.keyboard.press("Escape");
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1024 });
@@ -1535,7 +1485,6 @@ test("the search bar's key over an open shared panel closes the panel first, and
 });
 
 // SLOW(>=2s): an ask seeded, eight wheel steps over the panel, each scroll read once it has held
-// If this test fails because it is brittle, delete it.
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
@@ -1558,14 +1507,11 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   const wrong: string[] = [];
 
   await panel.scrollIntoViewIfNeeded();
-  // `scrollIntoViewIfNeeded` waited above for the panel to be visible and stable, so it has a box.
   const area = await panel.boundingBox();
   if (area === null) throw new Error("the Filter panel is not on screen");
   await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
   for (let step = 0; step < 8; step++) await page.mouse.wheel(0, 100);
-  // `settledScrollTop` waits until the panel held still for three frames: that is the reading.
   const top = await settledScrollTop(panel, WHEEL_STILL_FRAMES);
-  // Read after the panel held still above, so its layout and the room it scrolls are settled.
   const end = await panel.evaluate((node) => node.scrollHeight - node.clientHeight);
   if (top < end - 1) wrong.push(`the wheel left the panel at ${top} px of the ${end} it scrolls`);
 
@@ -1573,13 +1519,10 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   let reached = false;
   for (let press = 0; press < 30 && !reached; press++) {
     await page.keyboard.press("Tab");
-    // A Tab moves the focus while the browser handles the press, so the instant after it shows
-    // where the focus went.
     reached = await last.evaluate((node) => node === document.activeElement);
   }
   if (!reached) wrong.push("Tab never reached the Assignee filter");
   await settledScrollTop(panel, WHEEL_STILL_FRAMES);
-  // Read after the panel's scroll held still for three frames above, so this is where it settled.
   const shown = await last.evaluate((node) => {
     const own = node.getBoundingClientRect();
     const box = node.closest('[role="dialog"]')?.getBoundingClientRect();
@@ -1595,7 +1538,6 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
 });
 
 // SLOW(>=2s): two surfaces, each with three questions seeded and one withdrawn by its asker.
-// If this test fails because it is brittle, delete it.
 test("an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @webkit", async ({
   page,
 }) => {
@@ -1648,13 +1590,11 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
     await expect(answer).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: every hand-off of the loss has run, and nothing else moves the focus.
     const holder = await focusHolder(page);
     if (holder.takesText)
       wrong.push(`${surface}: the focus is in ${holder.name}, which takes text`);
     await page.keyboard.press("j");
     await nextFrames(page);
-    // One read after the key's frames is the answer: a key typed into a box is there at once.
     const typedInto = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")]
         .filter((field) => field.value.includes("j"))
@@ -1674,7 +1614,6 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 });
 
 // SLOW(>=2s): two widths, each with an issue and four comments seeded and one resolved by its
-// If this test fails because it is brittle, delete it.
 test("a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit", async ({
   page,
 }) => {
@@ -1709,7 +1648,6 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
     await expect(resolved).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: every hand-off of the loss has run, and nothing else moves the focus.
     const holder = await page.evaluate(() => {
       const active = document.activeElement;
       const named =
@@ -1728,7 +1666,6 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
 });
 
 // SLOW(>=2s): two widths, each with an issue and three comments pinned, and one card unpinned.
-// If this test fails because it is brittle, delete it.
 test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit", async ({
   page,
 }) => {
@@ -1778,7 +1715,6 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
     await expect(second).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: every hand-off of the loss has run, and nothing else moves the focus.
     const holder = await page.evaluate(() => {
       const active = document.activeElement;
       const named =
@@ -1804,7 +1740,6 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
 });
 
 // SLOW(>=2s): two free-text questions seeded and one snoozed from the reading column's head.
-// If this test fails because it is brittle, delete it.
 test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @webkit", async ({
   page,
 }) => {
@@ -1826,12 +1761,10 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
   await nextFrames(page);
   await nextFrames(page);
   const wrong: string[] = [];
-  // One read is the answer: every hand-off of the loss has run, and nothing else moves the focus.
   const holder = await focusHolder(page);
   if (holder.takesText) wrong.push(`the focus is in ${holder.name}, which takes text`);
   await page.keyboard.press("j");
   await nextFrames(page);
-  // One read after the key's frames is the answer: a key typed into a box is there at once.
   const typedInto = await page.evaluate(() =>
     [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")]
       .filter((field) => field.value.includes("j"))
@@ -1848,7 +1781,6 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
 });
 
 // SLOW(>=2s): three priorities and two asks seeded, and two pages opened.
-// If this test fails because it is brittle, delete it.
 test("a page's single-key shortcuts do not act from inside an open panel", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
@@ -1888,7 +1820,6 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(2);
-  // The two rows were counted above, and a row carries its id from its first render.
   const top = await rows.first().getAttribute("data-inbox-row");
   if (top === null) throw new Error("the Inbox's first row carries no id");
   await selectRow(page, top);
@@ -2115,8 +2046,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     });
   };
   const laterAfter = (picks: number) => new RegExp(`^Snoozed \\(${2 * step + picks}\\)$`);
-  const mode = listTrigger(page.getByRole("region", { name: "Broadcast" }), "Delivery mode");
-  const [modeWord, modeOption] = step === 0 ? ["asi", "Aside"] : ["sen", "Send"];
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
   const [sizeWord, sizeOption] = step === 0 ? ["250", "250 per page"] : ["100", "100 per page"];
   const prioritized = seed.priorities[step] ?? { ask: "", issue: "" };
@@ -2288,22 +2217,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterEscape: agent,
     },
     {
-      group: "Agents",
-      name: "the Agents page's Delivery mode",
-      reach: async () => {
-        await navigateInApp(page, "/agents");
-        await main
-          .getByRole("checkbox", { name: /^Select .* for broadcast$/ })
-          .first()
-          .check();
-      },
-      trigger: mode,
-      value: shown(mode),
-      word: modeWord,
-      left: [modeOption],
-      picked: new RegExp(`^${modeOption}$`),
-    },
-    {
       group: "Documents",
       name: "the Spec tab's Version",
       reach: async () => {
@@ -2449,7 +2362,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 
 for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
-  // If this test fails because it is brittle, delete it.
   test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
     page,
   }) => {
@@ -2473,8 +2385,6 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         const panel = listOf(list.trigger);
         await expect(panel, `${at}: the list its trigger names is not drawn`).toBeVisible();
         const box = panel.locator(TEXT_BOXES);
-        // The panel was waited for above, and the shared list draws its text box in the panel's
-        // own render, so how many it draws is the count this row records.
         const boxes = await box.count();
         if (boxes === 1) {
           await expect(
@@ -2565,8 +2475,6 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
 
         await page.keyboard.press("?");
         await nextFrames(page);
-        // One read after the press's frames is the answer: the shell draws Keyboard shortcuts in
-        // the render the key's binding starts, which nextFrames has let run.
         if ((await shortcuts.count()) > 0) {
           keyed.push(`${at}: ? on the closed trigger opened the Keyboard shortcuts`);
           await page.keyboard.press("Escape");
@@ -2719,7 +2627,6 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
 }
 
 // SLOW(>=2s): one issue page at two widths, Edit priorities opened and dismissed four times.
-// If this test fails because it is brittle, delete it.
 test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -2813,7 +2720,6 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 });
 
 // SLOW(>=2s): 39 Inbox rows seeded, and at two widths one thread and then two dismissed deep in
-// If this test fails because it is brittle, delete it.
 test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @webkit", async ({
   page,
 }) => {
@@ -2910,7 +2816,6 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
       await page.goto("/?group=none");
       await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(30);
       await expect(page.locator('[data-inbox-row^="reply:"]').first()).toBeAttached();
-      // One read of the order: both reads are drawn, and nothing moves the list before the marks.
       const order = await rows.evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
       );
@@ -2951,17 +2856,13 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
       await expect(bar).toContainText(`${count} selected`);
       await bar.getByRole("button", { exact: true, name: "Dismiss selected threads" }).focus();
       await nextFrames(page);
-      // One instant is the point: where the list and the window stand just before the press.
       const before = await landing();
-      // One instant is the point here too: where the row marked last stands on screen and where
-      // the list's box stands in the page, just before the press.
       const stood = await rowAndList(marked[0] as string);
       await page.keyboard.press("Enter");
       for (const id of marked) await expect(inboxRowOf(id)).toHaveCount(0);
       await expect(bar).toHaveCount(0);
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: every hand-off of the press has run, and nothing else moves.
       const now = await landing();
       const numbers = `window.scrollY ${before.scrollY} -> ${now.scrollY}, list scrollTop ${before.scrollTop} -> ${now.scrollTop}`;
       if (now.row === null || marked.includes(now.row)) {
@@ -2975,11 +2876,6 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
           `${where}: the focus is on ${now.name}, not on the row of "${afterName}", the row now at the marked row's place (${numbers})`
         );
       }
-      // The focused row takes the last marked row's place, or the nearest edge that shows it
-      // whole (`nearestEdgeTop`). Only the scroller that shows the row moves for this adjustment.
-      // The window also adjusts for any height removed above the list. Below 768 px, Mark all
-      // read is in the Inbox options panel, so its removal closes no line in the header.
-      // Read the list and focused row after the focus hand-off and scroll finish.
       const placed = await rowAndList(null);
       const closed = stood.listTop - placed.listTop;
       const atPlace =
@@ -3016,7 +2912,6 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
 }
 
 // SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
-// If this test fails because it is brittle, delete it.
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3146,7 +3041,6 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       ).not.toHaveAttribute("aria-disabled", "true");
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: the merge and the read after it are over, and nothing moves now.
       const now = await landing();
       const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
       if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
@@ -3160,7 +3054,6 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
 });
 
 // SLOW(>=2s): two pages opened twice each at 390 px, once with no narrowing and once with more
-// If this test fails because it is brittle, delete it.
 test("at 390 px narrowings over one line scroll nothing in the bar sideways and move no first row, on the Inbox and the project List", async ({
   page,
 }) => {
@@ -3202,7 +3095,6 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await page.goto(address);
     await expect(firstRow).toBeVisible();
     await resetScroll(page, firstRow);
-    // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
     await expect(firstRow).toBeVisible();
@@ -3222,14 +3114,12 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     ).toHaveCount(0);
     await resetScroll(page, firstRow);
     await nextFrames(page);
-    // One read is the measure: the bar stands for the narrowings and the list is at its top.
     const top = await topOf(firstRow);
     if (Math.abs(top - plain) > 1) {
       wrong.push(
         `${at}: the first row moved from ${Math.round(plain)} px to ${Math.round(top)} px, though the bar never grows`
       );
     }
-    // One read is the answer: the chips are drawn, and nothing redraws the row now.
     const read = await row.evaluate((node) => {
       const box = node.getBoundingClientRect();
       const scrolls = [node, ...node.querySelectorAll<HTMLElement>("*")]
@@ -3270,7 +3160,6 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
 });
 
 // SLOW(>=2s): three comment threads seeded at each of two widths, and the Inbox opened at each.
-// If this test fails because it is brittle, delete it.
 test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3331,15 +3220,12 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
     const row = page.locator(`[data-inbox-row="${target}"]`);
     await row.locator("[data-inbox-dismiss]").focus();
     await nextFrames(page);
-    // One instant is the point: where the window, the list and the reading column stand just
-    // before the press.
     const before = await standing();
     await page.keyboard.press("Enter");
     await expect(row).toHaveCount(0);
     await settledScrollTop(list);
     await settledScrollTop(page);
     if (before.pane !== null) await settledScrollTop(page.getByTestId("inbox-pane-scroller"));
-    // One read is the answer: every box holds still, and nothing else moves them.
     const now = await standing();
     const columnNumbers =
       before.pane === null || now.pane === null
@@ -3371,7 +3257,6 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit", async ({
   page,
 }) => {
@@ -3418,7 +3303,6 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 });
 
 // SLOW(>=2s): three questions seeded and the Inbox opened at each of two widths, and a decline
-// If this test fails because it is brittle, delete it.
 test("the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @webkit", async ({
   page,
 }) => {
@@ -3473,7 +3357,6 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     await expect(dialog.getByRole("button", { name: "Declining…" })).toBeVisible();
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: the decline is held, and its press's renders have all run.
     const holding = await focusPlace(page, inDialog);
     if (!holding.inside) {
       wrong.push(
@@ -3482,7 +3365,6 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     }
     await page.keyboard.press("Tab");
     await nextFrames(page);
-    // One read is the answer: the Tab has moved the focus, and its renders have run.
     const tabbed = await focusPlace(page, inDialog);
     if (!tabbed.inside) {
       wrong.push(
@@ -3495,7 +3377,6 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     if (hasReadingPane(page)) {
       await settledScrollTop(page);
       await nextFrames(page);
-      // One read is the answer: the decline has landed, its row is gone, the window holds still.
       const landed = await focusPlace(page);
       if (landed.body) {
         wrong.push(`${where}: after the decline lands the focus is on the body`);
@@ -3510,7 +3391,6 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
 });
 
 // SLOW(>=2s): a question's backlinks read answered, failed over its answer and retried in the
-// If this test fails because it is brittle, delete it.
 test("the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
@@ -3559,7 +3439,7 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
       asker
     );
     const source = await createIssue({ project: "OPS", title: `Mirror plan at ${size.width}` });
-    await createMessage(source.key, { body: `Depends on dispatch://${issue.key}/ask/${ask.id}.` });
+    await createComment(source.key, { body: `Depends on dispatch://${issue.key}/ask/${ask.id}.` });
     reads.mode = "answer";
     reads.target = ask.id;
     await page.goto("/");
@@ -3568,9 +3448,9 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
     await card.getByRole("button", { name: /^Referenced by \(1\)$/ }).focus();
     await page.keyboard.press("Enter");
     const panel = card.getByRole("region", { name: "Referenced by" });
-    await expect(panel.getByText(`Message · ${source.key}`).first()).toBeVisible();
+    await expect(panel.getByText(`Comment · ${source.key}`).first()).toBeVisible();
     reads.mode = "fail";
-    await createMessage(source.key, { body: `Again dispatch://${issue.key}/ask/${ask.id}.` });
+    await createComment(source.key, { body: `Again dispatch://${issue.key}/ask/${ask.id}.` });
     const failed = panel.getByText("Referenced by unavailable.");
     await expect(failed).toBeVisible();
     await panel.getByRole("button", { exact: true, name: "Retry" }).focus();
@@ -3579,7 +3459,6 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
     await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(1);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: Retry's read is held, and its press's renders have all run.
     const holding = await focusPlace(page);
     if (holding.body) {
       wrong.push(`${where}: with the read Retry sent held the focus is on the body`);
@@ -3592,7 +3471,6 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
 });
 
 // SLOW(>=2s): four questions seeded with a follower and a subscriber, and an Unfollow and an
-// If this test fails because it is brittle, delete it.
 test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit", async ({
   page,
 }) => {
@@ -3668,7 +3546,6 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await expect(dialog).toHaveCount(0);
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: the write is held, and its press's renders have all run.
       const holding = await focusPlace(page, inCard);
       if (!holding.inside) {
         wrong.push(
@@ -3683,7 +3560,6 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
 });
 
 // SLOW(>=2s): one issue's Conversation at two widths, its decided ask changed four times.
-// If this test fails because it is brittle, delete it.
 test("Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3742,7 +3618,6 @@ test("Change answer opens the answer form with its first choice whole in the win
 });
 
 // SLOW(>=2s): an issue page opened at each of two widths, and its Status list walked by the arrows
-// If this test fails because it is brittle, delete it.
 test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3816,7 +3691,6 @@ test("the issue header's Status list keeps the option its arrows mark active who
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
       }
-      // One read is the answer: the key's render has run, and nothing else scrolls the box.
       const sight = await activeOptionSight();
       if (!sight.inside) {
         wrong.push(
@@ -3832,7 +3706,6 @@ test("the issue header's Status list keeps the option its arrows mark active who
 });
 
 // SLOW(>=2s): eight questions seeded at each of two widths, and two snoozes of two marked rows
-// If this test fails because it is brittle, delete it.
 test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit", async ({
   page,
 }) => {
@@ -3925,7 +3798,6 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       await expect(inboxRow(page, second)).toHaveCount(0);
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: the snooze has landed, the bar has gone and its hand-off has run.
       const landed = await landingOf(slots);
       landings[press] = landed;
       if (landed.body && press === "no second Enter") {
@@ -3944,7 +3816,6 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 });
 
 // SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
-// If this test fails because it is brittle, delete it.
 test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox", async ({
   page,
 }) => {
@@ -3972,7 +3843,6 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
     panel.getByRole("button", { name: REMOVE_CHIP }),
     "390x664: the Filter panel does not list every narrowing"
   ).toHaveCount(10);
-  // The count of listed chips was waited for above, so the names read here are the whole list.
   const listed = await chipNames(panel);
   const standing: {
     name: string;
@@ -4043,7 +3913,6 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 });
 
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
-// If this test fails because it is brittle, delete it.
 test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @webkit", async ({
   page,
 }) => {
@@ -4131,8 +4000,6 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     await expect(threads, `${where}: the list did not draw the threads again`).toHaveCount(3);
     await nextFrames(page);
     const after = await settledScrollTop(page);
-    // One read is the answer: the hand-off and the anchor ran in the commit waited for above,
-    // and the window has settled since, so nothing moves the focus or the page after this.
     const focus = await focusNow();
     if (!focus.inSight) {
       wrong.push(
@@ -4144,7 +4011,6 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 });
 
 // SLOW(>=2s): twenty labelled issues seeded, and at each of two widths the issue header's Status
-// If this test fails because it is brittle, delete it.
 test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4259,7 +4125,6 @@ test("the shared list keeps the option it marks active wholly inside its box whe
         await page.keyboard.press(key);
         await expect(listbox.getByRole("option")).toHaveCount(count);
         await nextFrames(page);
-        // One read is the answer: the list has drawn its rows, and nothing else scrolls the box.
         const sight = await activeOptionSight();
         if (!sight.inside) {
           wrong.push(
@@ -4275,7 +4140,6 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 });
 
 // SLOW(>=2s): forty issues and thirty asks seeded, and three Clear selection presses read once the window settles.
-// If this test fails because it is brittle, delete it.
 test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @webkit", async ({
   page,
 }) => {
@@ -4437,7 +4301,6 @@ function expectDismissMarkCut(
 }
 
 // SLOW(>=2s): 32 threads seeded, and two Dismiss presses read once the scroll settles.
-// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4523,10 +4386,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page);
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
-    // One read is the answer: both rows have gone, the focus has landed and the scroll has held
-    // still, so nothing moves the focus or the rows after this.
     const now = await readerSight();
-    // Read in the same settled moment as the sight above, so it is where the press left it.
     const landed = await rowRect(page, after);
     const scrolled = Math.round(now.scroll - before.scroll);
     landings.push({
@@ -4548,7 +4408,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 });
 
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
-// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
@@ -4613,12 +4472,8 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await settledScrollTop(page);
   await nextFrames(page);
-  // One read is the answer: both rows have gone and the box has held still, so nothing moves the
-  // focus or the rows after this.
   const now = await readerSight();
-  // Read in the same settled moment as the sight above, so it is where the press left it.
   const landed = await rowRect(page, after);
-  // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
       name:
@@ -4645,7 +4500,6 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 });
 
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held until the landing is read.
-// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @webkit", async ({
   page,
 }) => {
@@ -4701,7 +4555,6 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 });
 
 // SLOW(>=2s): 32 threads seeded, and one Dismiss read once the box settles.
-// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
@@ -4759,12 +4612,8 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await settledScrollTop(page);
   await nextFrames(page);
-  // One read is the answer: both rows have gone and the box has held still, so nothing moves the
-  // focus or the rows after this.
   const now = await readerSight();
-  // Read in the same settled moment as the sight above, so it is where the press left it.
   const landed = await rowRect(page, after);
-  // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
       name:
@@ -4791,7 +4640,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
 });
 
 // SLOW(>=2s): seeded asks and a thread, then the phone's two bar replacements.
-// If this test fails because it is brittle, delete it.
 test("at 390 the Inbox selection bar replaces the reading strip and preserves item control focus @phone @phone-only", async ({
   page,
 }) => {
@@ -4822,7 +4670,6 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
 });
 
 // SLOW(>=2s): seeded asks and a thread, then a mark that does not itself take focus.
-// If this test fails because it is brittle, delete it.
 test("at 390 marking while Inbox options holds focus moves it into the list selection bar @phone @phone-only", async ({
   page,
 }) => {
@@ -4841,7 +4688,6 @@ test("at 390 marking while Inbox options holds focus moves it into the list sele
 });
 
 // SLOW(>=2s): a long question opened, scrolled, marked and cleared.
-// If this test fails because it is brittle, delete it.
 test("at 390 an upward scroll after Clear selection keeps the reading strip shown @phone @phone-only", async ({
   page,
 }) => {
@@ -4875,7 +4721,6 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
 });
 
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
-// If this test fails because it is brittle, delete it.
 test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @webkit", async ({
   page,
 }) => {
@@ -4911,8 +4756,6 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 
   const clear = bar.getByRole("button", { name: "Clear selection" });
   for (let press = 0; press < 12; press++) {
-    // Each Shift+Tab moves the focus at once, and nothing else moves it while this loop runs, so
-    // one read of where the focus stands is the answer.
     if (await clear.evaluate((node) => node === document.activeElement)) break;
     await page.keyboard.press("Shift+Tab");
   }
@@ -4923,7 +4766,6 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   await expect(strip).toBeVisible();
   await expect(scroller).toBeFocused();
   await nextFrames(page);
-  // Read once the landing has settled: the focus and where the scroller stands in the window.
   const sight = await scroller.evaluate((box) => {
     const rect = box.getBoundingClientRect();
     const drawn = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -4965,7 +4807,6 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 });
 
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
-// If this test fails because it is brittle, delete it.
 test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440 @phone", async ({
   page,
 }) => {
@@ -5106,7 +4947,6 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 });
 
 // SLOW(>=2s): thirty threads and thirty asks seeded, and four bar presses with a `j` while the rows
-// If this test fails because it is brittle, delete it.
 test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit", async ({
   page,
 }) => {
@@ -5202,8 +5042,6 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
       await expect(inboxRow(page, lower)).toHaveCount(0, { timeout: 15_000 });
       await settledScrollTop(page);
       await nextFrames(page);
-      // One read is the answer: both rows have gone and the window holds still, so nothing moves
-      // the focus after this.
       const focus = await page.evaluate(() => {
         const active = document.activeElement;
         const list = document.querySelector('[data-testid="inbox-list"]');
@@ -5342,8 +5180,6 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
     return w.__afterLanding?.first != null;
   });
   await settledScrollTop(list);
-  // One read is the answer: the rows have gone, the pointer rests and the box holds still, so the
-  // record's first and last frames on the landed row are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -5369,7 +5205,6 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
 });
 
 // SLOW(>=2s): thirty issues and fourteen asks seeded, and the drawer opened twice at each of two widths.
-// If this test fails because it is brittle, delete it.
 test("with rows of the project List marked, the Inbox drawer opened over the List keeps no room at its list's end for the List's selection bar, which the drawer covers, at 1440 and 1280", async ({
   page,
 }) => {
@@ -5441,7 +5276,6 @@ test("with rows of the project List marked, the Inbox drawer opened over the Lis
 });
 
 // SLOW(>=2s): thirty issues and eighteen asks seeded, and the drawer opened twice at each of two widths.
-// If this test fails because it is brittle, delete it.
 test("with rows of the project List marked, a landing of the Inbox drawer's selection bar near the drawer's foot scrolls the drawer's list no more than with none marked, at 1440 and 1280", async ({
   page,
 }) => {
@@ -5543,7 +5377,6 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
 });
 
 // SLOW(>=2s): the Delivery page opened four times, in each view, at two widths.
-// If this test fails because it is brittle, delete it.
 test("the Delivery page reaches every facet from its row, in both views, and its list answers keys only on a focused row", async ({
   page,
 }) => {
@@ -5628,7 +5461,6 @@ test("the Delivery page reaches every facet from its row, in both views, and its
     .toBeGreaterThan(0);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a column filter is visible and removable from the row even while its column is hidden", async ({
   page,
 }) => {
@@ -5668,7 +5500,6 @@ test("a column filter is visible and removable from the row even while its colum
 });
 
 // SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
-// If this test fails because it is brittle, delete it.
 test("a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit", async ({
   browserName,
   page,
@@ -5708,9 +5539,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     await expect(since).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // The answer is read now: every hand-off of the loss has run, and nothing else moves the focus.
     const holder = await focusHolder(page);
-    // Read after the same hand-offs as the holder above, so where the focus is is settled.
     const inFilter = await filters.evaluate((panel) => panel.contains(document.activeElement));
     if (!inFilter)
       wrong.push(`a ${how} date: the focus is on ${holder.name}, outside the Filter panel`);
@@ -5721,7 +5550,6 @@ test("a date the reader gives the search bar's Updated since is their press, so 
 });
 
 // SLOW(>=2s): a save whose re-read is held offline until the 30 s request deadline ends its hold.
-// If this test fails because it is brittle, delete it.
 test("Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send", async ({
   page,
 }) => {
@@ -5774,7 +5602,6 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
     await nextFrames(page);
     await nextFrames(page);
     const wrong: string[] = [];
-    // One read is the answer: Save is enabled again, and nothing else moves the focus now.
     const onSave = await save.evaluate((button) => button === document.activeElement);
     const holder = await focusHolder(page);
     if (!onSave) wrong.push(`1440 px, offline re-read: the focus is on ${holder.name}, not Save`);

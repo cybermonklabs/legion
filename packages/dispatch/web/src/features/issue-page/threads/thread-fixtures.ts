@@ -1,5 +1,6 @@
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -10,8 +11,8 @@ import { type ThreadRecord, threadRecords } from "./thread-records";
 const RECORDS: readonly ThreadRecord[] = [
   ...((commentsInBody as unknown as CommentThreadPage).threads ?? []),
   ...((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []),
-  ...((messagesInBody as unknown as MessageThreadPage).threads ?? []),
-  ...((messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesInBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
   ...((asksThreadBody as unknown as AskThreadPage).threads ?? []),
 ].flatMap(threadRecords);
 

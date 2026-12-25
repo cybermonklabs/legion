@@ -13,6 +13,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
@@ -83,7 +84,8 @@ test("an agent that registers while the page names it shows its name within 25 s
   await setLiveSessions([]);
   const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
-    const turn = agentIn(messageTurn(page, messageId), newcomer);
+    // The message's card draws its agent once its thread is open.
+    const turn = agentIn(await openedTurnThread(page, messageTurn(page, messageId)), newcomer);
     await expect(turn).toHaveAttribute("data-agent-state", "not-running");
     await expect(turn).toContainText(stamped);
     await reads.waitForAnswers(STATES, 1, 0, "step 1: the page's states reads");

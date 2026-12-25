@@ -371,8 +371,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
-  hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
+  hand-backs and resolutions of asks, and comments (new, edited, resolved or reopened) on that
+  issue. A direct post a person sends to one session reaches only that session. Dispatch reads
   the claim when it publishes the event, so a retry after the claim changed hands reaches the new
   holder.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
@@ -453,7 +453,7 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 
 | Topic | What it is |
 | --- | --- |
-| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
+| `notifications.agent.<session_id>` | One session's inbox. Direct messages and Dispatch's direct posts, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers and comments on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
@@ -564,7 +564,7 @@ daemon and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
-That delivery is Dispatch's publish of a comment's mention or a targeted message for a role, which the listener hands to the role's daemon, delivers to a live holder or keeps for the role.
+That delivery is Dispatch's publish of a comment's mention of a role, or of an attempt of a carried post to a role, which the listener hands to the role's daemon, delivers to a live holder or keeps for the role.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
@@ -684,7 +684,7 @@ holder is no longer live and nothing was kept. A publish the listener hands off 
 it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
 Legion daemon's own outbox notice, whose row retries by itself.
 
-Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
+Before it sends a comment to a session or a role it targets, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
 `GET /v1/roles/<role>` for a role. Each lookup says on its `404` whether a Legion daemon takes a
 send. The session lookup's `404` carries `handoff: true` when a send to that session would now be
@@ -709,8 +709,8 @@ session the listener returns by its own record of session titles. When the liste
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
 `forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
-targeted message's card warns beside its Retry that sending it in a different mode delivers it
-again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
+post's card on the Agents page warns beside its Retry that sending it in a different mode delivers
+it again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
@@ -722,10 +722,10 @@ for the role again, up to three times in all; a session that holds the role by t
 instead. If the third keep also ends with no session taking it, Dispatch stops and appends a
 `role.undelivered` event to the event's own issue, document or project. That event names the
 event, the role and how many times it was kept, and it shows in that issue's history. It
-notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
-issue, or on the issue of the document the event is about: one message for each role in each
+notifies no route, so it is never itself sent to the role. Dispatch also posts a comment on the
+issue, or on the issue of the document the event is about: one comment for each role in each
 hour, posted when that hour ends, naming every event the role did not take on that issue in the
-hour. Dispatch writes the message itself, so it is not sent to the role either.
+hour. Dispatch writes the comment itself, so it is not sent to the role either.
 
 ### What a restored session gets
 
@@ -912,12 +912,21 @@ notification topic.
   between showing a message and recording it can show that message twice; it is never lost. A
   message the session fails to show three times is replaced by one notice naming it and saying
   how to read it.
-- **A person's message once:** a Claude Code session records each attempt it has handled in
+- **A person's post once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
   attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
   and no restart spends an attempt twice.
-  The same file maps each delivered row of the conversation to the Dispatch message it is, which
-  is what shows a person's own message once in the live view.
+  The same file maps each delivered row of the conversation to the Dispatch post it is, which
+  is what shows a person's own post once in the live view.
+- **A person's direct post:** a post to one session is a comment that session owns, and its frame
+  names it in `delivery.comment_id` and `delivery.attempt`. The session takes it as its own turn
+  at `PUT /comments/{id}/deliveries/{attempt}/state` with `state: accepted`, under the same checks
+  as a direct message's accept, and answers it at `POST /comments/{id}/direct-replies` (both API
+  versions), with `?follow_up=true` for more text under its first reply and `command_outcome` for
+  a command post it took. A frame whose payload names no `direct_session_id`, no issue and no
+  document is a carried post to a role that no session owns yet: the session answers it at the
+  same route, and its answer makes that session the post's owner. A Stop withdraws the latest
+  attempt of each such post and appends `comment.withdrawn`.
 
 ## The session list
 

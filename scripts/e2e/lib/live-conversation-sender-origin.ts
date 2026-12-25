@@ -108,11 +108,11 @@ export function paneDelivery(
     0
   );
   if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
-  const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const path = ` path=/api/v2/comments/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const at = line.indexOf(path);
-    if (at < 0 || !line.includes(" method=POST ")) return [];
-    const attempt = /^(\d+)\/accept(?:\s|$)/.exec(line.slice(at + path.length))?.[1];
+    if (at < 0 || !line.includes(" method=PUT ")) return [];
+    const attempt = /^(\d+)\/state(?:\s|$)/.exec(line.slice(at + path.length))?.[1];
     const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
   });

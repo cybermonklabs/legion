@@ -84,7 +84,7 @@ type searchItemSource struct {
 	filter       string
 	key, keyType string
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
-	// of a comment, an ask and a message.
+	// of a comment and an ask.
 	nameParts func(first, second string) string
 
 	byIDsQuery, firstQuery, afterQuery string
@@ -130,7 +130,8 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-			key: "c.id", keyType: "uuid",
+			filter: `(c.issue_key is not null or c.artifact_id is not null)`,
+			key:    "c.id", keyType: "uuid",
 		},
 		{
 			kind: "ask",
@@ -144,18 +145,6 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
 			key: "k.id", keyType: "uuid",
-		},
-		{
-			kind: "message",
-			selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
-		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
-		       '', '',
-		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
-		  from messages m
-		  join issues i on i.key = m.issue_key`,
-			key: "m.id", keyType: "uuid",
 		},
 	})
 }
@@ -428,8 +417,10 @@ type searchItemsFillBatchResult struct {
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// end, and moves the cursor to the next kind, at its start; after the ask kind, the last, it
+// records the pass done and when. A cursor at the message kind (searchItemsFillMessageKind) has
+// read every kind before it, each a kind this build reads, so the batch reads nothing and records
+// the pass done.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -449,18 +440,20 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
 	}
-	source, at, err := searchItemSourceOf(kind)
-	if err != nil {
-		return searchItemsFillBatchResult{}, err
-	}
 	var items []searchItem
-	if id == "" {
-		items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
-	} else {
-		items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
-	}
-	if err != nil {
-		return searchItemsFillBatchResult{}, err
+	source, at := searchItemSource{kind: kind}, len(searchItemSources)
+	if kind != searchItemsFillMessageKind {
+		if source, at, err = searchItemSourceOf(kind); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
+		if id == "" {
+			items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
+		} else {
+			items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
+		}
+		if err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
 	}
 	written, err := upsertSearchItems(ctx, tx, items)
 	if err != nil {
@@ -486,6 +479,10 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
+
+// searchItemsFillMessageKind is the kind a fill of a build before this one walks last, after every
+// kind of searchItemSources, and which no source of this build reads.
+const searchItemsFillMessageKind = "message"
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through

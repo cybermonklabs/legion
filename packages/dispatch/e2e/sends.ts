@@ -72,9 +72,9 @@ export const WRITE_REFUSED: Refusal = {
 
 export const WRITE_REFUSED_TEXT = `Couldn't send — ${WRITE_REFUSED.error}`;
 
-export const MESSAGE_REFUSED: Refusal = {
-  code: "MESSAGE_INPUT",
-  error: "Dispatch refused the message",
+export const DIRECT_POST_REFUSED: Refusal = {
+  code: "INVALID_COMMENT",
+  error: "Dispatch refused the post",
   status: 400,
 };
 

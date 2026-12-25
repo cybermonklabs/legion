@@ -336,7 +336,7 @@ func pairVectorSQL(axis, other, similarity string) string {
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
 	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
-		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
+		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms, nil)
 }
 
 func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
@@ -345,7 +345,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
 	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
+		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0, nil)
 }
 
 type meaningDocumentArmStatement struct {

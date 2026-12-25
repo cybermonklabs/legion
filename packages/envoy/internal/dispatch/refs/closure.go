@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -54,12 +55,15 @@ func movedTarget(toID string) string {
 }
 
 var itemBlockHeld = func() string {
-	arms := make([]string, len(itemKinds))
-	for index, item := range itemKinds {
+	arms := make([]string, 0, len(itemKinds)+1)
+	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		arms[index] = `select '` + string(item) + `', b.` + tables.item + `::text from ` + tables.blocks + ` b
-				where r.to_kind = '` + item.BlockKind() + `' and b.node_id = r.to_id and ` + itemBlockCurrent
+		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
+				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
+	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = 'comment/' || substr(r.to_id, `+strconv.Itoa(len(ItemMessage)+2)+`)
+				and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -68,7 +72,7 @@ var itemBlockHeld = func() string {
 			) item_block (kind, id) on true`
 }()
 
-var targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then 'artifact' else r.to_kind end),
+var targetNode = `coalesce(item_block.kind, case r.to_kind when 'block' then 'artifact' when '` + string(ItemMessage) + `' then 'comment' else r.to_kind end),
 				       coalesce(item_block.id, ` + documentOfTarget + `)`
 
 func oneRowPerNode(leftOut, moved string) string {
@@ -187,7 +191,7 @@ var linksInQuery = sync.OnceValue(func() string {
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	byKeys := func(columns, from, names string) string {
-		return `select r.*, r.to_kind, r.to_id
+		return `select r.*, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id
 			from keys k
 			cross join lateral (
 				select ` + columns + `
@@ -238,6 +242,17 @@ var linksInQuery = sync.OnceValue(func() string {
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
 	}
+	targets = append(targets,
+		`select '`+string(ItemMessage)+`', o.id::text from own_comments o`,
+		`select '`+ItemMessage.BlockKind()+`', b.message_node
+			from own_comments o
+			cross join lateral (
+				select b.node_id, `+messageBlockSpelling(`b.node_id`)+` from comment_blocks b
+				where b.comment_id = o.id and `+itemBlockCurrent+`
+				offset 0
+			) b (node_id, message_node)
+			where `+unhiddenKind(ItemComment.BlockKind(), `b.node_id`, closureSeen))
+	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from own_comments o`)
 	return `
 		with own_documents as (
 			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
@@ -270,7 +285,7 @@ var linksInQuery = sync.OnceValue(func() string {
 				union all
 				` + byRange(refsColumns, `refs r`, refsNames) + `
 			) r (from_kind, from_id, kind, to_kind, to_id, via_kind, via_id)
-			where not exists (
+			where ` + releaseOneEdge("r") + ` and not exists (
 				select 1 from block_links h
 				where r.kind = 'mentions' and h.from_kind = r.from_kind and h.from_id = r.from_id
 				  and h.to_kind = r.to_kind and h.to_id = r.to_id

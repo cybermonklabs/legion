@@ -241,6 +241,22 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
   },
   {
+    method: "agentComment",
+    route: "POST /api/v1/agents/{session_id}/comments",
+    call: (client) => client.agentComment("session-2", { body: "Hello", delivery: "aside" }),
+  },
+  {
+    method: "directReply",
+    route: "POST /api/v1/comments/{id}/direct-replies",
+    call: (client) =>
+      client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
+    never: {
+      status: 200,
+      branch: 1,
+      why: "the delivery attempt is the answer to an answer that names an error and no body (deliveryReply); directReply always sends a body",
+    },
+  },
+  {
     method: "messageReply",
     route: "POST /api/v1/messages/{id}/reply",
     call: (client) =>

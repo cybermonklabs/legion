@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Release 1 copies the moved posts after its migrations, as the release pass `moved-posts-copy`
+  of `envoy-dispatch migrate` (or of a step-off boot, before it listens), in batches that each
+  commit, so a write of the release before to a message, an attempt or another row that names a
+  message waits at most for one batch. Each batch is sized to hold its rows for about half a
+  second, and a batch after a slower one is half its size. A batch that meets a lock cycle runs
+  again from the last commit; any other error fails the run, and the release before serves on.
+  Release 1 serves only once the pass records the copy done in `moved_posts_copy`, and `/readyz`
+  and `envoy-dispatch migrate wait` name `pass moved-posts-copy` until then.
+time: 2026-12-24T08:00:00Z
+custom:
+  Issue: INFRA-9373

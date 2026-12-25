@@ -153,7 +153,7 @@ export async function expectAgent(
 }
 
 export function messageTurn(page: Page, id: string): Locator {
-  return page.locator(`[data-turn="message:${id}"]`);
+  return page.locator(`[data-turn="comment:${id}"]`);
 }
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {

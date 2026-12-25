@@ -62,7 +62,7 @@ func (s *server) lockedCommentForCorrection(
 		return model.Comment{}, false
 	}
 	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
+		refuseNotTheAuthor(w, r, verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
 	if comment.DeletedAt != nil {
@@ -72,8 +72,11 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
+func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, verb string, author, writer model.Actor) {
+	kind := "comment"
+	if _, ok := messageRouteOf(r); ok {
+		kind = "message"
+	}
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
 		kind, verb, writerNamed(author), writerNamed(writer)))
@@ -94,23 +97,39 @@ func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (
 	if err != nil {
 		return false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
+	owner := commentOwner(unlockedComment)
+	if owner.IssueKey == nil && owner.ArtifactID == nil {
+		return true, lockDirectPost(ctx, tx, id)
+	}
+	_, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted)
 	return open, err
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "resolve")
 }
 
 func (s *server) acceptComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "accept")
 }
 
 func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reject")
 }
 
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reopen")
 }
 
@@ -187,6 +206,9 @@ type editCommentInput struct {
 }
 
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -302,7 +324,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptDelivery{}, &addedAttempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -355,7 +377,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+		if err := queueMentionIntents(ledger, comment, addedMentions, attemptDelivery{}, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -415,7 +437,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	answerPost(w, r, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
 // (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request

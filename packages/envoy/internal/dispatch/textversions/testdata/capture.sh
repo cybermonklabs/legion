@@ -38,15 +38,17 @@ source -- "$here/../../testdata/event-log-capture.sh"
 # expected reads the version a redacted event starts as the first event of its item: its kind
 # and id, its issue, its text (an issue's title, a post's body, an ask's question), an ask's
 # options and answer, the issue's primary document and its version, and whether the event cut
-# the body, each as the event carries it and null where it carries none. An issue event's empty
-# primary_artifact_id, which the API writes for an issue with no primary document, names none, as
-# an absent one does. An issue.created's version holds version 1 of the issue's primary document,
-# which the create writes and which gets no event of its own; an artifact.version's is the
-# version it names, of the issue its envelope names. A comment.deleted's or a message.deleted's
-# holds the empty body whatever the payload carries, which Go reads as null too. Read in Go, a
-# body_truncated of null is false. It is null for an event that starts no version: an
-# artifact.version of no issue (a project's document, never an issue's primary one) and a message
-# of no issue, which the keyword table leaves out.
+# the body, each as the event carries it and null where it carries none. A message's event starts
+# a version of kind comment: every stored message is a comment with the same id, so its version is
+# its comment's. An issue event's empty primary_artifact_id, which the API writes for an issue with
+# no primary document, names none, as an absent one does. An issue.created's version holds version
+# 1 of the issue's primary document, which the create writes and which gets no event of its own;
+# an artifact.version's is the version it names, of the issue its envelope names. A
+# comment.deleted's or a message.deleted's holds the empty body whatever the payload carries, which
+# Go reads as null too. Read in Go, a body_truncated of null is false. It is null for an event that
+# starts no version: an artifact.version of no issue (a project's document, never an issue's
+# primary one) and an event of a post of no issue and no document, a direct one, which the keyword
+# table leaves out.
 read -r -d '' expected <<'JQ' || true
 .type as $type | .payload as $p
 | if $type == "issue.created" or $type == "issue.updated" or $type == "issue.closed" then
@@ -55,18 +57,20 @@ read -r -d '' expected <<'JQ' || true
        answer: null, spec_artifact_id: $primary,
        spec_version: (if $type == "issue.created" and $primary != null then 1 else null end),
        body_truncated: null}
-  elif ($type == "artifact.version" or ($type | startswith("message."))) and .issue_key == null then
+  elif $type == "artifact.version" and .issue_key == null then
+    null
+  elif ($type | test("^(comment|message)\\.")) and .issue_key == null and .artifact_id == null then
     null
   elif $type == "artifact.version" then
     {kind: "issue", id: .issue_key, issue_key: .issue_key, title_or_body: null, options: null,
      answer: null, spec_artifact_id: $p.artifact_id, spec_version: $p.version.number,
      body_truncated: null}
   elif $type == "comment.deleted" or $type == "message.deleted" then
-    {kind: ($type | split(".")[0]), id: $p.id, issue_key: $p.issue_key, title_or_body: null,
+    {kind: "comment", id: $p.id, issue_key: $p.issue_key, title_or_body: null,
      options: null, answer: null, spec_artifact_id: null, spec_version: null,
      body_truncated: null}
   elif ($type | startswith("comment.")) or ($type | startswith("message.")) then
-    {kind: ($type | split(".")[0]), id: $p.id, issue_key: $p.issue_key, title_or_body: $p.body,
+    {kind: "comment", id: $p.id, issue_key: $p.issue_key, title_or_body: $p.body,
      options: null, answer: null, spec_artifact_id: null, spec_version: null,
      body_truncated: $p.body_truncated}
   elif ($type | startswith("ask.")) then

@@ -276,7 +276,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 func letTheColdFoldFinish(t *testing.T) {
 	t.Helper()
 	old := coldReadTimeout
-	coldReadTimeout = testwait.Remaining(t, 30*time.Second)
+	coldReadTimeout = testwait.Remaining(t, testwait.Margin())
 	testcleanup.Add(t, func() { coldReadTimeout = old })
 }
 

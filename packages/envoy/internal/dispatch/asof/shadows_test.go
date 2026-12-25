@@ -17,10 +17,10 @@ import (
 )
 
 var shadowedTables = []string{
-	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"ask_followers", "comment_deliveries", "graph_tuples",
 }
 
 var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
@@ -271,19 +271,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "comment.delivery", sessionActor("s-2"), model.CommentDeliveryEventPayload{
 		CommentID: replyID, AskID: &askID, Target: "session:s-3", Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent",
 	}, reply.CreatedAt.Add(time.Second))
-
-	messageID := "00000000-0000-4000-8000-0000000000d1"
-	target := "session:s-3"
-	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "Look at the spec.", Target: &target,
-		CreatedAt: made.Add(2 * time.Minute), Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, 'ASOF-1', $2, $3, $4, $5)`,
-		messageID, w.encode(alice), message.Body, target, message.CreatedAt)
-	w.event(issueOwned(key), "message.created", alice, messagePayload(message), message.CreatedAt)
-	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by, created_at)
-		values ($1, 1, 'btw', 's-3', 'envelope-2', 'sent', $2, $3)`, messageID, w.encode(alice), message.CreatedAt)
-	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
-		MessageID: messageID, Attempt: 1, Delivery: "btw", SessionID: "s-3", Target: target, State: "sent",
-	}, message.CreatedAt.Add(time.Second))
 }
 
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
@@ -423,9 +410,8 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		if _, ok := comments[postedLater]; ok {
 			t.Errorf("a comment created after the cut is in the shadow at the cut")
 		}
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
-		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
+		check(t, comments, messageEdited, "a moved message edited before and after the cut", post{body: "second", editedAt: &edited})
+		check(t, comments, messageDeleted, "a moved message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
 		var second, third int
 		if err := w.database.Pool.QueryRow(atCut(t, cut), `
@@ -446,8 +432,7 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, comments, deletedLater, "a comment deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 		check(t, comments, longEditedLater, "a long comment edited after the history began", post{body: long})
 		check(t, comments, longEditedEarly, "a long comment edited before the history began", post{body: ""})
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited twice after the cut", post{body: "first"})
+		check(t, comments, messageEdited, "a moved message edited twice after the cut", post{body: "first"})
 	})
 
 	t.Run("the present read is unchanged", func(t *testing.T) {
@@ -513,13 +498,13 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		{name: "after both edits", cut: "2026-11-10T12:00:00Z", want: "final"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, post := range []struct{ table, id string }{{"comments", commentID}, {"messages", messageID}} {
+			for _, post := range []struct{ what, id string }{{"the comment", commentID}, {"the moved message", messageID}} {
 				var body string
-				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from "+post.table+" where id = $1", post.id).Scan(&body); err != nil {
-					t.Fatalf("read the %s row at %s: %v", post.table, row.cut, err)
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from comments where id = $1", post.id).Scan(&body); err != nil {
+					t.Fatalf("read %s at %s: %v", post.what, row.cut, err)
 				}
 				if body != row.want {
-					t.Errorf("%s at %s: body %q, want %q", post.table, row.cut, body, row.want)
+					t.Errorf("%s at %s: body %q, want %q", post.what, row.cut, body, row.want)
 				}
 			}
 		})

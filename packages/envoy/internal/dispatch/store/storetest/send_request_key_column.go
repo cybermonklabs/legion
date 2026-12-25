@@ -3,6 +3,7 @@ package storetest
 import (
 	"fmt"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -43,10 +44,10 @@ const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_car
 // text of 20261204090404 left it: messages has send_request_key, and there is no
 // message_send_request_keys. A test writes the rows that release wrote, then calls Migrate, as the
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
-// migrates over every embedded migration but the one file of 20261206082611 (its .up.sql), with
-// the text of 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it
-// then runs each of templateSteps, as on Open's (migrateWith). It skips t when
-// DISPATCH_TEST_DATABASE_URL is unset.
+// migrates over every embedded migration but the one file of 20261206082611 (its .up.sql) and
+// release 1's (releaseOneMigration), with the text of 20261204090404 in place of this tree's
+// (sendRequestKeyColumnText), and on which it then runs each of templateSteps, as on Open's
+// (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
@@ -76,6 +77,7 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 		switch {
 		case strings.HasPrefix(name, sendRequestKeysCarryPrefix):
 			leftOut++
+		case releaseOneMigration(name):
 		case name == sendRequestKeyColumnFile:
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(sendRequestKeyColumnText)}
 			replaced = true
@@ -94,4 +96,15 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 		return nil, fmt.Errorf("the embedded migrations hold %d files named %s*, want the one file of 20261206082611, its .up.sql, to leave out", leftOut, sendRequestKeysCarryPrefix)
 	}
 	return set, nil
+}
+
+// releaseOneMigration is whether name is a file of a migration of release 1, one numbered above
+// MovedPostsBaseMigration. Its mirror and its copy of message_send_request_keys need the table the
+// carry of 20261206082611 makes, which the template leaves out, so the template leaves them out
+// too, and the test's Migrate applies them after the carry, in order, as a boot over that release
+// does.
+func releaseOneMigration(name string) bool {
+	version, _, _ := strings.Cut(name, "_")
+	number, err := strconv.Atoi(version)
+	return err == nil && number > MovedPostsBaseMigration
 }

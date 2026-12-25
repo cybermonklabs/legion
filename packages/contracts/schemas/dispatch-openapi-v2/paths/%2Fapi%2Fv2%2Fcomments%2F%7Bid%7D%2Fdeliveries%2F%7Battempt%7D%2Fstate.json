@@ -1,0 +1,166 @@
+{
+  "put": {
+    "description": "The attempt's session records that it took a direct post as its user's own turn, under a bearer credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the attempt's first handoff to the session: a cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN, and a carried post to a role that no session owns yet 409 COMMENT_HAS_NO_OWNER. One compare-and-set: only a post of a direct conversation written to that session itself, its one mention session:\u003cid\u003e, on no issue and no document, neither a broadcast's copy nor in a copy's thread (409 ACCEPT_NOT_DIRECT; a post to a role is never taken, though the session owns it), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 ACCEPT_SUPERSEDED), when no attempt of it was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person requested (409 ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the post's author (409 ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED). Dispatch takes a qualifying attempt within one minute of the delivery request. For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session, and that handoff must have occurred within the past minute. Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as and the post's stored body under comment_id, and appends comment.accepted. The same session taking an attempt it already took answers the same and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
+    "operationId": "putApiV2CommentsByIdDeliveriesByAttemptState",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "discriminator": {
+              "mapping": {
+                "accepted": "#/components/schemas/CommentTakeInput"
+              },
+              "propertyName": "state"
+            },
+            "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CommentTakeInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "accepted"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedCommentDelivery"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-refusal-codes": {
+      "ACCEPT_ALREADY_ACCEPTED": 409,
+      "ACCEPT_FAILED": 409,
+      "ACCEPT_FORBIDDEN": 403,
+      "ACCEPT_NOT_ASIDE_OR_STEER": 409,
+      "ACCEPT_NOT_DIRECT": 409,
+      "ACCEPT_NOT_REQUESTED_BY_AUTHOR": 409,
+      "ACCEPT_NOT_REQUESTED_BY_PERSON": 409,
+      "ACCEPT_NOT_WRITTEN_BY_PERSON": 409,
+      "ACCEPT_STALE": 409,
+      "ACCEPT_SUPERSEDED": 409,
+      "ACCEPT_WRITTEN_BY_AGENT": 409,
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "COMMENT_HAS_NO_OWNER": 409,
+      "COMMENT_NOT_FOUND": 404,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DELIVERY_NOT_FOUND": 404,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STATE_INVALID": 400,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "session"
+  }
+}

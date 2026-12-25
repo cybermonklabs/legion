@@ -16,6 +16,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { withIssuePage } from "./issue-page-option";
 import {
   CHOOSER,
@@ -90,8 +91,15 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const claimHolder = agentIn(page.getByTestId("issue-claim"), builder.session_id);
-    const builderTurn = agentIn(messageTurn(page, built.id), builder.session_id);
-    const reviewerTurn = agentIn(messageTurn(page, reviewed.id), reviewer.session_id);
+    // Each message draws its agent once its thread is open.
+    const builderTurn = agentIn(
+      await openedTurnThread(page, messageTurn(page, built.id)),
+      builder.session_id
+    );
+    const reviewerTurn = agentIn(
+      await openedTurnThread(page, messageTurn(page, reviewed.id)),
+      reviewer.session_id
+    );
 
     for (const agent of [claimHolder, builderTurn, reviewerTurn]) {
       await expect(agent).toHaveAttribute("data-agent-state", "running");

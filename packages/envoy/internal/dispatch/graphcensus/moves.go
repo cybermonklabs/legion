@@ -160,7 +160,7 @@ var danglingRead = `
 	from dangling d
 	cross join lateral (
 		select r.from_kind as kind, r.from_id as id from refs r
-		where r.to_kind = '` + refs.BlockNodeKind + `' and r.to_id = d.address
+		where r.to_kind = '` + refs.BlockNodeKind + `' and r.to_id = d.address and r.from_kind <> '` + graphstore.KindMessage + `'
 		union all
 		select '` + graphstore.KindArtifact + `', b.artifact_id::text from block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
@@ -169,9 +169,6 @@ var danglingRead = `
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
 		union all
 		select '` + graphstore.KindComment + `', b.comment_id::text from comment_block_refs b
-		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
-		union all
-		select '` + graphstore.KindMessage + `', b.message_id::text from message_block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
 	) cited
 	order by d.counted, d.address, cited.kind, cited.id`

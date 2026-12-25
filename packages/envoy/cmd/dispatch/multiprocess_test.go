@@ -748,42 +748,8 @@ const (
 	resumedQuiet         = 3 * time.Second
 	sceneWritesAtOnce    = 8
 
-	outboxLogPrefix = "dispatch outbox: "
-	tookHold        = "took the publisher hold"
-	releasedHold    = "released the publisher hold"
-	lostHold        = "lost the publisher hold"
-	sentBatch       = "sent batch"
+	sentBatch = "sent batch"
 )
-
-type healthReport struct {
-	NATS            *bool     `json:"nats"`
-	MissingStreams  *[]string `json:"missing_streams"`
-	OutboxPublisher *bool     `json:"outbox_publisher"`
-}
-
-func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
-
-func (r healthReport) String() string {
-	if r.OutboxPublisher == nil {
-		return "no outbox_publisher field"
-	}
-	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
-}
-
-var healthClient = &http.Client{Timeout: 2 * time.Second}
-
-func (p *dispatchProcess) readHealthReport() (healthReport, error) {
-	response, err := healthClient.Get(p.url("/healthz"))
-	if err != nil {
-		return healthReport{}, err
-	}
-	defer response.Body.Close()
-	var report healthReport
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
-	}
-	return report, nil
-}
 
 func waitForPublisher(t *testing.T, pair *dispatchPair, within time.Duration) (*dispatchProcess, time.Time) {
 	t.Helper()
@@ -860,57 +826,6 @@ func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
 	return at
 }
 
-type outboxLine struct {
-	at        time.Time
-	message   string
-	instance  string
-	reason    string
-	started   time.Time
-	stopped   time.Time
-	stoppedBy time.Time
-	text      string
-}
-
-func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
-	t.Helper()
-	var lines []outboxLine
-	for raw := range strings.Lines(p.Output.String()) {
-		text, whole := strings.CutSuffix(raw, "\n")
-		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
-			continue
-		}
-		attributes := logAttributes(text)
-		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
-		if err != nil {
-			t.Fatalf("read the time of the line %q: %v", text, err)
-		}
-		line := outboxLine{
-			at: at, message: strings.TrimPrefix(attributes["msg"], outboxLogPrefix),
-			instance: attributes["instance"], reason: attributes["reason"], text: text,
-		}
-		moment := func(key string, required bool) time.Time {
-			value, ok := attributes[key]
-			if !ok {
-				if required {
-					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", text, key)
-				}
-				return time.Time{}
-			}
-			at, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil {
-				t.Fatalf("read the %s of the line %q: %v", key, text, err)
-			}
-			return at
-		}
-		ends := line.message == releasedHold || line.message == lostHold
-		line.started = moment("started", line.message == tookHold)
-		line.stopped = moment("stopped", ends)
-		line.stoppedBy = moment("stopped_by", ends)
-		lines = append(lines, line)
-	}
-	return lines
-}
-
 func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since time.Time, within time.Duration) outboxLine {
 	t.Helper()
 	from := since.Truncate(time.Millisecond)
@@ -926,31 +841,6 @@ func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since 
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-}
-
-type publishingPeriod struct {
-	instance                    string
-	from, to                    time.Time
-	started, stopped, stoppedBy time.Time
-	open                        bool
-}
-
-func publishingPeriods(lines []outboxLine) []publishingPeriod {
-	var periods []publishingPeriod
-	for _, line := range lines {
-		switch line.message {
-		case tookHold:
-			periods = append(periods, publishingPeriod{
-				instance: line.instance, from: line.at, started: line.started, open: true,
-			})
-		case releasedHold, lostHold:
-			if last := len(periods) - 1; last >= 0 && periods[last].open {
-				periods[last].to, periods[last].open = line.at, false
-				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
-			}
-		}
-	}
-	return periods
 }
 
 func (p publishingPeriod) end(now time.Time) time.Time {
@@ -3445,6 +3335,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
+		{"moved-posts", "the block-index loop's second pass, whose passes, on a database that holds no moved post, are a read of the catalog, of comment_block_texts_owed and of embeddings_copy, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -7381,7 +7272,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	ids := writeKeywordFillComments(t, database, 2*checkpoint)
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
-	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
+	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, testwait.Margin()) }
 
 	step := keywordFillStepper(t, database)
 	options := keywordFillFailoverOptions()

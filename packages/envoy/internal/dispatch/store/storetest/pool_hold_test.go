@@ -106,7 +106,10 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
 		_ = control.Close(context.Background())
 	})
-	hold := time.Until(end) + 20*time.Second
+	// The logins are held past the connect end halfway from the row's give-up, half the margin past
+	// that end, to the hang guard (hangGuardPastEnd), so they outlast the one and end before the
+	// other and go test's alarm.
+	hold := time.Until(end) + (testwait.Margin()/2+hangGuardPastEnd())/2
 	if hold >= testdb.NoDeadlineConnectTimeout {
 		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
 	}

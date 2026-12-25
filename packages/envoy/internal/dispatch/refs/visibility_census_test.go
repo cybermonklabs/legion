@@ -251,7 +251,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 			t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
 				index+1, read.call, markers, columns, statement)
 		}
-		statementTests := strings.Count(statement, ".visibility") - columns
+		statementTests := strings.Count(statement, ".visibility") - columns - projectRuleTests(statement)
 		marks, tests = marks+statementMarks, tests+statementTests
 		if statementMarks != statementTests {
 			t.Errorf("statement %d of the %s read makes %d test of `visibility` and binds %d predicate of the registry's: a read states no visibility rule of its own\n%s",
@@ -272,6 +272,15 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
 			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
 	}
+}
+
+// projectRuleTests is how many of statement's tests of `visibility` are of a project's, in the
+// caller's viewer that a statement resolves in its own snapshot (access.ResolveArgumentSQL, as the
+// direct-post sight rule of loadCommentNodes binds it): each copy of VisibleProjectsSQL's rule,
+// opened by its marker, is access's read of which projects the caller sees, as the statement
+// VisibleProjectsSQL itself is, and tests no node.
+func projectRuleTests(statement string) int {
+	return strings.Count(statement, access.Marker+"VisibleProjectsSQL */") * strings.Count(access.VisibleProjectsSQL, ".visibility")
 }
 
 func markedKinds(statement string) []string {
@@ -542,7 +551,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		}
 	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
-		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
 				_, _, _, err := CurrentItemBlock(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002", "b1")
 				return err

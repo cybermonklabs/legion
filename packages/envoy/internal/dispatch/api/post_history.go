@@ -37,12 +37,11 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return "", "", fmt.Errorf("read the body history of a %q: only a comment and a message keep one", string(kind))
 	}
-	return kind.ItemTable()
+	return refs.ItemComment.ItemTable()
 }
 
 func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (docs.WriteStep, error) {
-	_, column, err := postHistoryOwner(kind)
-	if err != nil {
+	if _, _, err := postHistoryOwner(kind); err != nil {
 		return nil, err
 	}
 	editedBy, err := encodeJSON(actor)
@@ -51,7 +50,7 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}
 	return func(b *store.WriteBatch) error {
 		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
-			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
+			insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)
 		`, itemID, body, editedBy)
 		return nil
 	}, nil
@@ -83,13 +82,13 @@ func (s *server) clearDeletedPostBody(
 	author, actor model.Actor,
 	deletedAt time.Time,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	statement := `update messages set body = '', deleted_at = $3, deleted_by = $2 where id = $1`
-	if kind == refs.ItemComment {
-		statement = `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
-		if quoteIsBody {
-			statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
-				deleted_at = $3, deleted_by = $2 where id = $1`
-		}
+	if kind != refs.ItemComment {
+		return model.ReferenceChanges{}, nil, fmt.Errorf("clear the body of a deleted %q: only a comment is deleted", string(kind))
+	}
+	statement := `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
+	if quoteIsBody {
+		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
+			deleted_at = $3, deleted_by = $2 where id = $1`
 	}
 	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
 	if err != nil {
@@ -145,25 +144,6 @@ func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
 	}
 }
 
-func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]string, len(pending))
-	for i, attempt := range pending {
-		attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
-	}
-	return pendingAttemptsRead{
-		table: "message_deliveries", owner: "message_id",
-		matches: `exists (
-			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
-			where (seen.attempt, seen.delivery, seen.session_id)
-				is not distinct from (d.attempt, d.delivery, d.session_id)
-		)`,
-		args:    []any{attempts, modes, sessions},
-		pending: len(pending),
-	}
-}
-
 func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
 	b.Queue("", `
 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
@@ -193,6 +173,9 @@ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pending
 }
 
 func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -200,10 +183,7 @@ func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
-		return
-	}
-	s.writePostHistory(w, r, refs.ItemMessage)
+	s.getCommentHistory(w, asMessageRoute(r, true))
 }
 
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
@@ -273,10 +253,6 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		rowsAtCut := asof.CommentHistoryRowsAtCut
-		if kind == refs.ItemMessage {
-			rowsAtCut = asof.MessageHistoryRowsAtCut
-		}
 		kept := `(
 				select id, body, edited_by, edited_at
 				from (
@@ -284,7 +260,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
+				where numbered.place <= ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

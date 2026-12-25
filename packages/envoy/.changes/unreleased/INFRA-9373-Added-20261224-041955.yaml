@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `envoy-dispatch migrate` records, right after the migrations, the block texts of each moved
+  post that the copy queued in `comment_block_texts_owed`, for at most 5 minutes, so a process
+  of the release before reads a copied post's blocks by the comment's address with their text,
+  and takes a quote of them, from the start of the roll. A revision that an edit on the release
+  before queues later stays for release 1's texts arm. If the drain fails or runs out of time, the
+  step logs `dispatch: record the block texts the copy queued; the moved posts' tick records the
+  ones left`, does not fail, and the texts arm records the rest. The texts arm and the copy of the
+  moved posts' windows run in release 1's moved posts' tick, under the lease `moved-posts`, which
+  the release before never takes, so a moved post's block texts and windows wait at most one
+  interval (30 s) for a process of release 1 while the release before serves the `block-index`
+  lease. A tick whose texts arm recorded a revision logs `dispatch: moved posts` with `block_texts=`.
+time: 2026-12-24T04:19:55Z
+custom:
+  Issue: INFRA-9373

@@ -31,7 +31,6 @@ const MIN_STORED_PARAGRAPH = 64;
 
 const GROUPS = [
   "comment",
-  "message",
   "ask-question",
   "ask-option-label",
   "ask-option-description",
@@ -147,11 +146,6 @@ interface ApiComment {
   readonly body?: string;
 }
 
-interface ApiMessageThread {
-  readonly message?: ApiComment;
-  readonly replies?: readonly ApiComment[];
-}
-
 interface ApiAsk {
   readonly id: string;
   readonly question?: string;
@@ -173,14 +167,6 @@ interface ApiComponentTree {
 
 function commentTexts(comments: readonly ApiComment[]): StoredText[] {
   return comments.flatMap((comment) => text(`comment/${comment.id}`, "comment", comment.body));
-}
-
-function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
-  return threads.flatMap((thread) =>
-    [thread.message, ...(thread.replies ?? [])].flatMap((message) =>
-      message === undefined ? [] : text(`message/${message.id}`, "message", message.body)
-    )
-  );
 }
 
 function askTexts(asks: readonly ApiAsk[]): StoredText[] {
@@ -363,18 +349,6 @@ function issueUnits(key: string): Unit[] {
           spend
         );
         return { texts: commentTexts(comments ?? []) };
-      },
-    },
-    {
-      unit: `issue-messages/${key}`,
-      async read(config, rate, spend) {
-        const threads = await get<ApiMessageThread[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/messages`,
-          rate,
-          spend
-        );
-        return { texts: messageTexts(threads ?? []) };
       },
     },
     {

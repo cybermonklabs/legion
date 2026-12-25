@@ -24,6 +24,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  withdrawnText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -74,8 +75,6 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
 
-const WITHDRAWN = "A stop withdrew this message before it ran.";
-
 function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,
@@ -84,7 +83,7 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
+  if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
   if (delivery?.acceptedAs === "user_turn") {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
@@ -116,7 +115,7 @@ function deliveryHeadline(
 }
 
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [WITHDRAWN];
+  if (attempt.withdrawnAt != null) return [withdrawnText];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);

@@ -28,19 +28,13 @@ type eventTurn struct {
 	bySession bool
 }
 
-const (
-	issueUpdateTurn   = 1
-	personMessageTurn = 3
-)
+const issueUpdateTurn = 1
 
 var sessionTurnsPerCycle, sessionTurnsBefore = countSessionTurns()
 
 func countSessionTurns() (int, []int) {
 	if !eventTurns[issueUpdateTurn].bySession {
 		panic("dispatch-seed: issueUpdateTurn is a turn of eventTurns the seed's person writes, not a session")
-	}
-	if eventTurns[personMessageTurn].bySession {
-		panic("dispatch-seed: personMessageTurn is a turn of eventTurns a session writes, not the seed's person")
 	}
 	before := make([]int, len(eventTurns))
 	sessions := 0
@@ -316,14 +310,7 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
 		return "issue.updated", payload, err
 	}
-	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
-		return "message.created", fillerMessagePayload(position), nil
-	}
 	return eventTurns[fillerTurn(position)].eventType, `{"seeded":true}`, nil
-}
-
-func fillerMessagePayload(position int) string {
-	return fmt.Sprintf(`{"id":%q,"seeded":true}`, uuidFor("filler message", position))
 }
 
 func (r *seedRun) writeEvents(ctx context.Context) error {

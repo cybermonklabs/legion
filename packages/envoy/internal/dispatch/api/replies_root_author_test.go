@@ -61,8 +61,8 @@ func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	}{
 		{"the ask's asker", ask.ID, "ask", bob},
 		{"the root comment's author", root.ID, "comment", bob},
-		{"the root message's author", message.ID, "message", bob},
-		{"the Legion daemon's session", lifecycle.ID, "message", daemon},
+		{"the root message's author", message.ID, "comment", bob},
+		{"the Legion daemon's session", lifecycle.ID, "comment", daemon},
 	} {
 		row := replyRow(t, page, want.thread)
 		if row.Kind != want.kind {

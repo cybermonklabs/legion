@@ -322,8 +322,7 @@ func wantCounts(shape Shape) map[string]int64 {
 		"block_tuple_rows":    int64(shape.TupleRows),
 		"block_refs_carried":  int64(shape.CurrentRelations),
 		"mentions":            int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
-		"comment_block_links": int64(shape.Comments.Links),
-		"message_block_links": int64(shape.Messages.Links),
+		"comment_block_links": int64(shape.Comments.Links + shape.Messages.Links),
 		"ask_block_links":     int64(shape.Asks.Links),
 	}
 }
@@ -474,9 +473,11 @@ func steps(shape Shape) []step {
 			where a.issue_key = $2 and substr(a.slug, 6)::int <= $3`,
 			[]any{shapeIssue, shapeHost, shape.DocumentMentions}},
 	}
-	all = append(all, itemSteps("comment", "body", true, shape.Comments)...)
-	all = append(all, itemSteps("message", "body", false, shape.Messages)...)
-	all = append(all, itemSteps("ask", "question", true, shape.Asks)...)
+	all = append(all, itemSteps("comment", "body", ItemLinks{
+		Items: shape.Comments.Items + shape.Messages.Items,
+		Links: shape.Comments.Links + shape.Messages.Links,
+	})...)
+	all = append(all, itemSteps("ask", "question", shape.Asks)...)
 	return all
 }
 
@@ -514,14 +515,10 @@ func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement
 
 const itemCites = "Cites the shaped issue."
 
-func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
+func itemSteps(kind, text string, links ItemLinks) []step {
 	table := kind + "s"
 	blocks := kind + "_blocks"
 	refs := kind + "_block_refs"
-	revision, revisionValue := "", ""
-	if revised {
-		revision, revisionValue = ", changed_revision", ", 1"
-	}
 	listed := "shape_" + kind + "_blocks"
 	return []step{
 		{"create the citing " + table, `
@@ -541,8 +538,8 @@ func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
 			where b = 1 or s.place <= $1`,
 			[]any{links.Links - links.Items, shapeHost, itemCites}},
 		{"index the citing " + table + "' blocks", `
-			insert into ` + blocks + ` (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at` + revision + `)
-			select id, block_id, node_id, position, 'paragraph', 'sha', 'excerpt', now(), now()` + revisionValue + ` from ` + listed, nil},
+			insert into ` + blocks + ` (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, changed_revision)
+			select id, block_id, node_id, position, 'paragraph', 'sha', 'excerpt', now(), now(), 1 from ` + listed, nil},
 		{"cite the issue from the citing " + table + "' blocks", `
 			insert into ` + refs + ` (` + kind + `_id, block_id, from_node, to_kind, to_id, kind)
 			select id, block_id, node_id, 'issue', $1, 'mentions' from ` + listed,
@@ -560,7 +557,6 @@ var readBacks = map[string]string{
 	"block_refs_carried":       `select count(*) from block_refs where to_kind = 'issue' and to_id = $1 and node_kind = 'block'`,
 	"mentions":                 `select count(*) from refs where to_kind = 'issue' and to_id = $1`,
 	"comment_block_links":      `select count(*) from comment_block_refs where to_kind = 'issue' and to_id = $1`,
-	"message_block_links":      `select count(*) from message_block_refs where to_kind = 'issue' and to_id = $1`,
 	"ask_block_links":          `select count(*) from ask_block_refs where to_kind = 'issue' and to_id = $1`,
 	"graph_edges_to_the_issue": `select count(*) from graph_edges where to_kind = 'issue' and to_id = $1`,
 }

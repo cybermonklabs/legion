@@ -1,8 +1,20 @@
-import { expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import { describe, expect, spyOn, test } from "bun:test";
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  NO_ROUTE_RETRY_DELAYS_MS,
+} from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
-import { acceptUserTurn, type UserTurnRefusal } from "./accept-user-turn";
+import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import { commentFrame } from "../test/comment-frames";
+import {
+  acceptUserTurn,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
+  type UserTurnAcceptFrame,
+  type UserTurnRefusal,
+} from "./accept-user-turn";
 
 const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
@@ -46,11 +58,35 @@ function personSends(
   });
 }
 
+function personPosts(
+  body: string,
+  overrides: {
+    readonly mode?: "aside" | "steer" | "btw";
+    readonly broadcastId?: string;
+    readonly author?: { readonly id: string; readonly kind: string };
+    readonly target?: string;
+    readonly issueKey?: string;
+  } = {}
+): string {
+  const { issueKey, ...rest } = overrides;
+  return commentFrame({
+    session: SESSION,
+    id: MESSAGE,
+    body,
+    ...rest,
+    ...(issueKey === undefined
+      ? {}
+      : { owner: { direct_session_id: null, issue_key: issueKey, artifact_id: null } }),
+  });
+}
+
 type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
+type TakeArgs = Parameters<DispatchClient["acceptCommentDelivery"]>;
 
 function host(
   input: {
     readonly accept?: (...args: AcceptArgs) => unknown;
+    readonly take?: (...args: TakeArgs) => unknown;
     readonly dispatch?: () => Promise<DispatchClient | undefined>;
     readonly handledAlready?: readonly string[];
   } = {}
@@ -73,6 +109,14 @@ function host(
               return { body: "Ship it.", delivery: "steer", message_id: id };
             }
             return input.accept(...args);
+          },
+          acceptCommentDelivery: async (...args: TakeArgs) => {
+            const [id, attempt] = args;
+            order.push(`take:${id}#${attempt}`);
+            if (input.take === undefined) {
+              return { body: "Ship it.", delivery: "steer", comment_id: id };
+            }
+            return input.take(...args);
           },
         }) as unknown as DispatchClient),
     entries,
@@ -283,4 +327,182 @@ test("a session with no Dispatch records the attempt and keeps the card without 
   expect(accepted).toBeUndefined();
   expect(session.order).toEqual([`handle:${MESSAGE}#1`]);
   expect(session.refusals).toEqual([]);
+});
+
+describe("a person's direct post", () => {
+  test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
+    const session = host();
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personPosts("The frame's own words"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(accepted?.delivery).toMatchObject({ resource: "comment", id: MESSAGE, attempt: 1 });
+    expect(session.order).toEqual([`handle:${MESSAGE}#1`, `take:${MESSAGE}#1`]);
+    expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
+    expect(session.refusals).toEqual([]);
+  });
+
+  test("an attempt this session already handled is never accepted twice", async () => {
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual(["warn:handled"]);
+  });
+
+  test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
+    for (const frame of [
+      personPosts("Ship it?", { mode: "btw" }),
+      personPosts("Ship it?", { broadcastId: "66666666-6666-4666-8666-666666666666" }),
+      personPosts("Ship it?", { issueKey: "INFRA-7" }),
+      personPosts("Ship it?", { author: { id: "ses_other", kind: "session" } }),
+      personPosts("Ship it?", { target: "role:controller" }),
+    ]) {
+      const session = host();
+      const rendered = renderInbound(frame, SESSION, DIRECT);
+      expect(rendered.delivery).toMatchObject({ resource: "comment", id: MESSAGE });
+
+      expect(await acceptUserTurn({ rendered, ...session })).toBeUndefined();
+      expect(session.order).toEqual([]);
+    }
+  });
+
+  test("a take that gets no route is sent again after each wait, inside the host's accept timeout", async () => {
+    const noRoute = () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          error: `no route for PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+          hint: "GET /api/v2 lists every route",
+        },
+        { status: 404 }
+      );
+    const takes: string[] = [];
+    const answers = [noRoute(), noRoute(), noRoute()];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      takes.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      return (
+        answers.shift() ??
+        Response.json({ body: "Ship it.", delivery: "aside", comment_id: MESSAGE, attempt: 1 })
+      );
+    }) as typeof fetch;
+    const waits: number[] = [];
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      {
+        deadlineMs: USER_TURN_ACCEPT_TIMEOUT_MS,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      }
+    );
+    const session = host({ dispatch: async () => client });
+
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personPosts("Ship it?", { mode: "aside" }), SESSION, DIRECT),
+      ...session,
+    });
+
+    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "aside" });
+    expect(takes).toEqual(
+      Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
+    );
+    expect(waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
+    for (const [index, wait] of waits.entries()) {
+      const delay = NO_ROUTE_RETRY_DELAYS_MS[index] ?? 0;
+      expect(wait).toBeGreaterThanOrEqual(delay * 0.75);
+      expect(wait).toBeLessThanOrEqual(delay * 1.25);
+    }
+    const longest = NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
+    expect(USER_TURN_ACCEPT_TIMEOUT_MS - longest).toBeGreaterThanOrEqual(10_000);
+  });
+
+  async function takeOnTheWire(frame: UserTurnAcceptFrame) {
+    const sent: { path: string; key: string | null; body: unknown }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({
+        path: `${init?.method} ${new URL(String(input)).pathname}`,
+        key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({
+        body: "Ship it.",
+        delivery: "steer",
+        comment_id: MESSAGE,
+        attempt: 1,
+      });
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const accepted = await acceptUserTurn({
+      ...host({ dispatch: async () => client }),
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      frame,
+    });
+    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    return sent;
+  }
+
+  test("a late take, whose frame holds the listener's first-handling proof, sends its token under its key at /api/v2", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    const proof = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+    let claims = 0;
+
+    const sent = await takeOnTheWire({
+      storedAt,
+      receivedAtMonotonicMs: performance.now(),
+      claimFirstHandling: () => {
+        claims += 1;
+        return proof;
+      },
+    });
+
+    expect(claims).toBe(1);
+    expect(sent).toEqual([
+      {
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+        key: proof.key,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          envoy_stored_at: storedAt,
+          plugin_receipt_to_accept_ms: expect.any(Number),
+          first_handling: proof.token,
+        },
+      },
+    ]);
+  });
+
+  test("a take whose frame holds no first-handling proof sends no token and no key", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    for (const frame of [
+      { storedAt, receivedAtMonotonicMs: performance.now() },
+      { storedAt, receivedAtMonotonicMs: performance.now(), claimFirstHandling: () => undefined },
+    ]) {
+      const sent = await takeOnTheWire(frame);
+
+      expect(sent).toEqual([
+        {
+          path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+          key: null,
+          body: {
+            state: "accepted",
+            actor: { id: SESSION, kind: "session" },
+            envoy_stored_at: storedAt,
+            plugin_receipt_to_accept_ms: expect.any(Number),
+          },
+        },
+      ]);
+    }
+  });
 });

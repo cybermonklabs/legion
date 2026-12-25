@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`); a database that records no version starts from the baseline and then applies the files it does not name in version order, but for six optional index migrations, which a step-off boot builds once it serves (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`); a database that records no version starts from the baseline and then applies the files it does not name in version order, but for ten optional index migrations, which a step-off boot builds once it serves (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -147,7 +147,7 @@ A database whose `schema_migrations` records no version runs the baseline's stat
 Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for this baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
 A row an `UPDATE` sets anew by an update that is not HOT, one that changes an indexed column or finds no room on the row's page, leaves a dead version, which pruning makes a dead item that only a vacuum that also vacuums the table's indexes frees; once the table grows, a plain `VACUUM` skips index vacuuming while such items sit on fewer than 2% of its pages, and a page that holds one is not set all-visible.
 A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead items stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
-After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the six optional index migrations (`deferredIndexVersion`) to the background runner below.
+After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the ten optional index migrations (`deferredIndexVersion`) to the background runner below.
 Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
@@ -170,8 +170,8 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-Thread reads can use the narrower indexes, the tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
+The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, the task progress loop's index of stamps by rule, the direct posts' indexes by session, by broadcast and by root, and the graph census's index of the comments naming no node.
+Thread reads can use the narrower indexes, the tree walk can scan the project's rows, and the announcer's, the task progress loop's, the direct posts' and the census's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
@@ -255,6 +255,11 @@ The wait for a concurrent build or its leftover drop instead uses `pgmigrate.Ind
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
+**A copy of rows the build before still writes runs in committed batches, never in a migration.**
+A migration commits as one transaction, so a migration that reads rows `for share` or writes them holds each row's lock until it commits, and the build before, which serves through the roll, waits that long to write any of those rows.
+Such a copy is a release pass (above) that commits each batch, under a `lock_timeout` below `deadlock_timeout`, with its cursor moved in the batch's own transaction, and with each batch sized to hold its rows for about half a second, a batch after a slower one being half its size.
+Release 1's copy of the moved posts is one ("Every stored message is a comment with the same id", below).
+
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
@@ -292,8 +297,9 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `comment_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+No shadow reads a message table: a moved post at a cut is its comment, whose shadow reads that post's `message.*` events beside its `comment.*` events (`commentStates`, `asof/shadows_posts.go`), since a build before release 1 appends them under the same id.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -314,6 +320,7 @@ A table read without a shadow is listed with its reason in `asof.MachineryTables
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
+A partition of a listed table is read under its table's entry, since no list can name the partitions of `moved_comment_vectors` that a project made later gets.
 
 **Thirteen indexes on `events` serve the reads at a cut.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
@@ -343,7 +350,7 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
 
-- `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
+- `20261120140004_events_message_state`, the same key over the message types: the `message.*` events of a moved post at the cut, which the `comments` shadow reads beside the post's own (`asof.MessageStateTypes`).
 
 - `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
   The index stays with the table `repo_projects`, which this release still holds.
@@ -412,7 +419,8 @@ A later redeploy of the revert runs the three down files in that order without t
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
-`search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
+`search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment or an ask, with the vector of that text.
+Every stored message is the comment of the same id, so the fill starts a version of that comment at each of a message's events and writes no row of kind `message` (`textversions.ItemKinds`); a row of kind `message` is one a build before this one wrote, which the relation answers as the comment's, the rows of both kinds under one id being the versions of one item (`store.TextVersionKinds`).
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
@@ -441,7 +449,7 @@ Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheCon
 `search` is each version's whole vector, which a reader ranks and rechecks a match on.
 For an issue row marked `'version'` by a mark that counts it is `ts_filter(search, '{a}') || setweight(av.search, 'C')`, the value the pass proved equal to the vector it replaced, or the stored vector where no `av.search` is found; for every other row it is the stored vector.
 The relation reads the cursor row's token once in each statement.
-`deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at` or `messages.deleted_at`, on every version of a deleted comment or message at every cut, and null on every other version, so a reader leaves out or marks every version of a deleted post.
+`deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at`, on every version of a deleted post at every cut, a row of kind `message` among them, and null on every other version, so a reader leaves out or marks every version of a deleted post.
 So a search at a cut hides a post deleted after the cut as soon as its delete commits, before the fill reads the delete.
 `match_search` is the vector the row stores, which the GIN index `search_text_versions_search` holds, so a reader that matches through the index names `match_search`.
 A stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as the whole vector does.
@@ -451,11 +459,11 @@ A change of a stored `artifact_versions.search` changes the `search` of each `'v
 
 A past-time keyword search with no status, author or updated_since filter, and whose query has a word to rank by, ranks posts by their keyword rank before reading their issues at the cut (`searchAsOfBoundedPosts`).
 To keep deleted posts out of that ranking without fetching the matched posts' rows, it anti-joins on `id` with `deleted_at is not null`.
-Two concurrent partial indexes serve those anti-joins:
+One concurrent partial index serves that anti-join:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
 
-- `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
+`20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`, serves the same anti-join for a build before this one, which reads messages; no statement of this build reads it.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.
 For a later cut it answers `*TextVersionsNotReachedError`, whose `Error()` names the reach and the cut.
@@ -492,16 +500,19 @@ So a database whose fill is caught up and quiet is not refused a cut that the fi
 
 **The search table holds one row for every item that today's keyword arms search.**
 Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
-`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
+`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment of an issue or a document, a message on an issue among them, since every stored message is the comment of the same id, and each ask, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
 A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads (a document's by its `ref_key`), its text as the functions of its kind's `search` column make it, its vector, and a name field: an issue's key and title as `SearchNameOfIssue` joins them, or a document's name and slug as `SearchNameOfDocument` joins them, which leaves the name's extension out of the name and off the end of the slug and drops the slug's words where they are the name's.
 Both put their words through `SearchNameWords`, which writes them in lower case and reads each `-`, `_` and `.` as a space, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
 A row holds no issue status, no issue `updated_at` and no visibility, so a status change, and a change of who may see an item, write nothing to it.
-A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
-A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
+A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's and an ask's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
+A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction.
+No source of this build reads the kind `message`: the comment source reads every stored message as its comment, and a queue row of that kind, which a write of a build before this one makes, deletes the item's row of that kind (`DrainSearchItemsQueue`).
+A comment with no issue and no document, a post of a direct conversation or a message to a role carried to the comment side, is in no search source: the `comments_search` trigger's condition leaves its `search` null, and the comment arm of `search_items_queue_by_id` queues nothing for it (`20261224170014_comments_search_owned`).
 A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
-The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
+The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the four kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the ask kind; a cursor that a fill of a build before this one left at the message kind reads nothing and records the fill done.
 The migration records the fill done itself on a database that holds no searchable item.
+`search_items_comment_owner`, a trigger before each insert and update of a comment's row of `search_items`, drops the write of a comment with no issue and no document, so neither build's drain nor its fill, whose comment source reads every comment, writes such a row, and its migration deleted each such row that stood (`20261224170015_search_items_comment_owner`).
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), when it refuses until the fill is recorded done, and what it answers while any of those indexes is still being built.
@@ -524,6 +535,8 @@ A claim keeps every other batch off the row for a minute, with `for update skip 
 
 **An ask's inbound count is kept across requests, and a read answers it only where it is exact.**
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
+This release's count reads ten of the twelve tables, all but `message_block_refs` and `message_blocks`.
+Every stored message is a comment with the same id, and the mirror keeps that comment's blocks and links, so the count reads a moved post's citation once, from its comment, and reads no `refs` row from a message (`refs.askCountedItems`); the triggers of those two tables mark for the count of a build before this release, and this build's storage identity and manifest leave them out.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
 Every process runs the worker (`refs.KeptCounts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
 Every transaction of the worker, each unit and its read of the asks left to fill, begins in one message whose statements after BEGIN set, without taking a snapshot, a 4.5 s `transaction_timeout`, set to 0 first, and a 3.5 s `statement_timeout` (`refs.keptCountBegin`), so no unit holds a migration's concurrent index build, which waits for every older snapshot up to its 5-minute `lock_timeout`, for long.
@@ -608,6 +621,62 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
+**Every stored message is a comment with the same id, and the mirror keeps the two sides of a moved post equal while both builds serve.**
+A moved post is a message of the build before release 1 together with the comment of the same id, which the copy or the mirror carried to the comment side and marked `comments.moved`, or a reply or an answer this build writes in the thread of one, which `comments_moved_mark` marks at its insert and the mirror carries to the message side.
+A comment that starts a conversation in this build is not marked, and nothing writes a message side for it.
+The mirror triggers come one table to a migration, each committed before the copy, and call the functions of `20261224170020_mirror_functions` and, for the one-source queues and the people named on a post, `20261224170104_mirror_functions_one_source_person_mentions`, each before the triggers that call it.
+`storetest.MovedPairs` names every pair they keep equal, and `TestEveryWriteToAMovedPostReachesTheOtherSide` writes each of them.
+A trigger carries a write of one side to the other in the writer's transaction, by the pair's key and only where a mapped column differs, so a mirrored write that changes nothing writes nothing.
+It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.
+A base write to a message the copy has not reached carries that message whole first (`mirror_carry_message`), so no comment-side foreign key fails.
+
+The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration.
+A writer whose trigger reads the row unarmed takes the arm's key, the advisory lock `(x'41524d44'::int, 0)` (`ARMD`), shared until its transaction ends, and reads the row again.
+The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and every batch of the copy reads every write the mirror skipped.
+
+The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) then carries each message, its attempts and every side record to the comment side, as the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
+Its steps run in order, each to its end before the next: the messages, by depth in their threads, roots first, since `reply_to` and `answers` are foreign keys that cannot be deferred; the park and twins of the pending windows; then each other pair, the block states before the blocks.
+Each step reads its source rows in key order, in batches that commit on their own, `for share` (or `for update`, where it writes them), and writes a row only where a mapped column differs, so a row a trigger carried first is made equal, an equal one is left, and a batch that runs again changes nothing.
+A base write to a row that a batch holds waits for that batch's commit and then reaches the comment side through the mirror; a base write to a row no batch has reached yet is carried by the mirror, a message whole with its thread first.
+Each batch runs under the mirroring guard, takes the copy's one record, `moved_posts_copy`, `for update` before any base row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
+The record holds the step and the keys of the last row carried, never a post's content, so the release that drops the message tables keeps it.
+A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle with a base transaction ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
+Each step's batch size (`movedPostsCopySteps`) is the size measured to hold its rows for 500 ms (`movedPostsCopyHold`) over 100,000 messages and 250,000 other comments.
+That size is each step's first batch and its ceiling: a later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms, never above that size (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
+Once every step has ended, the pass records the texts of the block revisions the copy queued (`docs.DrainCopiedBlockTexts`, for at most 5 minutes, logging a failure and going on) and then marks the copy done (`store.MarkMovedPostsCopyDone`).
+Readiness holds this build until then (`readiness.PassMovedPostsCopy`), so no process of this build serves before every message is a comment.
+A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
+
+The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
+This build's Go code reads and writes no message table and no column that names a message, but the copy of the moved posts, which ends before any process of this build serves, and the vector copy below (`docs.CopyMovedEmbeddings`); otherwise only the triggers touch them (`internal/lint/messagetables`).
+Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
+[The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
+
+**The graph census's comment pass states the nodes the copy and the mirror leave.**
+A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the copy and the mirror write each comment with no node and no facts.
+The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
+It states the node, the facts and the author of each comment that names no node.
+It restates the parties of each comment whose owner the mirror moved for a base write, which the trigger records in `comment_owner_moves`.
+And it gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
+Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
+
+**The moved posts' windows and block texts reach their comments after the migrations.**
+Every stored message is a comment with the same id, and the copy and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
+The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, since a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.
+The pass and the texts arm below are the two arms of the moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold both arms back for as long as it serves.
+Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins that the copy's park step (`embeddings_park_and_twin`) gave the windows pending then.
+A batch only tries, and never waits for, each post's owner lock (`store.TryLockOwners`) and then the post's comment-side and message-side `meaning_vectors_sync` keys (`pg_try_advisory_xact_lock`): a writer that holds either ends the batch, which writes nothing and runs again on the next tick, and a writer that arrives later waits in its key trigger until the batch commits.
+The tick gives the pass 5 s, and a tick that leaves rows is full.
+The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done` once no project of `moved_comment_vectors` holding more copies than the search reads exactly still owes its partition's index (Meaning vectors, below).
+That record, read with `select done from embeddings_copy`, beside each build's record in `server_build_announcements`, is what the build that deletes the message tables reads to know that release 1 has copied every moved post's windows and that the search by meaning finds them through their copies.
+Once `done` is set, each run of the pass reads that row and sends nothing else.
+Until it is set, the index pass settles the copy too, each minute, so an index that a pass outlived and that ends valid still sets `done`.
+SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the tick's texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
+The arm reads the queue only while the catalog holds it, and reads an `undefined_table` error as an empty queue, since the deletion build drops the queue once it is empty.
+It drains at most 200 posts and for at most 2 s a tick, each post in one transaction under its owner lock.
+It deletes the queued rows of a deleted post and records no text for them, and it deletes a revision whose body matches none and logs it at WARN.
+Until the arm drains a revision, the readers fall back to the body.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
@@ -645,7 +714,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+No statement of this release reads it: the issue and ask meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`), a build before this one's message arm walks `embeddings_cosine_message_block`, and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -743,6 +812,7 @@ On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
 No search reads this table yet.
+`moved_comment_vectors`, below, is the table the search by meaning of the moved posts reads.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
@@ -857,4 +927,15 @@ Neither the fill nor initial index builds block server startup.
 Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup prewarming are in place.
 Its pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+
+**The moved posts' copies.**
+`moved_comment_vectors` holds a copy of each `comment_block` window of a moved post (`comments.moved`) that holds a vector and a project, kept equal to `embeddings` by the triggers `embeddings_moved_copy_*` in the writer's own transaction.
+The search by meaning of the moved posts reads it, at the present, at a cut and in the related-item check, and reads no `embeddings` window and no `meaning_vectors` graph.
+It is list-partitioned by project as `meaning_vectors` is, and its migration makes only the default partition, as `meaning_vectors`' does.
+`EnsureMovedCommentVectorPartitions` gives each project with no partition its own: `envoy-dispatch migrate`, or a step-off boot, right after the migrations and before this build serves, so the vector copy writes each project's copies into its own partition, and the index pass first on each pass, for a project made later.
+Each project's is made in a transaction of its own under `lock_timeout = '500ms'` and a try-lock, moving the project's rows out of the default partition; a lock timeout is logged at INFO and tried again on the next pass.
+Each attach queues the moved project's comments in `moved_comment_vector_repairs`, and the maintenance pass writes their copies again from `embeddings` once older transactions end (`RepairMovedCommentVectors`), each batch under the posts' message-side `meaning_vectors_sync` keys taken by a try: it deletes the posts' copies from every partition, the default among them, so a write planned against the old partition map leaves no stale copy.
+A search reads each project apart: a project holding at most `MovedCommentVectorExactWindows` (10,000) copies exactly, and a larger one through its partition's HNSW index, which the index pass builds once `embeddings_copy.ended` is set (`BuildMovedCommentVectorIndexes`), concurrently, on `embedding` with cosine distance and `meaning_vectors`' `m = 48` and `ef_construction = 400`, under the key of `meaning_vectors`' index builds; until that index is valid the search skips the project and marks its answer `meaning_partial`.
+The default partition never gets an index: a project still in it is read exactly, whatever its size.
+The partitions, their indexes and the triggers read no message table, so the build that deletes the message tables keeps them.
 

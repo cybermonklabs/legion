@@ -342,10 +342,7 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 	if err != nil {
 		t.Fatalf("write the %s whose %s: %v", kind, state.name, err)
 	}
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatalf("tables of %s: %v", kind, err)
-	}
+	tables := testTables(t, kind)
 	switch state.block {
 	case currentBlock:
 		execFixture(t, tx, "write the block of the "+string(kind), writer.insertBlocks, ids, 0)
@@ -380,12 +377,20 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 }
 
 // owedIDs is every item of kind the fixture wrote whose windows do not stand for its blocks, in
-// the order ItemsOwedWindows answers them.
+// the order ItemsOwedWindows answers them. A comment's include each message's: a stored message
+// is a comment with the same id, and the mirror carries each message's blocks, block state, stamp
+// and windows to its comment, which owes its windows exactly while the message does.
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
+	kinds := []ItemKind{kind}
+	if kind == ItemComment {
+		kinds = append(kinds, ItemMessage)
+	}
 	var owed []string
-	for _, item := range f.items[kind] {
-		if item.state.owed {
-			owed = append(owed, item.id)
+	for _, of := range kinds {
+		for _, item := range f.items[of] {
+			if item.state.owed {
+				owed = append(owed, item.id)
+			}
 		}
 	}
 	slices.Sort(owed)
@@ -401,7 +406,7 @@ func TestItemsOwedWindowsListsTheItemsWhoseWindowsDoNotStandForTheirBlocks(t *te
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
 	ctx := context.Background()
-	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 		listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, "", 1000)
 		if err != nil {
 			t.Fatalf("list the %ss owed windows: %v", kind, err)
@@ -430,7 +435,7 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
 	ctx := context.Background()
-	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 		for _, limit := range []int{1, 2, 3} {
 			var walked []string
 			after := ""
@@ -469,7 +474,7 @@ var windowPlanSettings = []string{"set local enable_seqscan = off"}
 // two subtests may write at once.
 func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			tables, err := kind.tables()

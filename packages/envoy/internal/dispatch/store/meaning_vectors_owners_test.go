@@ -50,8 +50,11 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(`select count(*) from meaning_vectors where project_key = 'LABL' and author_kind = 'user' and model = 'first'`); n != 5 {
-		t.Fatalf("project contains %d user windows, want 5", n)
+	if n := count(`select count(*) from meaning_vectors where project_key = 'LABL' and author_kind = 'user' and model = 'first'`); n != 6 {
+		t.Fatalf("project contains %d user windows, want 6: five items' and the message's comment twin's", n)
+	}
+	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, message); n != 1 {
+		t.Fatalf("the message's comment twin has %d vectors, want 1", n)
 	}
 	exec(`update comments set artifact_id = $2::uuid, author = '{"kind":"session","id":"session-1"}' where id = $1::uuid`, comment, destinationArtifact)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {

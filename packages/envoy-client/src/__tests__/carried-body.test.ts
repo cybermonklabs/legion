@@ -226,6 +226,28 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(rode.content).not.toContain("first part only");
   });
 
+  test("reads a direct post's whole body as the session it reached", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      requests.push(`${url.pathname}${url.search}`);
+      return json({
+        comment: { ...comment, issue_key: null, direct_session_id: SESSION, body: STORED_BODY },
+        replies: [],
+      });
+    };
+    const client = new DispatchClient(SERVER, bearerCredential("token"), fetchImpl as typeof fetch);
+
+    const body = await wholeCarriedBody(
+      client,
+      { resource: "comment", id: COMMENT_ID, issueKey: null },
+      SESSION
+    );
+
+    expect(body).toEqual({ body: STORED_BODY });
+    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}?session=${SESSION}`]);
+  });
+
   test("an item deleted since the event has an empty body and the deleted line as its note", async () => {
     const deletion = {
       deleted_at: "2026-09-10T00:00:00Z",

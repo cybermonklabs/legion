@@ -319,6 +319,18 @@ export function threadCard(page: Page, rootId: string): Locator {
   return page.locator(`[data-turn="comment:${rootId}"]`).locator(`[data-margin-item="${rootId}"]`);
 }
 
+export async function openedTurnThread(page: Page, turn: Locator): Promise<Locator> {
+  await clickWithRendererDiagnosis(
+    "the turn's Expand thread",
+    turn.getByRole("button", { exact: true, name: "Expand thread" })
+  );
+  const dialog = page.getByRole("dialog", { name: "Thread" });
+  const opened = await settledState("the turn's opened thread", [
+    ["dialog", dialog],
+    ["in place", turn.getByRole("button", { exact: true, name: "Collapse thread" })],
+  ]);
+  return opened === "dialog" ? dialog : turn;
+}
 export type { ParagraphReading };
 
 export async function expectParagraphReadings(

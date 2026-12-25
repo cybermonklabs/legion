@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import type { CommentWithTrees } from "../../../api/types";
 import {
   focusVisibleRing,
   pageInkText,
@@ -42,7 +42,6 @@ export function RecordEntry({
   depth,
   edit,
   focusRef,
-  kind,
   markRef,
   onEdit,
   onQuote,
@@ -53,12 +52,11 @@ export function RecordEntry({
   readonly depth: number;
   readonly edit?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
-  readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
   readonly onEdit?: () => void;
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
-  readonly post: CommentWithTrees | MessageWithTrees;
+  readonly post: CommentWithTrees;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
@@ -84,7 +82,7 @@ export function RecordEntry({
             <div className={`text-sm ${pageInkText}`}>
               <RowText
                 markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key)}
+                source={textSourceOf("comment", post.id, post.issue_key)}
                 tabStops
                 tree={post.body_tree}
               />

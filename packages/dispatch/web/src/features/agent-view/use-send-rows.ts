@@ -1,10 +1,10 @@
-import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
+import type { AgentComment, CommentWithTrees } from "@legion/contracts";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import type { CreateAgentMessageInput } from "../../api/types";
+import type { DeliveryCapability } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
-import { agentMessage, isSessionSend } from "../conversation/send-request";
+import { directPost, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
 import {
   compareMessages,
@@ -21,12 +21,12 @@ interface SendAttempt {
   readonly rowKey: string;
   readonly requestKey: string;
   readonly attemptId: number;
-  readonly delivery?: CreateAgentMessageInput["delivery"];
+  readonly delivery?: DeliveryCapability;
   readonly restored?: true;
 }
 
 type HeldSlot = SendAttempt & { readonly kind: "held"; readonly send: HeldSend };
-type PostedSlot = SendAttempt & { readonly kind: "posted"; readonly message: MessageWithTrees };
+type PostedSlot = SendAttempt & { readonly kind: "posted"; readonly message: CommentWithTrees };
 type AcknowledgedSlot = SendAttempt & { readonly kind: "acknowledged"; readonly body: string };
 type BoundSlot = SendAttempt & {
   readonly kind: "bound";
@@ -53,7 +53,7 @@ function landingStore() {
         notify = undefined;
       };
     },
-    record(send: HeldSend, answer: MessageWithTrees | null) {
+    record(send: HeldSend, answer: CommentWithTrees | null) {
       const attempt = attemptOf(send);
       const slot: Landing["slot"] =
         answer === null
@@ -87,18 +87,18 @@ function landingStore() {
 }
 
 interface StoredIndex {
-  readonly byId: ReadonlyMap<string, AgentConversationMessage>;
+  readonly byId: ReadonlyMap<string, AgentComment>;
   readonly byKey: ReadonlyMap<string, string | null>;
 }
 
 export interface ReconciledRows {
   readonly byMessage: ReadonlyMap<string, BoundSlot | PostedSlot>;
-  readonly posted: readonly MessageWithTrees[];
+  readonly posted: readonly CommentWithTrees[];
   readonly readLandings: ReadonlySet<string>;
   readonly slots: ReadonlyMap<string, SendSlot>;
   readonly deferred: ReadonlyMap<string, DeferredTurn>;
   readonly seen: ReadonlySet<string>;
-  readonly storedById: ReadonlyMap<string, AgentConversationMessage>;
+  readonly storedById: ReadonlyMap<string, AgentComment>;
 }
 
 export interface SendRowsCommit {
@@ -117,14 +117,14 @@ export function sendSlotBody(slot: HeldSlot | AcknowledgedSlot): string {
 }
 
 function attemptOf({ id, request, restored, rowKey }: HeldSend): SendAttempt {
-  const delivery = isSessionSend(request) ? agentMessage(request).delivery : undefined;
+  const delivery = isSessionSend(request) ? directPost(request).delivery : undefined;
   return { attemptId: id, delivery, requestKey: request.sendKey, restored, rowKey };
 }
 
 export function useSendRows(
   previous: RefObject<SendRowsCommit | null>,
   pending: readonly HeldSend[],
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   turns: ReadonlyMap<string, DispatchTurn>,
   sessionId: string,
   viewer: string | undefined
@@ -133,7 +133,7 @@ export function useSendRows(
   useSessionSendLandings(sessionId, landings.record);
   const recent = useSyncExternalStore(landings.subscribe, landings.snapshot);
   const index = useMemo((): StoredIndex => {
-    const byId = new Map<string, AgentConversationMessage>();
+    const byId = new Map<string, AgentComment>();
     const byKey = new Map<string, string | null>();
     for (const message of stored) {
       byId.set(message.id, message);
@@ -162,7 +162,7 @@ function reconcile(
 ): ReconciledRows {
   const slots = new Map<string, SendSlot>();
   const byMessage = new Map<string, BoundSlot | PostedSlot>();
-  const posted: MessageWithTrees[] = [];
+  const posted: CommentWithTrees[] = [];
   const readLandings = new Set<string>();
   let firstInFlight: InFlightSlot | undefined;
   const awaitingRead: AcknowledgedSlot[] = [];

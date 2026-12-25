@@ -698,8 +698,6 @@ var noTextAtPath = map[string]map[string]string{
 		"changed.[].selected":     noAfterInTheWalk,
 		"changed.[].text":         noAfterInTheWalk,
 	},
-	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
@@ -991,7 +989,7 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
+		"artifact.created", "artifact.version", "comment.delivery", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",

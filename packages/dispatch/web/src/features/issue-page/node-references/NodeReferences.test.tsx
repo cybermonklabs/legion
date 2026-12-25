@@ -148,7 +148,6 @@ function draw(
   const itemReads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comments", "LAY-2"], COMMENTS);
@@ -215,7 +214,7 @@ test("the reader opening the list reads it once, and every node that references 
   const list = screen.getByRole("list");
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
-  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   await waitFor(() =>
     expect(
       getReferenceTargets.mock.calls,

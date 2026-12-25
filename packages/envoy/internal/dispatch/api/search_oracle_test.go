@@ -767,6 +767,24 @@ func mainAt4975Statements(set uint8) *searchStatements {
 	}
 }
 
+func mainAt4975MovedStatements(set searchKinds) *searchStatements {
+	statements := mainAt4975Statements(mainMovedKinds(set))
+	for _, text := range []*string{&statements.keyword, &statements.meaningEvery, &statements.meaningScoped, &statements.meaningJoined} {
+		*text = mainAt4975WithoutMovedComments(*text)
+	}
+	return statements
+}
+
+const mainAt4975CommentKeywordTest = "   where c.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)"
+
+func mainAt4975WithoutMovedComments(text string) string {
+	if count := strings.Count(text, mainAt4975CommentKeywordTest); count != 1 {
+		panic(fmt.Sprintf("mainAt4975WithoutMovedComments: the statement holds the comment keyword leg's test %d times; want once", count))
+	}
+	return strings.Replace(text, mainAt4975CommentKeywordTest,
+		"   where not c.moved and c.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)", 1)
+}
+
 const mainAt4975RelatedMeaningOpener = `
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
                   ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
@@ -2308,6 +2326,29 @@ func mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool
 	return base
 }
 
+func mainMovedKinds(set searchKinds) uint8 {
+	const comment, message = 1 << searchCommentKind, 1 << 4
+	main := uint8(set)
+	if main&comment != 0 {
+		main |= message
+	}
+	return main
+}
+
+func mainAt8853AsOfMovedPosts(text string) string {
+	for _, part := range []struct{ main, moved string }{
+		{"where n.kind = 'message' and n.id = m.id::text", "where n.kind in ('message', 'comment') and n.id = m.id::text"},
+		{"'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,\n         window_id, covers,",
+			"'comment' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,\n         regexp_replace(window_id, '^message/', 'comment/'), covers,"},
+	} {
+		if count := strings.Count(text, part.main); count != 1 {
+			panic(fmt.Sprintf("mainAt8853AsOfMovedPosts: the message arm's %q occurs %d times; want 1", part.main, count))
+		}
+		text = strings.Replace(text, part.main, part.moved, 1)
+	}
+	return text
+}
+
 const searchResultsItems = 1500
 
 var searchResultsKinds = []struct{ kind, word string }{
@@ -2467,7 +2508,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			  from (
 			    select 'document_block' as kind, 1 as dimension, a.id::text || '#b1' as id, a.created_at as at
 			      from artifacts a where a.slug like 'ibex-notes-%'
-			    union all select 'comment_block', 2, 'comment/' || c.id || '#b1', c.created_at from comments c
+			    union all select 'comment_block', 2, 'comment/' || c.id || '#b1', c.created_at from comments c where not c.moved
 			    union all select 'ask_part', 3, 'ask/' || k.id || '#b1', k.created_at from asks k
 			    union all select 'message_block', 4, 'message/' || m.id || '#b1', m.created_at from messages m
 			  ) item
@@ -2487,17 +2528,26 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
 	}
-	if copies != 5*searchResultsItems {
-		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
+	if copies != 6*searchResultsItems {
+		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and the moved posts' twins", copies, 6*searchResultsItems)
+	}
+	var moved int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from moved_comment_vectors`).Scan(&moved); err != nil {
+		t.Fatalf("count the moved posts' copies: %v", err)
+	}
+	if moved != searchResultsItems {
+		t.Fatalf("moved_comment_vectors holds %d copies, want %d, one for each message window's twin", moved, searchResultsItems)
 	}
 	drainThenAnalyze(t, ctx, database, "analyze")
 }
 
 type statementAnswer struct {
-	rows, uncapped   []string
-	total, reachable int64
-	items            []string
+	rows, uncapped, asMain []string
+	total, reachable       int64
+	items                  []string
 }
+
+var searchPageAddedColumns = []string{"hit_covers", "hit_query"}
 
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
@@ -2512,7 +2562,14 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
-	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
+	var asMain []any
+	for at, field := range row.FieldDescriptions() {
+		if !slices.Contains(searchPageAddedColumns, field.Name) {
+			asMain = append(asMain, values[at])
+		}
+	}
+	a.asMain = append(a.asMain, fmt.Sprint(asMain...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(asMain[:len(asMain)-1]...))
 	var kind, id *string
 	columns := make([]any, len(values))
 	columns[0], columns[1], columns[2], columns[14] = &a.total, &a.reachable, &kind, &id
@@ -2551,9 +2608,9 @@ func searchKindFilters(index int) []searchFilter {
 		var names []string
 		holds := false
 		for _, kind := range asked {
-			named |= 1 << kind
+			named |= 1 << searchResultsBuildKind(kind)
 			names = append(names, searchResultsKinds[kind].kind)
-			holds = holds || kind == index
+			holds = holds || searchResultsBuildKind(kind) == searchResultsBuildKind(index)
 		}
 		filter := searchFilter{
 			name:   "kinds " + strings.Join(names, " and "),
@@ -2571,6 +2628,25 @@ func searchKindFilters(index int) []searchFilter {
 		filters = append(filters, row(kind))
 	}
 	return append(filters, row(index, next(1)), row(next(1), next(2)))
+}
+
+func searchResultsBuildKind(index int) int {
+	if index >= len(searchIndexedKinds) {
+		return searchCommentKind
+	}
+	return index
+}
+
+func movedAsComments(answer statementAnswer) statementAnswer {
+	items := make([]string, len(answer.items))
+	for at, item := range answer.items {
+		if id, message := strings.CutPrefix(item, "message/"); message {
+			item = "comment/" + id
+		}
+		items[at] = item
+	}
+	answer.items = items
+	return answer
 }
 
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
@@ -2603,7 +2679,7 @@ func searchWithoutUnkeptWindows(keep []string) string {
 func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) statementAnswer {
 	t.Helper()
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
-	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
+	answer := readStatementAnswer(t, ctx, database, mainAt4975MovedStatements(parameters.kinds).keyword,
 		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
@@ -2662,13 +2738,13 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	return answers
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
-		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
-			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
+		if kind.kind != mainAt4975KindNames[bit] || bit < len(searchIndexedKinds) && kind.kind != searchIndexedKinds[bit] {
+			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's place for it %q",
+				bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[searchResultsBuildKind(bit)])
 		}
 	}
 	every, one := "", searchResultsProjects[0]
@@ -2697,7 +2773,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
 			}
-			oldest := kind.kind + "/" + fixture.oldest[kind.kind]
+			oldest := searchIndexedKinds[searchResultsBuildKind(index)] + "/" + fixture.oldest[kind.kind]
 			filters := append([]searchFilter{
 				{"no filter", nil, true, totalEvery},
 				{"status todo", func(p *searchParameters) { p.status = "todo" }, true, totalOpen},
@@ -2790,7 +2866,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					through.limit += offsets[len(offsets)-1]
 					group = append(group, other)
 					reads = append(reads, searchReferenceRead{
-						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
+						statement: statement.selectText(mainAt4975MovedStatements(through.kinds)),
 						arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
 						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
@@ -2820,7 +2896,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						page := parameters
 						page.offset = offset
 						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-						want := reference(t, key).page(offset, page.limit)
+						if statement.meaning {
+							arguments = movedArgumentsAsRouted(t, fixture.database, page, arguments)
+						}
+						want := movedAsComments(reference(t, key).page(offset, page.limit))
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 						switch filter.total {
@@ -2849,7 +2928,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
@@ -2858,11 +2936,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	agentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
 	kept := w.comment(t, "A wombat sighting at the creek.")
 	edited := w.comment(t, "Two wombat burrows by the fence.")
-	message := w.message(t, "The wombat survey starts at dawn.")
+	message := w.movedPost(t, "The wombat survey starts at dawn.")
 	createIssueAsk(t, w.handler, w.issue, "Count the wombat burrows again?")
 	otherIssue := createInteractionIssue(t, w.handler, otherProject, "Tally elsewhere", "The other survey.")
 	other := &searchAtCutWorld{handler: w.handler, database: w.database, served: w.served, embedder: w.embedder, issue: otherIssue.Key}
-	otherMessage := other.message(t, "The tally of the other survey.")
+	otherMessage := other.movedPost(t, "The tally of the other survey.")
 	goneBefore := uploadSearchDocument(t, w.handler, w.issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
 	goneAfter := uploadSearchDocument(t, w.handler, w.issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
 	markDeleted(t, w.database, goneBefore.ID, 1)
@@ -2871,6 +2949,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
 	w.embedPost(t, "message", otherMessage, angledVector(0.88, 5))
 	processAllPending(t, w.database, w.embedder)
+	requireMovedPostCopied(t, w.database, message, otherMessage)
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
@@ -2915,13 +2994,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	for set := searchKinds(1); set < searchNoKind; set++ {
 		named := searchKindsAsked(set)
-		wordsAlone := true
-		for _, kind := range named {
-			if kind != "document" && kind != "comment" {
-				wordsAlone = false
-				break
-			}
-		}
+		wordsAlone := !slices.ContainsFunc(named, func(kind string) bool { return kind != "document" })
 		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
 			func(p *searchParameters) { p.kinds = set }, false, wordsAlone, false})
 		if !wordsAlone {
@@ -2996,16 +3069,23 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped {
 					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
-				set := uint8(parameters.kinds)
+				liveArguments := arguments
+				if statement.meaning {
+					liveArguments = movedArgumentsAsRouted(t, w.database, parameters, arguments)
+				}
+				set := mainMovedKinds(parameters.kinds)
 				text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
+				if statement.meaning && set&(1<<searchCommentKind) == 0 {
+					text = mainAt8853AsOfMovedPosts(text)
+				}
 				base := text
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
 				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
-				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
-					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
+				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "comment/"+otherMessage) {
+					t.Fatalf("%s, unfiltered first page: main's statement answers no moved post %s of %s by meaning, so no row could find a scoped statement that reads another project's copies:\n%s",
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
 				}
 				if statement.meaning && unfiltered {
@@ -3019,7 +3099,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
 					unfiltered: unfiltered,
 					live:       live,
-					arguments:  arguments,
+					arguments:  liveArguments,
 					settings:   settings,
 					main:       mainAnswer,
 				})
@@ -3050,9 +3130,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		if passed := t.Run(c.name, func(t *testing.T) {
 			got := read(t, c.live, c.arguments, c.settings)
-			if !slices.Equal(got.rows, c.main.rows) {
+			if !slices.Equal(got.asMain, c.main.asMain) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
+					strings.Join(got.asMain, "\n"), strings.Join(c.main.asMain, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+

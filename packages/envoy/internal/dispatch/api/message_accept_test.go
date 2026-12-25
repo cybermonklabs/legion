@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,32 +53,32 @@ func acceptedEvents(t *testing.T, database *store.Store, messageID string) []map
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select payload, actor from events
-		where type = 'message.accepted' and payload ->> 'message_id' = $1
+		where type = 'comment.accepted' and payload ->> 'comment_id' = $1
 		order by id
 	`, messageID)
 	if err != nil {
-		t.Fatalf("read message.accepted events: %v", err)
+		t.Fatalf("read comment.accepted events: %v", err)
 	}
 	defer rows.Close()
 	events := []map[string]any{}
 	for rows.Next() {
 		var payload, actor []byte
 		if err := rows.Scan(&payload, &actor); err != nil {
-			t.Fatalf("scan message.accepted event: %v", err)
+			t.Fatalf("scan comment.accepted event: %v", err)
 		}
 		event := map[string]any{}
 		if err := json.Unmarshal(payload, &event); err != nil {
-			t.Fatalf("decode message.accepted payload: %v", err)
+			t.Fatalf("decode comment.accepted payload: %v", err)
 		}
 		var by map[string]any
 		if err := json.Unmarshal(actor, &by); err != nil {
-			t.Fatalf("decode message.accepted actor: %v", err)
+			t.Fatalf("decode comment.accepted actor: %v", err)
 		}
 		event["actor"] = by
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read message.accepted events: %v", err)
+		t.Fatalf("read comment.accepted events: %v", err)
 	}
 	return events
 }
@@ -86,7 +87,7 @@ func requester(t *testing.T, database *store.Store, messageID string, attempt in
 	t.Helper()
 	var raw []byte
 	if err := database.Pool.QueryRow(context.Background(), `
-		select requested_by from message_deliveries where message_id = $1 and attempt = $2
+		select requested_by from comment_deliveries where comment_id = $1 and attempt = $2
 	`, messageID, attempt).Scan(&raw); err != nil {
 		t.Fatalf("read attempt %d's requester: %v", attempt, err)
 	}
@@ -114,7 +115,7 @@ func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery
 
 // A person's direct message is taken as the session's own turn at most once, and only by the
 // session its attempt went to: the accept records it on the attempt, every read of the thread
-// then says so, and one message.accepted event tells the page, owned by the conversation.
+// then says so, and one comment.accepted event tells the page, owned by the conversation.
 func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -152,15 +153,15 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 
 	events := acceptedEvents(t, database, root.ID)
 	if len(events) != 1 {
-		t.Fatalf("message.accepted events = %v, want one", events)
+		t.Fatalf("comment.accepted events = %v, want one", events)
 	}
 	want := map[string]any{
-		"message_id": root.ID, "attempt": float64(1), "session_id": "s1",
-		"accepted_as": "user_turn", "target": "session:s1",
+		"comment_id": root.ID, "attempt": float64(1), "session_id": "s1",
+		"accepted_as": "user_turn", "target": "session:s1", "direct_session_id": "s1",
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	}
 	if fmt.Sprint(events[0]) != fmt.Sprint(want) {
-		t.Fatalf("message.accepted = %v, want %v", events[0], want)
+		t.Fatalf("comment.accepted = %v, want %v", events[0], want)
 	}
 
 	again := acceptDelivery(t, handler, root.ID, 1, "s1")
@@ -168,7 +169,7 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 		t.Fatalf("second accept: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
 	}
 	if len(acceptedEvents(t, database, root.ID)) != 1 {
-		t.Fatal("a refused accept appended a message.accepted event")
+		t.Fatal("a refused accept appended a comment.accepted event")
 	}
 }
 
@@ -179,7 +180,9 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true})
+	// The server's clock is held, so the Send's one-second bound on the relay's outcome never ends:
+	// it answers the attempt the relay settled, however slowly the run goes.
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true, clock: clocktest.Held()})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -268,7 +271,7 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	input := map[string]any{"body": body, "delivery": "steer"}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			path := "/api/" + version + "/agents/s1/messages"
+			path := "/api/" + version + "/agents/s1/comments"
 			key := "telemetry-" + version
 			first := keyedRequest(t, web, http.MethodPost, path, input, "alice", key)
 			again := keyedRequest(t, web, http.MethodPost, path, input, "alice", key)
@@ -277,8 +280,8 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 				t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
 					first.Code, replayed(first), again.Code, replayed(again))
 			}
-			original := decodeBody[model.Message](t, first)
-			replay := decodeBody[model.Message](t, again)
+			original := decodeBody[model.Comment](t, first)
+			replay := decodeBody[model.Comment](t, again)
 			if original.ID == "" || replay.ID != original.ID ||
 				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
 				deref(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
@@ -333,19 +336,19 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			session: "s1", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
 		},
 		{
-			name: "the session's own reply, which a person retried",
+			name: "the session's own reply, which has no attempt to retry",
 			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, _ model.Message, reply func(string) *httptest.ResponseRecorder) (string, int) {
 				answered := reply("On it.")
 				if answered.Code != http.StatusCreated {
 					t.Fatalf("session's reply: status=%d body=%s", answered.Code, answered.Body.String())
 				}
 				own := decodeBody[model.Message](t, answered)
-				if retry := retryDelivery(t, handler, own.ID, "steer", "alice"); retry.Code != http.StatusCreated {
-					t.Fatalf("person's retry of the session's reply: status=%d body=%s", retry.Code, retry.Body.String())
+				if retry := retryDelivery(t, handler, own.ID, "steer", "alice"); retry.Code != http.StatusNotFound {
+					t.Fatalf("person's retry of the session's reply: status=%d body=%s, want 404", retry.Code, retry.Body.String())
 				}
 				return own.ID, 1
 			},
-			session: "s1", status: http.StatusConflict, code: "ACCEPT_NOT_WRITTEN_BY_PERSON",
+			session: "s1", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
 		},
 		{
 			name: "a person's BTW retry",
@@ -396,7 +399,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 		{
 			name: "a retry a session requested",
 			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
-				if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s-attacker"); retry.Code != http.StatusCreated {
+				if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s1"); retry.Code != http.StatusCreated {
 					t.Fatalf("bearer retry: status=%d body=%s", retry.Code, retry.Body.String())
 				}
 				return root.ID, 2
@@ -417,7 +420,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			name: "an attempt that records no requester",
 			prepare: func(t *testing.T, _ http.Handler, database *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set requested_by = null where message_id = $1 and attempt = 1
+					update comment_deliveries set requested_by = null where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("clear the requester: %v", err)
 				}
@@ -429,8 +432,8 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			name: "an attempt older than a minute",
 			prepare: func(t *testing.T, _ http.Handler, database *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set created_at = now() - interval '61 seconds'
-					where message_id = $1 and attempt = 1
+					update comment_deliveries set created_at = now() - interval '61 seconds'
+					where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("age the attempt: %v", err)
 				}
@@ -500,16 +503,15 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 					}
 					switch row.change {
 					case "failed":
-						if _, err := database.Pool.Exec(ctx, `update message_deliveries set state = 'failed', error = 'test failure' where message_id = $1 and attempt = 1`, root.ID); err != nil {
+						if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = 'test failure' where comment_id = $1 and attempt = 1`, root.ID); err != nil {
 							t.Errorf("fail the attempt while Dispatch reads proof: %v", err)
 							return time.Time{}, "", err
 						}
 					case "superseded":
 						if _, err := database.Pool.Exec(ctx, `
-							with locked as (select id from messages where id = $1 for no key update)
-							insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-							select d.message_id, 2, 'steer', d.session_id, 'pending', d.requested_by
-							from message_deliveries d join locked on locked.id = d.message_id where d.attempt = 1
+							insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+							select d.comment_id, d.target, 2, 'steer', d.session_id, 'pending', d.requested_by
+							from comment_deliveries d where d.comment_id = $1 and d.attempt = 1
 						`, root.ID); err != nil {
 							t.Errorf("supersede the attempt while Dispatch reads proof: %v", err)
 							return time.Time{}, "", err
@@ -527,8 +529,8 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 				age = 0
 			}
 			if err := database.Pool.QueryRow(t.Context(), `
-				update message_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
-				where message_id = $1 and attempt = 1 returning now(), envelope_id
+				update comment_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
+				where comment_id = $1 and attempt = 1 returning now(), envelope_id
 			`, root.ID, age, model.ConnectedOnlyColumn(row.connectedOnly)).Scan(&readAt, &envelope); err != nil {
 				t.Fatalf("prepare the pinned Send: %v", err)
 			}
@@ -582,15 +584,10 @@ func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 		t.Fatalf("accepted = %#v, want attempt 2 accepted as user_turn", got)
 	}
 	if len(acceptedEvents(t, database, root.ID)) != 1 {
-		t.Fatalf("message.accepted events = %d, want 1", len(acceptedEvents(t, database, root.ID)))
+		t.Fatalf("comment.accepted events = %d, want 1", len(acceptedEvents(t, database, root.ID)))
 	}
 }
 
-// A person's Send to a session Dispatch finds not live is recorded as failed: no frame of it ever
-// left. A frame forged inside the minute naming that attempt must not make it the session's turn,
-// or the person, shown "Failed", may already have sent it another way (Deep's first round-2
-// construction). The deployment has no publisher, so Dispatch cannot queue the message itself for
-// a session the listener holds no record of (message_queue_publish.go), and the attempt fails.
 func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	t.Parallel()
 	live := false
@@ -620,12 +617,12 @@ func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 func assertNothingAccepted(t *testing.T, database *store.Store, messageID string, attempt, before int) {
 	t.Helper()
 	if got := len(acceptedEvents(t, database, messageID)); got != before {
-		t.Fatalf("a refused accept left %d message.accepted events, want %d", got, before)
+		t.Fatalf("a refused accept left %d comment.accepted events, want %d", got, before)
 	}
 	var accepted int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from message_deliveries
-		where message_id = $1 and attempt = $2 and (accepted_at is not null or accepted_as is not null)
+		select count(*) from comment_deliveries
+		where comment_id = $1 and attempt = $2 and (accepted_at is not null or accepted_as is not null)
 	`, messageID, attempt).Scan(&accepted); err != nil {
 		t.Fatalf("read the refused attempt: %v", err)
 	}
@@ -691,7 +688,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 			message: func(t *testing.T) (http.Handler, *store.Store, string) {
 				handler, database, root, _, _ := directConversationFrom(t, "alice")
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set session_id = 's2' where message_id = $1 and attempt = 1
+					update comment_deliveries set session_id = 's2' where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("re-point the attempt: %v", err)
 				}
@@ -715,7 +712,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 }
 
 // A replayed frame can reach the session twice at once; both reads pass, both accept, and only
-// one may inject. The two race on the message's row lock and exactly one wins.
+// one may inject. The two race on the post's row lock and exactly one wins.
 func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -725,8 +722,8 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 		t.Fatalf("begin holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `select 1 from messages where id = $1 for update`, root.ID); err != nil {
-		t.Fatalf("hold the message row: %v", err)
+	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1 for update`, root.ID); err != nil {
+		t.Fatalf("hold the post's row: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
@@ -734,7 +731,7 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 	waitForDatabaseLocks(t, holder, 2)
 	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the message row: %v", err)
+		t.Fatalf("release the post's row: %v", err)
 	}
 	outcomes := []string{}
 	for range 2 {
@@ -746,16 +743,10 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 		t.Fatalf("two concurrent accepts answered %v, want %v", outcomes, want)
 	}
 	if got := len(acceptedEvents(t, database, root.ID)); got != 1 {
-		t.Fatalf("message.accepted events = %d, want one", got)
+		t.Fatalf("comment.accepted events = %d, want one", got)
 	}
 }
 
-// The accept, a claim of the message's next attempt and the session's reply to the same attempt
-// take the message row and the attempt row in two orders. The accept and the claim take the
-// message row and then the attempt row; the reply takes the attempt row and then, through its
-// insert's foreign key, the message row FOR KEY SHARE. So the accept and the claim take the message
-// row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
-// message row while the reply holds the attempt, all three land and none deadlocks.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -765,11 +756,11 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 		{first: "accept", second: "claim", want: map[string]string{"accept": "200 ", "claim": "201 ", "reply": "201 "}},
 		{first: "claim", second: "accept", want: map[string]string{"accept": "409 ACCEPT_SUPERSEDED", "claim": "201 ", "reply": "201 "}},
 	} {
-		t.Run("the "+test.first+" holds the message row", func(t *testing.T) {
+		t.Run("the "+test.first+" holds the post's row", func(t *testing.T) {
 			handler, database, root, reply, _ := directConversationFrom(t, "alice")
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, `
-				update message_deliveries set state = 'pending' where message_id = $1 and attempt = 1
+				update comment_deliveries set state = 'pending' where comment_id = $1 and attempt = 1
 			`, root.ID); err != nil {
 				t.Fatalf("hold attempt 1 in its send: %v", err)
 			}
@@ -779,7 +770,7 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			}
 			defer holder.Rollback(ctx)
 			if _, err := holder.Exec(ctx, `
-				select 1 from message_deliveries where message_id = $1 and attempt = 1 for update
+				select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update
 			`, root.ID); err != nil {
 				t.Fatalf("hold the attempt row: %v", err)
 			}
@@ -884,7 +875,7 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 	}
 	var acceptedAs *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select accepted_as from message_deliveries where message_id = $1 and attempt = 1
+		select accepted_as from comment_deliveries where comment_id = $1 and attempt = 1
 	`, message.ID).Scan(&acceptedAs); err != nil {
 		t.Fatalf("read attempt 1's acceptance: %v", err)
 	}
@@ -892,10 +883,10 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 		t.Fatalf("attempt 1's accepted_as after the settle = %v, want user_turn", acceptedAs)
 	}
 	if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 || receipts[0] != (deliveryReceipt{Attempt: 1, State: "sent"}) {
-		t.Fatalf("message.delivery receipts = %+v, want the one the settle owes attempt 1", receipts)
+		t.Fatalf("comment.delivery receipts = %+v, want the one the settle owes attempt 1", receipts)
 	}
 	if got := len(acceptedEvents(t, database, message.ID)); got != 1 {
-		t.Fatalf("message.accepted events = %d, want one", got)
+		t.Fatalf("comment.accepted events = %d, want one", got)
 	}
 }
 
@@ -908,7 +899,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Parallel()
 	alice := &model.Actor{Kind: "user", ID: "alice"}
 	bob := &model.Actor{Kind: "user", ID: "bob"}
-	session := &model.Actor{Kind: "session", ID: "s2"}
+	session := &model.Actor{Kind: "session", ID: "s1"}
 	assertRequester := func(t *testing.T, database *store.Store, messageID string, attempt int, want *model.Actor) {
 		t.Helper()
 		got := requester(t, database, messageID, attempt)
@@ -924,7 +915,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 			t.Fatalf("person's retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
 		assertRequester(t, database, root.ID, 2, bob)
-		if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s2"); retry.Code != http.StatusCreated {
+		if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s1"); retry.Code != http.StatusCreated {
 			t.Fatalf("bearer retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
 		assertRequester(t, database, root.ID, 3, session)
@@ -960,7 +951,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Run("a new mode supersedes a stranded attempt; the same mode resumes it", func(t *testing.T) {
 		handler, database, root, _, _ := directConversationFrom(t, "alice")
 		strandMessageAttempt(t, database, root.ID)
-		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s2"); resumed.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, resumed).Attempt != 1 {
+		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s1"); resumed.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, resumed).Attempt != 1 {
 			t.Fatalf("same-mode retry of a stranded attempt: status=%d, want attempt 1 resumed", resumed.Code)
 		}
 		assertRequester(t, database, root.ID, 1, alice)

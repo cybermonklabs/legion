@@ -57,7 +57,6 @@ function commentWords(
   return issueItemWords({
     asks: undefined,
     comments: Object.entries(comments).map(([id, tree]) => ({ body_tree: tree, id })),
-    messages: undefined,
   });
 }
 
@@ -528,12 +527,10 @@ test("a block of a comment, a message or a question that mentions the row is tha
   const comment = { id: "c-1", kind: "comment", ref: "dispatch://LAY-2/comment/c-1" };
   const words = issueItemWords({
     asks: [{ id: "a-1", question_tree: reading("Which statement is this about?") }],
-    comments: [{ body_tree: reading("It names the row here.", "And here again."), id: "c-1" }],
-    messages: [
-      {
-        message: { body_tree: reading("The thread opens."), id: "m-1" },
-        replies: [{ body_tree: reading("Its reply names the row."), id: "m-2" }],
-      },
+    comments: [
+      { body_tree: reading("It names the row here.", "And here again."), id: "c-1" },
+      { body_tree: reading("The thread opens."), id: "m-1" },
+      { body_tree: reading("Its reply names the row."), id: "m-2" },
     ],
   });
   const rows = referenceRows(

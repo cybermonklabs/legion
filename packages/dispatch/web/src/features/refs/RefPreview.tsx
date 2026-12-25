@@ -623,18 +623,20 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
   if (message === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
+  // Every message is a comment with the same id, so its read is the comment's.
+  const post = message.comment;
   return (
     <>
       <Heading>
-        <AgentName actor={message.message.author} kind="static" />
-        <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
+        <AgentName actor={post.author} kind="static" />
+        <HeadingEdited at={post.edited_at} deleted={postDeletion(post)} />
       </Heading>
       <Body
         taskComments={WHOLE_TEXT}
-        deleted={postDeletion(message.message)}
-        markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
-        tree={message.message.body_tree}
+        deleted={postDeletion(post)}
+        markdown={post.body}
+        source={textSourceOf("comment", post.id, post.issue_key)}
+        tree={post.body_tree}
         wholeText
       />
     </>

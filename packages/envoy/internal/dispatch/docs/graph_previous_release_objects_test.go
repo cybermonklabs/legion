@@ -36,7 +36,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	}
 
 	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "message " + message + ": missing"}
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "comment " + message + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.AnotherBuild || alone.ObjectNodes != 0 {
 		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads the four tables whole only on a roll's tick",
 			alone.ObjectNodes, alone.AnotherBuild)
@@ -57,7 +57,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	}{
 		{graphstore.KindArtifact, file, "", []string{"session:" + rollSession}},
 		{graphstore.KindAsk, ask, "CORE", nil},
-		{graphstore.KindMessage, message, "", []string{"person:alice", "session:" + rollSession}},
+		{graphstore.KindComment, message, "", []string{"person:alice", "session:" + rollSession}},
 	} {
 		id := want.id
 		if want.kind == graphstore.KindArtifact {
@@ -122,7 +122,7 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 		t.Fatalf("the process's first tick wrote %d object node(s), want the nodes of CORE-1 and CORE-2", joined.ObjectNodes)
 	}
 	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "message " + message + ": missing"}
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "comment " + message + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.ObjectNodes != 0 {
 		t.Fatalf("a tick within the interval wrote %d object node(s), want none", alone.ObjectNodes)
 	}
@@ -238,7 +238,7 @@ func createRowsAsThePreviousRelease(t *testing.T, database *store.Store) []creat
 		{kind: graphstore.KindArtifact, id: spec, project: "CORE"},
 		{kind: graphstore.KindArtifact, id: document, project: "CORE"},
 		{kind: graphstore.KindAsk, id: ask, project: "CORE"},
-		{kind: graphstore.KindMessage, id: message, parties: []string{"person:alice", "session:" + rollSession}},
+		{kind: graphstore.KindComment, id: message, parties: []string{"person:alice", "session:" + rollSession}},
 	}
 }
 

@@ -1,0 +1,521 @@
+{
+  "base": [
+    {
+      "method": "GET",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for GET /api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for POST /api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PUT /api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PATCH /api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for DELETE /api/v1/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for GET /api/v1/agents/s-fixture/comments",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for POST /api/v1/agents/s-fixture/comments",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PUT /api/v1/agents/s-fixture/comments",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PATCH /api/v1/agents/s-fixture/comments",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for DELETE /api/v1/agents/s-fixture/comments",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for GET /api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for POST /api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PUT /api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for PATCH /api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for DELETE /api/v1/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v1 lists every route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for GET /api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for POST /api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PUT /api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PATCH /api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for DELETE /api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for GET /api/v2/agents/s-fixture/comments",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for POST /api/v2/agents/s-fixture/comments",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PUT /api/v2/agents/s-fixture/comments",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PATCH /api/v2/agents/s-fixture/comments",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/agents/s-fixture/comments",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for DELETE /api/v2/agents/s-fixture/comments",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for GET /api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for POST /api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PUT /api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for PATCH /api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v2 lists every route"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+      "status": 404,
+      "connection": "close",
+      "body": {
+        "code": "NO_ROUTE",
+        "error": "no route for DELETE /api/v2/comments/00000000-0000-4000-8000-000000000000/deliveries/1/state",
+        "hint": "GET /api/v2 lists every route"
+      }
+    }
+  ],
+  "head": [
+    {
+      "what": "the answer to a direct post",
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000001/direct-replies",
+      "status": 201,
+      "body": {
+        "anchor": null,
+        "answers": "00000000-0000-4000-8000-000000000001",
+        "artifact_id": null,
+        "ask_id": null,
+        "author": {
+          "id": "s-fixture",
+          "kind": "session"
+        },
+        "body": "The answer to a direct post.",
+        "broadcast_id": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "direct_session_id": "s-fixture",
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000011",
+        "issue_key": null,
+        "mentions": [],
+        "reply_block": null,
+        "reply_to": "00000000-0000-4000-8000-000000000001",
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "turn": null,
+        "write_recipients": {
+          "event_ids": [
+            1
+          ],
+          "items": [
+            {
+              "id": "alice",
+              "kind": "person",
+              "state": "inbox"
+            }
+          ],
+          "known": true
+        }
+      }
+    },
+    {
+      "what": "the answer to a broadcast copy",
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000002/direct-replies",
+      "status": 201,
+      "body": {
+        "anchor": null,
+        "answers": "00000000-0000-4000-8000-000000000002",
+        "artifact_id": null,
+        "ask_id": null,
+        "author": {
+          "id": "s-fixture",
+          "kind": "session"
+        },
+        "body": "The answer to a broadcast copy.",
+        "broadcast_id": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "direct_session_id": "s-fixture",
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000012",
+        "issue_key": null,
+        "mentions": [],
+        "reply_block": null,
+        "reply_to": "00000000-0000-4000-8000-000000000002",
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "turn": null,
+        "write_recipients": {
+          "event_ids": [
+            2
+          ],
+          "items": [
+            {
+              "id": "alice",
+              "kind": "person",
+              "state": "inbox"
+            }
+          ],
+          "known": true
+        }
+      }
+    },
+    {
+      "what": "the answer to an Ask Rewrite side question",
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000003/direct-replies",
+      "status": 201,
+      "body": {
+        "anchor": null,
+        "answers": "00000000-0000-4000-8000-000000000003",
+        "artifact_id": null,
+        "ask_id": null,
+        "author": {
+          "id": "release-one-writer",
+          "kind": "session"
+        },
+        "body": "The answer to an Ask Rewrite side question.",
+        "broadcast_id": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "direct_session_id": "release-one-writer",
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000013",
+        "issue_key": null,
+        "mentions": [],
+        "reply_block": null,
+        "reply_to": "00000000-0000-4000-8000-000000000003",
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "turn": null,
+        "write_recipients": {
+          "event_ids": [
+            3
+          ],
+          "items": [],
+          "known": true
+        }
+      }
+    },
+    {
+      "what": "the answer to a direct post sent again",
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000001/direct-replies",
+      "status": 200,
+      "body": {
+        "anchor": null,
+        "answers": "00000000-0000-4000-8000-000000000001",
+        "artifact_id": null,
+        "ask_id": null,
+        "author": {
+          "id": "s-fixture",
+          "kind": "session"
+        },
+        "body": "The answer to a direct post.",
+        "broadcast_id": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "direct_session_id": "s-fixture",
+        "duplicate": true,
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000011",
+        "issue_key": null,
+        "mentions": [],
+        "reply_block": null,
+        "reply_to": "00000000-0000-4000-8000-000000000001",
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "turn": null,
+        "write_recipients": {
+          "event_ids": [],
+          "items": [],
+          "known": true
+        }
+      }
+    },
+    {
+      "what": "an answer to a comment that does not exist",
+      "method": "POST",
+      "path": "/api/v2/comments/00000000-0000-4000-8000-000000000000/direct-replies",
+      "status": 404,
+      "body": {
+        "code": "COMMENT_NOT_FOUND",
+        "error": "comment not found"
+      }
+    }
+  ]
+}

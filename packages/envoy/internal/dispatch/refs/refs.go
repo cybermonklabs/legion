@@ -319,7 +319,7 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 	switch fromKind {
 	case "artifact":
 		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
-	case string(ItemComment), string(ItemMessage), string(ItemAsk):
+	case string(ItemComment), string(ItemAsk):
 		if uuid.Validate(fromID) != nil {
 			return "", "", false
 		}
@@ -374,7 +374,7 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

@@ -141,6 +141,42 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip)(
+  "a person's direct post sent after five cards is taken as the turn with its stored body, ahead of all five",
+  async () => {
+    const session = await startSession();
+    await session.command({ type: "prompt", message: "Start the direct post's case." });
+    const held = await session.nextTurn("the first model request");
+
+    const cards: string[] = [];
+    for (let n = 1; n <= 5; n += 1) cards.push(await session.card(`p${n}`));
+    const post = await session.post("p");
+    await session.until("the post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((chip) => chip.includes(post))
+        ? true
+        : undefined
+    );
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual([expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/)]);
+    held.reply([call("read", { path: "." })]);
+
+    const next = await session.nextTurn("the model request after the held one");
+    const firstWithPost = session.turns.find((turn) => conversation(turn.request).includes(post));
+    expect(firstWithPost?.index).toBe(held.index + 1);
+    const messages = conversation(next.request);
+    expect(messages).not.toContain("FRAME-p");
+    for (const card of cards) {
+      expect(messages).toContain(card);
+      expect(messages.indexOf(post)).toBeLessThan(messages.indexOf(card));
+    }
+    next.reply([text("Read the post and the cards.")]);
+
+    const request = await probe(session, next.index + 1);
+    expect(conversation(request)).not.toMatch(WAKE_TEXT);
+  }
+);
+
 type Hold = "model request" | "tool call";
 
 async function interruptedCardsStartATurn(

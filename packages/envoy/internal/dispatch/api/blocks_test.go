@@ -125,7 +125,7 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(context.Background(),
-		`delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, message.ID); err != nil {
+		`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, message.ID); err != nil {
 		t.Fatalf("drop the message's windows: %v", err)
 	}
 	for index, block := range itemBlocks("with no window", "/api/v1/messages/"+message.ID+"/blocks") {

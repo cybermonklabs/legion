@@ -108,8 +108,10 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	if owed := formsOwedRows(t, database); len(owed) != 4 {
-		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources", owed)
+	// The message is a comment with the same id, whose queue row the mirror gives a twin: five rows,
+	// of which the drain lists the four sources' own, the message's comment among them.
+	if owed := formsOwedRows(t, database); len(owed) != 5 {
+		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's twin", owed)
 	}
 
 	tick := reconcileRefsForms(t, service)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseRecorder) {
@@ -39,16 +40,7 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	deleteThreadComment(t, handler, comment.ID, "")
 
 	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
-	if _, err := database.Pool.Exec(context.Background(),
-		`update messages set target = 'session:s1' where id = $1`, message.ID); err != nil {
-		t.Fatalf("target the message: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', $2, 'pending')
-	`, message.ID, sessionActor()["id"]); err != nil {
-		t.Fatalf("seed the attempt the session answers: %v", err)
-	}
+	seedAnsweredMessageAttempt(t, database, message.ID)
 	deleteIssueMessage(t, handler, message.ID, "")
 
 	t.Run("accept a suggestion", func(t *testing.T) {
@@ -99,12 +91,7 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	if stored := readThreadComment(t, handler, comment.ID); stored.Body != "" || stored.DeletedAt == nil {
 		t.Fatalf("the deleted comment after the refused writes = %#v, want the mark and no body", stored)
 	}
-	var replies int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from messages where in_reply_to = $1`, message.ID).Scan(&replies); err != nil {
-		t.Fatalf("count the replies of the deleted message: %v", err)
-	}
-	if replies != 0 {
+	if replies := repliesUnder(t, database, message.ID); replies != 0 {
 		t.Fatalf("the deleted message holds %d replies, want none: each reply was refused", replies)
 	}
 }
@@ -115,12 +102,7 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "A follow-up under a withdrawn answer", "before")
 	message := createIssueMessage(t, handler, issue.Key,
 		map[string]any{"body": "the message the session answers"}, "alice")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', $2, 'pending')
-	`, message.ID, sessionActor()["id"]); err != nil {
-		t.Fatalf("seed the attempt the session answers: %v", err)
-	}
+	seedAnsweredMessageAttempt(t, database, message.ID)
 
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply?follow_up=true",
 		map[string]any{"actor": sessionActor(), "attempt": 1, "body": "the answer it withdraws"})
@@ -134,12 +116,7 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 		"/api/v1/messages/"+message.ID+"/reply?follow_up=true",
 		map[string]any{"actor": sessionActor(), "attempt": 1, "body": "more, under the answer it withdrew"}))
 
-	var replies int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from messages where in_reply_to = $1`, answer.ID).Scan(&replies); err != nil {
-		t.Fatalf("count the replies of the deleted answer: %v", err)
-	}
-	if replies != 0 {
+	if replies := repliesUnder(t, database, answer.ID); replies != 0 {
 		t.Fatalf("the deleted answer holds %d replies, want none: the follow-up was refused", replies)
 	}
 }
@@ -149,14 +126,14 @@ func TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock(t *testi
 	write := sessionReplyWrite(t,
 		func(t *testing.T, answer *httptest.ResponseRecorder, fixture itemRowFixture, messageID string) {
 			refusedAsDeleted(t, "a reply the delete beat to the issue's owner lock", answer)
-			if replies := fixture.rowCount(t, `select count(*) from messages where in_reply_to = $1`, messageID); replies != 0 {
+			if replies := fixture.rowCount(t, `select count(*) from comments where reply_to = $1 or answers = $1`, messageID); replies != 0 {
 				t.Fatalf("the deleted message holds %d replies, want none: the reply was refused", replies)
 			}
 		},
 		func(t *testing.T, holder pgx.Tx, _ itemRowFixture, messageID string) {
 			t.Helper()
 			if _, err := holder.Exec(t.Context(), `
-				update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
+				update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
 				where id = $1
 			`, messageID); err != nil {
 				t.Fatalf("delete the message inside the reply's window: %v", err)
@@ -239,12 +216,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 			t.Fatalf("the deleted comment holds %#v, want no reply: each reply was refused", thread.Replies)
 		}
 	}
-	var replies int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from messages where in_reply_to = $1`, message.ID).Scan(&replies); err != nil {
-		t.Fatalf("count the replies of the deleted message: %v", err)
-	}
-	if replies != 0 {
+	if replies := repliesUnder(t, database, message.ID); replies != 0 {
 		t.Fatalf("the deleted message holds %d replies, want none: the reply was refused", replies)
 	}
 }
@@ -424,4 +396,28 @@ func TestADeletedNewestReplyStillDecidesTheAsksTurn(t *testing.T) {
 	if detail := readAskDetail(t, handler, askID); detail.WaitingOn != "agent" {
 		t.Fatalf("the ask reads waiting_on %q, want agent", detail.WaitingOn)
 	}
+}
+
+func seedAnsweredMessageAttempt(t *testing.T, database *store.Store, messageID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		with mention as (
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, 'session:' || $2, 'steer', $2)
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
+	`, messageID, sessionActor()["id"]); err != nil {
+		t.Fatalf("seed the attempt the session answers: %v", err)
+	}
+}
+
+func repliesUnder(t *testing.T, database *store.Store, id string) int {
+	t.Helper()
+	var replies int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from comments where reply_to = $1 or answers = $1`, id).Scan(&replies); err != nil {
+		t.Fatalf("count the replies of %s: %v", id, err)
+	}
+	return replies
 }

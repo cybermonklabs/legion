@@ -28,12 +28,12 @@ func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID, false},
 		{"sextant", "comment", corpus.commentID, false},
 		{"alidade", "ask", corpus.askID, false},
-		{"compass calibration", "message", corpus.messageID, false},
+		{"compass calibration", "comment", corpus.messageID, false},
 		{"navigation instruments", "issue", corpus.issueKey, false},
-		{"legion_e2e_model_gateway_url", "message", messageID, true},
-		{"gateway", "message", messageID, true},
-		{"snapshots", "message", messageID, true},
-		{"boot", "message", messageID, true},
+		{"legion_e2e_model_gateway_url", "comment", messageID, true},
+		{"gateway", "comment", messageID, true},
+		{"snapshots", "comment", messageID, true},
+		{"boot", "comment", messageID, true},
 	} {
 		t.Run(test.query, func(t *testing.T) {
 			t.Parallel()

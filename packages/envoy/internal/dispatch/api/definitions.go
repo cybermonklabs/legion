@@ -365,16 +365,16 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: reviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: reviewerActor,
-			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
-		},
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
+		Event:    model.Event{Type: "comment.created", Actor: reviewerActor, Payload: directPostPayloadOf(question)},
+		Delivery: map[string]any{"attempt": 1, "mode": frame.mode, "comment_id": frame.id, "target": target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
@@ -867,7 +867,7 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
-func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
+func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, body *string) bool {
 	if s.deps.Store == nil {
 		return false
 	}
@@ -903,7 +903,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		writeError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+sideQuestionWait.String())
 		return true
-	case input.Body == nil:
+	case body == nil:
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentWaiting})
 		return true
 	}
@@ -917,7 +917,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	err = tx.QueryRow(ctx, `
 		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null
 		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
-		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
+		returning agent_answer`, id, *body, actor.ID).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
 	}

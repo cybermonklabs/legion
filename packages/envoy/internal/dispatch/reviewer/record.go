@@ -94,15 +94,15 @@ func (r Record) ShownReaderWords() []string {
 }
 
 type Subject struct {
-	Text                      Text
-	ID                        string
-	IssueKey                  string
-	DocumentID                string
-	BlockID, Quote            string
-	AskID, ReplyTo, InReplyTo string
-	Writer                    string
-	Reader                    string
-	At                        time.Time
+	Text           Text
+	ID             string
+	IssueKey       string
+	DocumentID     string
+	BlockID, Quote string
+	AskID, ReplyTo string
+	Writer         string
+	Reader         string
+	At             time.Time
 }
 
 const (
@@ -147,8 +147,6 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if documentID == "" && anchor.documentID != "" {
 			documentID, quote = anchor.documentID, anchor.quote
 		}
-	case subject.InReplyTo != "":
-		record.Thread, err = messageThread(ctx, q, subject, at)
 	}
 	if err != nil {
 		return Record{}, err
@@ -328,41 +326,6 @@ func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	return entries, anchor, err
 }
 
-func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
-	rows, err := q.Query(ctx, `
-		with recursive up as (
-			select id, in_reply_to, 0 as depth from messages where id = $1::uuid
-			union all
-			select m.id, m.in_reply_to, up.depth + 1 from messages m join up on m.id = up.in_reply_to
-			where up.depth < $5
-		), root as (
-			select id from up order by depth desc limit 1
-		), down as (
-			select id, 0 as depth from root
-			union all
-			select m.id, down.depth + 1 from messages m join down on m.in_reply_to = down.id
-			where down.depth < $5
-		)
-		select m.author, m.body, m.created_at from messages m
-		where m.id in (select id from down) and m.id::text <> $2
-			and ($3::timestamptz is null or m.created_at < $3)
-		order by m.created_at desc limit $4`, subject.InReplyTo, subject.ID, at, threadLimit, threadDepth)
-	if err != nil {
-		return nil, fmt.Errorf("reviewer: read the thread of message %s: %w", subject.InReplyTo, err)
-	}
-	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
-		var (
-			entry  Entry
-			author []byte
-		)
-		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
-			return Entry{}, nil, err
-		}
-		entry.Kind = KindMessage
-		return entry, author, nil
-	})
-}
-
 func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
 	defer rows.Close()
 	var entries []Entry
@@ -461,24 +424,20 @@ func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subje
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select kind, body, created_at from (
-			select 'comment' as kind, c.id, c.author, c.body, c.created_at from comments c
-			where c.issue_key = $1 or c.artifact_id in (select id from artifacts where issue_key = $1)
-			union all
-			select 'message', m.id, m.author, m.body, m.created_at from messages m where m.issue_key = $1
-		) texts
-		where ((author->>'kind' = 'session' and author->>'id' = $2) or
-		       (author->>'kind' = 'user' and author->'act'->>'session' = $2))
-			and id::text <> $3 and ($4::timestamptz is null or created_at < $4)
-		order by created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
+		select c.body, c.created_at from comments c
+		where (c.issue_key = $1 or c.artifact_id in (select id from artifacts where issue_key = $1))
+			and ((c.author->>'kind' = 'session' and c.author->>'id' = $2) or
+			     (c.author->>'kind' = 'user' and c.author->'act'->>'session' = $2))
+			and c.id::text <> $3 and ($4::timestamptz is null or c.created_at < $4)
+		order by c.created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read what the writer wrote on issue %s: %w", key, err)
 	}
 	defer rows.Close()
 	var entries []Entry
 	for rows.Next() {
-		entry := Entry{Author: authorWriter}
-		if err := rows.Scan(&entry.Kind, &entry.Text, &entry.At); err != nil {
+		entry := Entry{Kind: KindComment, Author: authorWriter}
+		if err := rows.Scan(&entry.Text, &entry.At); err != nil {
 			return nil, fmt.Errorf("reviewer: read what the writer wrote on issue %s: %w", key, err)
 		}
 		entries = append(entries, entry)

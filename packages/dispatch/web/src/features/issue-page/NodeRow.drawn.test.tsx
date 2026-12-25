@@ -2916,7 +2916,7 @@ function focusedActs(drawn: TreeNode, withWriter: boolean, ownAnswer = false): s
 
 test("Reply is drawn on each node that takes one, Answer on an open question, and no action without a writer", () => {
   const by = { id: "bob", kind: "user" };
-  const turn = (type: "ask" | "comment" | "message", id: string, state?: TreeNode["state"]) =>
+  const turn = (type: "ask" | "comment", id: string, state?: TreeNode["state"]) =>
     node({
       author: by,
       id,
@@ -2925,7 +2925,7 @@ test("Reply is drawn on each node that takes one, Answer on an open question, an
       type,
     });
   expect(focusedActs(turn("comment", "comment-1"), true)).toEqual(["reply"]);
-  expect(focusedActs(turn("message", "message-1"), true)).toEqual(["reply"]);
+  expect(focusedActs(turn("comment", "message-1"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-1", "answered"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-2", "resolved"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-3", "open"), true)).toEqual(["answer", "reply"]);

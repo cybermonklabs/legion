@@ -270,7 +270,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 		row.Ref != "/projects/TEST/documents/"+document.Slug+"?comment="+documentRoot.ID {
 		t.Fatalf("project document row = %#v", row)
 	}
-	if row := replyRow(t, page, message.ID); row.Kind != "message" || row.Ref != "/issues/"+other.Key+"/messages/"+message.ID ||
+	if row := replyRow(t, page, message.ID); row.Kind != "comment" || row.Ref != "/issues/"+other.Key+"/comments/"+message.ID ||
 		row.Subject != "Status?" || row.Reply.ID != messageReply.ID || row.Reply.FirstLine != "Green." {
 		t.Fatalf("message row = %#v", row)
 	}
@@ -596,7 +596,7 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	requireThreadLogins(t, database, "comment.created", elsewhere.ID, "bob")
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
-	requireThreadLogins(t, database, "message.created", message.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", message.ID, "alice")
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "Green.", "in_reply_to": message.ID, "actor": sessionActor(),
 	})
@@ -604,9 +604,9 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 		t.Fatalf("session reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	answer := decodeBody[model.Message](t, answered)
-	requireThreadLogins(t, database, "message.answered", answer.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", answer.ID, "alice")
 	deeper := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Thanks.", "in_reply_to": answer.ID}, "bob")
-	requireThreadLogins(t, database, "message.answered", deeper.ID, "alice", "bob")
+	requireThreadLogins(t, database, "comment.created", deeper.ID, "alice", "bob")
 
 	ask := createAnswerListAsk(t, handler, issue.Key, "Ship on Friday?")
 	requireThreadLogins(t, database, "ask.opened", ask.ID)
@@ -634,15 +634,15 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "Alice")
-	requireThreadLogins(t, database, "message.created", root.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", root.ID, "alice")
 	direct := reply("On it.")
 	if direct.Code != http.StatusCreated {
 		t.Fatalf("direct reply: status=%d body=%s", direct.Code, direct.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, direct).ID, "alice")
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, direct).ID, "alice")
 
 	if _, err := database.Pool.Exec(context.Background(), `
-		update messages set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
+		update comments set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
 	`, root.ID); err != nil {
 		t.Fatalf("rewrite the thread root's author: %v", err)
 	}
@@ -650,7 +650,7 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	if followUp.Code != http.StatusCreated {
 		t.Fatalf("follow-up reply: status=%d body=%s", followUp.Code, followUp.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, followUp).ID)
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, followUp).ID)
 
 	issue := createInteractionIssue(t, handler, "TEST", "Targeted", "A spec")
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -660,5 +660,5 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("issue reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, answered).ID, "alice")
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, answered).ID, "alice")
 }

@@ -104,6 +104,11 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		project := fmt.Sprintf("OR%03d", index)
 		issue := createInteractionIssue(t, handler, project, "Search source capture", "Source capture owner.")
 		var id string
+		// A message is written as the comment with its id, and found as that comment.
+		found := fixture.Kind
+		if found == "message" {
+			found = "comment"
+		}
 		switch fixture.Kind {
 		case "document":
 			document := asOfUpload(t, handler, "/api/v1/issues/"+issue.Key, fixture.Name+".md", "")
@@ -213,7 +218,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				ID string `json:"id"`
 			}](t, written)
 			id = post.ID
-			if err := database.Pool.QueryRow(t.Context(), `select body from `+fixture.Kind+`s where id = $1`, id).Scan(&record.RawSource); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select body from comments where id = $1`, id).Scan(&record.RawSource); err != nil {
 				t.Fatal(err)
 			}
 		default:
@@ -230,7 +235,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		if got := answer.Header().Get(contracts.DispatchAsOfHeader); got != record.AsOf {
 			t.Fatalf("%s: response cut %q, want %q", fixture.Name, got, record.AsOf)
 		}
-		hit := rawSearchHit(t, rawSearchResults(t, answer), fixture.Kind, id)
+		hit := rawSearchHit(t, rawSearchResults(t, answer), found, id)
 		record.AbsentFields = answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
 		record.SnippetTree = hit["snippet_tree"]
 		if raw, held := hit["snippet_tree_task_comments"]; held {
@@ -268,7 +273,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			_, mode := arg.(pgx.QueryExecMode)
 			return mode
 		})
-		searchTaskOriginColumns(t, database, statement, fixture.Kind, id, &record)
+		searchTaskOriginColumns(t, database, statement, found, id, &record)
 		term, ok := statement.args[3].(string)
 		if !ok {
 			t.Fatalf("%s: search's $4 term is %T", fixture.Name, statement.args[3])
@@ -305,7 +310,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: SearchSnippet tree differs from the real scanner's tree: %v", fixture.Name, err)
 		}
 		plain := treesRequest(t, handler, target, false)
-		plainHit := rawSearchHit(t, rawSearchResults(t, plain), fixture.Kind, id)
+		plainHit := rawSearchHit(t, rawSearchResults(t, plain), found, id)
 		if _, held := plainHit["snippet_tree_task_comments"]; held {
 			t.Fatalf("%s: non-tree request returned task-comment metadata", fixture.Name)
 		}

@@ -38,6 +38,8 @@ var (
 		select 1 from comments c
 		where c.id = d.comment_id and (
 			c.issue_key is not null
+			or c.direct_session_id is not null
+			or c.carried_role is not null
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`

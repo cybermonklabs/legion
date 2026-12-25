@@ -1,5 +1,5 @@
-/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
- *  and its results */
+/** @stack real the bar creates an issue and the row re-reads what the server stored, its first
+ *  comment and its results */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
@@ -7,9 +7,9 @@ import {
   getIssue,
   getIssueArtifactText,
   getIssueResults,
-  listIssueMessages,
+  listComments,
   listIssues,
-  replyToMessageDelivery,
+  replyToCommentDelivery,
   setNewIssueSettings,
 } from "./api";
 import { sessionIds } from "./session-ids";
@@ -97,14 +97,14 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     await expect
       .poll(async () => (await getSentMessages()).map((message) => message.target_session))
       .toEqual([session]);
-    const messages = await listIssueMessages(key);
-    expect(messages.map((message) => message.message.body)).toEqual([words]);
-    const first = messages[0];
+    const comments = await listComments(key);
+    expect(comments.map((comment) => comment.body)).toEqual([words]);
+    const first = comments[0];
     if (first === undefined) {
-      throw new Error("the issue holds no message to answer");
+      throw new Error("the issue holds no comment to answer");
     }
-    await replyToMessageDelivery(
-      first.message.id,
+    await replyToCommentDelivery(
+      first.id,
       { attempt: 1, body: "Taking the rota now." },
       { id: session, kind: "session" }
     );
@@ -137,7 +137,7 @@ test("with the session cleared the issue is still made and the bar says no conve
     expect((await getIssue(key)).labels).toEqual([label]);
     expect(((await getIssueResults(key)).checks ?? []).map((check) => check.text)).toEqual([words]);
 
-    expect(await listIssueMessages(key)).toHaveLength(0);
+    expect(await listComments(key)).toHaveLength(0);
     expect(await getSentMessages()).toHaveLength(0);
     expect((await getIssue(key)).route).toBeNull();
   } finally {

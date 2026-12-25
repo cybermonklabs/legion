@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -181,12 +182,61 @@ func (rig *relayRig) mention(t *testing.T, body string, input map[string]any, ta
 	return createdID(t, "the comment "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", sent))
 }
 
-// directMessage posts alice's direct message of body to session, delivered steer, and answers
-// the message's id.
+// directMessage posts alice's direct message of body to session through the agent message route,
+// delivered steer, and answers its id: a direct post, whose one mention is session:<session>.
 func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	return createdID(t, "the message "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
 		map[string]any{"body": body, "delivery": "steer"}))
+}
+
+// baseDirectMessage writes alice's direct message of body to session, delivered steer, as the base
+// build's message route commits one, and answers its id: the messages row, its message.created
+// event, which names no owner, attempt 1 pending under the write's claim with no session named yet,
+// and that attempt's message-kind delivery intent under the message's key <id>:steer, carrying the
+// same claim, in one transaction. The mirror carries the message and its attempt to the comment
+// side. Release 1 writes no message, so a test of what it does beside the base writes the base's
+// message here.
+func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	author, err := json.Marshal(alice)
+	if err != nil {
+		t.Fatalf("encode the message's author: %v", err)
+	}
+	id, target := uuid.NewString(), "session:"+session
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the base's message write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var created model.Event
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("", `insert into messages (id, author, body, target) values ($1, $2, $3, $4)`, id, author, body, target)
+		return rig.broker.QueueAppend(b, model.Event{
+			Type: "message.created", Actor: alice,
+			Payload: model.MessageEventPayload{Message: model.Message{ID: id, Author: alice, Body: body, Target: &target}},
+		}, func(appended model.Event) { created = appended })
+	}); err != nil {
+		t.Fatalf("write the base's message and its event: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		with attempt as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+			values ($1, 1, 'steer', '', 'pending', now(), $2)
+			returning claimed_at
+		)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
+		id, author, target, created.ID, "agent:"+session, created.Seq, session, model.MessageIdempotencyKey(id, "steer"),
+	); err != nil {
+		t.Fatalf("write the base's attempt 1 and its intent: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's message: %v", err)
+	}
+	return id
 }
 
 // requireSentInOrder fails t unless each of intents settled sent and session's subject holds
@@ -217,6 +267,22 @@ func dispatchAs(t *testing.T, handler http.Handler, method, path string, body an
 	request := httptest.NewRequest(method, path, bytes.NewReader(encoded))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// takeAs is session's take of attempt of post as its turn, under the shared agent token, as a
+// session's plugin sends it (PUT /api/v2/comments/{id}/deliveries/{attempt}/state).
+func takeAs(t *testing.T, handler http.Handler, post string, attempt int, session string) *httptest.ResponseRecorder {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": session}})
+	if err != nil {
+		t.Fatalf("encode %s's take of %s: %v", session, post, err)
+	}
+	request := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", post, attempt), bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -440,6 +506,21 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 	return count
 }
 
+// commentReceiptsIn is how many comment.delivery receipts the log holds of attempt of comment's
+// mention of target that record the attempt in state.
+func commentReceiptsIn(t *testing.T, database *store.Store, comment, target string, attempt int, state string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from events
+		where type = 'comment.delivery' and payload->>'comment_id' = $1 and payload->>'target' = $2
+		  and payload->>'attempt' = $3::int::text and payload->>'state' = $4
+	`, comment, target, attempt, state).Scan(&count); err != nil {
+		t.Fatalf("count the %s receipts of attempt %d of %s's mention of %s: %v", state, attempt, comment, target, err)
+	}
+	return count
+}
+
 // diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
 func diedOfSIGKILL(exit *exec.ExitError) bool {
 	status, ok := exit.Sys().(syscall.WaitStatus)
@@ -638,10 +719,11 @@ type standInListener struct {
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
-// key, the attempt its frame names, and what the stand-in did with it.
+// key, the attempt its frame names, the frame itself, and what the stand-in did with it.
 type standInSend struct {
 	session, role, key string
 	attempt            int
+	frame              string
 	answered           string
 }
 
@@ -775,7 +857,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
 			t.Errorf("decode the frame of a send at the stand-in listener: %v", err)
 		}
-		taken.attempt = frame.Delivery.Attempt
+		taken.attempt, taken.frame = frame.Delivery.Attempt, *send.Payload
 	}
 	record := l.record
 	if gate := l.gateOf(send.IdempotencyKey); gate != nil {

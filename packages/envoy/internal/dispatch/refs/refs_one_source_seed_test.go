@@ -47,14 +47,17 @@ func steppingClock(step time.Duration) clock.Clock {
 // every document whose latest version holds `:::` and an `answer=` or a `selected=`; and every
 // comment, ask, issue message and document whose code (a code span, a tilde fence, a tab or four
 // spaces at a line's start past its containers' markers, a block quote's among them, an ask's
-// option read part by part) holds a bare key. It parses and does not owe a comment and an ask that
+// option read part by part) holds a bare key. Each message the base writes is a moved post with a
+// comment of the same id, which the mirror writes. So the seed owes the comment of the issue
+// message beside the message, and the comment of the direct message holding code, which this
+// build indexes on the comment side alone. It parses and does not owe a comment and an ask that
 // write a code span and a key in prose beside it, the control that the parse, not the pre-filter,
 // decides, nor a block ask whose block left its document and whose question holds no code, which
-// both rules read whole. It passes over a comment, an ask and a document with no marker, a direct
-// message holding code, which no index reads, a document with no markdown version, and a document
-// whose earlier version holds code where its latest does not, since the drain indexes the latest.
-// The old seed owed the three it parses, and a comment with code and no key and one with four
-// spaces mid-line besides.
+// both rules read whole. It passes over a comment, an ask and a document with no marker, the
+// direct message itself, which no index of a message reads,
+// a document with no markdown version, and a document whose earlier version holds code where its
+// latest does not, since the drain indexes the latest. The old seed owed the three it parses, and
+// a comment with code and no key and one with four spaces mid-line besides.
 func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -111,11 +114,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	codeNoKey := comment("Run `ls` first.")
 	midLine := comment("Prose with    four spaces before CORE-1.")
 	spannedMessage := id("issue message", `insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1) returning id::text`, "See `CORE-1`.")
-	id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
+	direct := id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
 	want = []string{
 		"artifact " + answered, "artifact " + spanned, "artifact " + quoted,
 		"ask " + held, "ask " + codeQuestion, "ask " + codeOption,
 		"comment " + fenced, "comment " + tabbed, "comment " + indented,
+		"comment " + spannedMessage, "comment " + direct,
 		"message " + spannedMessage,
 	}
 	slices.Sort(want)

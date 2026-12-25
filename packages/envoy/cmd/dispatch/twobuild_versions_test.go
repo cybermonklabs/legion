@@ -200,7 +200,6 @@ const owedWork = `
 	       (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from refs r
@@ -234,7 +233,7 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			t.Fatalf("list the documents owed their windows: %v", err)
 		}
 		windows := len(owed)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 1)
 			if err != nil {
 				t.Fatalf("list the %ss owed their windows: %v", kind, err)

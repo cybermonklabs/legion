@@ -629,14 +629,14 @@
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
-//     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
-//     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
-//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
-//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     root's spec terms, a person's marks, the row of the direct post a take accepts or a reply
+//     names a block of (lockDirectPost), the rows of the posts a stop withdraws
+//     (lockWithdrawnPosts), the mention a Retry claims an attempt of (lockCommentMention), the root
+//     of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
+//     moves (lockSessionMoves), and the row of the mention attempt the delivery relay checks its
+//     claim on (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
+//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
+//     and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's

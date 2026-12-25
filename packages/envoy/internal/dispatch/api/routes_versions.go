@@ -226,6 +226,7 @@ type routeRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	Delegates           delegationWrite
 
 	CLI        []cliBinding
 	NoCommand  string

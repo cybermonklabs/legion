@@ -158,6 +158,64 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 	}
 }
 
+// TestRunLeasedPassesAfterEachTicksEachPassAtItsOwnWait runs two passes on one loop: the first's
+// period reads served, as a process of another build that came first in it leaves it, and the
+// second asks for step after each of its passes. The second runs at start and then step after each
+// of its passes, its period the wait it asked for, and the first, which skipped at start, runs no
+// pass: its next tick is an interval away, so the timer the loop arms is the second's.
+//
+// Production change that fails it: a loop that runs both passes under the first's lease, or that
+// ticks the second only when the first is due.
+func TestRunLeasedPassesAfterEachTicksEachPassAtItsOwnWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const served, own = "passes-served-elsewhere", "passes-own"
+	const interval, step = time.Hour, 100 * time.Millisecond
+	recordAsThePreviousBuild(t, database, served, tickDue, interval)
+	fake := clocktest.New(tickDue)
+
+	type passRun struct {
+		lease  string
+		began  time.Time
+		period time.Duration
+	}
+	ran := make(chan passRun, 1)
+	pass := func(lease string, wait time.Duration) func(context.Context, time.Duration) time.Duration {
+		return func(ctx context.Context, period time.Duration) time.Duration {
+			select {
+			case ran <- passRun{lease: lease, began: fake.Now(), period: period}:
+			case <-ctx.Done():
+			}
+			return wait
+		}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duty.RunLeasedPassesAfterEachOn(ctx, fake, nil, leases, interval,
+			duty.LeasedPass{Lease: served, Pass: pass(served, interval)},
+			duty.LeasedPass{Lease: own, Pass: pass(own, step)})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the loop of two passes to return after cancellation", done)
+	})
+
+	wantStart, wantPeriod := tickDue, interval
+	for i := 1; i <= 3; i++ {
+		p := testwait.Receive(t, "the next pass", ran)
+		if p.lease != own || p.period != wantPeriod || !p.began.Equal(wantStart) {
+			t.Fatalf("pass %d was %s's at %s with period %v; want %s's at %s with period %v",
+				i, p.lease, p.began.Format(time.RFC3339Nano), p.period, own, wantStart.Format(time.RFC3339Nano), wantPeriod)
+		}
+		wantStart, wantPeriod = wantStart.Add(step), step
+		fake.AwaitArmedAt(t, "the wait after "+own+"'s pass", wantStart)
+		fake.Set(wantStart)
+	}
+}
+
 func TestRunLeasedWaitsAnIntervalBeforeTheFirstTickWhenAsked(t *testing.T) {
 	t.Parallel()
 	const interval = 300 * time.Millisecond

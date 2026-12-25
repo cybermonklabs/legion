@@ -177,7 +177,7 @@ export const issueFieldWrites = ({
         "issue-update --remove-external-link. " +
         "components replaces the issue's own attachment. Closing an issue " +
         "(status done) requires reason, the note that says why: it is posted on the issue as a " +
-        "message, then the issue closes, so the close carries its note; closing an issue that is " +
+        "comment, then the issue closes, so the close carries its note; closing an issue that is " +
         "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
         "with status done. Closing an issue withdraws every open ask " +
         "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
@@ -233,7 +233,7 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            `Required with status done, and only with it: why the issue is closing. Posted on the issue as a message before it closes. ${BODY_BLOCK_RULE}`
+            `Required with status done, and only with it: why the issue is closing. Posted on the issue as a comment before it closes. ${BODY_BLOCK_RULE}`
           )
           .optional(),
         include_children: z
@@ -330,7 +330,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children or unlink_children, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children and unlink_children. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+            "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children or unlink_children, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children and unlink_children. It does not go with reason or status done: a close posts its reason as a comment before the close is sent, and that comment moves the sequence. Alone it changes nothing."
           )
           .optional(),
         components: componentsArgument(z).optional(),

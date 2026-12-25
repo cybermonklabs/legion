@@ -150,8 +150,8 @@ var (
 		refs.VisibleKind("ask", "k.id::text", "$2")
 	goingAnswerCommentQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2")
-	goingAnswerMessageQuery = `select m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
-		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3")
+	goingAnswerMessageQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") +
+		` and c.artifact_id is null and coalesce(c.issue_key, '') = $2 and ` + refs.VisibleKind("comment", "c.id::text", "$3")
 )
 
 type goingAnswerItems struct {

@@ -444,7 +444,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
       },
       message: {
         id: deletedMessage.id,
-        read: `/api/v1/issues/${target.key}/messages/${deletedMessage.id}`,
+        read: `/api/v1/comments/${deletedMessage.id}`,
         text: deletedMessageText,
       },
     },

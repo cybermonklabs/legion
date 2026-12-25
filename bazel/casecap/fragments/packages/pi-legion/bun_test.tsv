@@ -1652,7 +1652,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-rewrite","refuses a source with no old-spec.md, naming it, and writes nothing"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","orders the input at full precision, microseconds and nanoseconds, ties in source order"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts a long source question whole"]	65
-["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts the source's input in time order, the messages and answers as alice"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","refuses a source time that is no RFC 3339 time, naming the file"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","writes the fixture and, beside it, seeded.json with each seeded ask's id"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","state","approval is null when no approval request on the spec is open"]	65

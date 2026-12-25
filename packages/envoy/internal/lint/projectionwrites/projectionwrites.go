@@ -10,11 +10,14 @@
 // closure holds. It names every statement that writes a projected table: an insert into or a
 // delete from one, which makes or unmakes a row, and an update of one, held where it sets a column
 // the store states (censustest.ProjectedColumns) or a set list the rule cannot read; an update of
-// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. A held
-// write must sit in a function that a store write covers: one that calls a graphstore writer
-// (graphstoretest.WriteFunctions) itself, or one such a function reaches through its calls, the
-// two then running in one call and so in one transaction. A function's body holds its function
-// literals', as one function.
+// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. A
+// statement a package-level composite literal fills a string field with is held in the function
+// that reads that field, which sends it, as the copy of the moved posts' batch sends the statement
+// of each step its list holds. A held write must sit in a function that a store write covers: one
+// that calls a graphstore writer (graphstoretest.WriteFunctions) itself, or one such a function
+// reaches through its calls, the two then running in one call and so in one transaction; or in a
+// writer UnstatedWriters names, whose rows need no store write, each with its reason. A function's
+// body holds its function literals', as one function.
 //
 // A statement whose table is built at run time (a + chain or a fmt.Sprintf whose table is an
 // expression) is judged by RuntimeTableSites, which names each such site with the projected
@@ -25,7 +28,9 @@
 // rule finds no such write. CoveredAbove names each writer whose store write comes from a caller
 // in a package above it: a root whose closure holds the writer and not the caller takes the
 // writer as covered, and a root that holds the caller reports the entry stale where the caller no
-// longer calls a store writer or no longer reaches the writer.
+// longer calls a store writer or no longer reaches the writer. UnstatedWriters names writers of
+// comments alone, each one CommentsRowWriters names too, which the rule reads first: an entry
+// CommentsRowWriters does not name is reported, and covers nothing.
 package projectionwrites
 
 import (
@@ -43,23 +48,25 @@ import (
 )
 
 // Analyzer reports, in each root pass, each held write of a projected table no store write
-// covers, each write whose table is built at run time that RuntimeTableSites does not name, and
-// each writer of a comments row outside CommentsRowWriters, and each stale entry of the three
-// censuses.
-var Analyzer = newAnalyzer(Census{RuntimeTableSites: RuntimeTableSites, CommentsRowWriters: CommentsRowWriters, CoveredAbove: CoveredAbove})
+// covers outside UnstatedWriters, each write whose table is built at run time that
+// RuntimeTableSites does not name, and each writer of a comments row outside CommentsRowWriters,
+// and each stale entry of the four censuses.
+var Analyzer = newAnalyzer(Census{RuntimeTableSites: RuntimeTableSites, CommentsRowWriters: CommentsRowWriters, CoveredAbove: CoveredAbove,
+	UnstatedWriters: UnstatedWriters})
 
 // Census is what the rule judges by: the module's own (RuntimeTableSites, CommentsRowWriters,
-// CoveredAbove), or a test's.
+// CoveredAbove, UnstatedWriters), or a test's.
 type Census struct {
 	RuntimeTableSites  []RuntimeTableSite
 	CommentsRowWriters []Function
 	CoveredAbove       []Covered
+	UnstatedWriters    []Unstated
 }
 
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "projectionwrites",
-		Doc:      "reports a write of a non-test file that makes, unmakes or sets a projected column of a row of a table censustest.ProjectedColumns names in a function no graphstore write covers, a write whose table is built at run time that projectionwrites.RuntimeTableSites does not name, a writer of a comments row outside projectionwrites.CommentsRowWriters, and a stale entry of those censuses or of projectionwrites.CoveredAbove",
+		Doc:      "reports a write of a non-test file that makes, unmakes or sets a projected column of a row of a table censustest.ProjectedColumns names in a function no graphstore write covers and projectionwrites.UnstatedWriters does not name, a write whose table is built at run time that projectionwrites.RuntimeTableSites does not name, a writer of a comments row outside projectionwrites.CommentsRowWriters, and a stale entry of those censuses or of projectionwrites.CoveredAbove",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, census) },
 	}
@@ -111,7 +118,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	{Function: Function{"internal/dispatch/store/meaning_vectors_owner_repair.go", "store.observeRepairs"}, Verb: "update", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	{Function: Function{"internal/dispatch/store/moved_comment_vectors.go", "store.attachMovedCommentVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	{Function: Function{"internal/dispatch/store/moved_posts_copy.go", "store.owedQueueSteps"}, Verb: "insert into", Table: "queue"},
+	{Function: Function{"internal/dispatch/store/moved_posts_copy.go", "store.owedQueueSteps"}, Verb: "delete from", Table: "queue"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
@@ -137,16 +148,37 @@ var RuntimeTableSites = []RuntimeTableSite{
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a
 // column of it a tuple projects, by the file each is in and the function that issues the
 // statement: the comment create's row, which the comment route and the comment an issue write
-// leaves both queue (queueCommentRow), the comment reply, the seed's batches of comments, each
-// beside the nodes the batch's rows project, and the comment write of the backfill and of the
-// block-index tick.
+// leaves both queue (queueCommentRow), the comment reply, which a session's reply from a delivery
+// callback at a message route writes too, the seed's batches of comments and the inbox reader's
+// direct posts, each beside the nodes its rows project, the comment write of the backfill and of
+// the block-index tick, and the copy of the moved posts' batch, which sends each statement its
+// list of steps holds (movedPostsCopySteps) and writes no node (UnstatedWriters).
 var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
+	{"cmd/dispatch-seed/inbox_reader.go", "main.*seedRun.writeReaderConversations"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
+	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeMessages"},
 	{"going/eval/write.go", "eval.*seedWriter.writeComment"},
 	{"internal/dispatch/refs/comment_nodes.go", "refs.CommentWrite.Queue"},
+	{"internal/dispatch/store/moved_posts_copy.go", "store.tryCopyMovedPostsBatch"},
 }
+
+// Unstated is a writer of comments rows that needs no store write beside them, and why.
+type Unstated struct {
+	Writer Function
+	Reason string
+}
+
+// UnstatedWriters names each writer whose comments rows need no store write beside them, with its
+// reason. Each is one CommentsRowWriters names too. The mirror's SQL functions, which a migration
+// makes, are outside the rule, which reads SQL in Go functions.
+var UnstatedWriters = []Unstated{{
+	Writer: Function{"internal/dispatch/store/moved_posts_copy.go", "store.tryCopyMovedPostsBatch"},
+	Reason: "it sends the copy of the moved posts' statements (movedPostsCopySteps), which carry each message to the " +
+		"comment of its id with no node, as the mirror's functions do: the store census counts such a row apart until " +
+		"release 1's comment pass (graphcensus.WriteOwedObjectNodes) states its node",
+}}
 
 // Covered is a writer whose store write comes from a caller in a package above it, Caller, which
 // reaches it through the call Through names.
@@ -316,19 +348,29 @@ func run(pass *analysis.Pass, census Census) error {
 		}
 	}
 
+	unstated := map[Function]bool{}
+	for _, entry := range census.UnstatedWriters {
+		if slices.Contains(census.CommentsRowWriters, entry.Writer) {
+			unstated[entry.Writer] = true
+			continue
+		}
+		if u, pkg := lookup(entry.Writer); pkg != nil {
+			stale(u, pkg, "projectionwrites.UnstatedWriters names %s, which projectionwrites.CommentsRowWriters does not name: a writer whose rows need no store write is a writer of comments the rule names first, so name it there or drop the entry", entry.Writer)
+		}
+	}
 	commentWrites := map[Function][]write{}
 	for _, w := range found {
 		if !w.held {
 			continue
 		}
+		writer := Function{w.inside.file, w.inside.name}
 		if w.table == "comments" {
-			writer := Function{w.inside.file, w.inside.name}
 			commentWrites[writer] = append(commentWrites[writer], w)
 		}
-		if !covered[w.inside] {
+		if !covered[w.inside] && !unstated[writer] {
 			program.Report(pass, w.pkg.Site(w.at), "%s inside %s, which no store write reaches: a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it. "+
 				"Where a caller in a package above covers it, name it in projectionwrites.CoveredAbove, as {Writer: %s, Caller: <the covering caller>}",
-				w.clause, w.inside.name, Function{w.inside.file, w.inside.name})
+				w.clause, w.inside.name, writer)
 		}
 	}
 	for _, writer := range slices.SortedFunc(maps.Keys(commentWrites), func(a, b Function) int { return strings.Compare(a.String(), b.String()) }) {

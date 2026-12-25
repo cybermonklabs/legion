@@ -8,7 +8,6 @@ import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
@@ -23,7 +22,6 @@ import type {
   IssueAskRow,
   IssueCollaboratorAgent,
   IssueDetails,
-  MessageRead,
 } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
@@ -53,7 +51,6 @@ import {
   KEY,
   keptLines,
   keptReplyLine,
-  messageNode,
   node,
   outline,
   outlineRewritten,
@@ -482,7 +479,7 @@ const REWRITTEN_AGAIN = "The page draws **a single** box, at the foot.";
 
 function messageOutline(): TreeNode {
   const root = outline();
-  return { ...root, children: [...root.children, messageNode("message-1", BOB, "A message")] };
+  return { ...root, children: [...root.children, commentNode("message-1", BOB, "A message")] };
 }
 
 function goneLead(kind: keyof typeof COMPOSER_ANSWER_WORDS.gone_reply.before, author: string) {
@@ -502,8 +499,8 @@ const GONE_TARGETS = [
   {
     drawn: messageOutline,
     gone: () => outlineWithout("message-1", messageOutline()),
-    kept: keptReplyLine("bob", "message"),
-    lead: goneLead("message", "bob"),
+    kept: keptReplyLine("bob", "comment"),
+    lead: goneLead("comment", "bob"),
     name: "a reply kept for a message a read then deletes",
     row: "message-1",
   },
@@ -626,10 +623,10 @@ test("a statement draft that goes takes its kept line with it while drafts kept 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(page.writer().statement?.row).toBe("spec#b-r1"));
   expect({ aimed, back: { field: writeField().value, kept: keptLines() } }).toEqual({
-    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     back: {
       field: "On the first statement",
-      kept: [keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+      kept: [keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     },
   });
 });
@@ -640,6 +637,12 @@ function plannerOutline(): TreeNode {
     ...root,
     children: [...root.children, commentNode("comment-3", PLANNER, "The relay is fixed")],
   };
+}
+
+function plannerThread(): CommentWithTrees {
+  return commentRecord("message-1", BOB, "A message", {
+    mentions: [{ delivery: "steer", session_id: PLANNER.id, target: `session:${PLANNER.id}` }],
+  });
 }
 
 function renderWithPlannerComment() {
@@ -672,6 +675,40 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(key).toBe(KEY);
   expect(input).toEqual({ body: "Thanks", reply_to: "comment-1" });
   expect(draft).toBe("");
+});
+
+test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Ship it."))
+  );
+  reads.comments.push(
+    commentRecord("comment-3", ALICE, "Run the relay checks", {
+      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+    })
+  );
+  const root = outline();
+  const page = renderPage(
+    {},
+    {
+      ...root,
+      children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+    }
+  );
+  await page.press(user, "comment-3", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  expect(writeField().value, "the line wrote the root's mention in front of the words").toBe("");
+  await user.keyboard("/btw Ship it.{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  const [key, input] = createComment.mock.calls[0] ?? [];
+  expect(key).toBe(KEY);
+  expect(input).toEqual({
+    body: "Ship it.",
+    delivery: "btw",
+    mentions: [{ target }],
+    reply_to: "comment-3",
+  });
 });
 
 test("ending a reply to an agent's comment takes the agent's mention out of the box", async () => {
@@ -1372,26 +1409,26 @@ for (const [write, aim, words] of [
     "a reply to bob's message in a thread aimed at the planner",
     async (page, user) => {
       act(() => {
-        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+        page.client.setQueryData(["comments", KEY], [...reads.comments, plannerThread()]);
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a reply to bob's message in a thread aimed at nobody",
     async (page, user) => {
       act(() => {
         page.client.setQueryData(
-          ["issue-messages", KEY],
-          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+          ["comments", KEY],
+          [...reads.comments, { ...plannerThread(), mentions: [] }]
         );
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a question",
@@ -1947,7 +1984,7 @@ test("the target line names the entry by its author and its kind, and draws none
   const page = renderPage({}, messageOutline());
   for (const { author, kind, row, words } of [
     { author: "bob", kind: "comment", row: "comment-1", words: "Earlier words" },
-    { author: "bob", kind: "message", row: "message-1", words: "A message" },
+    { author: "bob", kind: "comment", row: "message-1", words: "A message" },
     { author: "carol", kind: "ask", row: "ask-1", words: "Question ask-1?" },
   ] as const) {
     await page.press(user, row, "r");
@@ -2159,24 +2196,5 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   session_id: "untitled-tester",
   title: null,
 };
-
-function plannerThread(): MessageRead {
-  return {
-    message: {
-      ...messageCorrectionFields(),
-      author: BOB,
-      body: "A message",
-      broadcast_id: null,
-      created_at: "2026-11-05T00:00:00Z",
-      deliveries: [],
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: `session:${PLANNER.id}`,
-    },
-    replies: [],
-  };
-}
 
 const JUST_NOW = "just now";

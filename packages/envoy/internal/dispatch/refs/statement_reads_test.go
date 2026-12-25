@@ -136,12 +136,66 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 			t.Fatalf("store the fixture artifacts' counts of versions: %v", err)
 		}
 	}
+	if slices.Contains(names, "messages") {
+		carryMessages(t, tx)
+	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
+	}
+}
+
+var carryMessagesStatements = []struct{ what, sql string }{
+	{"comments", `
+		with recursive heads (id, head) as (
+			select id, id from messages where in_reply_to is null
+			union all
+			select m.id, h.head from messages m join heads h on m.in_reply_to = h.id
+		)
+		insert into comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
+		                      broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
+		                      replies_to_quote, replies_to_occurrence, moved)
+		select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(h.head, m.id),
+		       mirror_message_owner(coalesce(h.head, m.id)), mirror_message_carried_role(coalesce(h.head, m.id)),
+		       m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
+		       m.edited_at, m.deleted_at, m.deleted_by, m.replies_to_quote, m.replies_to_occurrence, true
+		from messages m left join heads h on h.id = m.id`},
+	{"comment_blocks", `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at,
+		                            changed_revision, changed_at, removed_at)
+		select b.message_id, b.block_id, regexp_replace(b.node_id, '^message/', 'comment/'), b.position, b.type,
+		       b.text_sha256, b.excerpt, b.created_at, b.made_at, 1, b.changed_at, b.removed_at
+		from message_blocks b`},
+	{"comment_block_state", `
+		insert into comment_block_state (comment_id, revision, next_block)
+		select b.message_id, 1, max(coalesce(substring(b.block_id from '^b([0-9]+)$')::integer, 0)) + 1
+		from message_blocks b group by b.message_id`},
+	{"comment_block_refs", `
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
+		select r.message_id, r.block_id, regexp_replace(r.from_node, '^message/', 'comment/'), r.to_kind, r.to_id, r.kind,
+		       r.created_at, r.source_seq
+		from message_block_refs r join messages m on m.id = r.message_id where m.issue_key is not null`},
+	{"refs", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq, excerpt_block_id, excerpt_text,
+		                  excerpt_version)
+		select 'comment', r.from_id, r.to_kind, r.to_id, r.kind, r.created_at, r.source_seq, r.excerpt_block_id,
+		       r.excerpt_text, r.excerpt_version
+		from refs r join messages m on m.id::text = r.from_id where r.from_kind = 'message' and m.issue_key is not null`},
+}
+
+func carryMessages(t testing.TB, tx pgx.Tx) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+		t.Fatalf("set the mirror's guard: %v", err)
+	}
+	for _, statement := range carryMessagesStatements {
+		if _, err := tx.Exec(ctx, statement.sql); err != nil {
+			t.Fatalf("carry the fixture's messages to %s: %v", statement.what, err)
+		}
 	}
 }
 

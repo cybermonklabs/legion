@@ -26,8 +26,6 @@ var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text
 
 const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
 
-const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is_primary`
-
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
@@ -93,18 +91,8 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			from asks k `+askScopeJoin+`
 			left join artifacts s on s.id = `+askScope+`
 			where k.id = `+key+askVisible+docVisible, args.values...)
-	case "comment":
+	case "comment", "message":
 		return commentScope(ctx, q, who, id)
-	case "message":
-		messageVisible := args.andVisible(who, "message", `m.id::text`)
-		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
-		row = q.QueryRow(ctx, `
-			select s.id::text,
-			       m.issue_key,
-			       null::text,
-			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			from messages m `+messageScopeJoin+`
-			where m.id = `+key+messageVisible+docVisible, args.values...)
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -253,10 +241,6 @@ var pendingCommentScopeQuery = `
 	)
 	` + commentScopeSelect + ` from c ` + commentOwnScopeJoin + ` ` + commentSpecJoin
 
-const pendingMessageScopeQuery = `
-	with m (issue_key) as (select $1::text)
-	select s.id::text from m ` + messageScopeJoin
-
 func pendingScope(ctx context.Context, q store.Queryer, kind string, source PendingSource) (string, error) {
 	switch kind {
 	case "ask":
@@ -275,8 +259,6 @@ func pendingScope(ctx context.Context, q store.Queryer, kind string, source Pend
 		}
 		meta, err := commentScope(ctx, q, nil, next)
 		return meta.Document, err
-	case "message":
-		return scopeRow(q.QueryRow(ctx, pendingMessageScopeQuery, source.IssueKey))
 	}
 	return "", nil
 }
@@ -356,8 +338,6 @@ var scopeSourcesQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 

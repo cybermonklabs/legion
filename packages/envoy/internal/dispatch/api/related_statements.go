@@ -14,23 +14,41 @@ var (
 	relatedKeywordQuery          = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
-	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
-	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
-	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
-	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
-	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+	relatedMeaningQuery, relatedMeaningScopedQuery, relatedMeaningJoinedQuery,
+	relatedMeaningExcludingQuery, relatedMeaningScopedExcludingQuery, relatedMeaningJoinedExcludingQuery = relatedMeaningQueries(nil)
+	relatedKeywordStatement  = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+	relatedMeaningStatements = relatedStatements{
+		meaning:       relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery},
+		meaningScoped: relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery},
+		meaningJoined: relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery},
+	}
 )
+
+func relatedMeaningQueries(extra []searchCommentArm) (plain, scoped, joined, excluding, scopedExcluding, joinedExcluding string) {
+	query := func(exclude string, seen int, scope meaningProjectScope) string {
+		return relatedQOpener(seen) + relatedTermWeights(12) +
+			buildSearchMeaningBody(relatedKeywordLegs, relatedFusedSQL, exclude, seen, scope, searchSince, 0, extra)
+	}
+	return query("", relatedMeaningSeen, meaningEveryProject),
+		query("", relatedMeaningSeen, meaningOneProject),
+		query("", relatedMeaningSeen, meaningOneProjectJoined),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
+}
+
+type relatedStatements struct {
+	meaning, meaningScoped, meaningJoined relatedStatement
+}
+
+func newRelatedStatements(extra []searchCommentArm) relatedStatements {
+	plain, scoped, joined, excluding, scopedExcluding, joinedExcluding := relatedMeaningQueries(extra)
+	return relatedStatements{
+		meaning:       relatedStatement{plain: plain, excluding: excluding},
+		meaningScoped: relatedStatement{plain: scoped, excluding: scopedExcluding},
+		meaningJoined: relatedStatement{plain: joined, excluding: joinedExcluding},
+	}
+}
 
 type relatedStatement struct {
 	plain     string

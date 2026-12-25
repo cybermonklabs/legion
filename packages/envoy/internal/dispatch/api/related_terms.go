@@ -54,9 +54,7 @@ union all
 select k.search from asks k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 var searchTermItemsTSStat = strings.ReplaceAll(searchTermItemsSQL, "{project}", "%1$L")
 
@@ -90,11 +88,7 @@ const searchTermQueuedItemSQL = `
     select k.search, true from asks k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
-    union all
-    select m.search, true from messages m
-      join issues i on i.key = m.issue_key
-     where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
+     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1`
 
 const searchTermStatsStep = `
 with snapshot as materialized (
@@ -112,6 +106,7 @@ changed as (
   select distinct on (kind, ` + searchTermQueueItemKeySQL + `)
          kind, issue_key, artifact_id, item_id, old_search
     from queued
+   where kind <> 'message'
    order by kind, ` + searchTermQueueItemKeySQL + `, id
 ),
 held as (
@@ -365,10 +360,6 @@ own_items as (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
-  union all
-  select m.search from messages m cross join totals t
-    join issues i on i.key = m.issue_key
-   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
 ),
 own_counts as (
   select u.lexeme, count(*) as n
@@ -420,9 +411,7 @@ select p.lexeme from probe p
                  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
                   and k.issue_key is distinct from $3
-                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
+                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))`
 
 var (
 	relatedDigitsLexeme = regexp.MustCompile(`^[0-9[:punct:]]+$`)

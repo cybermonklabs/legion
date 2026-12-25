@@ -216,10 +216,10 @@ func eventRead(handler http.Handler, path, eventType string) quoteRead {
 }
 
 func frameRead(listener *quoteListener) quoteRead {
-	return quoteRead{"its delivery frame's message.created", func(t *testing.T, id string) []byte {
+	return quoteRead{"its delivery frame's comment.created", func(t *testing.T, id string) []byte {
 		t.Helper()
 		return testwait.Until(t, "the relay's delivery frame of "+id, func() ([]byte, bool) {
-			payloads := eventsAbout(listener.frames(t), "message.created", id)
+			payloads := eventsAbout(listener.frames(t), "comment.created", id)
 			if len(payloads) == 0 {
 				return nil, false
 			}
@@ -290,11 +290,13 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 	commentPage := getThreadPageRead(handler, "/api/v1/issues/"+issue+"/comments?order=activity")
 	commentPostReads := append([]quoteRead{commentPage}, commentReads...)
-	messageReads := []quoteRead{
-		getRead(handler, "GET /api/v1/issues/{key}/messages/{id}", "/api/v1/issues/"+issue+"/messages/{id}"),
-		getRead(handler, "GET /api/v1/issues/{key}/messages", "/api/v1/issues/"+issue+"/messages"),
-		getThreadPageRead(handler, "/api/v1/issues/"+issue+"/messages?order=activity"),
-		eventRead(handler, issueFeed, "message.answered"),
+	messageReads := func(event string) []quoteRead {
+		return []quoteRead{
+			getRead(handler, "GET /api/v1/issues/{key}/messages/{id}", "/api/v1/issues/"+issue+"/messages/{id}"),
+			getRead(handler, "GET /api/v1/issues/{key}/messages", "/api/v1/issues/"+issue+"/messages"),
+			getThreadPageRead(handler, "/api/v1/issues/"+issue+"/messages?order=activity"),
+			eventRead(handler, issueFeed, event),
+		}
 	}
 	post := func(path string, input map[string]any) func(*testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
@@ -348,12 +350,12 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		{
 			name: "POST /api/v1/issues/{key}/messages",
 			send: post(issueMessages, withQuote(map[string]any{"body": "On the message's second alpha.", "in_reply_to": message}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: quoting(quotedWord, 1), reads: messageReads, edited: true,
+			want: quoting(quotedWord, 1), reads: messageReads("comment.created"), edited: true,
 		},
 		{
 			name: "POST /api/v1/messages/{id}/reply",
 			send: bearer("/api/v1/messages/"+targeted+"/reply", withQuote(map[string]any{"body": "The session on the second alpha."}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: quoting(quotedWord, 1), reads: messageReads, edited: true,
+			want: quoting(quotedWord, 1), reads: messageReads("comment.answered"), edited: true,
 		},
 		{
 			name: "POST /api/v1/agents/{session_id}/messages",
@@ -388,7 +390,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		{
 			name: "a quote past the 480th character of a message block",
 			send: post(issueMessages, withQuote(map[string]any{"body": "On the far word.", "in_reply_to": message}, "in_reply_to_block", "b2", "zarquonfar", -1)),
-			want: quoting("zarquonfar", 0), reads: messageReads, edited: true,
+			want: quoting("zarquonfar", 0), reads: messageReads("comment.created"), edited: true,
 		},
 		{
 			name: "a reply naming a block and quoting none of it",
@@ -581,14 +583,6 @@ type quotedReply struct {
 	repeat  func(t *testing.T) *httptest.ResponseRecorder
 }
 
-func (r quotedReply) table() string {
-	switch r.answers {
-	case "comment", "document comment", "ask":
-		return "comments"
-	}
-	return "messages"
-}
-
 func newQuotedPosts(t *testing.T) *quotedPosts {
 	t.Helper()
 	handler, database, listener := newQuoteHandler(t)
@@ -690,15 +684,12 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 	return f
 }
 
-func deleteAsAnOlderBuild(t *testing.T, database *store.Store, table, id string) {
+func deleteAsAnOlderBuild(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	statement := `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1`
-	if table == "comments" {
-		statement = `update comments set body = '', suggestion = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1`
-	}
-	tag, err := database.Pool.Exec(context.Background(), statement, id)
+	tag, err := database.Pool.Exec(context.Background(),
+		`update comments set body = '', suggestion = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1`, id)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("mark %s %s deleted: %d rows (%v), want 1", table, id, tag.RowsAffected(), err)
+		t.Fatalf("mark comment %s deleted: %d rows (%v), want 1", id, tag.RowsAffected(), err)
 	}
 }
 
@@ -735,9 +726,9 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
 			t.Fatalf("delete the %s message: status=%d body=%s, want 409 NOT_AN_ISSUE_MESSAGE", issueless, refused.Code, refused.Body.String())
 		}
-		deleteAsAnOlderBuild(t, f.database, "messages", f.posts[issueless])
+		deleteAsAnOlderBuild(t, f.database, f.posts[issueless])
 	}
-	deleteAsAnOlderBuild(t, f.database, "comments", f.posts["document comment"])
+	deleteAsAnOlderBuild(t, f.database, f.posts["document comment"])
 
 	get := func(path string) func(*testing.T) []byte {
 		return func(t *testing.T) []byte {
@@ -807,7 +798,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		var quote *string
 		var occurrence *int
 		if err := f.database.Pool.QueryRow(context.Background(),
-			`select replies_to_quote, replies_to_occurrence from `+stored.table()+` where id = $1`, stored.id,
+			`select replies_to_quote, replies_to_occurrence from comments where id = $1`, stored.id,
 		).Scan(&quote, &occurrence); err != nil || quote == nil || *quote != quotedWord || occurrence == nil || *occurrence != 1 {
 			t.Fatalf("the %s reply's stored quote = %v at %v (%v), want %q at 1", name, quote, occurrence, err, quotedWord)
 		}
@@ -825,9 +816,9 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		{"the creation, written before the delete", issueFeed, "comment.created", "comment", []quotedWords{kept}},
 		{"an edit before the delete and one after it", issueFeed, "comment.edited", "comment", []quotedWords{kept, unquoted}},
 		{"the callback's creation", issueFeed, "comment.answered", "callback", []quotedWords{kept}},
-		{"the creation, written before the delete", issueFeed, "message.answered", "message", []quotedWords{kept}},
-		{"an edit before the delete and one after it", issueFeed, "message.edited", "message", []quotedWords{kept, unquoted}},
-		{"the session's reply, written before the delete", issueFeed, "message.answered", "session", []quotedWords{kept}},
+		{"the creation, written before the delete", issueFeed, "comment.created", "message", []quotedWords{kept}},
+		{"an edit before the delete and one after it", issueFeed, "comment.edited", "message", []quotedWords{kept, unquoted}},
+		{"the session's reply, written before the delete", issueFeed, "comment.answered", "session", []quotedWords{kept}},
 		{"the creation, written before an older build's delete", documentFeed, "comment.created", "document", []quotedWords{kept}},
 		{"an edit after an older build's delete", documentFeed, "comment.edited", "document", []quotedWords{unquoted}},
 	} {
@@ -844,7 +835,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	deleteIssueMessage(t, handler, standingMessageReply, "alice")
 	for _, own := range []struct{ created, deleted, id string }{
 		{"comment.created", "comment.deleted", standingReply},
-		{"message.answered", "message.deleted", standingMessageReply},
+		{"comment.created", "comment.deleted", standingMessageReply},
 	} {
 		created := feedPayloads(t, handler, issueFeed, own.created, own.id)
 		if len(created) != 1 {

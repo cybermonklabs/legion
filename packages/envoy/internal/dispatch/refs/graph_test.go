@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -276,15 +277,6 @@ const mainLoadAskNodes = `
 		order by t.version limit 1
 	) first on true
 		where k.id::text = any($1)`
-
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
-const mainLoadMessageNodes = `
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
-		from messages m
-		left join issues i on i.key = m.issue_key
-		where m.id::text = any($1)`
 
 // mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
 // document at the other end of an edge, and for the blocks a document's read lists edges at
@@ -628,9 +620,13 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 }
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order, compared by main's six
-// fields. The head's statement answers dependency_kind besides, which only a depends_on edge
-// carries: a row of any other kind that carries one fails.
+// and none of read.hidden, and the head's rows are main's as this build reads them, in order,
+// compared by main's six fields. This build lists no edge that starts at a message or at one of
+// its blocks, whose comment with the same id and its blocks hold it (releaseOneEdge), and reads a
+// message, or a block of one, as that comment or its block (movedPostTarget): main's rows of the
+// comment beside the message's own, an edge at a block of the message listed at the comment's
+// block of the same id. The head's statement answers dependency_kind besides, which only a
+// depends_on edge carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
@@ -648,6 +644,15 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
+	want = releaseOneRows(want)
+	if twin, args, ok := commentTwinRead(read); ok {
+		for index := range want {
+			want[index].atBlock = commentSpelling(want[index].atBlock)
+		}
+		twinRows, _ := edgeStatementRows(t, q, recordedStatement{sql: twin, args: args})
+		want = append(want, releaseOneRows(twinRows)...)
+		slices.SortFunc(want, inStatementOrder)
+	}
 	got, kinds := edgeStatementRows(t, q, read.statement)
 	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
@@ -660,6 +665,51 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
 		}
 	}
+}
+
+// releaseOneRows is rows without those whose source is a message or a block of one.
+func releaseOneRows(rows []edgeKey) []edgeKey {
+	return slices.DeleteFunc(rows, func(key edgeKey) bool {
+		return key.otherKind == string(ItemMessage) || key.otherKind == ItemMessage.BlockKind()
+	})
+}
+
+// commentTwinRead is main's statement and arguments for the comment, or the comment's block, that
+// read's message or block of a message is, and false for a read of any other kind.
+func commentTwinRead(read edgesRead) (string, []any, bool) {
+	args := slices.Clone(read.mainArgs)
+	switch read.query.Kind {
+	case string(ItemMessage):
+		args[0] = string(ItemComment)
+		return mainEdgesInComment, args, true
+	case ItemMessage.BlockKind():
+		args[0], args[1] = ItemComment.BlockKind(), commentSpelling(args[1].(string))
+		return read.main, args, true
+	}
+	return "", nil, false
+}
+
+// commentSpelling is the node id of a block of a message as the block of its comment, and any
+// other id as it is.
+func commentSpelling(id string) string {
+	if rest, ok := strings.CutPrefix(id, string(ItemMessage)+"/"); ok {
+		return string(ItemComment) + "/" + rest
+	}
+	return id
+}
+
+// inStatementOrder is the order readEdgeRows sorts the in statement's rows in: created_at
+// descending, then kind, other_kind, other_id and at_block, a null at_block last.
+func inStatementOrder(left, right edgeKey) int {
+	nullLast := func(key edgeKey) int {
+		if key.atBlock == "" {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), cmp.Compare(left.kind, right.kind),
+		cmp.Compare(left.otherKind, right.otherKind), cmp.Compare(left.otherID, right.otherID),
+		cmp.Compare(nullLast(left), nullLast(right)), cmp.Compare(left.atBlock, right.atBlock))
 }
 
 // edgeRowsDifference names how got differs from want: the rows only one of them answered, or,
@@ -957,10 +1007,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
 		item := ItemKind(query.Kind)
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatalf("the count case reads no blocks of kind %q: %v", query.Kind, err)
-		}
+		tables := testTables(t, item)
 		blockKind = item.BlockKind()
 		blocks = `select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
 	}
@@ -1337,7 +1384,7 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	if position == nil {
 		removedAt = at
 	}
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	if kind == ItemMessage {
 		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, at, removedAt, at)
 	} else {
@@ -1410,7 +1457,7 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
 	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at
@@ -1753,7 +1800,10 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	subject.hidden = append(subject.hidden, edgeAt("part_of", subject.blockKind, gone, "", at))
 	w.cite(&subject, &edgesSubject{})
 
-	replies := repliesFrom(kind)
+	replies := ItemComment
+	if kind == ItemMessage {
+		replies = ItemMessage
+	}
 	for _, block := range []string{subject.blocks[0], "", subject.gone} {
 		row := edgesItem{issue: new("CORE-1")}
 		var named *string

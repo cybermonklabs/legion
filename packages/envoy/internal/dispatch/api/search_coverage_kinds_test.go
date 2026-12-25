@@ -29,7 +29,7 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID},
 		{"sextant", "comment", corpus.commentID},
 		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
+		{"compass", "comment", corpus.messageID},
 		{"instruments", "issue", corpus.issueKey},
 	} {
 		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
@@ -41,7 +41,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
-	seedSearchCorpus(t, handler)
+	seedCoverageCorpus(t, handler, database)
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 
@@ -162,7 +162,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
-	corpus := seedSearchCorpus(t, handler)
+	corpus := seedCoverageCorpus(t, handler, database)
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)

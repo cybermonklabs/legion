@@ -46,7 +46,13 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => 
   };
 });
 const DECISIONS = decisionsBody as IssueDecisions;
-const CHANGES: readonly Comment[] = changesBody;
+// Captured from a server of the release before `direct_session_id` and `broadcast_id`; each
+// comment reads as one on the decisions document, of no direct conversation.
+const CHANGES: readonly Comment[] = changesBody.map((change) => ({
+  ...change,
+  direct_session_id: null,
+  broadcast_id: null,
+}));
 const COVERAGE: IssueCoverage = coverageBody;
 const REPLIES: MyRepliesResponse = {
   ...myRepliesBody,

@@ -12,6 +12,7 @@ import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { movedMessage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -19,7 +20,7 @@ import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { ApiError, api } from "../../../api/client";
-import type { Agent, Message } from "../../../api/types";
+import type { Agent, CommentWithTrees, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
@@ -38,7 +39,7 @@ function messageRoot(words: string) {
 
 const ROOT = messageRoot("Can the list show");
 
-const CREATED = messageCreatedBody as unknown as Message;
+const CREATED: CommentWithTrees = movedMessage(messageCreatedBody as unknown as Message);
 
 const WORDS = "Under the root.";
 
@@ -73,15 +74,16 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-describe("the message boxes of an opened record (R10, R15)", () => {
-  test("a live party that advertises no delivery mode: each message box of an opened record says that a send to it records a failed attempt, and the send goes as before", async () => {
+describe("the reply boxes of an opened agent thread's record (R10, R15)", () => {
+  test("a live party that advertises no delivery mode: each reply box of an opened agent thread's record says that a send to it records a failed attempt, and the send goes as before", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise as never);
     const client = signedInAsReader(newQueryClient());
     seedTarget(client, [plannerAgent({ capabilities: [] })]);
+    states.mockImplementation(statesOf([plannerAgent({ capabilities: [] })]));
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {
       await openBoxes(user);
@@ -89,10 +91,12 @@ describe("the message boxes of an opened record (R10, R15)", () => {
         ["at the foot", "foot"],
         ["under the root", ROOT.id],
       ] as const) {
-        expect(
-          box(which)?.textContent ?? "",
-          `the box ${where} says nothing of a party that takes no message`
-        ).toMatch(FAILED_ATTEMPT);
+        await waitFor(() =>
+          expect(
+            box(which)?.textContent ?? "",
+            `the box ${where} says nothing of a party that takes no message`
+          ).toMatch(FAILED_ATTEMPT)
+        );
       }
       await user.type(
         within(box(ROOT.id) as HTMLElement).getByRole("textbox", { name: CONTROL_LABELS.reply }),
@@ -106,14 +110,12 @@ describe("the message boxes of an opened record (R10, R15)", () => {
           KEY,
           {
             body: WORDS,
-            delivery: ROOT.deliveries?.[0]?.delivery,
-            in_reply_to: ROOT.id,
-            target: ROOT.target,
+            delivery: "steer",
+            mentions: [{ target: ROOT.target }],
+            reply_to: ROOT.id,
           },
         ],
       ]);
-      expect(api.listAgents, "opening the record read the registry").not.toHaveBeenCalled();
-      expect(states, "opening the record read the registry").not.toHaveBeenCalled();
       await act(async () => answered.resolve(CREATED));
       await waitFor(() => expect(box(ROOT.id), "the box stays once sent").toBeUndefined());
     } finally {
@@ -127,25 +129,23 @@ describe("the message boxes of an opened record (R10, R15)", () => {
   const SILENT: readonly (readonly [string, (client: QueryClient) => Promise<void> | void])[] = [
     [
       "the session that holds the thread's role advertises Send",
-      (client) => seedTarget(client, [plannerAgent()]),
+      (client) => {
+        seedTarget(client, [plannerAgent()]);
+        states.mockImplementation(statesOf([plannerAgent()]));
+      },
     ],
     [
       "no listed session holds the thread's role, beside a listed session that takes no message",
-      (client) => seedTarget(client, [plannerAgent({ capabilities: [], roles: [] })]),
-    ],
-    ["the registry was never read", () => undefined],
-    [
-      "the registry's last read failed, and the client keeps the rows of the read before, whose holder of the role takes no message",
-      async (client) => {
-        seedTarget(client, [plannerAgent({ capabilities: [] })]);
-        states.mockRejectedValueOnce(new Error("The listener did not answer."));
-        await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
-        states.mockClear();
+      (client) => {
+        const unheld = [plannerAgent({ capabilities: [], roles: [] })];
+        seedTarget(client, unheld);
+        states.mockImplementation(statesOf(unheld));
       },
     ],
+    ["the registry lists no session", () => undefined],
   ];
   for (const [registry, seed] of SILENT) {
-    test(`no message box of an opened record warns where ${registry}`, async () => {
+    test(`no reply box of an opened agent thread's record warns where ${registry}`, async () => {
       const window = stubWindow(1440);
       answerThreads();
       const user = userEvent.setup();
@@ -158,14 +158,33 @@ describe("the message boxes of an opened record (R10, R15)", () => {
           document.querySelector("[data-thread-record]")?.textContent ?? "",
           "a box warned of a party that nothing shows takes no message"
         ).not.toMatch(FAILED_ATTEMPT);
-        expect(api.listAgents, "opening the record read the registry").not.toHaveBeenCalled();
-        expect(states, "opening the record read the registry").not.toHaveBeenCalled();
       } finally {
         drawn.done();
         window.restore();
       }
     });
   }
+
+  test("a reply box of an opened agent thread's record keeps the warning of the last answered party read while the registry's reads fail", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const client = signedInAsReader(newQueryClient());
+    seedTarget(client, [plannerAgent({ capabilities: [] })]);
+    states.mockRejectedValue(new Error("The listener did not answer."));
+    await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
+    const drawn = drawThreads(threadsAt(ROOT.id), { client });
+    try {
+      await openBoxes(user);
+      for (const which of ["foot", ROOT.id]) {
+        await waitFor(() => expect(box(which)?.textContent ?? "").toMatch(FAILED_ATTEMPT));
+      }
+      expect(states, "the box read the party's state again").toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
 });
 
 test.each([
@@ -180,8 +199,8 @@ test.each([
   const window = stubWindow(1440);
   answerThreads();
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<Message>();
-  const create = spyOn(api, "createMessage").mockReturnValue(answer.promise);
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  const create = spyOn(api, "createComment").mockReturnValue(answer.promise);
   const client = signedInAsReader(newQueryClient());
   const drawn = drawThreads(threadsAt(ROOT.id), { client });
   try {
@@ -202,12 +221,12 @@ test.each([
   }
 });
 
-test("Retry hands the focus on at its press", async () => {
+test("Retry hands the focus to Send while the reply is out, then to Reply once it lands", async () => {
   const window = stubWindow(1440);
   answerThreads();
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<Message>();
-  const create = spyOn(api, "createMessage")
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  const create = spyOn(api, "createComment")
     .mockRejectedValueOnce(new ApiError(403, { error: "Send refused." }))
     .mockReturnValue(answer.promise);
   const client = signedInAsReader(newQueryClient());
@@ -224,6 +243,10 @@ test("Retry hands the focus on at its press", async () => {
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
+    expect(composer.getByRole("button", { name: "Sending…" })).toHaveFocus();
+    await act(async () => answer.resolve(CREATED));
+    await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
+    await afterFrameAndTasks();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
     expect<(Element | null)[]>(replies).toContain(document.activeElement);
   } finally {
@@ -244,8 +267,8 @@ test.each([
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const answer = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answer.promise);
+    const answer = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answer.promise);
     const client = signedInAsReader(newQueryClient());
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {

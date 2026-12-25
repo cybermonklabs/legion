@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "envoy_stored_at": {},
+    "first_handling": {
+      "type": "string"
+    },
+    "plugin_receipt_to_accept_ms": {},
+    "state": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

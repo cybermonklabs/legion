@@ -1,12 +1,10 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
-import type { Agent, MessageDeliveryMode } from "../../api/types";
+import type { Agent } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -14,13 +12,11 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { AgentName, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   type BroadcastPlan,
@@ -31,20 +27,18 @@ import {
 import type { BroadcastSend } from "./broadcast-queue";
 
 const composerLineLayout =
-  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-4 short:col-start-1 short:max-h-4";
+  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-1 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-3 short:col-start-1 short:max-h-4";
 const COMPACT_RECIPIENTS_SHOWN = 1;
 
 export function BroadcastComposer({
   agents,
   body,
   chosenOpen: pageChosenOpen,
-  delivery,
   fieldRef,
   held = false,
   issuePicker,
   mode,
   onBody,
-  onDelivery,
   onChosenOpen,
   pageFoot = false,
   selected,
@@ -53,7 +47,6 @@ export function BroadcastComposer({
   agents: readonly Agent[];
   body: string;
   chosenOpen?: boolean;
-  delivery: MessageDeliveryMode;
   fieldRef?: Ref<MentionFieldHandle | null>;
   held?: boolean;
   issuePicker?: ReactNode;
@@ -61,7 +54,6 @@ export function BroadcastComposer({
     | {
         kind: "broadcast";
         composed: ComposedBroadcast;
-        defaulted: boolean;
         onSend: (send: BroadcastSend, plan: BroadcastPlan) => void;
       }
     | {
@@ -71,7 +63,6 @@ export function BroadcastComposer({
         onSend: () => void;
       };
   onBody: (body: string) => void;
-  onDelivery: (delivery: MessageDeliveryMode) => void;
   onDeselect: (sessionID: string) => void;
   onChosenOpen?: (open: boolean) => void;
   pageFoot?: boolean;
@@ -80,34 +71,14 @@ export function BroadcastComposer({
   const isBroadcast = mode.kind === "broadcast";
   const plan = isBroadcast ? mode.composed.plan : undefined;
   const hasExclusions = plan !== undefined && plan.excluded.length > 0;
-  const [modeListOpen, setModeListOpen] = useState(false);
   const [ownChosenOpen, setOwnChosenOpen] = useState(false);
   const chosenOpen = pageChosenOpen ?? ownChosenOpen;
-  const asideOnly =
-    isBroadcast && mode.defaulted && delivery === "aside"
-      ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
-          return (
-            selected.has(agent.session_id) &&
-            capabilities.includes("aside") &&
-            !capabilities.includes("btw")
-          );
-        })
-      : [];
-  const asideLine: AgentPart[] = [
-    "Sending as Aside: ",
-    ...asideOnly.flatMap((agent, index): AgentPart[] => [
-      ...(index === 0 ? [] : [" and "]),
-      { sessionId: agent.session_id, storedTitle: agent.title },
-    ]),
-    ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
-  ];
   const text = useAgentText(selected);
   const limitRefusal = isBroadcast ? null : mode.limitRefusal;
   const limitNotice = limitRefusal === null ? null : [limitRefusal];
   const sendState: BroadcastSendState =
-    plan !== undefined
-      ? broadcastSendState(plan, delivery, body)
+    plan !== undefined && mode.kind === "broadcast"
+      ? broadcastSendState(plan, mode.composed.input.delivery, mode.composed.input.body)
       : {
           label: `Send to ${selected.size}`,
           notice: limitNotice,
@@ -122,12 +93,7 @@ export function BroadcastComposer({
       mode.onSend();
     } else {
       mode.onSend(
-        {
-          input: mode.composed.input,
-          key: mode.composed.key,
-          picked: !mode.defaulted,
-          selected: [...selected],
-        },
+        { input: mode.composed.input, key: mode.composed.key, selected: [...selected] },
         mode.composed.plan
       );
     }
@@ -136,26 +102,12 @@ export function BroadcastComposer({
   useFootInset(sectionRef, pageFoot, "page");
   const compact = useMediaQuery(NARROW_OR_SHORT_VIEWPORT_QUERY);
   const noticeWarns = sendState.refusalOnNotice || hasExclusions;
-  const noticeTakesAside = !sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0;
-  const noticeNamesAgent =
-    noticeTakesAside || sendState.notice?.some((part) => typeof part !== "string") === true;
+  const noticeNamesAgent = sendState.notice?.some((part) => typeof part !== "string") === true;
   const noticeClass = `${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`;
   const notice =
-    sendState.notice === null ? (
-      asideOnly.length > 0 ? (
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null
-    ) : noticeNamesAgent ? (
+    sendState.notice === null ? null : noticeNamesAgent ? (
       <p className={noticeClass} id={noticeId} tabIndex={-1}>
         <AgentParts parts={sendState.notice} />
-        {noticeTakesAside ? (
-          <>
-            {" "}
-            <AgentParts parts={asideLine} />
-          </>
-        ) : null}
       </p>
     ) : (
       <section aria-label="Notice for this send" className={noticeClass}>
@@ -173,7 +125,7 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
       <h2
@@ -183,7 +135,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2 [&>li]:min-w-0 [&>li]:max-w-full"
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
@@ -224,28 +176,6 @@ export function BroadcastComposer({
           );
         })}
       </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
-        {}
-        <MultiSelect
-          ariaDisabled={held}
-          emptyMessage="No mode matches that."
-          label="Delivery mode"
-          mode="single"
-          onOpenChange={(next) => setModeListOpen(next && !held)}
-          onPick={(picked) => {
-            if (held) return;
-            const next = deliveryMode(picked);
-            if (next !== undefined && next !== delivery) onDelivery(next);
-          }}
-          open={modeListOpen}
-          optionLabel={capabilityLabel}
-          options={DELIVERY_CAPABILITIES}
-          searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
-          value={delivery}
-        />
-      </div>
       {issuePicker === undefined ? null : (
         <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
       )}
@@ -272,7 +202,7 @@ export function BroadcastComposer({
       {notice}
       <RefusableButton
         busy={held ? "Sending…" : undefined}
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
+        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-3"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
         onPress={send}
         refusal={refusal}

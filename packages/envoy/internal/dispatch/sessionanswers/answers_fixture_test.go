@@ -228,6 +228,11 @@ func (f *answersFixture) writeItems() answersItems {
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
+	answer := f.message(fixtureMessage{author: reader, body: "I am.", target: new("session:" + answersReader), inReplyTo: direct, at: minutes(23)})
+	f.messageCreated(answer)
+	followUp := f.message(fixtureMessage{author: alice, body: "Then resize the pool.", target: new("session:" + answersReader), inReplyTo: answer, at: minutes(22)})
+	f.messageCreated(followUp)
+	f.messageDelivery(followUp, answersReader, "btw", "sent", minutes(22))
 	return items
 }
 

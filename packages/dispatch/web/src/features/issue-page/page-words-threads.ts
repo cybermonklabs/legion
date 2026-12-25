@@ -14,8 +14,6 @@ export const THREADS_WORDS = freeze({
   kinds: {
     ask: "Question",
     comment: "Comment",
-    message: "Message",
-    message_to: "Message to",
     text: "Comment on text",
   },
   daemon: "Legion daemon",

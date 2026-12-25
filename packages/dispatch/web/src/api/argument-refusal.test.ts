@@ -39,9 +39,9 @@ const refusals: readonly Refusal[] = [
     method: "markThreadRead",
   },
   {
-    call: (api) => api.createAgentMessage("", { body: "Ready?", delivery: "btw" }, bounds),
-    message: "/api/v1/agents/{session_id}/messages has no value for {session_id}",
-    method: "createAgentMessage",
+    call: (api) => api.createDirectPost("", { body: "Ready?", delivery: "btw" }, bounds),
+    message: "/api/v1/agents/{session_id}/comments has no value for {session_id}",
+    method: "createDirectPost",
   },
   {
     call: (api) => api.putDocumentRead("", 3, bounds),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,9 +44,6 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if err != nil {
 		return nil, err
 	}
-	if !tables.revisions() {
-		return nil, fmt.Errorf("read the block nodes of a %q: its revisions are not recorded", string(kind))
-	}
 	maker := "t.author"
 	if tables.makers {
 		maker = "coalesce(b.made_by, t.author)"
@@ -54,6 +52,10 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	part := "''"
 	if kind == ItemAsk {
 		part = "b.type"
+	}
+	owned := ""
+	if kind == ItemComment {
+		owned = " and (t.issue_key is not null or t.artifact_id is not null)"
 	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
@@ -64,7 +66,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
-		where b.node_id = any($1) and ($2 or b.position is not null)
+		where b.node_id = any($1) and ($2 or b.position is not null)`+owned+`
 		and `+seen, ids, includeRemoved, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
@@ -115,91 +117,92 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return blocks, rows.Err()
 }
 
-func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
-	rows, err := q.Query(ctx, `
-		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
-		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
-		       `+ItemMessage.postMarkColumns("m")+`
-		from message_blocks b
-		join messages m on m.id = b.message_id
-		left join issues i on i.key = m.issue_key
-		`+storedJoin+`
-		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+seen, ids, VisibilityArg(who))
+func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	asked := make(map[string]string, len(ids))
+	comments := make([]string, 0, len(ids))
+	for _, id := range ids {
+		comment := movedPostBlockNode(id)
+		asked[comment] = id
+		comments = append(comments, comment)
+	}
+	blocks, err := itemBlockNodes(ctx, q, who, ItemComment, comments, false)
 	if err != nil {
-		return fmt.Errorf("load message block nodes: %w", err)
+		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var nodeID, blockID, excerpt, messageID, project string
-		var issueKey *string
-		var author []byte
-		var madeAt, changedAt time.Time
-		var stored StoredNode
-		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
-			&stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
-			return fmt.Errorf("scan message block node: %w", err)
-		}
-		authors, err := storedActor(author)
-		if err != nil {
-			return fmt.Errorf("decode the author of message block %s: %w", nodeID, err)
-		}
-		node := model.GraphNode{
-			Kind:      "block",
-			ID:        nodeID,
-			BlockID:   blockID,
-			IssueKey:  issueKey,
-			Project:   project,
-			Ref:       BlockRef(itemRef("message", issueKey, project, "", messageID), blockID),
-			MadeBy:    authors,
-			MadeAt:    &madeAt,
-			ChangedBy: authors,
-			ChangedAt: &changedAt,
-			Parent:    itemParent("message", issueKey, project, "", messageID),
-			EditedAt:  marks.editedAt,
-		}
-		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
-			return fmt.Errorf("message block node %s: %w", nodeID, err)
-		}
-		setStored(&node, stored)
-		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
+	for _, block := range blocks {
+		nodes[[2]string{kind, asked[block.node.ID]}] = resolvedNode{GraphNode: block.node, text: block.excerpt, documentName: block.documentName}
 	}
-	return rows.Err()
+	return nil
+}
+
+func movedPostBlockNode(nodeID string) string {
+	if rest, found := strings.CutPrefix(nodeID, string(ItemMessage)+"/"); found {
+		return string(ItemComment) + "/" + rest
+	}
+	return nodeID
 }
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
+	switch kind {
+	case ItemComment, ItemMessage:
+		texts, err := commentBlockTexts(ctx, q, []string{movedPostBlockNode(nodeID)})
+		if err != nil {
+			return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
+		}
+		return texts[movedPostBlockNode(nodeID)], nil
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return "", err
 	}
-	if tables.revisions() {
-		var current string
-		if err := q.QueryRow(ctx, `
-			select coalesce((select t.text from `+tables.blocks+` b
-			                 join `+tables.texts+` t on t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
-			                 where b.node_id = $1 order by t.revision desc limit 1), '')`, nodeID).Scan(&current); err != nil {
-			return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
-		}
-		return current, nil
+	var current string
+	if err := q.QueryRow(ctx, `
+		select coalesce((select t.text from `+tables.blocks+` b
+		                 join `+tables.texts+` t on t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
+		                 where b.node_id = $1 order by t.revision desc limit 1), '')`, nodeID).Scan(&current); err != nil {
+		return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
 	}
-	var position int
-	var sum, excerpt, body string
-	err = q.QueryRow(ctx, `
-		select b.position, b.text_sha256, b.excerpt, m.body
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.node_id = $1 and b.position is not null`, nodeID).Scan(&position, &sum, &excerpt, &body)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the text of message block %s: %w", nodeID, err)
-	}
-	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
+	return current, nil
 }
 
-func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
+const commentBlockTextsQuery = `
+	select b.node_id, b.position, b.text_sha256, b.excerpt, c.id::text, c.body, recorded.text
+	from comment_blocks b
+	join comments c on c.id = b.comment_id
+	left join comment_block_texts recorded
+	  on recorded.comment_id = b.comment_id and recorded.block_id = b.block_id and recorded.revision = b.changed_revision
+	where b.node_id = any($1) and b.position is not null and c.deleted_at is null`
+
+func commentBlockTexts(ctx context.Context, q store.Queryer, nodes []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, commentBlockTextsQuery, nodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	texts := make(map[string]string, len(nodes))
+	split := map[string][]itemblocks.Block{}
+	for rows.Next() {
+		var nodeID, sum, excerpt, commentID, body string
+		var position int
+		var recorded *string
+		if err := rows.Scan(&nodeID, &position, &sum, &excerpt, &commentID, &body, &recorded); err != nil {
+			return nil, err
+		}
+		if recorded != nil {
+			texts[nodeID] = *recorded
+			continue
+		}
+		blocks, held := split[commentID]
+		if !held {
+			blocks = itemblocks.Split(body)
+			split[commentID] = blocks
+		}
+		texts[nodeID] = commentBlockText(blocks, position, sum, excerpt)
+	}
+	return texts, rows.Err()
+}
+
+func commentBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
 	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
 		return blocks[position].Text
 	}
@@ -223,21 +226,63 @@ type ItemBlockRevision struct {
 }
 
 func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
+	if kind == ItemMessage {
+		kind = ItemComment
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemBlockRevision{}, err
 	}
 	var read ItemBlockRevision
 	var removed *int
-	if err := q.QueryRow(ctx, `
-		select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
-		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
-		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
-	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
-		return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
+	if kind != ItemComment {
+		if err := q.QueryRow(ctx, `
+			select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
+			       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
+			       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
+		`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
+			return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
+		}
+		if removed != nil {
+			read.RemovedRevision = *removed
+		}
+		return read, nil
+	}
+	var deleted bool
+	var position, changed *int
+	var sum, excerpt *string
+	var body string
+	var recorded *string
+	err = q.QueryRow(ctx, `
+		select coalesce(s.revision, 0), c.deleted_at is not null, b.position, b.changed_revision, b.text_sha256, b.excerpt, c.body, recorded.text,
+		       `+itemBlockTextAtSQL(tables, "c.id", "$2", "$3::bigint")+`,
+		       `+itemRemovedAtSQL(tables, "c.id", "$2")+`
+		from comments c
+		left join comment_block_state s on s.comment_id = c.id
+		left join comment_blocks b on b.comment_id = c.id and b.block_id = $2
+		left join comment_block_texts recorded on recorded.comment_id = c.id and recorded.block_id = $2 and recorded.revision = b.changed_revision
+		where c.id = $1::uuid
+	`, itemID, blockID, revision).Scan(&read.Current, &deleted, &position, &changed, &sum, &excerpt, &body, &recorded, &read.Text, &removed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ItemBlockRevision{}, nil
+	}
+	if err != nil {
+		return ItemBlockRevision{}, fmt.Errorf("read block %q of comment %s at revision %d: %w", blockID, itemID, revision, err)
 	}
 	if removed != nil {
 		read.RemovedRevision = *removed
+	}
+	switch {
+	case deleted:
+		read.Text = nil
+	case position != nil && *changed <= revision:
+		if recorded == nil {
+			text := commentBlockText(itemblocks.Split(body), *position, *sum, *excerpt)
+			recorded = &text
+		}
+		read.Text = recorded
+	case position == nil && revision >= read.Current:
+		read.Text = nil
 	}
 	return read, nil
 }
@@ -251,9 +296,6 @@ func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revis
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
-	}
-	if !tables.revisions() {
-		return nil, fmt.Errorf("read %s block texts: its revisions are not recorded", kind)
 	}
 	nodes := make([]string, 0, len(revisions))
 	items := make([]string, 0, len(revisions))

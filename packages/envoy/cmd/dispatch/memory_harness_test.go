@@ -442,6 +442,9 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		if err != nil {
 			t.Fatalf("write the block index a starting server would write: %v", err)
 		}
+		if _, err := service.ReconcileMovedPosts(ctx); err != nil {
+			t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+		}
 		cursors = tick.Cursor
 		documents += tick.Documents
 		items += tick.Items
@@ -702,7 +705,7 @@ func noBlockIndexPass(window string, opened time.Time) error {
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+		if !strings.Contains(line, "dispatch: block index") && !strings.Contains(line, "dispatch: moved posts") {
 			continue
 		}
 		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
@@ -733,8 +736,8 @@ func reportMemoryWindowError(t *testing.T, name string, err error) {
 	t.Helper()
 	var timeout *blockIndexLeaseTimeout
 	if errors.As(err, &timeout) {
-		t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
-			docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)
+		t.Errorf("the block-index loop held its leases %q for more than %s, so this window could not be measured with its ticks held off:\n%s",
+			blockIndexLoopLeases, blockIndexLeaseWait, timeout.output)
 	}
 	if name == "" {
 		t.Error(err)

@@ -39,8 +39,3 @@ var pendingAsk = "insert into asks (id) values ($1)" // want `^threadwrites: api
 func forwardComment(t tx) {
 	queueCommentRow(t, "c") // want `^threadwrites: api/comment_create\.go#forwardComment queueCommentRow writes into a thread, and`
 }
-
-// relayMessage stores a message through createStoredMessage, with no entry.
-func (s *server) relayMessage(t tx) {
-	s.createStoredMessage(t, "m") // want `^threadwrites: api/comment_create\.go#relayMessage createStoredMessage writes into a thread, and`
-}

@@ -141,13 +141,13 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
 
   const events = await getIssueEvents(issue.key, { limit: 100 });
   const first = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "First yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "First yesterday"
   );
   const second = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Second yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "Second yesterday"
   );
   const third = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Third today"
+    (event) => event.type === "comment.created" && event.payload.body === "Third today"
   );
   const created = events.find((event) => event.type === "issue.created");
   if (first === undefined || second === undefined || third === undefined || created === undefined) {

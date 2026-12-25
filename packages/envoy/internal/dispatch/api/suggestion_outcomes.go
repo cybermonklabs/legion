@@ -73,7 +73,6 @@ update write_suggestions ws
             and (k.issue_key = p.source_issue_key or k.artifact_id = p.source_artifact_id)))
          or (r.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id::text = r.from_id
             and (c2.issue_key = p.source_issue_key or c2.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'message' and exists(select 1 from messages m where m.id::text = r.from_id and m.issue_key = p.source_issue_key))
        )
      limit 1
   ) c on true

@@ -74,9 +74,6 @@ with project_issues as (
 	union all
 	select m.login from public.comments c join public.item_person_mentions m on m.comment_id = c.id
 	where c.deleted_at is null and (c.issue_key in (select key from project_issues) or c.artifact_id in (select id from project_documents))
-	union all
-	select m.login from project_issues i join public.messages p on p.issue_key = i.key
-	join public.item_person_mentions m on m.message_id = p.id where p.deleted_at is null
 )
 select distinct p.email from named join public.people p on p.email = named.email
 where $3::text[] is null or p.email = any($3)`

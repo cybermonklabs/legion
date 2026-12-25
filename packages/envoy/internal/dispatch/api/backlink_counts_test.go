@@ -250,8 +250,8 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	if citing.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", citing.Code, citing.Body.String())
 	}
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, plain).ID, nil)
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, citing).ID, []model.ChangedReference{
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, plain).ID, nil)
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, citing).ID, []model.ChangedReference{
 		{Kind: "issue", ID: target.Key},
 		{Kind: "ask", ID: askID, IssueKey: &targetKey},
 	})
@@ -352,7 +352,7 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("message citing malformed references: status=%d body=%s", message.Code, message.Body.String())
 	}
-	requireReferencesChanged(t, handler, issue.Key, "message.created", decodeBody[writtenRecord](t, message).ID, nil)
+	requireReferencesChanged(t, handler, issue.Key, "comment.created", decodeBody[writtenRecord](t, message).ID, nil)
 
 	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Also citing " + malformed + ".",
@@ -746,7 +746,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
 
 	ask := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks", map[string]any{
 		"question": "Is " + notesRef + " current?",

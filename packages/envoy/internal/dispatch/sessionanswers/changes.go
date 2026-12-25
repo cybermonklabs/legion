@@ -155,26 +155,27 @@ const cursorCheckQuery = `
 	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
-// and decline, 'comment' and 'message'. It reads two sources.
+// and decline, and 'comment'. A message a build before release 1 writes is the comment with the
+// same id, so each event of a message names that comment. It reads two sources.
 //
 // The events after the cursor's event $1 up to the horizon $2, read along the primary key, of any
 // type and any actor: every event whose payload names an item or what an item renders from. An
 // ask's events name the ask (its answer, its decline, its wording, its owner), and an
 // ask.edited or a change of its followers names every comment in its thread too, which renders
 // the ask's question and whether the session owns the ask; a comment's or a suggestion's events
-// name the comment, and a mention's receipt (comment.delivery) the comment it delivered; a
-// message's events name the message and the message it replies to, whose command outcome a reply
-// decides, and a delivery's receipt, an accept and a withdrawal name the message delivered. The
-// read names an event's items whoever wrote it and wherever the outbox published it, so it is held
-// to no topic: the edit of a comment a mention delivered reaches only the comment's route, and a
-// retraction a document's settlement writes reaches only the ask's followers, yet either changes
-// what a session the comment or the answer reached reads. Which items are the session's is the
-// render's to say (renderQuery, reachQuery).
+// name the comment, and a mention's receipt (comment.delivery), an accept and a withdrawal the
+// comment delivered; a message's events name its comment and the comment it replies to, whose
+// command outcome a reply decides, and a message delivery's receipt, an accept and a withdrawal
+// name the comment delivered. The read names an event's items whoever wrote it and wherever the
+// outbox published it, so it is held to no topic: the edit of a comment a mention delivered
+// reaches only the comment's route, and a retraction a document's settlement writes reaches only
+// the ask's followers, yet either changes what a session the comment or the answer reached reads.
+// Which items are the session's is the render's to say (renderQueries, reachQueries).
 //
 // The session's own events, the session $5 their actor, change items their payloads name only
-// through a row: a follow-up under a command's waiting notice decides the command's outcome, so
-// a message the session writes names its parent's in_reply_to too, read through messages; a
-// comment the session writes in an ask's thread makes the session a follower of the ask
+// through a row: a follow-up under a command's waiting notice decides the command's outcome, so a
+// post the session writes names the post its parent answers too, read through comments; a comment
+// the session writes in an ask's thread makes the session a follower of the ask
 // (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
@@ -208,21 +209,21 @@ var touchedQuery = `
 		select 'thread', payload->>'ask_id' from logged where type in ('ask.follower_added', 'ask.follower_removed')
 		union all
 		select 'comment', payload->>'id' from logged
-		where (type like 'comment.%' and type <> 'comment.delivery') or type like 'suggestion.%'
+		where (type like 'comment.%' and type not in ('comment.delivery', 'comment.accepted', 'comment.withdrawn'))
+		   or type like 'suggestion.%'
+		   or type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
 		union all
-		select 'comment', payload->>'comment_id' from logged where type = 'comment.delivery'
+		select 'comment', payload->>'comment_id' from logged
+		where type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn')
 		union all
-		select 'message', payload->>'id' from logged
-		where type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
+		select 'comment', payload->>'in_reply_to' from logged where type in ('message.created', 'message.answered')
 		union all
-		select 'message', payload->>'in_reply_to' from logged where type in ('message.created', 'message.answered')
-		union all
-		select 'message', payload->>'message_id' from logged
+		select 'comment', payload->>'message_id' from logged
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
-		select 'message', p.in_reply_to::text
-		from own o join messages p on p.id::text = o.payload->>'in_reply_to'
-		where o.type in ('message.created', 'message.answered') and p.in_reply_to is not null
+		select 'comment', p.answers::text
+		from own o join comments p on p.id::text = coalesce(o.payload->>'answers', o.payload->>'in_reply_to')
+		where o.type in ('message.created', 'message.answered', 'comment.created', 'comment.answered') and p.answers is not null
 		union all
 		select k.kind, o.payload->>'ask_id'
 		from own o cross join (values ('ask'), ('thread')) k(kind)
@@ -232,8 +233,7 @@ var touchedQuery = `
 		union all
 		select 'thread', payload->>'id' from own where type like 'ask.%'
 		union all
-		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
-		            when e.type = 'comment.created' then 'comment' else 'message' end,
+		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask' else 'comment' end,
 		       e.payload->>'id'
 		from events e
 		where ` + destinationTest("$3", "$4") + ` and e.id <= $1
@@ -244,20 +244,20 @@ var touchedQuery = `
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
-// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
-// index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
-// (migration 0030), events_comment_created_id, events_message_state. reached says whether the
-// event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
-// session's topic $3). The test sits in the select list, and touchedSources materializes these rows
-// before it reads it, so none of it reaches the scan, whose where clause then implies the
-// predicate of no other partial index of events that it could AND in and read whole: a where
-// clause that held the person's actor implies those of events_person_words_destinations and
-// events_person_words_with_declines, which hold the session's whole window, and one that held the
-// asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which
-// holds every ask turn of every issue.
+// $4 the touched asks and $5 the touched comments, each kind through the index of its events'
+// payload ids, by the types of that index's predicate: events_ask_payload_id (migration 0030),
+// events_comment_created_id, and events_message_state for the events of a message a build before
+// release 1 writes, whose id is its comment's. reached says whether the event is one of the queries'
+// S1 for the session (destinationTest, with the window's start $2 and the session's topic $3). The
+// test sits in the select list, and touchedSources materializes these rows before it reads it, so
+// none of it reaches the scan, whose where clause then implies the predicate of no other partial
+// index of events that it could AND in and read whole: a where clause that held the person's actor
+// implies those of events_person_words_destinations and events_person_words_with_declines, which
+// hold the session's whole window, and one that held the asks' types to ask.answered and
+// ask.resolved implies that of events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$4") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$6")
+		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")
 
 // touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
 func touchedEventsOf(types, ids string) string {
@@ -268,67 +268,58 @@ func touchedEventsOf(types, ids string) string {
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
-// touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
-// touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
-// touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
-// touched messages $6.
+// touchedFilter holds the delivery arms of itemSources to the touched comments $6: the mentions
+// and the failed receipts, both read by comment_deliveries' primary key.
 var touchedFilter = sourceFilter{
-	mentions:       ` and cd.comment_id = any($7::uuid[])`,
-	deliveries:     ` and md.message_id = any($8::uuid[])`,
-	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
+	mentions:       ` and cd.comment_id = any($6::uuid[])`,
+	failedReceipts: ` and failed.comment_id = any($6::uuid[])`,
 }
 
-// touchedSources is the sources of query held to the touched items: $1 the session, $2 the
-// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedEvents,
+// touchedSources is the sources of the queries held to the touched items: $1 the session, $2 the
+// window's start, $3 the session's topic, and $4 to $6 the touched items (touchedEvents,
 // touchedFilter). Its destination arm is the touched events that reached the session.
-func touchedSources(commandOutcomes bool) string {
+func touchedSources(reader readerFlags) string {
 	return `
 	with touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
 		select type, id, resolution from touched_events where reached
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, touchedFilter)
+	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, touchedFilter)
 }
 
-// renderStatement renders the touched items the session's list holds, as query renders its
-// window: every row query would read for a touched item, and no other.
-func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
+// renderStatement renders the touched items the session's list holds, as queries render its
+// window: every row the reader's query would read for a touched item, and no other.
+func renderStatement(reader readerFlags) string {
+	return touchedSources(reader) + itemRows("$7", false, reader) + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
 // name that a person wrote, whatever the list renders of it, since the list renders a person's
 // words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
-// or a message is read by its id through comments_id_text or messages_id_text for its author.
-// A reached item the caller may read, but the list does not render, is one it no longer holds.
-func reachStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + `
+// is read by its id through comments_id_text for its author. A reached item the caller may read,
+// but the list does not render, is one it no longer holds (Change.Removed).
+func reachStatement(reader readerFlags) string {
+	return touchedSources(reader) + `
 	select x.kind, x.id
 	from (
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
 	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
-	where ` + readablePost("$9", false) + `
+	where ` + readablePost("$7", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
-	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
+	select 'comment', x.id
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and ` + readableComment("$7", false) + `
 	union all
-	select 'message', x.id
-	from (
-		select id from message_ids
-		union all
-		select id from failed_receipt_ids
-	) x join messages m on m.id::text = x.id
-	left join issues i on i.key = m.issue_key
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
+	select 'comment', s.id
+	from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and ` + readableComment("$7", false)
 }
 
 var (
-	renderQuery        = renderStatement(false)
-	commandRenderQuery = renderStatement(true)
-	reachQuery         = reachStatement(false)
-	commandReachQuery  = reachStatement(true)
+	renderQueries = statementsOf(renderStatement)
+	reachQueries  = statementsOf(reachStatement)
 )
 
 // Changes is session's after read: what changed in its answers since the read that took the
@@ -347,7 +338,8 @@ var (
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes, targetedComments bool) (Change, error) {
+	reader := readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments}
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -365,7 +357,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, reader)
 		return err
 	})
 	if err != nil {
@@ -416,11 +408,11 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 
 // touchedItems are the ids touchedQuery named, by kind.
 type touchedItems struct {
-	asks, comments, messages []string
+	asks, comments []string
 }
 
 func (t touchedItems) empty() bool {
-	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
+	return len(t.asks) == 0 && len(t.comments) == 0
 }
 
 // readTouched lists the items touchedQuery names after after, up to upTo. It re-reads late
@@ -449,8 +441,6 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 			touched.asks = append(touched.asks, id)
 		case "comment":
 			touched.comments = append(touched.comments, id)
-		case "message":
-			touched.messages = append(touched.messages, id)
 		}
 		return nil
 	}); err != nil {
@@ -459,8 +449,8 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 	return touched, nil
 }
 
-// renderTouched renders touched as List does (renderQuery) and names each touched item the session
-// reached that the render left out (reachQuery), in kind and id order (compareRefs).
+// renderTouched renders touched as List does (renderQueries) and names each touched item the
+// session reached that the render left out (reachQueries), in kind and id order (compareRefs).
 //
 // Both statements run under their generic plans, for the transaction alone (plan_cache_mode
 // force_generic_plan): planning the render costs several times running it for a few touched
@@ -468,14 +458,11 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
-	render, reach := renderQuery, reachQuery
-	if commandOutcomes {
-		render, reach = commandRenderQuery, commandReachQuery
-	}
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, reader readerFlags) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+	render, reach := renderQueries.of(reader), reachQueries.of(reader)
 	arguments := []any{
 		session, since, contracts.LegacyAgentSubject(session),
-		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
+		touched.asks, touched.comments, uuids(touched.comments),
 		access.VisibilityArgument(viewer),
 	}
 	batch := &pgx.Batch{}

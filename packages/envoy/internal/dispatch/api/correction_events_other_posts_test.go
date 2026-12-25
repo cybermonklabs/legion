@@ -14,31 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
-	t.Helper()
-	routes := map[refs.ItemKind]string{}
-	for _, declared := range routeRegistry {
-		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
-			continue
-		}
-		path := declared.Pattern
-		kind := refs.ItemKind(declared.ID.Kind)
-		if _, _, err := postHistoryOwner(kind); err != nil {
-			continue
-		}
-		if held, twice := routes[kind]; twice {
-			t.Fatalf("two routes delete a %s, %s and %s: give the second posts of its own", kind, held, path)
-		}
-		routes[kind] = path
-	}
-	return routes
-}
-
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
-	routes := correctionDeleteRoutes(t)
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -109,38 +88,40 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	type madePost struct {
 		name, id, author string
 		kind             refs.ItemKind
+		route            string
 		words            []string
 		froze            string
 		standing         bool
 	}
+	const messageRoute, commentRoute = "/api/v1/messages/{id}", "/api/v1/comments/{id}"
 	posts := []madePost{
-		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemMessage,
-			words: []string{"zarquonmessagereply"}, froze: "zarquonmessageroot"},
-		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemMessage,
+		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
+			words: []string{"zarquonmessagereply"}},
+		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageblockreply"}, froze: "zarquonmessageroot"},
-		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentreply"}},
-		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentblockreply"}, froze: "zarquoncommentroot"},
-		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonaskreply"}, froze: "zarquonaskoption"},
-		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemMessage,
+		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageroot"}},
-		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentroot"}},
-		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonanchored"}},
-		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonsuggestion", "zarquonsuggestedwords"}},
-		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonacceptedbody"}},
-		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoninsertbody"}},
-		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonquoter"}},
-		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentreply"}, froze: "zarquondocumentroot"},
-		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentroot"}},
 		{name: "the ask", id: ask.ID, kind: refs.ItemAsk,
 			words: []string{"zarquonaskquestion", "zarquonaskoption"}, standing: true},
@@ -171,9 +152,9 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 			continue
 		}
 		before := lastEventID(t, database)
-		path := strings.Replace(routes[post.kind], "{id}", post.id, 1)
+		path := strings.Replace(post.route, "{id}", post.id, 1)
 		if response := dispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
-			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, routes[post.kind], response.Code, response.Body.String())
+			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, post.route, response.Code, response.Body.String())
 		}
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id

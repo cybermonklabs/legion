@@ -18,10 +18,16 @@ import (
 )
 
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.changeThreadFollower(w, r, true)
 }
 
 func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.changeThreadFollower(w, r, false)
 }
 
@@ -206,13 +212,21 @@ type commentThreadFollowers struct {
 }
 
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	if !s.readsProjectOf(w, r, s.projectOfComment, missing) {
+	direct, _, _, _, err := s.directPostOwner(ctx, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !direct && !s.readsProjectOf(w, r, s.projectOfComment, missing) {
 		return
 	}
 	root, askID, err := threadRootOf(ctx, pool, id)

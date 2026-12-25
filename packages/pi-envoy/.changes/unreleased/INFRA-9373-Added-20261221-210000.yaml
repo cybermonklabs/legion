@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  A person's Send or Aside to the session's direct conversation, now a comment, is taken as the
+  person's own turn at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`, and the body
+  Dispatch stored is injected. Where the frame has the listener's first-handling proof, the take
+  sends it as `first_handling` with its key as the Idempotency-Key, so Dispatch takes a post more
+  than a minute after its delivery request when the listener saw this session receive it within
+  the past minute, as it takes a direct message. While a process without the route answers no
+  route, the take is sent again after about 1, 2 and 4 s. A take, of a post or of a direct
+  message, now waits on Dispatch up to 18.75 s, not 10 s, before the frame arrives as a card.
+  Stop withdraws a taken post that waits in the host's queue as it withdraws a direct message: the
+  stopped answer names it, it never becomes a turn, and the `envoy-stop-withdrawn` entry lists it.
+  The post's card, its BTW answer and its take record name the post as a message's do. A comment's
+  answer goes to `POST /api/v1/comments/{id}/direct-replies` when its frame names a direct
+  conversation as the post's owner or names no owner, and to the comment reply route otherwise.
+  The take of every Dispatch delivery, a comment that mentions the session on an issue or a
+  document included, is recorded by its post's id, as a card, a BTW answer or a turn. A
+  controller checks a person's direct post against Dispatch's stored copy by reading the post as
+  the session it was sent to.
+time: 2026-12-21T21:00:00Z
+custom:
+    Issue: INFRA-9373

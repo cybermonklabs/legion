@@ -1,6 +1,11 @@
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  AgentCommentRow,
+  AgentConversationRead,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts";
 
-import type { Comment } from "../api/types";
+import type { Comment, CommentWithTrees, MessageRead, MessageWithTrees } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 
@@ -8,18 +13,22 @@ export function commentDeliveryFields(): Pick<
   Comment,
   | "answers"
   | "artifact_id"
+  | "broadcast_id"
   | "deleted_at"
   | "deleted_by"
   | "deliveries"
+  | "direct_session_id"
   | "mentions"
   | "reply_block"
 > {
   return {
     answers: null,
     artifact_id: null,
+    broadcast_id: null,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     mentions: [],
     reply_block: null,
   };
@@ -53,4 +62,91 @@ export function commentThreadPage(comments: readonly Comment[]): CommentThreadPa
       right.comment.id.localeCompare(left.comment.id)
   );
   return { before: null, remaining: 0, threads: rows };
+}
+
+export function movedMessage(
+  message: MessageWithTrees,
+  root: MessageWithTrees = message
+): CommentWithTrees {
+  const isRoot = message.id === root.id;
+  const target = root.target;
+  const firstMode = root.deliveries?.[0]?.delivery ?? "steer";
+  const direct =
+    root.issue_key === null && target?.startsWith("session:") === true
+      ? target.slice("session:".length)
+      : null;
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    answers: isRoot ? null : message.in_reply_to,
+    ask_id: null,
+    author: message.author,
+    body: message.body,
+    ...(message.body_tree === undefined ? {} : { body_tree: message.body_tree }),
+    broadcast_id: message.broadcast_id,
+    created_at: message.created_at,
+    deleted_at: message.deleted_at,
+    deleted_by: message.deleted_by,
+    direct_session_id: direct,
+    deliveries: (message.deliveries ?? []).map((attempt) => ({
+      ...(attempt.accepted_as === null ? {} : { accepted_as: attempt.accepted_as }),
+      ...(attempt.accepted_at === null ? {} : { accepted_at: attempt.accepted_at }),
+      attempt: attempt.attempt,
+      comment_id: message.id,
+      created_at: attempt.created_at,
+      delivery: attempt.delivery,
+      duplicate: attempt.duplicate,
+      envelope_id: attempt.envelope_id,
+      error: attempt.error,
+      reply_id: attempt.reply_id,
+      resolve_error: null,
+      session_id: attempt.session_id,
+      state: attempt.state,
+      target: target ?? "",
+      ...(attempt.withdrawn_at == null ? {} : { withdrawn_at: attempt.withdrawn_at }),
+    })),
+    edited_at: message.edited_at,
+    id: message.id,
+    issue_key: message.issue_key,
+    mentions: isRoot && target !== null ? [{ delivery: firstMode, session_id: null, target }] : [],
+    reply_block: message.reply_block,
+    reply_to: isRoot ? null : root.id,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+export function movedThreadPage(page: MessageThreadPage): CommentThreadPage {
+  return {
+    before: page.before,
+    remaining: page.remaining,
+    threads: (page.threads ?? []).map((row) => ({
+      comment: movedMessage(row.message),
+      last_activity_at: row.last_activity_at,
+      replies: (row.replies ?? []).map((reply) => movedMessage(reply, row.message)),
+    })),
+  };
+}
+
+export function movedThreads(threads: readonly MessageRead[]): CommentWithTrees[] {
+  return threads.flatMap((read) => [
+    movedMessage(read.message),
+    ...(read.replies ?? []).map((reply) => movedMessage(reply, read.message)),
+  ]);
+}
+
+export function agentRow(read: AgentConversationRead): AgentCommentRow {
+  const root = read.message;
+  return {
+    ...movedMessage(root),
+    replies: (read.replies ?? []).map((reply) => ({
+      ...movedMessage(reply, root),
+      ...(reply.send_request_key === undefined ? {} : { send_request_key: reply.send_request_key }),
+    })),
+    ...(root.send_request_key === undefined ? {} : { send_request_key: root.send_request_key }),
+    unread: read.unread ?? false,
+  };
 }

@@ -123,6 +123,7 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 
 type idPrefixRoute struct {
 	kind         string
+	listed       string
 	path         func(id string) string
 	wholeID      func(t *testing.T, response *httptest.ResponseRecorder) string
 	shortStatus  int
@@ -133,8 +134,9 @@ type idPrefixRoute struct {
 func idPrefixRoutes() []idPrefixRoute {
 	return []idPrefixRoute{
 		{
-			kind: "ask",
-			path: func(id string) string { return "/api/v1/asks/" + id },
+			kind:   "ask",
+			listed: "ask",
+			path:   func(id string) string { return "/api/v1/asks/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					Ask struct {
@@ -147,8 +149,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "comment",
-			path: func(id string) string { return "/api/v1/comments/" + id },
+			kind:   "comment",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/comments/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					Comment struct {
@@ -161,8 +164,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "message",
-			path: func(id string) string { return "/api/v1/messages/" + id },
+			kind:   "message",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[messageRead](t, response).Message.ID
 			},
@@ -171,8 +175,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "artifact",
-			path: func(id string) string { return "/api/v1/artifacts/" + id },
+			kind:   "artifact",
+			listed: "artifact",
+			path:   func(id string) string { return "/api/v1/artifacts/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					ID string `json:"id"`
@@ -229,10 +234,10 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			}
 			for nth, candidate := range ambiguous.Candidates {
 				want := chosenID(prefixes.two, nth+1)
-				if candidate.Kind != route.kind || candidate.ID != want {
-					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, want)
+				if candidate.Kind != route.listed || candidate.ID != want {
+					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, want)
 				}
-				wantRef := "dispatch://" + fixture.issue + "/" + route.kind + "/" + want
+				wantRef := "dispatch://" + fixture.issue + "/" + route.listed + "/" + want
 				if route.kind == "artifact" {
 					wantRef = fmt.Sprintf("dispatch://%s/artifact/notes-%d-md", fixture.issue, nth+1)
 				}
@@ -369,14 +374,14 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
 	}
 	for _, route := range []struct {
-		kind, path string
-		tree       bool
+		kind, listed, path string
+		tree               bool
 	}{
-		{"ask", "/api/v1/asks/a0000002", true},
-		{"comment", "/api/v1/comments/c0000002", true},
-		{"message", "/api/v1/messages/d0000002", true},
-		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
-		{"artifact", "/api/v1/artifacts/f0000002", false},
+		{"ask", "ask", "/api/v1/asks/a0000002", true},
+		{"comment", "comment", "/api/v1/comments/c0000002", true},
+		{"message", "comment", "/api/v1/messages/d0000002", true},
+		{"block", "block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
+		{"artifact", "artifact", "/api/v1/artifacts/f0000002", false},
 	} {
 		t.Run(route.kind, func(t *testing.T) {
 			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, false) {
@@ -385,8 +390,8 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 				}
 			}
 			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, true) {
-				if candidate.Kind != route.kind {
-					t.Fatalf("candidate %+v, want a %s", candidate, route.kind)
+				if candidate.Kind != route.listed {
+					t.Fatalf("candidate %+v, want a %s", candidate, route.listed)
 				}
 				if !route.tree {
 					if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
@@ -966,6 +971,8 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state":   {body: map[string]any{"state": "accepted", "actor": sessionActor()}, bearer: true},
+	"POST /api/v1/comments/{id}/direct-replies":              {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
 	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
 	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},

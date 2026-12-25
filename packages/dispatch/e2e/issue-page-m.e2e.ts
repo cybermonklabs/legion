@@ -48,10 +48,9 @@ import {
   createHandoff,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   createProjectDocument,
-  deleteMessage,
+  deleteComment,
   editArtifact,
   editAsk,
   editComment,
@@ -186,7 +185,6 @@ import {
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
-import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -280,33 +278,33 @@ const PERSON_IN_DAEMON_THREAD = "A person answers the daemon in its thread.";
 
 async function seedHistoryThreads() {
   const seeded = await seedConversationState();
-  const root = await createMessage(
+  const root = await createComment(
     seeded.key,
     { body: "The daemon moved the planner's claim to its new session." },
     daemonOf(PROJECT)
   );
-  const reply = await createMessage(
+  const reply = await createComment(
     seeded.key,
-    { body: "The new planner session holds the claim now.", in_reply_to: root.id },
+    { body: "The new planner session holds the claim now.", reply_to: root.id },
     asPlanner
   );
-  const note = await createMessage(
+  const note = await createComment(
     seeded.key,
     { body: "A note to the issue's people: the plan waits on its review." },
     asPlanner
   );
-  const toReviewer = await createMessage(
+  const toReviewer = await createComment(
     seeded.key,
     {
       body: "Reviewer, the plan's second task waits on you.",
       delivery: "btw",
-      target: "role:reviewer",
+      mentions: [{ target: "role:reviewer" }],
     },
     asPlanner
   );
-  const answer = await createMessage(
+  const answer = await createComment(
     seeded.key,
-    { body: "Read it: the second task stands.", in_reply_to: toReviewer.id },
+    { body: "Read it: the second task stands.", reply_to: toReviewer.id },
     asReviewerAgent
   );
   return {
@@ -338,19 +336,19 @@ test("the conversation is the outline and the history is in the panel", async ({
       seeded.betweenAgents.root,
       seeded.betweenAgents.reply,
     ];
-    const threadsOnly = [
+    const agentsOnly = [
       seeded.daemonMessage,
       seeded.note,
       seeded.betweenAgents.root,
       seeded.betweenAgents.reply,
     ];
-    for (const id of turns.filter((turn) => !threadsOnly.includes(turn))) {
+    for (const id of turns.filter((turn) => !agentsOnly.includes(turn))) {
       await expect(nodeRow(page, id), `${id} is not one node of the outline`).toHaveCount(1);
     }
-    for (const id of threadsOnly) {
+    for (const id of agentsOnly) {
       await expect(
         nodeRow(page, id),
-        `${id} is a node of the outline, though Threads draws it`
+        `${id} is a node of the outline, though only agents wrote in its thread`
       ).toHaveCount(0);
     }
     const daemonTurns = [seeded.daemonThread.root, seeded.daemonThread.reply];
@@ -367,7 +365,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     await openDetails(page);
     await expect(await newestHistoryEntry(page)).toHaveAttribute(
       "data-history-entry",
-      `thread:${seeded.daemonThread.root}`
+      `thread:${seeded.betweenAgents.root}`
     );
     await expect(
       marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
@@ -392,8 +390,11 @@ test("the conversation is the outline and the history is in the panel", async ({
     await newestHistoryEntry(page);
     const events = await allEvents(seeded.key);
     await readHistoryDown(page, seeded.key, events.length, (control) => control.click(), "gone");
-    for (const id of turns) {
+    for (const id of turns.filter((turn) => !agentsOnly.includes(turn))) {
       await expect(historyItem(page, id), `${id} is drawn in the history too`).toHaveCount(0);
+    }
+    for (const id of agentsOnly) {
+      await expect(historyItem(page, id), `${id} is not drawn in the history once`).toHaveCount(1);
     }
 
     const seqs = (
@@ -403,7 +404,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     ).filter((seq) => seq > 0);
     expect(seqs, "the history is not newest first").toEqual([...seqs].sort((a, b) => b - a));
     const drawn = new Set(seqs);
-    const outlined = new Set(turns);
+    const outlined = new Set(turns.filter((turn) => !agentsOnly.includes(turn)));
     const ofNodes = events.filter(
       (event) =>
         ((event.type === "ask.opened" ||
@@ -464,17 +465,17 @@ test("the conversation is the outline and the history is in the panel", async ({
       await expect(uploads.getByRole("link", { exact: true, name })).toHaveCount(1);
     }
 
-    const messagesRead = page.waitForResponse(
+    const commentsRead = page.waitForResponse(
       async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/messages` &&
+        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/comments` &&
         (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
     );
-    const person = await createMessage(
+    const person = await createComment(
       seeded.key,
-      { body: PERSON_IN_DAEMON_THREAD, in_reply_to: seeded.daemonThread.root },
+      { body: PERSON_IN_DAEMON_THREAD, reply_to: seeded.daemonThread.root },
       { login: "alice" }
     );
-    await messagesRead;
+    await commentsRead;
     await nextFrames(page);
     await expect(
       historyItem(page, seeded.daemonThread.root),
@@ -537,7 +538,7 @@ test("the history lists the events and the agents' threads the outline does not 
   const resolved = await createComment(issue.key, { body: "A resolved thread." }, activityAgent);
   await resolveComment(resolved.id);
   const open = await createComment(issue.key, { body: "An open thread." }, activityAgent);
-  const message = await createMessage(issue.key, { body: "A message thread." }, asDaemon);
+  const message = await createComment(issue.key, { body: "A message thread." }, asDaemon);
   await patchIssue(issue.key, { status: "in_progress" });
   await claimIssue(issue.key, activityAgent);
   await createIssueArtifact(issue.key, { content: "# Note\n", name: "note.md" });
@@ -1047,9 +1048,9 @@ async function openHistory(
 async function seedMessages(title: string, count: number, words = "Existing message") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title });
-  let newest = await createMessage(issue.key, { body: `${words} 0` }, asDaemon);
+  let newest = await createComment(issue.key, { body: `${words} 0` }, asDaemon);
   for (let index = 1; index < count; index += 1) {
-    newest = await createMessage(issue.key, { body: `${words} ${index}` }, asDaemon);
+    newest = await createComment(issue.key, { body: `${words} ${index}` }, asDaemon);
   }
   return { issue, newest };
 }
@@ -1097,7 +1098,7 @@ test("a reader scrolled down the history keeps their place when a new entry arri
     const before = (await anchor.boundingBox())?.y;
     expect(before, `the entry the reader is on, ${entry}, has no box`).toBeDefined();
 
-    await createMessage(issue.key, { body: "Arrived while reading" }, asDaemon);
+    await createComment(issue.key, { body: "Arrived while reading" }, asDaemon);
 
     await expect(historyPanel(page).getByText("Arrived while reading")).toBeAttached();
     await expect
@@ -1122,7 +1123,7 @@ test("a reader at the top of Details finds a new entry at the history's head", a
     await openHistory(page, issue.key, newest);
     await scrollHistoryTo(page, 0);
 
-    await createMessage(issue.key, { body: "Arrived at the top" }, asDaemon);
+    await createComment(issue.key, { body: "Arrived at the top" }, asDaemon);
 
     await expect(historyEntries(page).first()).toContainText("Arrived at the top");
     expect(await historyScrollTop(page), "an arrival moved Details under a reader at its top").toBe(
@@ -1150,7 +1151,7 @@ test("a new entry arriving while the reader is on a filter leaves Details where 
     await expect(spec).toHaveAttribute("aria-pressed", "true");
     expect(await historyScrollTop(page)).toBe(0);
 
-    await createMessage(issue.key, { body: "Arrived while away" }, asDaemon);
+    await createComment(issue.key, { body: "Arrived while away" }, asDaemon);
 
     await expect(historyPanel(page).getByText("Arrived while away")).toBeAttached();
     expect(
@@ -1623,7 +1624,7 @@ test("Show more pressed as the focus reaches it hands the focus to the first lon
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Long turns under Show more" });
   for (let index = 0; index < PAGE_SIZE + 5; index += 1) {
-    await createMessage(
+    await createComment(
       issue.key,
       {
         body: Array.from(
@@ -1677,7 +1678,7 @@ async function seedEarlierDayUnderLastPage(): Promise<{ earlierAt: string; key: 
   const issue = await createIssue({ project: "CORE", title: "An earlier day under Show more" });
   const notes: { readonly created_at: string; readonly id: string }[] = [];
   for (let index = 0; index < 2 * PAGE_SIZE + EARLIER_DAY_ENTRIES - 1; index += 1) {
-    notes.push(await createMessage(issue.key, { body: `The daemon's note ${index}.` }, asDaemon));
+    notes.push(await createComment(issue.key, { body: `The daemon's note ${index}.` }, asDaemon));
   }
   const earlier = new Set(notes.slice(0, EARLIER_DAY_ENTRIES - 1).map((note) => note.id));
   const oldestLater = notes[EARLIER_DAY_ENTRIES - 1];
@@ -1688,7 +1689,7 @@ async function seedEarlierDayUnderLastPage(): Promise<{ earlierAt: string; key: 
   const events = (await getIssueEvents(issue.key, { limit: 200 })).filter(
     (event) =>
       event.type === "issue.created" ||
-      (event.type === "message.created" && earlier.has(event.payload.id))
+      (event.type === "comment.created" && earlier.has(event.payload.id))
   );
   if (events.length !== EARLIER_DAY_ENTRIES) {
     throw new Error(
@@ -1696,7 +1697,7 @@ async function seedEarlierDayUnderLastPage(): Promise<{ earlierAt: string; key: 
     );
   }
   await Promise.all([
-    ...[...earlier].map((id) => setCreatedAt("messages", id, earlierAt)),
+    ...[...earlier].map((id) => setCreatedAt("comments", id, earlierAt)),
     ...events.map((event) => setEventCreatedAt(event.id, earlierAt)),
   ]);
   return { earlierAt, key: issue.key };
@@ -1854,7 +1855,7 @@ async function approvalBeneathNotes(
 ): Promise<DispatchEvent> {
   const opened = await approvalCiting(issue, cited, { login: "bob" });
   for (let index = 0; index < PAGE_SIZE; index += 1) {
-    await createMessage(issue.key, { body: `The daemon's note ${index}.` }, asDaemon);
+    await createComment(issue.key, { body: `The daemon's note ${index}.` }, asDaemon);
   }
   return opened;
 }
@@ -2184,7 +2185,7 @@ test("a link Show more focused that leaves the page as a live update draws its w
   );
   if (opened === undefined) throw new Error(`the seed recorded no ask.opened for ${issue.key}`);
   for (let index = 0; index < PAGE_SIZE; index += 1) {
-    await createMessage(issue.key, { body: `The daemon's note ${index}.` }, asDaemon);
+    await createComment(issue.key, { body: `The daemon's note ${index}.` }, asDaemon);
   }
 
   const context = await reader(browser, "alice");
@@ -2491,17 +2492,17 @@ test("a history turn carries the marks of a post its author corrected", async ({
   const issue = await createIssue({ project: "CORE", title: "Corrected turns" });
   const post = await createComment(issue.key, { body: "The build runs at noon." }, asCorrector);
   await editComment(post.id, { body: "Corrected: the build runs at midnight." }, asCorrector);
-  const root = await createMessage(
+  const root = await createComment(
     issue.key,
     { body: "The daemon handed the build to its agent." },
     asDaemon
   );
-  const reply = await createMessage(
+  const reply = await createComment(
     issue.key,
-    { body: "Words the agent takes back.", in_reply_to: root.id },
+    { body: "Words the agent takes back.", reply_to: root.id },
     asCorrector
   );
-  await deleteMessage(reply.id, asCorrector);
+  await deleteComment(reply.id, asCorrector);
 
   const alice = await reader(browser, "alice");
   try {
@@ -3286,24 +3287,24 @@ async function seedAgentsThread(): Promise<{
   const issue = await createIssue({ project: "CORE", title: "The history's addresses" });
   await createComment(issue.key, { body: "A person's comment, a row of the outline." });
   for (let index = 0; index < 12; index += 1) {
-    await createMessage(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
+    await createComment(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
   }
-  const message = await createMessage(
+  const message = await createComment(
     issue.key,
     { body: "The agents' turn an address names." },
     asDaemon
   );
-  let newest = await createMessage(issue.key, { body: "An agent's later note 0." }, asDaemon);
+  let newest = await createComment(issue.key, { body: "An agent's later note 0." }, asDaemon);
   for (let index = 1; index < 12; index += 1) {
-    newest = await createMessage(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
+    newest = await createComment(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
   }
   const created = (await getIssueEvents(issue.key, { limit: 200 })).find(
-    (event) => event.type === "message.created" && event.payload.id === message.id
+    (event) => event.type === "comment.created" && event.payload.id === message.id
   );
   if (created === undefined) throw new Error(`${issue.key} recorded no event of ${message.id}`);
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
   await Promise.all([
-    setCreatedAt("messages", message.id, yesterday),
+    setCreatedAt("comments", message.id, yesterday),
     setEventCreatedAt(created.id, yesterday),
   ]);
   return { key: issue.key, message: message.id, messageAt: yesterday, newest };
@@ -3416,11 +3417,11 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     ).toBeGreaterThanOrEqual(PAGE_SIZE);
 
     const pinned = pinsList(page)
-      .locator(`[data-pin="message:${seeded.message}"]`)
+      .locator(`[data-pin="comment:${seeded.message}"]`)
       .getByRole("link");
     await expect(pinned, "Pinned does not link the turn's address").toHaveAttribute(
       "href",
-      `/issues/${seeded.key}/messages/${seeded.message}`
+      `/issues/${seeded.key}/comments/${seeded.message}`
     );
     await pinned.scrollIntoViewIfNeeded();
     await detailsStandStill(page, "the scroll to Pinned");
@@ -3439,9 +3440,9 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await nextFrames(page);
     await expect(marginShell(page), "Details opened again after the reader closed it").toBeHidden();
 
-    const personReply = await createMessage(
+    const personReply = await createComment(
       seeded.key,
-      { body: "A person answers in the daemon's thread.", in_reply_to: seeded.message },
+      { body: "A person answers in the daemon's thread.", reply_to: seeded.message },
       { login: "bob" }
     );
     await gotoIssue(page, `/issues/${seeded.key}/messages/${personReply.id}`);
@@ -3462,33 +3463,34 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       "Details opened again at the person's reply after the reader closed it"
     ).toBeHidden();
 
-    const note = await createMessage(
+    const note = await createComment(
       seeded.key,
       { body: "A note to the issue's people from an agent." },
       attentionSession
     );
-    const betweenAgents = await createMessage(
+    const betweenAgents = await createComment(
       seeded.key,
-      { body: "Reviewer, the second task waits on you.", delivery: "btw", target: "role:reviewer" },
+      {
+        body: "Reviewer, the second task waits on you.",
+        delivery: "btw",
+        mentions: [{ target: "role:reviewer" }],
+      },
       attentionSession
     );
     for (const [id, what] of [
       [note.id, "an agent's note to the issue's people"],
-      [betweenAgents.id, "a message between agents"],
+      [betweenAgents.id, "a post between agents"],
     ] as const) {
       await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-      await expect(threadsView(page), `the address of ${what} did not open Threads`).toBeVisible();
-      await expect(
-        openedRecord(page),
-        `the address of ${what} opened another record`
-      ).toHaveAttribute("data-thread-record", id);
-      await expect
-        .poll(() => focusInside(recordEntry(page, id)), {
-          message: `the address of ${what} does not focus its message`,
-        })
-        .toBe(true);
+      await expect(marginShell(page), `the address of ${what} did not open Details`).toBeVisible();
+      const item = historyItem(page, id);
+      await expect(item, `the address of ${what} did not mark it`).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      await expect(item, `the address of ${what} left it off screen`).toBeInViewport();
+      await closeDetails(page);
       await nextFrames(page);
-      await expect(marginShell(page), `the address of ${what} opened Details`).toBeHidden();
     }
 
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
@@ -3496,7 +3498,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(historyPanel(page).getByText("An agent's later note 11.")).toBeVisible();
     await closeDetails(page);
     await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
-    const arrived = await createMessage(
+    const arrived = await createComment(
       seeded.key,
       { body: "A turn that arrived while the log was held." },
       asDaemon
@@ -3541,7 +3543,7 @@ async function seedPinnedAgentsTurn(): Promise<{
   const comment = await createComment(issue.key, {
     body: "A person's comment, the outline's one row.",
   });
-  const message = await createMessage(
+  const message = await createComment(
     issue.key,
     { body: "The agents' turn the reader pinned." },
     asDaemon
@@ -3557,7 +3559,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
     try {
       const today = await tabs.newPage();
       await today.goto(`/issues/${seeded.key}/conversation`);
-      const card = today.locator(`[data-turn="message:${seeded.message}"]`);
+      const card = today.locator(`[data-turn="comment:${seeded.message}"]`);
       const stored = today.waitForResponse(
         (response) =>
           response.request().method() === "PUT" &&
@@ -3573,11 +3575,11 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
       await tabs.close();
     }
 
-    const address = `/issues/${seeded.key}/messages/${seeded.message}`;
+    const address = `/issues/${seeded.key}/comments/${seeded.message}`;
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await openDetails(page);
-    const link = pinsList(page).locator(`[data-pin="message:${seeded.message}"]`).getByRole("link");
+    const link = pinsList(page).locator(`[data-pin="comment:${seeded.message}"]`).getByRole("link");
     await expect(link, "Pinned does not link the agents' turn's address").toHaveAttribute(
       "href",
       address
@@ -4212,7 +4214,7 @@ async function seedTallHistory(): Promise<{ key: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
   await createComment(key, { body: "The issue has a row in Conversation." });
-  await createMessage(
+  await createComment(
     key,
     {
       body: Array.from({ length: 24 }, (_, index) => `History note, paragraph ${index + 1}.`).join(
@@ -4424,7 +4426,7 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
         { length: 60 },
         (_, index) => `Paragraph ${index + 1} of the agent's long turn.`
       ).join("\n\n");
-      const message = await createMessage(issue.key, { body }, asDaemon);
+      const message = await createComment(issue.key, { body }, asDaemon);
       return { key: issue.key, message: message.id };
     },
     async (page, seeded) => {
@@ -4460,7 +4462,7 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
   const issue = await createIssue({ project: "CORE", title: "A reply under a long turn" });
   await createComment(issue.key, { body: "A person's comment, a row of the outline." });
   for (let index = 0; index < 60; index += 1) {
-    await createMessage(issue.key, { body: `Older note ${index}` }, asDaemon);
+    await createComment(issue.key, { body: `Older note ${index}` }, asDaemon);
   }
   const root = await createComment(issue.key, { body: longTurnBody(15) }, attentionSession);
   const reply = await createComment(
@@ -4586,7 +4588,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
     async () => {
       await createProject({ key: "CORE", name: "Core" });
       const issue = await createIssue({ project: "CORE", title: "The history on a phone" });
-      const message = await createMessage(
+      const message = await createComment(
         issue.key,
         { body: "An agents' note with a Reply." },
         asDaemon
@@ -4624,7 +4626,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
       await page.mouse.move(0, 0);
-      await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
+      await expect(page).toHaveURL(new RegExp(`/comments/${seeded.message}$`));
       await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
       await nextFrames(page);
       const pressed = await page.evaluate(() => {
@@ -5582,7 +5584,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 async function seedHeldHistory(): Promise<string> {
   const key = await seedHeldRows({ waiting: false });
   for (let index = 0; index < 30; index += 1) {
-    await createMessage(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
+    await createComment(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
   }
   return key;
 }
@@ -6337,12 +6339,12 @@ async function seedTimeline(): Promise<TimelineSeed> {
   const issue = await createIssue({ project: "CORE", title: "One timeline of runs" });
   const threeDaysAgo = Date.now() - 3 * 24 * 3_600_000;
   for (let index = 0; index < 22; index += 1) {
-    const note = await createMessage(
+    const note = await createComment(
       issue.key,
       { body: `An older note of the daemon's, ${index}.` },
       asDaemon
     );
-    await setCreatedAt("messages", note.id, new Date(threeDaysAgo + index * 60_000).toISOString());
+    await setCreatedAt("comments", note.id, new Date(threeDaysAgo + index * 60_000).toISOString());
   }
   const write = async (phase: string, body: object) =>
     (await createHandoff(issue.key, phase, { phase, issue: issue.key, ...body }, implementer)).id;
@@ -7020,7 +7022,7 @@ async function seedAddresses(): Promise<AddressSeed> {
     large.unshift((await createHandoff(issue.key, "review", body, implementer)).id);
   }
   for (let index = 0; index < 12; index += 1) {
-    await createMessage(
+    await createComment(
       issue.key,
       { body: `A note of the daemon's after the handoffs, ${index}.` },
       asDaemon

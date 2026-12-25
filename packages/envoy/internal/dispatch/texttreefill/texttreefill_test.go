@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -142,7 +143,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
 	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
-		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 9 rows in 10 batches",
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded, the moved post's body once, of 9 rows in 10 batches",
 			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {
@@ -350,6 +351,41 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	}
 }
 
+func TestAPassResumesOnTheCommentsPastACursorTheBuildBeforeLeftOnAMessage(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	seed(t, database,
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('TEST-1', 'TEST', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`)
+	bodies := map[string]string{}
+	for _, body := range []string{"The *first* moved post.", "The **second** moved post.", "The ~~third~~ moved post."} {
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into messages (issue_key, author, body) values ('TEST-1', '{"kind":"user","id":"alice"}', $1) returning id::text
+		`, body).Scan(&id); err != nil {
+			t.Fatalf("write the message %q: %v", body, err)
+		}
+		bodies[id] = body
+	}
+	ids := slices.Sorted(maps.Keys(bodies))
+	version := pmdoc.DisplayTreeVersionNow()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_tree_rebuild (version, through, kind, after_owner, after_id) values ($1, now(), $2, '', $3)
+	`, version, kindMessage, ids[0]); err != nil {
+		t.Fatalf("leave the cursor on message %s: %v", ids[0], err)
+	}
+
+	done, err := fillVersion(ctx, fill, version, unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("resume the pass from the message %s: finished=%v, %v", ids[0], done.finished, err)
+	}
+	for _, id := range ids {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, bodies[id]); held != (id != ids[0]) {
+			t.Errorf("the moved post %s has a tree: %v, want %v", id, held, id != ids[0])
+		}
+	}
+}
 func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)

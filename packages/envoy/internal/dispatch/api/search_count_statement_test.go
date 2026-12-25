@@ -66,6 +66,14 @@ func presentPageArguments(ctx context.Context, parameters searchParameters, mean
 	return searchQueryArguments(ctx, parameters)
 }
 
+func presentPageBound(ctx context.Context, parameters searchParameters, meaning bool, read searchBM25Read) []any {
+	arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read)
+	if meaning {
+		return withMovedArguments(arguments)
+	}
+	return arguments
+}
+
 func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
@@ -80,7 +88,15 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
 	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
-	return strings.Replace(page, bound, counted, 1)
+	page = strings.Replace(page, bound, counted, 1)
+	if meaning {
+		moved := searchBM25MovedParams(p, parameters.missingIndexes)
+		page = strings.NewReplacer(
+			searchParam(moved.exact)+"::text[]", searchParam(moved.exact-1)+"::text[]",
+			searchParam(moved.walked)+"::text[]", searchParam(moved.walked-1)+"::text[]",
+		).Replace(page)
+	}
+	return page
 }
 
 func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
@@ -173,11 +189,11 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 				}
 				page := presentPageStatement(parameters, row.meaning)
 				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read), nil)
+					presentPageBound(ctx, parameters, row.meaning, read), nil)
 				inside := read
 				inside.matched = nil
 				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside), nil)
+					presentPageBound(ctx, parameters, row.meaning, inside), nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}

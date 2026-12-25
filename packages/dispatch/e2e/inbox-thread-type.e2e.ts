@@ -115,18 +115,18 @@ async function expectEachType(
   where: string,
   bands: boolean
 ): Promise<void> {
-  const labels: readonly (readonly [keyof Seeded, string])[] = [
-    ["question", "Question"],
-    ["decision", "Decision"],
-    ["approval", "Approval"],
-    ["comment", "Threads"],
-    ["message", "Threads"],
-    ["agent", "Threads"],
+  const labels: readonly (readonly [keyof Seeded, string, string])[] = [
+    ["question", "Question", "question"],
+    ["decision", "Decision", "decision"],
+    ["approval", "Approval", "approval"],
+    ["comment", "Threads", "comment"],
+    ["message", "Threads", "comment"],
+    ["agent", "Threads", "agent"],
   ];
-  for (const [name, label] of labels) {
+  for (const [name, label, kind] of labels) {
     const icon = page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first();
     await expect(icon, `${where}: the ${name} thread's row`).toHaveAttribute("aria-label", label);
-    await expect(icon).toHaveAttribute("data-inbox-kind", name);
+    await expect(icon).toHaveAttribute("data-inbox-kind", kind);
   }
   if (bands) {
     expect(await bandHeadings(page), `${where}: the Type bands`).toEqual([

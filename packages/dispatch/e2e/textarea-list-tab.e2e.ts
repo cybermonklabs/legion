@@ -9,8 +9,7 @@ import {
   getArtifactText,
   getAsk,
   getComment,
-  getMessage,
-  listAgentMessages,
+  listAgentComments,
   listComments,
   userHeaders,
 } from "./api";
@@ -379,9 +378,9 @@ async function createdId(answer: Promise<Response>): Promise<string> {
   return id;
 }
 
-async function sessionMessage(id: string) {
-  const rows = await listAgentMessages(SESSION.session_id, TREES);
-  return rows.find((row) => row.message.id === id)?.message;
+async function sessionPost(id: string) {
+  const rows = await listAgentComments(SESSION.session_id, TREES);
+  return rows.find((row) => row.id === id);
 }
 
 function commentBodyPath(id: string): string {
@@ -490,10 +489,10 @@ test("S2: Send stores a new thread's message that opens with indented code as wr
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/messages`);
+  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
   await send.click();
-  const { message } = await getMessage(world.host, await createdId(posted), TREES);
-  expectStored(message.body, message.body_tree, CODE, CODE_TREE);
+  const { comment } = await getComment(await createdId(posted), TREES);
+  expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
 });
 
 // SLOW(>=2s): Seeds the writing world, replies at the foot of a message thread on the issue page,
@@ -503,24 +502,24 @@ test("S3: Send stores a reply in an issue thread that opens with indented code a
   const world = await seedWritingBoxes();
   const { field, send } = await messageThreadFoot(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/messages`);
+  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
   await send.click();
-  const { message } = await getMessage(world.host, await createdId(posted), TREES);
-  expect(message.in_reply_to, "the thread the reply is in").toBe(world.message);
-  expectStored(message.body, message.body_tree, CODE, CODE_TREE);
+  const { comment } = await getComment(await createdId(posted), TREES);
+  expect(comment.reply_to, "the thread the reply is in").toBe(world.message);
+  expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
 });
 
-// SLOW(>=2s): Seeds the writing world, sends from the agent live view, and reads the stored message.
+// SLOW(>=2s): Seeds the writing world, sends from the agent live view, and reads the stored post.
 test("S4: Enter in the agent live view stores a message that opens with indented code as written", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/messages`);
+  const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/comments`);
   await field.press("Enter");
-  const message = await sessionMessage(await createdId(posted));
-  expectStored(message?.body, message?.body_tree, CODE, CODE_TREE);
+  const post = await sessionPost(await createdId(posted));
+  expectStored(post?.body, post?.body_tree, CODE, CODE_TREE);
 });
 
 // SLOW(>=2s): Seeds the writing world, edits a comment in the spec's margin, and reads it back.
@@ -677,16 +676,16 @@ test("C1: a thread message that opens with a space and /btw goes as a BTW", asyn
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, BTW);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/messages`);
+  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
   await send.click();
   const id = await createdId(posted);
   await expect
     .poll(async () => {
-      const { message } = await getMessage(world.host, id, TREES);
+      const { comment } = await getComment(id, TREES);
       return {
-        body: message.body,
-        delivery: message.deliveries?.[0]?.delivery,
-        target: message.target,
+        body: comment.body,
+        delivery: comment.deliveries?.[0]?.delivery,
+        target: comment.mentions?.[0]?.target,
       };
     })
     .toEqual({ body: "x", delivery: "btw", target: `session:${SESSION.session_id}` });
@@ -696,16 +695,16 @@ for (const [id, body, command] of [
   ["C2", SLASH, "/compact"],
   ["C3", SHELL, "!ls"],
 ] as const) {
-  // SLOW(>=2s): Seeds the writing world, sends from the agent live view, and reads the message.
+  // SLOW(>=2s): Seeds the writing world, sends from the agent live view, and reads the post.
   test(`${id}: the agent live view sends ${command} after a leading space as the command`, async ({
     page,
   }) => {
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "agent live composer");
     await pasteOver(field, body);
-    const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/messages`);
+    const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/comments`);
     await field.press("Enter");
-    expect((await sessionMessage(await createdId(posted)))?.body).toBe(command);
+    expect((await sessionPost(await createdId(posted)))?.body).toBe(command);
   });
 }
 
@@ -787,12 +786,12 @@ for (const [id, where] of [
   ["W2", "a new thread's Message box"],
   ["W3", "a reply in an issue thread"],
 ] as const) {
-  // SLOW(>=2s): Seeds the writing world, opens a message box on the issue page, and presses Send.
+  // SLOW(>=2s): Seeds the writing world, opens a post box on the issue page, and presses Send.
   test(`${id}: ${where} sends nothing for whitespace alone, and sends a word as written`, async ({
     page,
   }) => {
     const world = await seedWritingBoxes();
-    const path = `/api/v1/issues/${world.host}/messages`;
+    const path = `/api/v1/issues/${world.host}/comments`;
     const sent = watchWrites(page, "POST", path);
     const { field, send } =
       id === "W2" ? await newThreadBox(page, world) : await messageThreadFoot(page, world);
@@ -816,7 +815,7 @@ test("W4: the agent live view sends nothing for whitespace alone, and sends a wo
   page,
 }) => {
   const world = await seedWritingBoxes();
-  const path = `/api/v1/agents/${SESSION.session_id}/messages`;
+  const path = `/api/v1/agents/${SESSION.session_id}/comments`;
   const sent = watchWrites(page, "POST", path);
   const { field } = await openBox(page, world, "agent live composer");
   await pasteOver(field, BLANK);

@@ -1,9 +1,11 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+# gazelle:build_tags releaseonebuild
 # gazelle:build_tags serverchange
 
 # keep
@@ -490,6 +492,7 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/scripts:dispatch_build_prepare",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
 ]
@@ -588,6 +591,7 @@ go_test(
         "edge_receipt_grant_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_test.go",
+        "edge_release_one_frames_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
         "edge_repository_outage_test.go",
@@ -795,6 +799,8 @@ go_test(
         "relay_too_large_outcomes_test.go",
         "relay_too_large_test.go",
         "release_keeps_subscriptions_test.go",
+        "release_one_build_test.go",
+        "release_one_pin_test.go",
         "released_handoff_test.go",
         "relock_free_lock_test.go",
         "relock_handle_moved_test.go",
@@ -1092,6 +1098,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -1144,6 +1151,30 @@ go_tagged_test(
     services = [],
     tag = "serverchange",
     tags = [],
+)
+
+# keep
+go_tagged_inner(
+    name = "listener_release_one_inner",
+    of = "listener_test",
+    data = [],
+    tag = "releaseonebuild",
+)
+
+# keep
+dispatch_build_test(
+    name = "listener_release_one_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_RELEASE_ONE_LISTENER_BUILD": "//packages/envoy/scripts:dispatch_release_one_listener_release"},
+    data = [
+        "testdata/release_one_direct_post_frames.json",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ],
+    deadline = 60,
+    inner = ":listener_release_one_inner",
+    services = [],
+    test = "TestEachDirectPostFramePassesTheGuardsEdgeListener",
 )
 
 # keep
@@ -1229,6 +1260,20 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/release_one_direct_post_frames.json",
+    ],
+    visibility = [
+        "//packages/contracts:__pkg__",
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
     ],
 )
 

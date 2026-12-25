@@ -18,8 +18,8 @@ import (
 var myAgentRootIsDirect = `
 		exists (
 			select 1 from (
-				select m.id, m.issue_key, m.in_reply_to, m.target, m.author, m.body
-				from messages m where m.id = d.message_id
+				select c.id, c.direct_session_id, c.reply_to, c.author, c.body
+				from comments c where c.id = d.comment_id
 				offset 0
 			) root
 			where ` + inboxsql.MyAgentRootFilter("root") + `
@@ -29,14 +29,14 @@ var myAgentRootIsDirect = `
 var (
 	myAgentDismissedRootsHead = inboxsql.MyAgentMarks + `
 	roots as (
-		select d.message_id as root_id, d.dismissed_at
-		from user_agent_thread_dismissed d
+		select d.comment_id as root_id, d.dismissed_at
+		from user_agent_comment_thread_dismissed d
 		where d.login = $1
 		  and ` + myAgentRootIsDirect
 	myAgentDismissedCursor = `
-		  and (d.dismissed_at, d.message_id) < ($5::text::timestamptz, $6::uuid)`
+		  and (d.dismissed_at, d.comment_id) < ($5::text::timestamptz, $6::uuid)`
 	myAgentDismissedPageCut = `
-		order by d.dismissed_at desc, d.message_id desc
+		order by d.dismissed_at desc, d.comment_id desc
 		limit $4
 	)`
 	myAgentDismissedRootsEnd = `

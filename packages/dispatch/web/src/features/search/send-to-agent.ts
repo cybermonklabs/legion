@@ -1,5 +1,5 @@
 import { api } from "../../api/client";
-import type { Message } from "../../api/types";
+import type { CommentWithTrees } from "../../api/types";
 import { deliveryOutcomeState } from "../conversation/delivery";
 import type { Attempt, Writes } from "../writes/write-store";
 import { press } from "./offer";
@@ -25,14 +25,14 @@ export async function sendToAgent(
   writes: Writes,
   { block, issue, session, words }: SendToAgentWrite
 ): Promise<SendToAgentOutcome> {
-  const write: Attempt<Message> = (bounds) =>
-    api.createAgentMessage(
+  const write: Attempt<CommentWithTrees> = (bounds) =>
+    api.createDirectPost(
       session,
       { body: handoffBody(issue, block, words), delivery: "aside" },
       bounds
     );
-  const message = await press(writes, `“${words}” to the agent on ${issue}`, "POST", write);
-  const attempt = message?.deliveries?.at(-1);
+  const post = await press(writes, `“${words}” to the agent on ${issue}`, "POST", write);
+  const attempt = post?.deliveries?.at(-1);
   if (attempt === undefined) return { kind: "sent" };
   const state = deliveryOutcomeState(attempt.state);
   if (state === "failed") {

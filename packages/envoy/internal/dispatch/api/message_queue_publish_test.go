@@ -71,15 +71,15 @@ func assertQueuedEnvelope(
 	t *testing.T, envelope contracts.Envelope, session string, message model.Message, attempt int, mode string,
 ) {
 	t.Helper()
-	wantKey := contracts.AgentSendDedupeKey(session, message.ID+":"+mode)
+	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, mode))
 	if envelope.Topic != contracts.LegacyAgentSubject(session) || envelope.DedupeKey != wantKey || envelope.Source != "dispatch" {
 		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
 			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
 	}
 	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
-	if frame.Event.Type != "message.created" || frame.Event.Payload.ID != message.ID ||
+	if frame.Event.Type != "comment.created" || frame.Event.Payload.ID != message.ID ||
 		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
-		t.Fatalf("queued frame = %s, want message %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)
+		t.Fatalf("queued frame = %s, want post %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)
 	}
 }
 
@@ -198,7 +198,7 @@ func requireIntentPendingAndClaimed(t *testing.T, database *store.Store, message
 	}
 	var claimFree bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select `+model.DeliveryClaimFreeSQL+` from message_deliveries where message_id = $1 and attempt = 1
+		select `+model.DeliveryClaimFreeSQL+` from comment_deliveries where comment_id = $1 and attempt = 1
 	`, messageID).Scan(&claimFree); err != nil {
 		t.Fatalf("read the claim of message %s's attempt 1: %v", messageID, err)
 	}
@@ -311,9 +311,8 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			return false, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
 		}),
 	})
-	issue := createInteractionIssue(t, handler, "TEST", "A reply before the queued publish cutoff", "before")
-	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Can you pick up the deploy?", "target": "session:ghost", "delivery": "steer",
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/agents/ghost/messages", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
 	}, "alice")
 	created := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -530,7 +529,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		if reads++; reads == 2 {
 			var messageID string
 			if err := database.Pool.QueryRow(context.Background(), `
-				select message_id::text from message_deliveries where session_id = 's1' and state = 'pending'
+				select comment_id::text from comment_deliveries where target = 'session:s1' and state = 'pending'
 			`).Scan(&messageID); err != nil {
 				t.Errorf("read the attempt the session was handed: %v", err)
 			} else {

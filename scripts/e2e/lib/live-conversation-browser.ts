@@ -333,7 +333,7 @@ export class ConversationPage {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
     await composer.locator("textarea").fill(message);
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
         const host = window as SendWatchWindow;
@@ -679,7 +679,7 @@ export class ConversationPage {
   }
 
   async holdSendAnswer(body: string): Promise<HeldAnswer> {
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
     const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
     const routes: Route[] = [];
     let holding = true;
@@ -877,7 +877,7 @@ export class ConversationPage {
     const others = offered.filter((model) => model !== current);
     const model = others.find((value) => value.includes("haiku")) ?? others[0];
     if (model === undefined) return false;
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
     const body = `/model ${model}`;
     const [stored] = await Promise.all([
       this.page.waitForResponse(

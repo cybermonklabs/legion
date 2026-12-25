@@ -227,6 +227,56 @@ describe("readInboundCard", () => {
     expect(read?.words?.text).toBe("Can this ship?");
   });
 
+  // A direct post is a person's words to the session, as a direct message is, so a host draws its
+  // body as the card's words. A comment on an issue keeps the event's own layout, with no words.
+  test("reads a direct post's body, and none of an issue comment's", () => {
+    const actor = { id: "alice", kind: "user" };
+    const id = "33333333-3333-4333-8333-333333333333";
+    const commentCard = (owner: { issue_key: string | null; direct_session_id: string | null }) =>
+      card({
+        source: "dispatch",
+        payload: JSON.stringify({
+          event: {
+            id: 61,
+            seq: 2,
+            actor,
+            issue_key: owner.issue_key,
+            artifact_id: null,
+            notify: true,
+            created_at: "2026-11-22T13:30:51Z",
+            payload: {
+              id,
+              ...owner,
+              artifact_id: null,
+              artifact_name: "",
+              broadcast_id: null,
+              author: actor,
+              body: "Look at the build.",
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: "2026-11-22T13:30:50Z",
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target: `session:${reader}`, delivery: "steer", session_id: reader }],
+              deliveries: [],
+              reply_block: null,
+            },
+            type: "comment.created",
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target: `session:${reader}` },
+        }),
+      });
+
+    const direct = readInboundCard(commentCard({ issue_key: null, direct_session_id: reader }));
+    expect(direct).toMatchObject({ dispatch: true, words: { text: "Look at the build." } });
+    expect(direct?.dispatchOwner).toBeUndefined();
+
+    const onIssue = readInboundCard(commentCard({ issue_key: "ACME-1", direct_session_id: null }));
+    expect(onIssue).toMatchObject({ dispatch: true, dispatchOwner: "ACME-1", words: undefined });
+  });
+
   test("reads no words from a Dispatch event that is no message", () => {
     const read = readInboundCard(
       card({

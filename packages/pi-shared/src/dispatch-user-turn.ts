@@ -1,5 +1,8 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
+import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
+import { parseFrameJSON } from "@legion/envoy-client/frame-json";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
+import { z } from "zod";
 import { customData } from "./custom-entry";
 import { grownFold } from "./grown-fold";
 
@@ -7,6 +10,52 @@ export interface AcceptedUserTurn {
   readonly messageId: string;
   readonly body: string;
   readonly mode: "aside" | "steer";
+}
+
+const CommentOwnerFrameSchema = z.object({
+  event: z.object({
+    payload: z.object({
+      direct_session_id: z.string().nullish(),
+      issue_key: z.string().nullish(),
+      artifact_id: z.string().nullish(),
+    }),
+  }),
+});
+
+export function withAnswerRoute(rendered: RenderInboundResult): RenderInboundResult {
+  const { delivery } = rendered;
+  const payload = rendered.envelope?.payload;
+  if (delivery?.resource !== "comment" || delivery.direct === true || payload === undefined) {
+    return rendered;
+  }
+  let frame: unknown;
+  try {
+    frame = parseFrameJSON(payload);
+  } catch {
+    return rendered;
+  }
+  const owner = CommentOwnerFrameSchema.safeParse(frame);
+  if (!owner.success) return rendered;
+  const { direct_session_id, issue_key, artifact_id } = owner.data.event.payload;
+  if (direct_session_id != null || issue_key != null || artifact_id != null) return rendered;
+  return {
+    ...rendered,
+    delivery: {
+      ...delivery,
+      direct: true,
+      replyPath: `/api/v1/comments/${encodeURIComponent(delivery.id)}/direct-replies`,
+    },
+  };
+}
+
+export function isTargetedPost(
+  delivery: DispatchDelivery | undefined
+): delivery is DispatchDelivery {
+  return delivery?.resource === "message" || delivery?.direct === true;
+}
+
+export function recordsTake(delivery: DispatchDelivery | undefined): delivery is DispatchDelivery {
+  return delivery !== undefined;
 }
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;

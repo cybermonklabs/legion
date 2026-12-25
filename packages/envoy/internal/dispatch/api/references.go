@@ -100,6 +100,16 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	if query.Kind == graphstore.KindComment || query.Kind == graphstore.KindMessage {
+		owner, err := s.confirmedSuccessorOwner(r, who, query.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		if owner != "" {
+			r = r.WithContext(refs.WithConfirmedSuccessorOf(r.Context(), owner))
+		}
+	}
 	var node model.GraphNode
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
@@ -374,7 +384,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, false
 	}
 	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
@@ -501,7 +511,7 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	whole, err := s.wholeID(r, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false
@@ -907,13 +917,9 @@ func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, ite
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return false, nil
 	}
-	items, _, err := kind.ItemTable()
-	if err != nil {
-		return false, err
-	}
 	var deleted bool
 	if err := q.QueryRow(ctx, `
-		select deleted_at is not null from `+items+` where id = $1
+		select deleted_at is not null from comments where id = $1
 	`, itemID).Scan(&deleted); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -1097,9 +1103,14 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	seen, err := seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
-		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seen),
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

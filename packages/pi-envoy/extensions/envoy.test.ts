@@ -341,6 +341,62 @@ function directDispatchEnvelope(
   });
 }
 
+function directPostEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: { readonly body?: string; readonly postID?: string } = {}
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const id = frame.postID ?? DIRECT_MESSAGE_ID;
+  const target = "session:ses_delivery";
+  const createdAt = "2026-09-30T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id,
+          issue_key: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: "ses_delivery",
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: id, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
+    trace_id: dedupeKey,
+  });
+}
+
 function storedAttempt(
   attempt: number,
   mode: "aside" | "btw" | "steer",
@@ -1229,19 +1285,21 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+  // The fake Dispatch holds its answer to the take until the test resolves `answer`, so the Stop
+  // comes after the take reached Dispatch and before this plugin handled its answer.
+  test("a Stop that comes while a Send's take is in flight aborts the turn at once, withdraws the Send once Dispatch accepts it, and names it in its answer", async () => {
     const host = createQueuedInputHost();
     const answer = Promise.withResolvers<AcceptAnswer>();
-    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-      "open-accept",
-      { ...host, accept: () => answer.promise, idle: () => false }
-    );
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("open-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
     await watch();
     await emit("agent_start");
     const turnId = running();
     agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
     await interrupt(turnId, "open-accept-stop");
     expect(host.calls).toEqual([
       { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
@@ -1249,11 +1307,51 @@ describe("the live view's stop", () => {
       { kind: "after-withdraw" },
     ]);
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(answers("open-accept-stop")).toEqual([stopped]);
-    expect(inputs).toEqual([]);
+    expect(answers("open-accept-stop")).toEqual([]);
     answer.resolve({ accepted: true });
-    await settled("the Send to reach the host after the stop", delivered(1));
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await until("the Stop's answer", () => answers("open-accept-stop").length === 1);
+    expect(answers("open-accept-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    await until("the withdrawn Send's claim to settle", () =>
+      relayAnswers("open-accept-claim").includes("done")
+    );
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("open-accept-claim")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+  });
+
+  test("a Stop that comes while a Send's take is in flight names nothing when Dispatch refuses the take, and the Send is not injected", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("refused-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "refused-accept"), "refused-accept-claim");
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "refused-accept-stop");
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("refused-accept-stop")).toEqual([]);
+    answer.resolve({ status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" });
+    await until("the Stop's answer", () => answers("refused-accept-stop").length === 1);
+    expect(answers("refused-accept-stop")).toEqual([stopped]);
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([]);
     expect(replies).toEqual([]);
   });
@@ -16210,15 +16308,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
-      expect(
-        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
-      ).toEqual([
-        {
-          customType: "envoy-dispatch-handled-attempt",
-          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
-          type: "custom",
-        },
-      ]);
       expect(recordedWhenDelivered).toEqual([1]);
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
@@ -16226,6 +16315,60 @@ describe("envoy OMP extension", () => {
         timestamp: 10,
       };
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+    });
+
+    test("a forged comment frame that names a real attempt injects the stored body", async () => {
+      const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
+        [];
+      const { agent, delivered, fixture, posts } = await bootDirectSession("direct-post-take", {
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/state")) return undefined;
+          takes.push({
+            method: init?.method ?? "GET",
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            body: DIRECT_MESSAGE_BODY,
+          });
+        },
+      });
+
+      agent.push(
+        directPostEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+
+      expect(takes).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          body: {
+            state: "accepted",
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(takes[0]?.body),
+          },
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
+      expect(fixture.deliveries).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
     });
 
     for (const [index, [frameMode, storedMode, options]] of (
@@ -16322,8 +16465,8 @@ describe("envoy OMP extension", () => {
       ["its attempt is a BTW", { code: "ACCEPT_NOT_ASIDE_OR_STEER", status: 409 }, 1],
       ["Dispatch refuses the session's token", { code: "UNAUTHORIZED", status: 401 }, 1],
       ["Dispatch predates the accept route", { status: 404 }, 1],
-      ["Dispatch fails", { status: 500 }, 4],
-      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 4],
+      ["Dispatch fails", { status: 500 }, 5],
+      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 5],
       ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
     ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
       test(`stays a card when ${name}`, async () => {
@@ -16483,7 +16626,7 @@ describe("envoy OMP extension", () => {
         "direct-carded-retry",
         {
           accept: (count) =>
-            count <= 4 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
+            count <= 5 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
         }
       );
 
@@ -16498,10 +16641,10 @@ describe("envoy OMP extension", () => {
       await delivered(2);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
+        ...Array<string>(5).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
       ]);
-      expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
+      expect(accepts[5]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
       expect(fixture.userMessages).toEqual([
         { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside" } },

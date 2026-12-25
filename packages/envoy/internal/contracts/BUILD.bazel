@@ -70,6 +70,7 @@ go_test(
         "normalize_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
+        "release_one_frames_test.go",
         "status_answer_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
@@ -78,17 +79,20 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
+        "//packages/contracts:fixtures/base-dispatch-frame-schema.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/daemon/internal/daemon:testdata/flow-membership.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":contracts"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
         "@com_github_nats_io_nats_server_v2//server",

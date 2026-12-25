@@ -1181,12 +1181,12 @@ type Background struct {
 	// change of the state of a `before_merge` check at an open head, or at a head an open pull
 	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
-	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
-	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message that
-	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
-	// postUndeliveredNotes).
+	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage) as a
+	// comment written by actor, a system actor of Dispatch's own, through the writer by which an
+	// issue write leaves a comment (postSystemMessage, queueIssueCommentAs), and answers the
+	// comment's id; a post made again under the same id writes no second comment. Dispatch's outbox
+	// posts the note that says a role-routed event was recorded undelivered with it
+	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
@@ -3648,14 +3648,14 @@ type errorBody struct {
 // helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
 // likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
+	writeVersionedError(w, requestAPIVersion(r), messageRouteCode(r, code), 0, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, status, message)
+	writeVersionedError(w, requestAPIVersion(r), messageRouteCode(r, code), status, message)
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
@@ -3672,7 +3672,7 @@ func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode
 // like): the handler writes that body with this name and status, as writeError would write its
 // own.
 func refusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return renderCode(requestAPIVersion(r), code, 0)
+	return renderCode(requestAPIVersion(r), messageRouteCode(r, code), 0)
 }
 
 // codePair is the name and status code answers with under version, and whether that version

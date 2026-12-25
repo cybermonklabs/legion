@@ -84,7 +84,7 @@ func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 		t.Fatalf("T-1 holds %d system messages once the window ended, want one", len(posted))
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = null, message_id = null where role = $1
+		update outbox_role_undelivered_notes set posted_at = null, message_id = null, comment_id = null where role = $1
 	`, role); err != nil {
 		t.Fatalf("undo the window's mark: %v", err)
 	}

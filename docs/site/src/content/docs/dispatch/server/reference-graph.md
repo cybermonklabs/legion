@@ -3,7 +3,7 @@ title: Reference graph
 ---
 ## Reference graph
 
-Mentions (`dispatch://` references, and dashboard URLs at an address of the server's: `DISPATCH_SERVER_URL`, a served address or a former address) in document versions, ask questions, comment bodies, and issue messages are indexed into `refs` on every write;
+Mentions (`dispatch://` references, and dashboard URLs at an address of the server's: `DISPATCH_SERVER_URL`, a served address or a former address) in document versions, ask questions and comment bodies are indexed into `refs` on every write, a message's among them, since every stored message is the comment of the same id;
 migration `0032_refs_provenance` gives each edge a `kind`, `created_at`, and `source_seq` (the mention's publication position in `events.id`), and creates the `graph_edges` view, which unions those mentions with the structural relations already stored on the node tables (`child_of`, `attached_to`, `anchored_to`, `owned_by`, `replies_to`, `followed_by`).
 A tab of an issue that is a view of the issue, as the dashboard's pages file (`packages/contracts/src/dashboard-pages.json`, which the server embeds as the copy `internal/dispatch/text/dashboard-pages.json`) names them, is a mention of the issue: its page (`/issues/<KEY>/activity`) and its reference (`dispatch://<KEY>/activity`, and `dispatch://<KEY>/log` for the Conversation tab) are each an edge to the issue, and a document's page by the singular `/issues/<KEY>/artifact/<slug>` names the document as the plural does.
 The name of a typed block's `block[]` attribute is an edge kind too:
@@ -47,24 +47,25 @@ A pass that publishes no mention appends no event.
 The event's payload names the document (`artifact_id`), its indexed `version` and that version's `version_event_id`, null where no event recorded it.
 The event has no owner, is quiet and wakes nobody, and enters no owner's history or NATS topic.
 
-A comment and a message are blocks too (migrations `0142`-`0144`).
+A comment is blocks too (migrations `0142`-`0144`), and so is a message, which is the comment of the same id and holds that comment's blocks under the same ids.
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
 a body of only whitespace has none), and names them `b1`, `b2`, …, never minting a number twice in one item.
 A block's reference is its item's with `#b-` and the id:
 `dispatch://KEY/comment/<id>#b-<id>`, `dispatch://PROJECT/artifact/<slug>/comment/<id>#b-<id>` or `dispatch://KEY/message/<id>#b-<id>`, and a comment's or message's dashboard page with a `#b-` fragment names it too.
-Its graph node is kind `block`, id `comment/<uuid>#<id>` or `message/<uuid>#<id>`, whose `parent` is the comment or message;
-`graph_edges` stores it under the kinds `comment_block` and `message_block`, which a build without item blocks skips as unknown kinds.
-A mention in a comment or issue message starts at the block holding it, so `?to=` a cited node names that block and counts each citing block once;
-a comment's or message's own read lists the links at its blocks, each naming its block as `block`.
-A direct message writes no mention.
+Its graph node is kind `block`, id `comment/<uuid>#<id>`, whose `parent` is the comment, and `graph_edges` stores it under the kind `comment_block`.
+A link that names a message's block, `message/<uuid>#<id>` under the kind `message_block`, reads as the comment's block of the same id, answered under the address it was asked by (`loadMovedPostBlockNodes`, `refs/item_block_nodes.go`).
+An edge that starts at a message or at one of its blocks is its comment's edge again, which a read answers from the comment, and an edge that ends at either is the comment's or its block's (`releaseOneEdge` and `movedPostEnds`, `refs/graph.go`).
+A mention in a comment starts at the block holding it, so `?to=` a cited node names that block and counts each citing block once;
+a comment's own read lists the links at its blocks, each naming its block as `block`.
+A direct post writes no mention.
 An edit of a comment keeps each block's id:
 with the ids the dashboard editor carried (`blocks` on `PUT /api/v2/comments/{id}/body`, at the revision its `If-Match` names, or `blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it, and a link to it stays on it;
 without them, or on a `PATCH` against a revision another save replaced, ids follow the text.
-Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
-a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
+Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since.
+A block reference in a message's form takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text, `parseBlock` in `text/refs.go`): to pin a block of a message, cite it as its comment's, `dispatch://KEY/comment/<id>#b-<id>@v<N>`.
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.
 `GET /api/v1/comments/{id}/blocks` and `GET /api/v1/messages/{id}/blocks` list an item's current blocks.
-A comment or message an earlier build writes during the roll, or after a rollback, is owed its blocks (`owed_at`, set by the triggers of `0143` and `0144`), which the same block-index reconciliation indexes, at most 200 a tick, with no command run.
+A comment an earlier build writes during the roll, or after a rollback, a message the build before this one writes among them, is owed its blocks (`owed_at`, set by the triggers of `0143` and `0144`, which the mirror carries to the comment), and the same block-index reconciliation indexes it, at most 200 a tick, with no command run.
 
 An ask's parts are blocks too (migrations `20261101143211` and `20261101143212`):
 its question, each of its options and its current answer, in that order (`refs.AskParts`), each a text of its own rather than a span of one body, since an ask has no body
@@ -94,7 +95,8 @@ The dashboard has no page for any of them, so no renderer links one, and a read 
 DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
 
-reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges whose source row no longer exists are removed), marks every document owed a block index and every comment, message and ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N messages=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments, messages and asks.
+reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges whose source row no longer exists are removed), marks every document owed a block index and every comment, a direct post among them, and every ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments and asks.
+Every stored message is a comment with the same id, so the rebuild reads it as that comment, and the mirror keeps its references on the message side for a build that reads them there.
 It leaves a retired document's references as they are, reading the retirement under each document's owner lock, the lock a retirement takes, and lists no retired document, so `documents` counts none of them.
 It reads `DISPATCH_SERVER_URL`, or `dispatch.serverUrl` in `envoy.json`, the same way the server does and refuses an empty value:
 dashboard-URL mentions are recognised only against it and the addresses beside it, so an empty URL would drop them all.

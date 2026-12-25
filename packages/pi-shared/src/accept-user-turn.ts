@@ -1,8 +1,12 @@
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
+
+export const USER_TURN_ACCEPT_TIMEOUT_MS =
+  10_000 + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
 
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
@@ -39,9 +43,12 @@ export function isUserTurnCandidate(
   rendered: RenderInboundResult
 ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
   const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
   return (
     rendered.envelope?.source === "dispatch" &&
-    delivery?.resource === "message" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
     delivery.issueKey === null &&
     delivery.broadcastId === undefined &&
     rendered.dispatchActor?.kind === "user" &&
@@ -49,16 +56,23 @@ export function isUserTurnCandidate(
   );
 }
 
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
+const acceptedTurn = { body: z.string(), delivery: z.enum(["aside", "steer"]) };
+const ACCEPTED_DELIVERY_SCHEMAS = {
+  message: z
+    .object({ ...acceptedTurn, message_id: z.string() })
+    .transform(({ message_id, ...turn }) => ({ id: message_id, ...turn })),
+  comment: z
+    .object({ ...acceptedTurn, comment_id: z.string() })
+    .transform(({ comment_id, ...turn }) => ({ id: comment_id, ...turn })),
+} as const;
 
-function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
-  const parsed = AcceptedDeliverySchema.safeParse(accepted);
+function turnFromAccept(
+  resource: DispatchDelivery["resource"],
+  accepted: unknown
+): AcceptedUserTurn | undefined {
+  const parsed = ACCEPTED_DELIVERY_SCHEMAS[resource].safeParse(accepted);
   if (!parsed.success) return undefined;
-  return { body: parsed.data.body, messageId: parsed.data.message_id, mode: parsed.data.delivery };
+  return { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery };
 }
 
 export async function acceptUserTurn(
@@ -86,17 +100,27 @@ export async function acceptUserTurn(
         ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
         : undefined;
     const firstHandling = frame?.claimFirstHandling?.();
-    const accepted = await dispatch.acceptMessageDelivery(
-      delivery.id,
-      delivery.attempt,
-      {
-        actor: { id: options.actorId, kind: "session" },
-        ...(firstHandling === undefined ? {} : { firstHandling }),
-      },
-      options.checkRecipient,
-      timing
-    );
-    const turn = turnFromAccept(accepted);
+    const take = {
+      actor: { id: options.actorId, kind: "session" as const },
+      ...(firstHandling === undefined ? {} : { firstHandling }),
+    };
+    const accepted =
+      delivery.resource === "comment"
+        ? await dispatch.acceptCommentDelivery(
+            delivery.id,
+            delivery.attempt,
+            take,
+            options.checkRecipient,
+            timing
+          )
+        : await dispatch.acceptMessageDelivery(
+            delivery.id,
+            delivery.attempt,
+            take,
+            options.checkRecipient,
+            timing
+          );
+    const turn = turnFromAccept(delivery.resource, accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
       return undefined;

@@ -1,22 +1,20 @@
 import { type RefObject, useRef, useState } from "react";
 
-import type { Agent, MessageDeliveryMode } from "../../api/types";
+import type { MessageDeliveryMode } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
-import { broadcastDelivery } from "../conversation/delivery";
 import type { MentionFieldHandle } from "../conversation/MentionField";
+import { commandedBody, deliveryPlan } from "../conversation/send-request";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { retriesUnderItsKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
 export interface BroadcastComposition {
-  readonly delivery: MessageDeliveryMode | null;
   readonly draft: string;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly restored: RestoredBroadcast | null;
   readonly selected: ReadonlySet<string>;
   readonly sendKey: string;
-  readonly setDelivery: (delivery: MessageDeliveryMode) => void;
   readonly setDraft: (draft: string) => void;
   readonly setSelected: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void;
   readonly restore: (send: BroadcastSend, refusal: Error) => void;
@@ -26,27 +24,20 @@ export interface BroadcastComposition {
 
 type CompositionState = Omit<
   BroadcastComposition,
-  "field" | "pressed" | "restore" | "sent" | "setDelivery" | "setDraft" | "setSelected"
+  "field" | "pressed" | "restore" | "sent" | "setDraft" | "setSelected"
 >;
 
-export function compositionDelivery(
-  composition: BroadcastComposition,
-  agents: readonly Agent[]
-): MessageDeliveryMode {
-  return (
-    composition.restored?.input.delivery ??
-    composition.delivery ??
-    broadcastDelivery(
-      agents.flatMap((agent) =>
-        composition.selected.has(agent.session_id) ? [agent.capabilities ?? []] : []
-      )
-    )
-  );
+export function compositionPlan(composition: BroadcastComposition): {
+  readonly body: string;
+  readonly delivery: MessageDeliveryMode;
+} {
+  if (composition.restored !== null) return composition.restored.input;
+  const plan = deliveryPlan(composition.draft, "steer");
+  return { body: plan.body, delivery: plan.delivery ?? "steer" };
 }
 
 export function useBroadcastComposition(): BroadcastComposition {
   const [state, setState] = useState<CompositionState>(() => ({
-    delivery: null,
     draft: "",
     restored: null,
     selected: new Set(),
@@ -58,11 +49,11 @@ export function useBroadcastComposition(): BroadcastComposition {
     field,
     pressed: () => setState((current) => ({ ...current, sendKey: newSendKey() })),
     restore: (send, refusal) => {
-      resetTextareaHistory(field.current?.textarea() ?? null, send.input.body);
+      const draft = commandedBody(send.input.body, send.input.delivery);
+      resetTextareaHistory(field.current?.textarea() ?? null, draft);
       setState((current) => ({
         ...current,
-        delivery: send.picked ? send.input.delivery : null,
-        draft: send.input.body,
+        draft,
         restored: {
           input: send.input,
           key: retriesUnderItsKey(refusal) ? send.key : newSendKey(),
@@ -78,7 +69,6 @@ export function useBroadcastComposition(): BroadcastComposition {
         selected: new Set(),
         sendKey: newSendKey(),
       })),
-    setDelivery: (delivery) => setState((current) => ({ ...current, delivery, restored: null })),
     setDraft: (draft) =>
       setState((current) =>
         current.draft === draft && current.restored === null

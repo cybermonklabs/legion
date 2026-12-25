@@ -50,7 +50,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	requireOwnWriteStatus(t, response, http.StatusCreated)
 	parent := decodeBody[model.Message](t, response)
 
-	const parentLock = `select 1 from messages where id = $1 for no key update`
+	const parentLock = `select 1 from comments where id = $1 for no key update`
 	held := holdGateRow(t, f.database, "the nested block parent", parentLock, parent.ID)
 	replied := startOwnAgentReplyOn(t, f.handler, parent.ID, "b1")
 	storetest.WaitForStatementBehind(t, f.database, held.tx, parentLock)
@@ -62,7 +62,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	requireOwnWriteStatus(t, response, http.StatusCreated)
 	written := decodeBody[model.Message](t, response)
 	requireReplyBlock(t, "the own reply", written.ReplyBlock, &model.ReplyBlock{
-		Node: "message/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
+		Node: "comment/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
 	})
 	requireOwnReplyKeeps(t, f, ownWrite{person: "alice", rootID: root.ID, agent: true})
 }

@@ -938,7 +938,7 @@ test.each(["read completes", "read deadline expires"] as const)(
 );
 
 test.each(["initial Send", "retry via Send"] as const)(
-  "an Inbox composer reply keeps its press through agent-state preparation and the write (%s)",
+  "an Inbox composer reply naming a session whose state is not read yet keeps its press through the write, which waits on no state (%s)",
   (mode) =>
     onFakeClock(async () => {
       const retry = mode === "retry via Send";
@@ -1015,8 +1015,14 @@ test.each(["initial Send", "retry via Send"] as const)(
         const press = pressOfWrite();
         expect(press).not.toBeNull();
         if (retry) expect(press).not.toBe(refusedPress);
-        expect(states).toHaveBeenCalledWith(["preparing-planner"], []);
-        expect(createComment).toHaveBeenCalledTimes(retry ? 1 : 0);
+        expect(states).not.toHaveBeenCalled();
+        expect(createComment).toHaveBeenCalledTimes(retry ? 2 : 1);
+        expect(createComment).toHaveBeenLastCalledWith(
+          "CORE-1",
+          { body, delivery: "steer", reply_to: parent },
+          expect.objectContaining({ key: expect.any(String) })
+        );
+        expect(writePress as WritePress).toBe(press);
         expect(field.readOnly).toBe(true);
         expect(heldNotDisabled(send, "Send")).toBe(true);
         expect(send).toHaveFocus();
@@ -1024,6 +1030,7 @@ test.each(["initial Send", "retry via Send"] as const)(
         await tick(200);
         expect(pressOfWrite()).toBe(press);
 
+        expect(states).toHaveBeenCalledWith(["preparing-planner"], []);
         await act(async () =>
           statesAnswer.resolve([
             {
@@ -1040,12 +1047,7 @@ test.each(["initial Send", "retry via Send"] as const)(
           ])
         );
         await tick(20);
-        expect(createComment).toHaveBeenLastCalledWith(
-          "CORE-1",
-          { body, delivery: "aside", reply_to: parent },
-          expect.objectContaining({ key: expect.any(String) })
-        );
-        expect(writePress as WritePress).toBe(press);
+        expect(createComment).toHaveBeenCalledTimes(retry ? 2 : 1);
         expect(heldNotDisabled(send, "Send")).toBe(true);
         expect(field.readOnly).toBe(true);
         expect(send).toHaveFocus();

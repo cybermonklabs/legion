@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -27,6 +26,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			Event struct {
 				Type    string `json:"type"`
 				Payload struct {
+					ReplyTo      string   `json:"reply_to"`
 					ThreadLogins []string `json:"thread_logins"`
 				} `json:"payload"`
 			} `json:"event"`
@@ -72,6 +72,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	}
 	f.makePrivate(t, "FRAMES")
 	seedExec(t, f.database, "record authenticated session ties", `insert into session_owners (session_id, login) values ('s1', $1), ('s2', $2)`, accessRestricted, accessOwner)
+	roots := map[string]string{}
 	for _, kind := range []string{"comment", "message"} {
 		path := "/api/v1/issues/" + issue + "/" + kind + "s"
 		root := f.send(t, http.MethodPost, path, map[string]string{
@@ -84,6 +85,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		} else {
 			id = decodeBody[model.Message](t, root).ID
 		}
+		roots[kind] = id
 		seedExec(t, f.database, "subscribe without naming the login", `
 			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
 			values ($1, $2, $3, 'FRAMES', $4, now() - interval '1 day', now(), $2)
@@ -109,19 +111,14 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	for _, kind := range []string{"comment", "message"} {
 		for _, session := range []string{"s1", "s2", "s3"} {
 			at := slices.IndexFunc(deliveries, func(frame deliveredFrame) bool {
-				return frame.Target == session && strings.HasPrefix(frame.Payload.Event.Type, kind+".")
+				return frame.Target == session && frame.Payload.Event.Type == "comment.created" &&
+					frame.Payload.Event.Payload.ReplyTo == roots[kind]
 			})
 			if at < 0 {
-				t.Errorf("missing %s frame for %s: %+v", kind, session, deliveries)
+				t.Errorf("missing the frame of the %s reply for %s: %+v", kind, session, deliveries)
 				continue
 			}
 			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
-			if kind == "message" {
-				if len(logins) != 0 {
-					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
-				}
-				continue
-			}
 			if slices.Contains(logins, subscriber) != (session == "s2") || slices.Contains(logins, named) != (session != "s3") || session == "s3" && len(logins) != 0 {
 				t.Errorf("%s frame for %s carries %q; want known names only, full audience for s2 and none for s3", kind, session, logins)
 			}

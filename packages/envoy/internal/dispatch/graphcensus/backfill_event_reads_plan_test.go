@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,40 +24,44 @@ import (
 // changed at each version, and the artifact.version event of each version; eventPlanComments
 // comments naming no node, each with the comment.created event that stored it, and
 // eventPlanEditedRoles of them edited to mention a role of their own, with the comment.edited
-// event of each edit, the one event that names that role; and eventPlanFiller events of another
-// type. The blocks and the comments each fit in one batch (backfillBatch), so the first batch of
-// each read reaches every one of them, and the filler makes a read of events whole cost the
-// planner more than a probe of an index's key, as it does on any deployment's events.
+// event of each edit, the one event that names that role; eventPlanMovedPosts comments the copy
+// carried from a message, naming no node, each with the message.created event of its message; and
+// eventPlanFiller events of another type. The blocks and the comments each fit in one batch
+// (backfillBatch), so the first batch of each read reaches every one of them, and the filler makes
+// a read of events whole cost the planner more than a probe of an index's key, as it does on any
+// deployment's events.
 const (
 	eventPlanIssues           = 20
 	eventPlanVersions         = 3
 	eventPlanBlocksPerVersion = 2
 	eventPlanComments         = 50
 	eventPlanEditedRoles      = 3
+	eventPlanMovedPosts       = 20
 	eventPlanFiller           = 5000
 )
 
 // eventPlanEditedRole begins the name of each role an edit of the seed mentions.
 const eventPlanEditedRole = "bev-edited-"
 
-// eventPlanRead is one of the backfill's reads of events, the index it must probe for each event it
-// reads, and how many times the plan must run that probe for the seed: once for each event the
-// first batch resolves.
+// eventPlanRead is one of the backfill's reads of events, each index it must probe for the events
+// it reads, and how many times the plan must run each probe for the seed: once for each row of the
+// first batch it reads an event for.
 type eventPlanRead struct {
-	name, index string
-	statement   explaintest.Statement
-	probes      float64
+	name      string
+	probes    map[string]float64
+	statement explaintest.Statement
 }
 
-// TestTheBackfillsEventReadsProbeTheirIndexes holds the two reads of events the backfill makes for
-// each batch to a probe of an index of their own: the block batch's read of the artifact.version
-// event of each (document, version) of its rows (BlockRowsStatement, through
+// TestTheBackfillsEventReadsProbeTheirIndexes holds the reads of events the backfill makes for each
+// batch to a probe of an index of their own: the block batch's read of the artifact.version event
+// of each (document, version) of its rows (BlockRowsStatement, through
 // events_artifact_version_number, migration 20261119020700), and the comment batch's read of the
 // comment.created event of each of its comments (CommentRowsStatement, through
-// events_comment_created_id, migration 20261119020800). Without them each such read is a read of
-// events whole, once per document version or comment of the run, which took the block pass 43.9
-// minutes over a seeded database of 270,529 blocks and 64,460 events, against 20.7 seconds over a
-// tenth of that.
+// events_comment_created_id, migration 20261119020800) and of the message.created event of each
+// moved post among them (through events_message_state, migration 20261120140004). Without them
+// each such read is a read of events whole, once per document version or comment of the run, which
+// took the block pass 43.9 minutes over a seeded database of 270,529 blocks and 64,460 events,
+// against 20.7 seconds over a tenth of that.
 //
 // The seed is read first, and each read must answer every block and comment it seeded with the
 // event that recorded it, so the plans below are of reads that find their events. So must the role
@@ -62,13 +70,13 @@ type eventPlanRead struct {
 // edit that adds a mention among them (dispatch://INFRA-7343, plan v9, W3's edit): it must answer
 // each role an edit of the seed mentioned with that edit's event. No index narrows that read, so
 // it has no plan held below. Then, with hash and merge joins off and under each plan-cache mode,
-// every read of events in the analyzed plan must be a probe of the read's index by its first key,
-// run once for each event the batch resolves (relationReads). The control is the same read with
-// that index dropped inside the explaining transaction, as the database stood before its
-// migration: it must plan, run, and fail the check under both modes with a read of events that
-// ran. The block batch is explained from the empty address, as the backfill starts it, which
-// explaintest once wrote as null, an empty batch whose events read never ran: the count of probes
-// is what tells the two apart.
+// every read of events in the analyzed plan must be a probe of one of the read's indexes by its
+// first key, each run once for each row it reads an event for (relationReads). The control is the
+// same read with each of those indexes dropped in turn inside the explaining transaction, as the
+// database stood before its migration: it must plan, run, and fail the check under both modes with
+// a read of events that ran. The block batch is explained from the empty address, as the backfill
+// starts it, which explaintest once wrote as null, an empty batch whose events read never ran: the
+// count of probes is what tells the two apart.
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -90,7 +98,8 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	}
 	requireSameEvents(t, "the block batch", gotBlockEvents, wantBlockEvents, eventPlanIssues*eventPlanVersions*eventPlanBlocksPerVersion)
 
-	wantCommentEvents := eventsByKey(t, pool, `select payload->>'id', id from events where type = 'comment.created'`)
+	wantCommentEvents := eventsByKey(t, pool, `
+		select payload->>'id', id from events where type in ('comment.created', 'message.created')`)
 	commentIDs, causes, _, err := readCommentRows(ctx, database, "00000000-0000-0000-0000-000000000000")
 	if err != nil {
 		t.Fatalf("read the first comment batch: %v", err)
@@ -99,7 +108,7 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	for i, id := range commentIDs {
 		gotCommentEvents[id] = causes[i]
 	}
-	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments)
+	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments+eventPlanMovedPosts)
 
 	wantRoleEvents := eventsByKey(t, pool, `
 		select substring(payload->'mentions'->0->>'target' from 6), id from events where type = 'comment.edited'`)
@@ -118,41 +127,48 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	keys := explaintest.NewIndexKeys(pool)
 	for _, read := range []eventPlanRead{{
 		name:      "the block batch's read of each version's artifact.version event",
-		index:     "events_artifact_version_number",
+		probes:    map[string]float64{"events_artifact_version_number": eventPlanIssues * eventPlanVersions},
 		statement: explaintest.Statement{SQL: BlockRowsStatement, Args: []any{"", backfillBatch, graphstore.NoEvent}},
-		probes:    eventPlanIssues * eventPlanVersions,
 	}, {
-		name:      "the comment batch's read of each comment's comment.created event",
-		index:     "events_comment_created_id",
-		statement: explaintest.Statement{SQL: CommentRowsStatement, Args: []any{"00000000-0000-0000-0000-000000000000", backfillBatch, graphstore.NoEvent}},
-		probes:    eventPlanComments,
+		// The comment.created probe runs for every comment of the batch, and the message.created
+		// probe for each moved post among them, which has no comment.created.
+		name: "the comment batch's read of each comment's comment.created event and each moved post's message.created event",
+		probes: map[string]float64{
+			"events_comment_created_id": eventPlanComments + eventPlanMovedPosts,
+			"events_message_state":      eventPlanMovedPosts,
+		},
+		statement: explaintest.Statement{SQL: CommentRowsStatement, Args: []any{zeroUUID, backfillBatch, graphstore.NoEvent}},
 	}} {
-		t.Run(read.index, func(t *testing.T) {
+		indexes := slices.Sorted(maps.Keys(read.probes))
+		t.Run(strings.Join(indexes, ","), func(t *testing.T) {
 			// Every transaction a plan is read in runs under the shared wait's bound: the control's
 			// drop index waits for every lock on events, and one held for ever fails it there.
 			ctx := testwait.Context(t)
-			dropped := []explaintest.Statement{{SQL: "drop index " + read.index}}
 			for _, mode := range explaintest.PlanCacheModes {
 				plan := explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "json")
-				reads := relationReads(t, keys, plan, "events", read.index)
-				switch {
-				case len(reads.unprobed) > 0:
-					t.Errorf("%s under %s reads events other than by a probe of %s:\n  %s\nplan:\n%s", read.name, mode, read.index,
+				reads := relationReads(t, keys, plan, "events", indexes...)
+				if len(reads.unprobed) > 0 {
+					t.Errorf("%s under %s reads events other than by a probe of %s:\n  %s\nplan:\n%s", read.name, mode, indexes,
 						strings.Join(reads.unprobed, "\n  "), explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "text"))
-				case reads.probeLoops != read.probes:
-					t.Errorf("%s under %s probes %s %.0f time(s), want %.0f, once for each event its batch resolves:\n  %s\nplan:\n%s",
-						read.name, mode, read.index, reads.probeLoops, read.probes, strings.Join(reads.probed, "\n  "),
-						explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "text"))
-				default:
-					t.Logf("%s under %s:\n  %s", read.name, mode, strings.Join(reads.probed, "\n  "))
 				}
+				for _, index := range indexes {
+					if reads.probesOf[index] != read.probes[index] {
+						t.Errorf("%s under %s probes %s %.0f time(s), want %.0f, once for each row it reads an event for:\n  %s\nplan:\n%s",
+							read.name, mode, index, reads.probesOf[index], read.probes[index], strings.Join(reads.probed, "\n  "),
+							explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "text"))
+					}
+				}
+				t.Logf("%s under %s:\n  %s", read.name, mode, strings.Join(reads.probed, "\n  "))
 
-				control := relationReads(t, keys, explaintest.ExplainAfter(t, ctx, pool, dropped, read.statement, mode, "json"), "events", read.index)
-				if len(control.unprobed) == 0 || control.unprobedLoops == 0 {
-					t.Errorf("%s with %s dropped, the control, reads events by no other way that ran under %s, so the check cannot tell a read of events whole from a probe:\n%s",
-						read.name, read.index, mode, explaintest.ExplainAfter(t, ctx, pool, dropped, read.statement, mode, "text"))
-				} else {
-					t.Logf("%s with %s dropped under %s fails the check, as the control must:\n  %s", read.name, read.index, mode, strings.Join(control.unprobed, "\n  "))
+				for _, index := range indexes {
+					dropped := []explaintest.Statement{{SQL: "drop index " + index}}
+					control := relationReads(t, keys, explaintest.ExplainAfter(t, ctx, pool, dropped, read.statement, mode, "json"), "events", indexes...)
+					if len(control.unprobed) == 0 || control.unprobedLoops == 0 {
+						t.Errorf("%s with %s dropped, the control, reads events by no other way that ran under %s, so the check cannot tell a read of events whole from a probe:\n%s",
+							read.name, index, mode, explaintest.ExplainAfter(t, ctx, pool, dropped, read.statement, mode, "text"))
+					} else {
+						t.Logf("%s with %s dropped under %s fails the check, as the control must:\n  %s", read.name, index, mode, strings.Join(control.unprobed, "\n  "))
+					}
 				}
 			}
 		})
@@ -161,21 +177,23 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 
 // planReads is what relationReads found of one relation's reads in a plan: each probe and each
 // other read, as a failure or a log names it; how many times the probes and the other reads ran
-// in all; and how many rows the reads answered in all, over every time each ran.
+// in all, and the probes of each index; and how many rows the reads answered in all, over every
+// time each ran.
 type planReads struct {
 	probed, unprobed          []string
 	probeLoops, unprobedLoops float64
+	probesOf                  map[string]float64
 	rows                      float64
 }
 
 // relationReads judges every node of plan, one "Plan" node of EXPLAIN (ANALYZE, FORMAT JSON),
-// that reads relation. A probe is an index scan of index, or a bitmap heap scan whose bitmap is one
-// Bitmap Index Scan of index, whose condition names that index's first key column
-// (explaintest.CondNamesFirstKey); anything else - a sequential scan, a scan of another index, an
-// index read end to end - reads relation other than by the key the statement asks for.
-func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, relation, index string) planReads {
+// that reads relation. A probe is an index scan of one of indexes, or a bitmap heap scan whose
+// bitmap is one Bitmap Index Scan of one of them, whose condition names that index's first key
+// column (explaintest.CondNamesFirstKey); anything else - a sequential scan, a scan of another
+// index, an index read end to end - reads relation other than by the key the statement asks for.
+func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, relation string, indexes ...string) planReads {
 	t.Helper()
-	var reads planReads
+	reads := planReads{probesOf: map[string]float64{}}
 	bitmaps := explaintest.BitmapHeapScans(t, plan, relation)
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != relation {
@@ -193,13 +211,14 @@ func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessa
 			}
 		}
 		reads.rows += node.Rows * node.Loops
-		if !probe || through != index || cond == "" || !explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) {
-			reads.unprobed = append(reads.unprobed, read+": "+relation+" is read other than by a probe of "+index+"'s key")
+		if !probe || !slices.Contains(indexes, through) || cond == "" || !explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, through)) {
+			reads.unprobed = append(reads.unprobed, read+": "+relation+" is read other than by a probe of the key of "+strings.Join(indexes, " or "))
 			reads.unprobedLoops += node.Loops
 			continue
 		}
 		reads.probed = append(reads.probed, read+" under "+cond)
 		reads.probeLoops += node.Loops
+		reads.probesOf[through] += node.Loops
 	}
 	return reads
 }
@@ -280,6 +299,29 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 		from (select id, issue_key from comments where issue_key like 'BEV-%' order by id limit $1) c
 	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
 		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
+	}
+	// The moved posts, as the copy writes the comment of a message: under the mirroring guard,
+	// marked moved and naming no node, each beside the message.created its message's writer appended.
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comments (issue_key, author, body, moved)
+			select 'BEV-' || (1 + i % $1::int), '{"kind":"user","id":"alice"}', 'Moved post ' || i, true
+			from generate_series(1, $2::int) i
+		`, eventPlanIssues, eventPlanMovedPosts); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select c.issue_key, 10000 + row_number() over (partition by c.issue_key order by c.id), 'message.created',
+			       '{"kind":"user","id":"alice"}', jsonb_build_object('id', c.id::text), false
+			from comments c where c.issue_key like 'BEV-%' and c.moved
+		`)
+		return err
+	}); err != nil {
+		t.Fatalf("write the moved posts naming no node and their messages' message.created events: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)

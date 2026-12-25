@@ -100,13 +100,18 @@ func (p TextVersionParts) Whole() string {
 // carries the old token, so the relation reads its row as an unmarked one, its stored vector as
 // search.
 //
-// deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
-// messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
-// null on every version of a post that stands and of an issue or an ask: no read gives a deleted
-// post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
-// reader leaves out or marks each version that carries it, as the present search stamps a
-// deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// A row of kind message is a version a build before this one wrote of a post that was a message
+// and is now the comment with its id, whose later versions are rows of kind comment: the relation
+// answers it as that comment's (kind comment), and reads the rows of both kinds of one id as the
+// versions of one item (TextVersionKinds).
+//
+// deleted_at is the post's own delete mark as it stands now (comments.deleted_at), on every
+// version of a deleted post whatever the cut, and null on every version of a post that stands and
+// of an issue or an ask: no read gives a deleted post's words (R3 of dispatch://INFRA-1523), the
+// words it held before its delete included, so a reader leaves out or marks each version that
+// carries it, as the present search stamps a deleted post's hit. It is read by the post's primary
+// key, only for a row the reader takes, and an id that is no uuid, which names no post, answers
+// null rather than failing the cast.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -118,7 +123,8 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
-	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+	return `(select case v.kind when 'message' then 'comment' else v.kind end as kind, v.id, v.issue_key, v.project_key,
+        v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
@@ -127,18 +133,24 @@ func (v TextVersions) SQL() string {
              then coalesce(` + whole + `, v.search)
              else v.search
         end as search,
-        case v.kind
-          when 'comment' then (select c.deleted_at from public.comments c
-                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-          when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+        case when v.kind in ('comment', 'message')
+             then (select c.deleted_at from public.comments c
+                    where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
         v.search as match_search
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                     where l.kind = any(` + TextVersionKinds("v.kind") + `) and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= ` + cut + `))`
+}
+
+// TextVersionKinds is the kinds of the keyword table's rows that are versions of one item, for
+// the SQL expression kind, a row's kind: a comment's rows are of kind comment and of kind message,
+// under which a build before this one wrote the versions of a post that was a message and is now
+// the comment with its id (TextVersions.SQL); any other item's are of its own kind alone.
+func TextVersionKinds(kind string) string {
+	return `case when ` + kind + ` in ('comment', 'message') then '{comment,message}'::text[] else array[` + kind + `] end`
 }
 
 type TextVersionsNotReachedError struct {

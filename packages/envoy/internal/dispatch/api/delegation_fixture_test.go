@@ -228,12 +228,12 @@ func (rig *delegationAPIRig) deliveredMessage(t *testing.T, create func() string
 	relayBesideOnce(t, rig.database)
 	id := create()
 	for {
-		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
+		event := testwait.Receive(t, "the relay's comment.delivery receipt for "+id, published)
 		if event.Type == "" {
-			t.Fatalf("the event subscription closed before message %s was delivered", id)
+			t.Fatalf("the event subscription closed before post %s was delivered", id)
 		}
-		if receipt, ok := event.Payload.(model.MessageDeliveryEventPayload); ok &&
-			event.Type == "message.delivery" && receipt.MessageID == id && receipt.Attempt == 1 {
+		if receipt, ok := event.Payload.(model.CommentDeliveryEventPayload); ok &&
+			event.Type == "comment.delivery" && receipt.CommentID == id && receipt.Attempt == 1 {
 			return id
 		}
 	}

@@ -238,3 +238,78 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 		})
 	}
 }
+
+// TestADrainOfADirectPostWaitsForItsRow: a direct post has no owner, so its row lock
+// (LockCommentOwners) is what keeps two drains of it apart. The forms drain settles
+// refs_forms_owed before it writes the post's block state, and the block-index drains write the
+// block state before they settle refs_forms_owed, so two of them that ran at once on the same post
+// would take the two rows in opposite orders and deadlock. A forms drain started while a writer
+// holds the post's row waits for it, and indexes the post once it is released.
+func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var post string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_drain')
+		returning id::text
+	`).Scan(&post); err != nil {
+		t.Fatalf("write the direct post: %v", err)
+	}
+	var enqueuedAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		with owed as (
+			insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)
+			on conflict (kind, id) do nothing returning enqueued_at
+		)
+		select enqueued_at from owed
+		union all
+		select enqueued_at from refs_forms_owed where kind = 'comment' and id = $1::uuid
+		limit 1
+	`, post).Scan(&enqueuedAt); err != nil {
+		t.Fatalf("owe the direct post a forms pass: %v", err)
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := LockCommentOwners(ctx, holder, []string{post}); err != nil {
+		t.Fatalf("take the direct post's row: %v", err)
+	}
+	drained := make(chan drainAnswer, 1)
+	go func() {
+		indexed, err := ReindexOwed(ctx, database.Pool, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
+		drained <- drainAnswer{indexed: indexed, err: err}
+	}()
+	type seen struct {
+		answer  drainAnswer
+		early   bool
+		waiting int
+	}
+	got := testwait.Until(t, "the forms drain to queue behind the direct post's row, or to answer", func() (seen, bool) {
+		select {
+		case answer := <-drained:
+			return seen{answer: answer, early: true}, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen{waiting: waiting}, waiting > 0
+	})
+	if got.early {
+		t.Fatalf("the forms drain answered (indexed %v, error %v) while a writer held the direct post's row: it takes no lock of the post, so a block-index drain of it can run at the same time",
+			got.answer.indexed, got.answer.err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the direct post's row: %v", err)
+	}
+	answer := testwait.Receive(t, "the forms drain to finish once the row is released", drained)
+	if answer.err != nil || !answer.indexed {
+		t.Fatalf("the forms drain answered indexed %v, error %v, want the post indexed", answer.indexed, answer.err)
+	}
+}

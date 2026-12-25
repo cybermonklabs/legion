@@ -11,14 +11,12 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-  MessageRead,
   ReferenceTarget,
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
-import { isThreadsOnly } from "./agents-only";
 import type { GapKind, NodeState, NodeType } from "./page-words";
 import { titleReading } from "./statement-rules";
 import { treeContext } from "./target-naming";
@@ -152,7 +150,6 @@ export interface IssueTreeReads {
   readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
   readonly documents?: readonly DocumentBlocks[];
   readonly issue: IssueDetails;
-  readonly messages?: readonly MessageRead[];
   readonly results?: IssueCheckResults;
   readonly targets?: readonly ReferenceTarget[];
   readonly viewer?: string;
@@ -203,9 +200,7 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
 
 export function buildIssueTree(reads: IssueTreeReads): TreeNode {
   const context = treeContext(reads);
-  const messages = reads.messages?.filter((thread) => !isThreadsOnly(thread));
-  const outline = messages === undefined ? reads : { ...reads, messages };
-  return assemble(reads.issue, [...treeDrafts(outline, context).values()], context.chipOf);
+  return assemble(reads.issue, [...treeDrafts(reads, context).values()], context.chipOf);
 }
 
 export function heldBy(children: readonly TreeNode[]): number {

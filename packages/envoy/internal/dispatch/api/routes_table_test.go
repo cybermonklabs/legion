@@ -249,7 +249,8 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v2/issues/{key}/parent-approvals":
 		return `{"spec_version":1}`
-	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
+	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply",
+		"POST /api/v1/comments/{id}/direct-replies", "POST /api/v2/comments/{id}/direct-replies":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
 	case "POST /api/v1/asks/{id}/rewrites":
 		return ""

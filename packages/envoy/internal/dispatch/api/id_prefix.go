@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -79,7 +80,11 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		session := requestSession(r)
+		if session == "" && actor.Credential != nil {
+			session = actor.Credential.Session
+		}
+		viewer := refs.Viewer{Human: human, Session: session, Origins: s.deps.Origins, Projects: seen}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
@@ -125,7 +130,7 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, prefix, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return false
@@ -146,14 +151,24 @@ func (s *server) resolvePathValue(
 }
 
 func (s *server) wholeID(
-	ctx context.Context,
+	r *http.Request,
 	kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(r.Context(), s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	var ambiguous *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguous) {
+		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
+		if confirmErr != nil {
+			return "", confirmErr
+		}
+		if confirmed {
+			candidate, err = refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+		}
+	}
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -161,6 +176,39 @@ func (s *server) wholeID(
 		return "", nil
 	}
 	return "", err
+}
+
+func (s *server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, candidates []refs.Candidate) (context.Context, bool, error) {
+	ctx := r.Context()
+	if viewer.Human || viewer.Session == "" {
+		return ctx, false, nil
+	}
+	asked := map[string]bool{}
+	confirmed := false
+	for _, candidate := range candidates {
+		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
+			continue
+		}
+		direct, owner, head, found, err := s.directPostOwner(ctx, candidate.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !found || !direct || owner == nil || asked[*owner] {
+			continue
+		}
+		asked[*owner] = true
+		_, successor, err := s.inDirectConversation(r, owner, head, viewer.Session)
+		if err != nil {
+			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
+				"post", candidate.ID, "error", err)
+			continue
+		}
+		if successor {
+			ctx = refs.WithConfirmedSuccessorOf(ctx, *owner)
+			confirmed = true
+		}
+	}
+	return ctx, confirmed, nil
 }
 
 func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {

@@ -4,12 +4,13 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -36,7 +37,7 @@ const REVIEWER: IssueCollaboratorAgent = {
   title: "Reviewer",
 };
 
-const CREATED = messageCreatedBody as unknown as Message;
+const CREATED = movedMessage(messageCreatedBody as unknown as MessageWithTrees);
 
 const WORDS = "A new thread to the planner.";
 
@@ -235,18 +236,44 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test("a party that takes Aside alone: New thread names /aside, and a message that begins with it goes as an Aside", async () => {
+    const at = drawWithParties();
+    at.agents.mockResolvedValue([plannerAgent({ capabilities: ["aside"] })]);
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      await user.type(messageField(), WORDS);
+      expect(panel()?.textContent ?? "", "New thread names no command for Aside").toContain(
+        "/aside"
+      );
+      await user.clear(messageField());
+      await user.type(messageField(), `/aside ${WORDS}`);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", mentions: [{ target: PLANNER_SESSION }] }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
   test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
     try {
       await openNewThread(user);
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: WORDS, delivery: "steer", target: PLANNER_ROLE }],
+        [KEY, { body: WORDS, delivery: "steer", mentions: [{ target: PLANNER_ROLE }] }],
       ]);
       await waitFor(() => expect(heldNotDisabled(messageField(), "Message")).toBe(true));
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
@@ -262,8 +289,8 @@ describe("New thread (R10, R11, R15)", () => {
   test("a message that opens with indented code goes with its indent, and whitespace alone offers no Send", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
     try {
       await openNewThread(user);
       await user.click(option(PLANNER_ROLE) as HTMLElement);
@@ -274,7 +301,10 @@ describe("New thread (R10, R11, R15)", () => {
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: "\n    code\n1) b  \n", delivery: "steer", target: PLANNER_ROLE }],
+        [
+          KEY,
+          { body: "\n    code\n1) b  \n", delivery: "steer", mentions: [{ target: PLANNER_ROLE }] },
+        ],
       ]);
     } finally {
       await act(async () => answered.resolve(CREATED));
@@ -286,8 +316,8 @@ describe("New thread (R10, R11, R15)", () => {
   test("a message that opens with /btw after whitespace goes as a BTW of its words", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
     try {
       await openNewThread(user);
       await user.click(option(PLANNER_ROLE) as HTMLElement);
@@ -295,7 +325,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.paste(" /btw x");
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: "x", delivery: "btw", target: PLANNER_ROLE }],
+        [KEY, { body: "x", delivery: "btw", mentions: [{ target: PLANNER_ROLE }] }],
       ]);
     } finally {
       await act(async () => answered.resolve(CREATED));
@@ -304,10 +334,10 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("refused: the words stay and Retry sends them again, to a role no live session holds as an aside", async () => {
+  test("refused: the words stay and Retry sends them again, to a role no live session holds as Send", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
+    const create = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
@@ -317,8 +347,8 @@ describe("New thread (R10, R11, R15)", () => {
       expect(messageField().value, "the refusal took the reader's words").toBe(WORDS);
       expect(create.mock.calls[0]?.[1]).toEqual({
         body: WORDS,
-        delivery: "aside",
-        target: STOPPED_ROLE,
+        delivery: "steer",
+        mentions: [{ target: STOPPED_ROLE }],
       });
       await user.click(inPanel().getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
@@ -332,7 +362,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("refused with no words of Dispatch's: the line says the message was not sent, not a reply", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockRejectedValue(
+    const create = spyOn(api, "createComment").mockRejectedValue(
       new TypeError("The answer could not be read.")
     );
     try {
@@ -354,13 +384,8 @@ describe("New thread (R10, R11, R15)", () => {
   test("sent: the new thread opens at its address, drawn from Dispatch's answer with no lookup", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
-    const lookups = [
-      spyOn(api, "getMessageThread"),
-      spyOn(api, "getMessage"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getAsk"),
-    ];
+    const create = spyOn(api, "createComment").mockResolvedValue(CREATED);
+    const lookups = [spyOn(api, "getComment"), spyOn(api, "getAsk")];
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);

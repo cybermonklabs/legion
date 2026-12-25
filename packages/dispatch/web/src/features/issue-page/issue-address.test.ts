@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { screen, waitFor } from "@testing-library/react";
 
-import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
@@ -9,22 +8,6 @@ import type { TreeNode } from "./issue-tree";
 import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";
 import { drawStage, stubReads } from "./slots/stage-fixtures";
 import { CHORDS } from "./useIssueKeymap";
-
-const messageFixture: Message = {
-  author: { id: "alice", kind: "user" },
-  body: "A message.",
-  broadcast_id: null,
-  created_at: "2026-09-11T00:00:00Z",
-  deleted_at: null,
-  deleted_by: null,
-  deliveries: [],
-  edited_at: null,
-  id: "message",
-  in_reply_to: null,
-  issue_key: "CORE-1",
-  reply_block: null,
-  target: null,
-};
 
 function node(id: string, type: NodeType, over: Partial<TreeNode> = {}): TreeNode {
   return {
@@ -271,33 +254,49 @@ test("an item of a thread the history holds is the history's, and no other item 
     { anchor: tied, ask_id: null, author: agent, id: "tied-root", reply_to: null },
     { anchor: null, ask_id: null, author: agent, id: "tied-reply", reply_to: "tied-root" },
     { anchor: null, ask_id: "ask-1", author: agent, id: "under-ask", reply_to: null },
+    { anchor: null, ask_id: null, author: daemon, id: "daemon-message", reply_to: null },
+    {
+      anchor: null,
+      ask_id: null,
+      author: agent,
+      id: "daemon-agent-reply",
+      reply_to: "daemon-message",
+    },
+    {
+      anchor: null,
+      ask_id: null,
+      author: person,
+      id: "daemon-person-reply",
+      reply_to: "daemon-message",
+    },
+    { anchor: null, ask_id: null, author: agent, id: "agents-message", reply_to: null },
+    {
+      anchor: null,
+      ask_id: null,
+      author: agent,
+      id: "agents-message-reply",
+      reply_to: "agents-message",
+    },
+    { anchor: null, ask_id: null, author: agent, id: "asked-message", reply_to: null },
+    {
+      anchor: null,
+      ask_id: null,
+      author: person,
+      id: "answered-message",
+      reply_to: "asked-message",
+    },
   ];
-  const messages = [
-    {
-      message: { ...messageFixture, author: daemon, id: "daemon-message" },
-      replies: [
-        { ...messageFixture, author: agent, id: "daemon-agent-reply" },
-        { ...messageFixture, author: person, id: "daemon-person-reply" },
-      ],
-    },
-    {
-      message: { ...messageFixture, author: agent, id: "agents-message" },
-      replies: [{ ...messageFixture, author: agent, id: "agents-message-reply" }],
-    },
-    {
-      message: { ...messageFixture, author: agent, id: "asked-message" },
-      replies: [{ ...messageFixture, author: person, id: "answered-message" }],
-    },
-  ];
-  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, messages, undefined);
+  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, undefined);
   for (const id of [
     "agents-root",
     "agents-reply",
     "daemon-message",
     "daemon-agent-reply",
     "daemon-person-reply",
+    "agents-message",
+    "agents-message-reply",
   ]) {
-    expect(landing(id), `${id} is drawn in the outline`).toBe(id);
+    expect(landing(id), `${id} does not land in the history`).toBe(id);
   }
   for (const id of [
     "mixed-root",
@@ -305,19 +304,13 @@ test("an item of a thread the history holds is the history's, and no other item 
     "tied-root",
     "tied-reply",
     "under-ask",
-    "agents-message",
-    "agents-message-reply",
     "asked-message",
     "answered-message",
   ]) {
-    expect(landing(id), `${id} lands in the history`).toBeUndefined();
+    expect(landing(id), `${id} lands in the history, not the outline`).toBeUndefined();
   }
-  expect(
-    historyItem({ id: "agents-root", kind: "item" }, undefined, undefined, undefined)
-  ).toBeUndefined();
-  expect(
-    historyItem({ id: "agents-root", kind: "block" }, comments, messages, undefined)
-  ).toBeUndefined();
+  expect(historyItem({ id: "agents-root", kind: "item" }, undefined, undefined)).toBeUndefined();
+  expect(historyItem({ id: "agents-root", kind: "block" }, comments, undefined)).toBeUndefined();
 });
 
 test("an item is found by its own id, and an ask by the address of the ask it was indexed from", () => {

@@ -18,11 +18,9 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   getArtifactBlocks,
   getIssueEvents,
-  getMessage,
   getMyState,
   listComments,
   patchIssue,
@@ -311,7 +309,6 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
 }
 
 // SLOW(>=2s): a thread four levels deep unfolded press by press, three writes from the box each
-// If this test fails because it is brittle, delete it.
 test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
   browser,
 }) => {
@@ -418,7 +415,6 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
 });
 
 // SLOW(>=2s): a seeded thread and three questions, a reply written from the box and polled until
-// If this test fails because it is brittle, delete it.
 test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -446,7 +442,6 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
 });
 
 // SLOW(>=2s): an agent's comment is written, every branch of the outline unfolds, and the reply
-// If this test fails because it is brittle, delete it.
 test("a reply typed at once after the mention the box writes for an agent is stored and drawn under the agent's reply", async ({
   browser,
 }) => {
@@ -489,7 +484,6 @@ test("a reply typed at once after the mention the box writes for an agent is sto
 });
 
 // SLOW(>=2s): the thread unfolded and folded again, and four writes from the box, each waited on
-// If this test fails because it is brittle, delete it.
 test("what the reader sends from the box is drawn, in view and focused, wherever it lands", async ({
   browser,
 }) => {
@@ -563,7 +557,6 @@ test("what the reader sends from the box is drawn, in view and focused, wherever
 });
 
 // SLOW(>=2s): a seeded thread and three questions, and a reply written from the box with the keys
-// If this test fails because it is brittle, delete it.
 test("a send with the keyboard leaves the focus on the reader's row of the outline", async ({
   browser,
 }) => {
@@ -592,7 +585,6 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box past the first 50 rows is drawn, in view and focused @owed", {
   annotation: {
     description:
@@ -626,21 +618,18 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
+    (await listComments(key)).find((one) => one.body === words && one.answers === turn)?.id;
   await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
   const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to post ${turn}`);
   return id;
 }
 
 // SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
-// If this test fails because it is brittle, delete it.
 test("what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn", async ({
   browser,
 }) => {
@@ -654,7 +643,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToPost(seeded.key, seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -677,7 +666,6 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
 });
 
 // SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
-// If this test fails because it is brittle, delete it.
 test("what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it", async ({
   browser,
 }) => {
@@ -786,7 +774,7 @@ test("a reply to a turn of the history that lands after a live update took away 
     browser,
     async () => {
       const issue = await seedSendLanding();
-      const daemon = await createMessage(
+      const daemon = await createComment(
         issue.key,
         { body: "The planner's session was replaced; its claim moves to the new one." },
         daemonOf("CORE")
@@ -810,7 +798,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -832,7 +820,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await nextFrames(page);
       expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
       await send.continue();
-      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      const sent = await replyToPost(seeded.key, seeded.daemon, words);
       await expect(
         historyItem(page, sent),
         "the reply landed and the panel's history draws no turn of it"
@@ -962,7 +950,6 @@ test("under a view a reply that lands after the reader moved the focus elsewhere
 
 const GRAPH = "Graph";
 
-// If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
   annotation: {
     description:
@@ -994,7 +981,6 @@ test.skip("what the reader sends from the box as a reply written in Graph is dra
 });
 
 // SLOW(>=2s): two cold loads, at 1440 px and at 390 px, each with a reply opened and left again
-// If this test fails because it is brittle, delete it.
 test("the box at the foot is one line at rest, and says where a reply goes @phone", async ({
   browser,
 }) => {
@@ -1102,7 +1088,6 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
 });
 
 // SLOW(>=2s): an outline of forty-one rows loaded at four widths, each read from rest to two
-// If this test fails because it is brittle, delete it.
 test("the box stays at the foot, grows as it is typed and writes both kinds @phone", async ({
   browser,
 }) => {
@@ -1329,7 +1314,6 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("ending a reply at the outline's end restores the box's resting reach", async ({
   browser,
 }) => {
@@ -1387,7 +1371,6 @@ test("ending a reply at the outline's end restores the box's resting reach", asy
 const THREADS = "Threads";
 
 // SLOW(>=2s): a reset database and a seeded history, then at 1440 px and at 390 px a cold load
-// If this test fails because it is brittle, delete it.
 test("the box at the foot is never drawn in Threads, and Conversation draws it at rest after Threads @phone", async ({
   browser,
 }) => {
@@ -1411,7 +1394,6 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 });
 
 // SLOW(>=2s): at two window sizes, the page loads, opens Threads and Details, and opens
-// If this test fails because it is brittle, delete it.
 test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
   browser,
 }) => {
@@ -1507,7 +1489,6 @@ async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
-// If this test fails because it is brittle, delete it.
 test("the end of the outline on screen for a second marks the issue read", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReadMarks, async (page, seeded) => {
@@ -1784,7 +1765,6 @@ async function commentOnStatement(
 }
 
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.
-// If this test fails because it is brittle, delete it.
 test("r on a statement writes a comment on its text", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedStatements, async (page, seeded) => {
@@ -1852,7 +1832,6 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
   annotation: {
     description:
@@ -1883,7 +1862,6 @@ test.skip("r on a statement writes a comment on its text, and its target line na
 });
 
 // SLOW(>=2s): the spec's statements are seeded, the Spec view loads, and the comment is read back
-// If this test fails because it is brittle, delete it.
 test("r on a statement in the Spec view writes a comment on its text", async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/spec`);
@@ -1903,7 +1881,6 @@ test("r on a statement in the Spec view writes a comment on its text", async ({ 
 });
 
 // SLOW(>=2s): the seeded page loads, and its viewport is resized until its foot meets the
-// If this test fails because it is brittle, delete it.
 test("today's docked composer lifts nothing at the foot of a short wide window", async ({
   browser,
 }) => {
@@ -1971,7 +1948,6 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
 });
 
 // SLOW(>=2s): a seeded thread and three questions, the thread opened press by press twice, two
-// If this test fails because it is brittle, delete it.
 test("the outline marks the current point of the conversation on one row, and the mark follows the box and each new act @phone", async ({
   browser,
 }) => {
@@ -2127,7 +2103,6 @@ test("the outline marks the current point of the conversation on one row, and th
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test.skip("the current point stays on the newest act past a result recorded after it, and rings the control for the rest that it stands behind @owed", {
   annotation: {
     description:
@@ -2169,7 +2144,6 @@ test.skip("the current point stays on the newest act past a result recorded afte
 });
 
 // SLOW(>=2s): a seeded thread and three questions, the tree cycled to every branch and back.
-// If this test fails because it is brittle, delete it.
 test("a key of the reader's that drops the focused row from the view hands the focus to the nearest row", async ({
   browser,
 }) => {
@@ -2224,7 +2198,6 @@ test("a key of the reader's that drops the focused row from the view hands the f
 });
 
 // SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
-// If this test fails because it is brittle, delete it.
 test("a held Reply caret yields after the reader moves to a parent link that a live update removes @webkit", async ({
   browser,
 }) => {
@@ -2332,7 +2305,6 @@ async function removeWriterParentElsewhere(
 }
 
 // SLOW(>=2s): a seeded issue and comment, loaded cold, Details opened and a Reply's frame held.
-// If this test fails because it is brittle, delete it.
 test("probe a held Reply caret lands in the line once its frame comes @webkit", async ({
   browser,
 }) => {
@@ -2355,7 +2327,6 @@ test("probe a held Reply caret lands in the line once its frame comes @webkit", 
 });
 
 // SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
-// If this test fails because it is brittle, delete it.
 test("probe a held Reply caret yields after the focus moves to a parent link that a live update removes @webkit", async ({
   browser,
 }) => {
@@ -2389,7 +2360,6 @@ test("probe a held Reply caret yields after the focus moves to a parent link tha
 });
 
 // SLOW(>=2s): a seeded issue and comment, loaded cold, Details opened and a Reply's frame held.
-// If this test fails because it is brittle, delete it.
 test("probe a held Reply caret yields to the reader's key on the Reply's own row @webkit", async ({
   browser,
 }) => {
@@ -2422,7 +2392,6 @@ test("probe a held Reply caret yields to the reader's key on the Reply's own row
 });
 
 // SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
-// If this test fails because it is brittle, delete it.
 test("probe a held Reply caret yields after the reader's key on a parent link that a live update removes @webkit", async ({
   browser,
 }) => {

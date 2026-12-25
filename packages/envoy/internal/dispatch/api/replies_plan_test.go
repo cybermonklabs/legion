@@ -59,27 +59,27 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		},
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows and total under state=inbox", myAgentCountedInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows under state=dismissed", myAgentDismissedRowsQuery, agentArgs(&dismissedPage),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
 			"an agent page under state=dismissed from its cursor", myAgentDismissedFromQuery,
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the clear trigger's delete",
-			`delete from user_agent_thread_dismissed
-				where message_id = $1::text::uuid`,
+			`delete from user_agent_comment_thread_dismissed
+				where comment_id = $1::text::uuid`,
 			[]any{cursorThread},
-			"user_agent_thread_dismissed_pkey", "user_agent_thread_dismissed", "",
+			"user_agent_comment_thread_dismissed_pkey", "user_agent_comment_thread_dismissed", "",
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		const replyIndex = "user_threads_dismissed_covering"
-		const agentIndex = "user_agent_thread_dismissed_login_dismissed_at"
+		const agentIndex = "user_agent_comment_thread_dismissed_login_dismissed_at"
 		type read struct {
 			name, sql, relation, cursorID string
 			args                          []any
@@ -141,12 +141,12 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		reads := []read{
 			{"Reply page after its cursor", myRepliesDismissedForwardQuery(nil), "user_threads", "thread_id",
 				withAfter(replyArgs(&dismissedPage), after), []string{replyIndex}},
-			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_thread_dismissed", "message_id",
+			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_comment_thread_dismissed", "comment_id",
 				withAfter(agentArgs(&dismissedPage), after), []string{agentIndex}},
 			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "",
 				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential},
 				[]string{replyIndex, "user_threads_dismissed"}},
-			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_thread_dismissed", "",
+			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_comment_thread_dismissed", "",
 				agentArgs(cursorAt), []string{agentIndex}},
 		}
 		explain := func(t *testing.T, conn queryer, read read) json.RawMessage {
@@ -181,7 +181,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		}
 		defer withoutIndexes.Rollback(ctx)
 		if _, err := withoutIndexes.Exec(ctx, `drop index user_threads_dismissed_covering, user_threads_dismissed,
-			user_agent_thread_dismissed_login_dismissed_at`); err != nil {
+			user_agent_comment_thread_dismissed_login_dismissed_at`); err != nil {
 			t.Fatalf("drop the dismissal indexes for the plan control: %v", err)
 		}
 		for _, read := range reads {
@@ -198,6 +198,46 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	for _, seed := range []string{
+		`insert into comments (id, direct_session_id, author, body, created_at)
+		 select gen_random_uuid(), 'session-' || (n % 50), jsonb_build_object('kind', 'user', 'id', 'Person-' || (n % 200)),
+		        'A direct post.', now() - n * interval '1 minute'
+		 from generate_series(1, 4000) n`,
+		`insert into comments (id, direct_session_id, reply_to, author, body, created_at)
+		 select gen_random_uuid(), root.direct_session_id, root.id,
+		        jsonb_build_object('kind', 'session', 'id', root.direct_session_id), 'A reply.', root.created_at + interval '1 second'
+		 from comments root where root.direct_session_id is not null and root.reply_to is null`,
+		`analyze comments`,
+	} {
+		if _, err := database.Pool.Exec(ctx, seed); err != nil {
+			t.Fatalf("seed the direct conversations: %v", err)
+		}
+	}
+	person := unreadDirectRepliesArgs("Person-7", nil)
+	for _, read := range []struct {
+		name, sql string
+		args      []any
+	}{
+		{"the Inbox's Agent rows", myAgentInboxRowsQuery, append(slices.Clone(person), nil)},
+		{"the unread count of the Agents badge", userAgentStatesQuery, person},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			var planJSON []byte
+			if err := database.Pool.QueryRow(ctx, "explain (format json) "+read.sql, read.args...).Scan(&planJSON); err != nil {
+				t.Fatalf("explain: %v", err)
+			}
+			if !planReadsIndex(t, explaintest.OnePlan(t, planJSON), "comments_direct_roots") {
+				t.Fatalf("plan does not read comments_direct_roots:\n%s", planJSON)
+			}
+			t.Logf("the plan of %s:\n%s", read.name, planJSON)
+		})
+	}
 }
 
 func planSortKeys(t *testing.T, planJSON json.RawMessage) []string {

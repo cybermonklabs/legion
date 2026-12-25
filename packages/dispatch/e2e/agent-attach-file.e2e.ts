@@ -1,11 +1,11 @@
 /** @stack real
  * The chooser uploads a file that Dispatch stores. The draft receives its reference, or shows
- * what to do if the page reloads before it receives the answer. Only Send delivers a message.
+ * what to do if the page reloads before it receives the answer. Only Send delivers a post.
  */
 import { writeFile } from "node:fs/promises";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
-import { listAgentMessages } from "./api";
+import { listAgentComments } from "./api";
 import { watchWrites } from "./keyed-writes";
 import { expectUncovered } from "./layout";
 import { frontLiveView } from "./live-views";
@@ -17,11 +17,11 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d334";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const messagePath = `/api/v1/agents/${sessionId}/messages`;
-  let messagePosts = 0;
+  const postPath = `/api/v1/agents/${sessionId}/comments`;
+  let posts = 0;
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === messagePath) {
-      messagePosts += 1;
+    if (request.method() === "POST" && new URL(request.url()).pathname === postPath) {
+      posts += 1;
     }
   });
   page.on("filechooser", () => {});
@@ -57,16 +57,16 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
   const send = composer.getByRole("button", { exact: true, name: "Send" });
   await expect(send).toBeEnabled();
   expect(await getSentMessages()).toHaveLength(0);
-  expect(messagePosts).toBe(0);
+  expect(posts).toBe(0);
   if (phone) await send.tap();
   else await send.click();
   await expect
     .poll(getSentMessages)
     .toEqual([expect.objectContaining({ message: body, target_session: sessionId })]);
   await expect
-    .poll(async () => (await listAgentMessages(sessionId)).map(({ message }) => message.body))
+    .poll(async () => (await listAgentComments(sessionId)).map((row) => row.body))
     .toEqual([body]);
-  expect(messagePosts).toBe(1);
+  expect(posts).toBe(1);
 });
 
 // SLOW(>=2s): Reloading before the upload answers needs two real live view loads.
@@ -75,7 +75,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d335";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const messages = watchWrites(page, "POST", `/api/v1/agents/${sessionId}/messages`);
+  const sends = watchWrites(page, "POST", `/api/v1/agents/${sessionId}/comments`);
   const held = Promise.withResolvers<void>();
   await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -116,7 +116,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   await composer.getByRole("button", { name: "Dismiss attachment notice" }).click();
   await expect(recovery).toHaveCount(0);
   await expect(input).toHaveValue(revised);
-  expect(await listAgentMessages(sessionId)).toEqual([]);
+  expect(await listAgentComments(sessionId)).toEqual([]);
   expect(await getSentMessages()).toEqual([]);
-  expect(messages).toEqual([]);
+  expect(sends).toEqual([]);
 });

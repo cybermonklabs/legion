@@ -23,6 +23,11 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
+dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
+by build-dispatch-build.sh --listener --archive. dispatch_release_plugin_pack runs that source's
+pack-plugin.sh offline to write pi-envoy.tgz and COMMIT. Each kind has its own action command, so
+changing one leaves the other builds cached.
+
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
 cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
 envoy-dispatch built offline with those files edited and each baseline that covers one of them
@@ -66,12 +71,13 @@ def dispatch_build_test(
         base = None,
         tag = None,
         test = None,
+        skip = [],
         deadline = None,
         data = [],
         declare = {},
         case_caps = None,
         args = [],
-        services = [],
+        services = None,
         tags = [],
         tools = [],
         **kwargs):
@@ -89,20 +95,25 @@ def dispatch_build_test(
         //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
+      skip: tests of the tag the scenario leaves out, also on a shard of the remaining tests when
+        DISPATCH_TWOBUILD_DEDICATED_TESTS splits the target; only with tag, and none of them dedicated.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
-        its absolute path in the runfiles.
+        its absolute path in the runfiles, except a caller-set release-1 base or listener build.
       args: the inner's arguments after the filter.
-      services: the servers the target starts before the tests (bazel/go/services.bzl).
+      services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
+        scenario that runs against no server, such as one that runs a listener build alone.
       tags: the target's tags.
       tools: runtime tools that with-tools.sh readies before the runner.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
+    if skip and not tag:
+        fail("%s: skip leaves tests of the tag out, so it goes with tag, not test" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
     if base != None and not _is_label(base):
@@ -112,8 +123,8 @@ def dispatch_build_test(
         if not _is_label(build):
             fail("%s: %s must name a declared build label, not %r" % (name, variable, build))
         held.append(build)
-    if not services:
-        fail("%s: declare the PostgreSQL service the scenario runs against" % name)
+    if services == None:
+        fail("%s: declare the PostgreSQL service the scenario runs against, or [] where it runs against none" % name)
 
     runner_args = []
     files = []
@@ -132,6 +143,8 @@ def dispatch_build_test(
     inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
+        for skipped in skip:
+            runner_args += ["--skip", skipped]
         runner_tools.append(_TAGGED_TESTS)
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
@@ -269,6 +282,109 @@ dispatch_release_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+)
+
+_LISTENER_COMMAND = """
+set -euo pipefail
+go=$(readlink -f "$1")
+build=$PWD/$2
+archive=$PWD/$3
+commit=$4
+output=$PWD/$5
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+ln -s "$go" "$work/bin/go"
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
+  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
+  GOPROXY="file://${archive%/*}/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
+  DO_NOT_TRACK=1 NO_COLOR=1 \\
+  "$build" --listener --commit "$commit" --archive "$archive" --out "$work/out" >&2
+mkdir -p "$output"
+cp -R "$work/out/." "$output/"
+"""
+
+def _dispatch_release_listener_build_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if ctx.attr.commit and source.commit != ctx.attr.commit:
+        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _LISTENER_COMMAND,
+        arguments = [sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path],
+        inputs = depset(
+            [ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseListenerBuild",
+        progress_message = "Building the listener at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_listener_build = rule(
+    implementation = _dispatch_release_listener_build_impl,
+    attrs = {
+        "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
+        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "The listener and COMMIT for one commit, built offline from its held source.",
+)
+
+_PLUGIN_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+jq=$(readlink -f "$2")
+archive=$PWD/$3
+commit=$4
+output=$PWD/$5
+install=$PWD/$6
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src" "$output"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+ln -s "$jq" "$work/bin/jq"
+export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
+tar -xf "$archive" -C "$work/src"
+tar -xf "$install" -C "$work/src"
+packed=$(cd "$work/src" && bash scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/packed")
+mv -- "$packed" "$output/pi-envoy.tgz"
+printf '%s\\n' "$commit" > "$output/COMMIT"
+"""
+
+def _dispatch_release_plugin_pack_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if ctx.attr.commit and source.commit != ctx.attr.commit:
+        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _PLUGIN_COMMAND,
+        arguments = [ctx.file._bun.path, ctx.file._jq.path, source.archive.path, source.commit, output.path, source.install.path],
+        inputs = depset([ctx.file._bun, ctx.file._jq], transitive = [source.files]),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleasePluginPack",
+        progress_message = "Packing pi-envoy at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_plugin_pack = rule(
+    implementation = _dispatch_release_plugin_pack_impl,
+    attrs = {
+        "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target, fetched with pi-envoy and pi-shared."),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+    },
+    doc = "pi-envoy.tgz and COMMIT for one commit, packed offline by its pack-plugin.sh.",
 )
 
 _NEXT_RELEASE_COMMAND = """

@@ -8,12 +8,14 @@ import {
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts"
-import type {
-  DeliveryReplyArgs,
-  DispatchDelivery,
-  RenderInboundResult,
+import {
+  type DeliveryReplyArgs,
+  type DispatchDelivery,
+  type RenderInboundResult,
+  renderInbound,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
@@ -56,6 +58,7 @@ import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/c
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
@@ -641,6 +644,8 @@ function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
     id: MESSAGE,
     issueKey: null,
     mode,
+    replyFields: {},
+    replyPath: `/api/v1/messages/${MESSAGE}/reply`,
     resource: "message",
   } as unknown as DispatchDelivery
   return {
@@ -671,6 +676,7 @@ describe("the Codex router of a person's messages", () => {
     const replySessions: (string | undefined)[] = []
     const asked: string[] = []
     const warnings: string[] = []
+    const dispatchBounds: number[] = []
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
       ask: async (question) => {
@@ -681,13 +687,19 @@ describe("the Codex router of a person's messages", () => {
       deliver: async (item) => {
         delivered.push(item)
       },
-      dispatch: async () =>
-        ({
+      dispatch: async (ms) => {
+        dispatchBounds.push(ms)
+        return {
           acceptMessageDelivery: async (id: string) => {
             if (options.acceptThrows !== undefined) throw options.acceptThrows
             return { body, delivery: "steer", message_id: id }
           },
-        }) as unknown as DispatchClient,
+          acceptCommentDelivery: async (id: string) => {
+            if (options.acceptThrows !== undefined) throw options.acceptThrows
+            return { body, delivery: "steer", comment_id: id }
+          },
+        } as unknown as DispatchClient
+      },
       taken: async (take) => {
         if (!options.recordTakes) return
         await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
@@ -707,6 +719,7 @@ describe("the Codex router of a person's messages", () => {
       },
     })
     return {
+      dispatchBounds,
       takeDirectory,
       asked,
       delivered,
@@ -741,6 +754,33 @@ describe("the Codex router of a person's messages", () => {
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
+  })
+
+  // A person's post to the session's direct conversation is taken at the comment take route,
+  // which a process of the base build answers with no route: the router's client for the take is
+  // bounded to hold the rolling release's waits between its sends.
+  test("a direct post puts the body Dispatch stored into the session, taken through a client bounded to hold the no-route waits", async () => {
+    const { delivered, dispatchBounds, router } = await harness("the stored words")
+    const rendered = renderInbound(
+      personPostFrame({
+        session: "s1",
+        eventId: "evt-post",
+        postId: MESSAGE,
+        body: "the frame's words",
+      }),
+      "s1",
+    )
+
+    expect(await router.route(rendered)).toBe(true)
+    expect(delivered).toEqual([
+      {
+        content: "the stored words",
+        dispatchMessageId: MESSAGE,
+        eventId: "evt-post",
+        take: { sessionId: "s1", messageId: MESSAGE },
+      },
+    ])
+    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {

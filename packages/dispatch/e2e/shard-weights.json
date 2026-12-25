@@ -1398,7 +1398,7 @@
         "a compact answered ask's Write a reply opens its composer as the next keyboard stop": 2.62,
         "a deep link to an old unanchored comment scrolls its Conversation turn into view": 2.55,
         "a long session title never widens the Activity list past its column @phone": 1.56,
-        "a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn": 2.43,
+        "a message reply is listed in its parent's thread, and deep links scroll to the parent turn": 2.43,
         "a reply in a session-authored comment thread pre-fills a deletable agent mention": 1.43,
         "a reply quotes the passage it names": 2.93,
         "a retracted ask takes a reply in its thread, drawn under the ask": 1.96,
@@ -1909,7 +1909,7 @@
       },
       "inbox-thread-pane.e2e.ts": {
         "a comment thread, a message conversation and an Agent thread are drawn alike, New on each unread message": 3.51,
-        "a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode": 4.62,
+        "a reply sent from the pane reaches the thread, and an Agent reply with no command goes as Send": 4.62,
         "a reply the session takes as its own turn says so and links the live view": 1.94,
         "a thread of six read replies folds the oldest four and ends in its reply box": 2.52,
         "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 2.7
@@ -2293,23 +2293,23 @@
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 4.27
       },
       "issue-page-threads.e2e.ts": {
-        "/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list": 34.05,
-        "@ in a box that writes a comment names an agent, and a box that writes a message offers no @": 16.47,
-        "All merges the three pages by last activity, 20 at a time, and says how many are left": 6.06,
+        "/threads and /threads/<id> open Threads, a message's address opens where the outline or the history draws it, and Back and Escape return to the list": 34.05,
+        "@ in a box that writes a comment names an agent, and New thread's box offers no @": 16.47,
+        "All merges the two pages by last activity, 20 at a time, and says how many are left": 6.06,
         "Mine, Waiting on me and Agents each list their own threads from their own reads": 8.91,
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 13.19,
+        "New thread sends a post that mentions an agent, and the agent's reply comes back in that thread @phone": 13.19,
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 41.38,
         "a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record": 15.86,
         "a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark": 12.98,
         "a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads": 14.48,
         "a write that lands while Threads is open is drawn with no reload, and the rows paged to stay": 7.95,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page": 10.86,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details": 5.77,
+        "an agent's note and a thread between agents are drawn in the history in Details, beside the daemon's thread and the agents' post": 5.77,
+        "an agent's note and a thread between agents are drawn under Agents in Threads, in no other choice and not in the outline": 10.86,
         "an open ask opened in Threads draws the ask body, its replies and one box": 7.5,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 18.33,
         "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 18.45,
         "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 10.74,
-        "opening Threads sends six reads and none for each row": 14.83,
+        "opening Threads sends five reads and none for each row": 14.83,
         "with the setting off, today's page draws for /threads what main draws": 14.14
       },
       "issue-page-v.e2e.ts": {
@@ -2965,9 +2965,6 @@
       "reading-conversation.e2e.ts": {
         "activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer": 3.52,
         "conversation-handoff-body: a handoff card's field of words draws every form but a question id through the renderer": 2.67,
-        "conversation-message: a message turn draws every form of a stored reference through the renderer": 2.81,
-        "conversation-reply: a reply turn draws every form of a stored reference through the renderer": 2.51,
-        "conversation-targeted-message: a message sent to a session draws every form of a stored reference through the renderer": 2.54,
         "event-line: an Activity event's line draws every form of the record's text it quotes through the renderer": 2.52,
         "issue-decision: a decision's paragraph draws every form of a stored reference through the renderer": 2.79,
         "issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer": 3.7,
@@ -4054,7 +4051,7 @@
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.62
       },
       "issue-page-threads.e2e.ts": {
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 13.31,
+        "New thread sends a post that mentions an agent, and the agent's reply comes back in that thread @phone": 13.31,
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 8.04,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 12.39,
         "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 12.21,

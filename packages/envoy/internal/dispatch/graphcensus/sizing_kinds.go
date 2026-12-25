@@ -128,8 +128,9 @@ const movedParents = "block_parent_moved"
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
-		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
-		count:  `(select count(*) from sized_comments)`,
+		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties, a comment the copy" +
+			" or the mirror carried from a message among them, whose node the census's comment pass states",
+		count: `(select count(*) from sized_comments)`,
 	}, {
 		Name: graphstore.TupleAuthoredBy, MovedBy: movedHere, Tuples: 1,
 		Driver: "comments.created_at, each naming an author the store can key",
@@ -147,10 +148,16 @@ func storeKinds() []StoreKind {
 		Driver: "comments.created_at: each alias_of and recorded_as the credential that wrote one proved",
 		count:  `(select coalesce(sum(aliases), 0) from sized_comments)`,
 	}, {
+		Name: "owner_move", MovedBy: movedHere, Tuples: 1,
+		Driver: "comments.created_at of a post carried to a role that has taken its owner: the parties the census's comment" +
+			" pass restates once the mirror records the move (comment_owner_moves)",
+		count: `(select count(*) from sized_comments where owner_moved)`,
+	}, {
 		Name: "delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination",
-		count: `(select count(*) from comment_deliveries where state in ` + model.DeliveryTakenStatesSQL +
-			` and created_at > ` + sizingWindow + `)`,
+		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination," +
+			" but a moved post's attempt, whose delivered_to message_delivery counts",
+		count: `(select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+			where d.state in ` + model.DeliveryTakenStatesSQL + ` and d.created_at > ` + sizingWindow + ` and not c.moved)`,
 	}, {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
@@ -195,25 +202,26 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from sized_texts where written)`,
 	}, {
 		Name: "message_delivery", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "message_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its session",
-		count: `(select count(*) from message_deliveries where state in ` + model.DeliveryTakenStatesSQL +
-			` and created_at > ` + sizingWindow + `)`,
+		Driver: "comment_deliveries.created_at of a moved post's attempt, taken by the listener: a delivered_to for each" +
+			" attempt that reached its session",
+		count: `(select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+			where d.state in ` + model.DeliveryTakenStatesSQL + ` and d.created_at > ` + sizingWindow + ` and c.moved)`,
 	}, {
 		Name: "read_mark", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads.read_through and user_agent_read.read_through in the window, and user_agent_reply_read" +
 			" of a reply written in the window: a read_through or reply_read",
 		count: `((select count(*) from user_threads where read_through > ` + sizingWindow + `)
 			+ (select count(*) from user_agent_read where read_through > ` + sizingWindow + `)
-			+ (select count(*) from user_agent_reply_read r join messages m on m.id = r.reply_id
-			   where m.created_at > ` + sizingWindow + `))`,
+			+ (select count(*) from user_agent_reply_read r join comments c on c.id = r.reply_id
+			   where c.created_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "clear", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_agent_state.cleared_before in the window: a cleared",
 		count:  `(select count(*) from user_agent_state where cleared_before > ` + sizingWindow + `)`,
 	}, {
 		Name: "dismissal", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "user_agent_thread_dismissed.dismissed_at and user_threads.dismissed_at in the window: a dismissed",
-		count: `((select count(*) from user_agent_thread_dismissed where dismissed_at > ` + sizingWindow + `)
+		Driver: "user_agent_comment_thread_dismissed.dismissed_at and user_threads.dismissed_at in the window: a dismissed",
+		count: `((select count(*) from user_agent_comment_thread_dismissed where dismissed_at > ` + sizingWindow + `)
 			+ (select count(*) from user_threads where dismissed_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "snooze", MovedBy: movedWithInbox, Tuples: 1,
@@ -244,43 +252,42 @@ func storeKinds() []StoreKind {
 			where octet_length('` + graphstore.KindRole + `/' || name) <= ` + addressBound + `)`,
 	}, {
 		Name: "message", MovedBy: movedHere, Nodes: 1, Tuples: 3,
-		Driver: "messages.created_at: the message's node and its visibility, state and project or parties",
-		count:  `(select count(*) from sized_messages)`,
+		Driver: "comments.created_at of a moved post: the message's node and its visibility, state and project or parties",
+		count:  `(select count(*) from sized_comments where moved)`,
 	}, {
 		Name: "message_relation", MovedBy: movedWithInbox, Tuples: 2,
-		Driver: "messages.created_at: the message's authored_by and its part_of the issue it is posted on or the page" +
-			" of the agent it is addressed to",
-		count: `(select count(*) from sized_messages)`,
+		Driver: "comments.created_at of a moved post: the message's authored_by and its part_of the issue it is posted on or" +
+			" the page of the agent it is addressed to",
+		count: `(select count(*) from sized_comments where moved)`,
 	}, {
 		Name: "message_pointer", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "messages.created_at, each target and broadcast_id a message names: the tuple each becomes",
-		count:  `(select count(target) + count(broadcast_id) from sized_messages)`,
+		Driver: "comments.created_at of a moved post, each target and broadcast_id its message names: the tuple each becomes",
+		count:  `(select count(*) filter (where targeted) + count(broadcast_id) from sized_comments where moved)`,
 	}, {
 		Name: "reply", MovedBy: movedWithInbox, Tuples: 2,
-		Driver: "comments.created_at of a comment naming a reply_to, an ask_id, an answers or a replies_to_block, and" +
-			" messages.created_at of a message naming an in_reply_to or a replies_to_block: its answers or replies_to" +
-			" tuple and its part_of what it answers",
-		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
+		Driver: "comments.created_at of a comment naming a reply_to, an ask_id, an answers or a replies_to_block, a moved post's" +
+			" among them: its answers or replies_to tuple and its part_of what it answers",
+		count: `(select count(*) from sized_comments where replies)`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target;" +
+			" a moved post has its message's target as its mention, which message_pointer counts",
 		// The mentions a comment of the window was written with, joined to that window's comments
 		// alone (sized_comments), plus the ones an edit added inside it, which name their own
 		// moment and need no comment. The two are disjoint - added_at is null for the first and
 		// set for the second - so no mention is counted twice, and no mention of a comment older
 		// than the window is read.
 		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
-			where m.added_at is null)
+			where m.added_at is null and not c.moved)
 			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +
-			" participates_in from the person to that root",
+		Driver: "user_threads rows whose thread's root ask, comment or message, a message's root read as the comment of its" +
+			" id, was written in the window: a participates_in from the person to that root",
 		count: `(select count(*) from user_threads u
 			left join asks a on u.kind = 'ask' and a.id = u.thread_id
-			left join comments c on u.kind = 'comment' and c.id = u.thread_id
-			left join messages m on u.kind = 'message' and m.id = u.thread_id
-			where coalesce(a.created_at, c.created_at, m.created_at) > ` + sizingWindow + `)`,
+			left join comments c on u.kind in ('comment', 'message') and c.id = u.thread_id
+			where coalesce(a.created_at, c.created_at) > ` + sizingWindow + `)`,
 	}, {
 		Name: "person_delivery", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "each comment, issue message and answer written in the window, to every other participant user_threads" +
@@ -295,32 +302,27 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from sized_ask_events where type = 'ask.asked_of')`,
 	}, {
 		Name: "body_block", MovedBy: movedWithInbox, Nodes: 1, Tuples: 3,
-		Driver: "comment_blocks, message_blocks and ask_blocks created in the window: the body block's node, its" +
-			" visibility and state, and its part_of the comment, message or ask",
+		Driver: "comment_blocks and ask_blocks created in the window, a moved post's among the first: the body block's node," +
+			" its visibility and state, and its part_of the comment, message or ask",
 		count: `((select count(*) from comment_blocks where created_at > ` + sizingWindow + `)
-			+ (select count(*) from message_blocks where created_at > ` + sizingWindow + `)
 			+ (select count(*) from ask_blocks where created_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "body_block_gone", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_blocks, message_blocks and ask_blocks removed in the window: the body block's state gone",
+		Driver: "comment_blocks and ask_blocks removed in the window, a moved post's among the first: the body block's state gone",
 		count: `((select count(*) from comment_blocks where removed_at > ` + sizingWindow + `)
-			+ (select count(*) from message_blocks where removed_at > ` + sizingWindow + `)
 			+ (select count(*) from ask_blocks where removed_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "body_block_ref", MovedBy: movedWithInbox, Tuples: 2,
-		Driver: "comment_block_refs, message_block_refs and ask_block_refs created in the window: the link's assertion" +
-			" and, at most, the retraction that ends it",
+		Driver: "comment_block_refs and ask_block_refs created in the window, a moved post's among the first: the link's" +
+			" assertion and, at most, the retraction that ends it",
 		count: `((select count(*) from comment_block_refs where created_at > ` + sizingWindow + `)
-			+ (select count(*) from message_block_refs where created_at > ` + sizingWindow + `)
 			+ (select count(*) from ask_block_refs where created_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "delivery_attempt", MovedBy: movedWithInbox, Nodes: 1, Tuples: 14,
-		Driver: "comment_deliveries.created_at and message_deliveries.created_at, every attempt whatever its state: its" +
-			" node, its visibility and state, at most its attempt, state, envelope_id, error, resolve_error, duplicate," +
-			" claimed_at, accepted_at and accepted_as values once each, its owed_to and the retraction that ends it, and" +
-			" its answered_by",
-		count: `((select count(*) from comment_deliveries where created_at > ` + sizingWindow + `)
-			+ (select count(*) from message_deliveries where created_at > ` + sizingWindow + `))`,
+		Driver: "comment_deliveries.created_at, every attempt whatever its state, a moved post's among them: its node, its" +
+			" visibility and state, at most its attempt, state, envelope_id, error, resolve_error, duplicate, claimed_at," +
+			" accepted_at and accepted_as values once each, its owed_to and the retraction that ends it, and its answered_by",
+		count: `(select count(*) from comment_deliveries where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "issue", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "issues.created_at: the issue's node and its visibility, state and project",
@@ -580,12 +582,10 @@ func reachesANode(topic string) string {
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term
 // that counts it: the comments written inside the window with the facts each one's write states
 // beside its node; the document_block_texts rows of the versions written inside it, each with
-// whether the block's row before it held a text (null for the block's first row); the messages
-// written inside it, and each issue message's thread root, found up in_reply_to as
-// user_threads_message finds it; the thread of each comment, issue message and answer written
-// inside it, with its writer as user_threads_record names one; the ask events inside it; the
-// people a comment first names, the roles an event first addresses, and the components an
-// import inside it wrote.
+// whether the block's row before it held a text (null for the block's first row); the thread of
+// each comment and answer written inside it, with its writer as user_threads_record names one;
+// the ask events inside it; the people a comment first names, the roles an event first addresses,
+// and the components an import inside it wrote.
 //
 // A comment's facts are read off its row as their writers read them: its authored_by as the
 // census reads it off the row (authoredLink, graphstore.AuthorOf), a document it is anchored to or
@@ -595,14 +595,28 @@ func reachesANode(topic string) string {
 // canonical login. The person of the last two is the author actorAuthor reads off the row, where
 // that author is a person, as actorPeople's first arm reads one.
 //
+// A moved post (comments.moved) is a message of the release before this one and the comment of
+// the same id: the copy and the mirror carry every message to such a comment, whose node and facts
+// the comment pass states, so the comment's own terms count it, while the inbox terms count it
+// once as the message it was. Its thread is its reply_to, the root the mirror found up in_reply_to
+// as user_threads_message finds one, and only a moved post on an issue is in a thread a person
+// takes part in. Its message names the target the mirror gives the message side
+// (mirror_comment_target): its session or the role it was carried to where it is on no issue, and
+// on an issue its one mention of a session or a role.
+//
 // The people are the ones the census holds to a node (commentWriterPeople), each with the time
 // the first comment naming them was written.
 var sizingWritesWith = `
-	with recursive sized_comments as (
+	with sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
 		       case when c.author->>'kind' = 'user' then user_threads_login(c.author->>'id') end as writer,
 		       (c.reply_to is not null or c.ask_id is not null or c.answers is not null
 		        or c.replies_to_block is not null) as replies,
+		       c.moved, c.issue_key is not null as threaded, c.broadcast_id,
+		       c.moved and case when c.issue_key is null then c.direct_session_id is not null or c.carried_role is not null
+		                        else (select count(*) from comment_mentions n where n.comment_id = c.id
+		                              and (n.target like 'session:%' or n.target like 'role:%')) = 1 end as targeted,
+		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,
 		       coalesce(octet_length(owner.ref_key) <= ` + addressBound + `, false) as owned,
@@ -631,20 +645,6 @@ var sizingWritesWith = `
 		) earlier on true
 		where v.created_at > ` + sizingWindow + `
 	),
-	sized_messages as (
-		select m.id, m.in_reply_to, m.target, m.broadcast_id, m.issue_key is not null as threaded,
-		       (m.in_reply_to is not null or m.replies_to_block is not null) as replies,
-		       case when m.author->>'kind' = 'user' then user_threads_login(m.author->>'id') end as writer
-		from messages m
-		where m.created_at > ` + sizingWindow + `
-	),
-	message_roots (id, root, parent, depth) as (
-		select m.id, m.id, m.in_reply_to, 0 from sized_messages m where m.threaded
-		union all
-		select r.id, p.id, p.in_reply_to, r.depth + 1
-		from message_roots r join messages p on p.id = r.parent
-		where r.depth < 64
-	),
 	sized_ask_events as (
 		select e.type, e.payload,
 		       case when e.actor->>'kind' = 'user' then user_threads_login(e.actor->>'id') end as writer
@@ -652,10 +652,7 @@ var sizingWritesWith = `
 		where e.type like 'ask.%' and e.created_at > ` + sizingWindow + `
 	),
 	sized_threads as (
-		select c.thread, c.writer from sized_comments c
-		union all
-		select r.root, m.writer from message_roots r join sized_messages m on m.id = r.id
-		where r.parent is null or r.depth = 64
+		select c.thread, c.writer from sized_comments c where not c.moved or c.threaded
 		union all
 		select case when e.payload->>'id' ~ '^[0-9a-fA-F-]{36}$' then (e.payload->>'id')::uuid end, e.writer
 		from sized_ask_events e where e.type = 'ask.answered'

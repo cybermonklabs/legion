@@ -9,14 +9,13 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type { WriteMethod } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
-  Comment,
   CommentDelivery,
-  Message,
+  CommentWithTrees,
   MessageDelivery,
 } from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
@@ -39,7 +38,7 @@ import {
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
-import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
+import { compositionPlan, useBroadcastComposition } from "../agents/broadcast-composition";
 import {
   type BroadcastPlan,
   type BroadcastRequest,
@@ -103,16 +102,12 @@ const composeBroadcast = defineBroadcastKind<ComposedSend>({
 function issueCommentDraft(
   body: string,
   recipients: readonly string[],
-  agents: ReadonlyMap<string, Agent>,
-  mode: "picked" | "typed"
+  agents: ReadonlyMap<string, Agent>
 ): { body: string; parties: DraftParties; refusal: string | null } {
-  const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
-  const prose = plan?.body ?? body;
+  const plan = deliveryPlan(body, "steer");
+  const prose = plan.body;
   const written = draftParties(prose);
-  const refusal =
-    plan === undefined
-      ? undefined
-      : commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
+  const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
   if (refusal !== undefined) return { body, parties: written, refusal };
   const missing: string[] = [];
   for (const sessionId of recipients) {
@@ -131,17 +126,25 @@ function issueCommentDraft(
   const prefix = missing.join(" ");
   const comment = prefix === "" ? prose : prose === "" ? prefix : `${prefix}\n\n${prose}`;
   const parties = comment === prose ? written : draftParties(comment);
-  const count = parties.targets.length;
   return {
     body: comment === prose ? body : body.slice(0, body.length - prose.length) + comment,
     parties,
-    refusal:
-      count > MAX_COMMENT_MENTIONS
-        ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
-        : null,
+    refusal: mentionLimitRefusal(parties.targets.length),
   };
 }
 
+function mentionLimitRefusal(count: number): string | null {
+  return count > MAX_COMMENT_MENTIONS
+    ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
+    : null;
+}
+
+function recipientsCommentRefusal(body: string, mentions: readonly string[]): string | null {
+  const plan = deliveryPlan(body, "steer");
+  const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
+  if (refusal !== undefined) return refusal;
+  return mentionLimitRefusal(new Set([...draftParties(plan.body).targets, ...mentions]).size);
+}
 function refusalWords(
   refusal: Error,
   kind: keyof typeof SEND_KIND_WORDS,
@@ -193,18 +196,22 @@ function attemptOutcome(
 }
 
 type Sent =
-  | { readonly kind: "one"; readonly sessionId: string; readonly answer: Message | null }
-  | { readonly kind: "comment"; readonly order: readonly string[]; readonly answer: Comment | null }
+  | {
+      readonly kind: "one";
+      readonly sessionId: string;
+      readonly answer: CommentWithTrees | null;
+    }
+  | {
+      readonly kind: "comment";
+      readonly order: readonly string[];
+      readonly answer: CommentWithTrees | null;
+    }
   | {
       readonly kind: "broadcast";
       readonly answer: BroadcastCreated | null;
       readonly order: readonly string[];
       readonly planned: ReadonlyMap<string, string>;
     };
-
-function isComment(answer: Message | Comment): answer is Comment {
-  return "mentions" in answer;
-}
 
 interface OutcomeRow {
   readonly outcome: Outcome;
@@ -220,15 +227,8 @@ function SentOutcomes({
   onDone: () => void;
   sent: Sent;
 }): ReactNode {
-  const one = sent.kind === "one" ? sent : undefined;
-  const messageId = one?.answer?.id;
-  const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
+  const commentId = sent.kind === "broadcast" ? undefined : sent.answer?.id;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery({
-    enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
-  });
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   const broadcast = useQuery({
     ...broadcastQuery(broadcastId ?? ""),
@@ -256,10 +256,10 @@ function SentOutcomes({
       sessionId,
     }));
   } else {
-    const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
+    const deliveries = comment.data?.comment.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-  const read = [message, comment, broadcast].find((each) => each.isError);
+  const read = [comment, broadcast].find((each) => each.isError);
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
@@ -392,11 +392,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   }, [sent]);
 
   const selected = composition.selected;
-  const delivery = compositionDelivery(composition, agents);
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
-  const preparedComment =
+  const recipientMentions = recipients.map((sessionId) => `session:${sessionId}`);
+  const commentRefusal =
     commentOwner !== undefined && recipients.length > 1
-      ? issueCommentDraft(body, recipients, seen.current, "picked")
+      ? recipientsCommentRefusal(body, recipientMentions)
       : undefined;
 
   const stateOf = (sessionId: string): RecipientState => {
@@ -449,23 +449,22 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     if (
       sendingNow() ||
       commentOwner === undefined ||
-      preparedComment === undefined ||
-      preparedComment.refusal !== null ||
+      commentRefusal === undefined ||
+      commentRefusal !== null ||
       body.trim() === ""
     ) {
       return;
     }
     const prior = refusedComment.current;
-    const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
-    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+    const request = requestFor(prior?.request, prior?.error, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body: preparedComment.body, replacement: "" },
+      draft: { body, replacement: "" },
       edit: undefined,
       kind: "comment",
+      mentions: recipientMentions,
       owner: commentOwner,
-      pickedDelivery: delivery,
-      plainDelivery: delivery,
+      plainDelivery: "steer",
       replyTo: null,
     });
     beginSend(request.sendKey);
@@ -485,13 +484,17 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
-        write: sendAttempt(request),
+        write: sendAttempt(request, writes.carried(request.sendKey)),
       })
       .then(
         (answer) => {
           outNow.current = false;
           setOut(null);
-          setSent({ answer: answer as Comment | null, kind: "comment", order: recipients });
+          setSent({
+            answer: answer as CommentWithTrees | null,
+            kind: "comment",
+            order: recipients,
+          });
         },
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
@@ -536,7 +539,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       prepareComment:
         commentOwner === undefined
           ? undefined
-          : (draft) => issueCommentDraft(draft, recipients, seen.current, "typed"),
+          : (draft) => issueCommentDraft(draft, recipients, seen.current),
       starting: body,
     };
     composer = (
@@ -550,9 +553,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         onCancelReply={() => {}}
         onClose={() => closeIfIdle("close")}
         onSent={(result) => {
-          const answer = result as Message | Comment | null;
+          const answer = result as CommentWithTrees | null;
           setSent(
-            answer !== null && isComment(answer)
+            answer !== null && answer.issue_key !== null
               ? { answer, kind: "comment", order: [one] }
               : { answer, kind: "one", sessionId: one }
           );
@@ -568,7 +571,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         <BroadcastComposer
           agents={agents}
           body={body}
-          delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
           issuePicker={
@@ -581,25 +583,23 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
             />
           }
           mode={
-            commentOwner === undefined || preparedComment === undefined
+            commentOwner === undefined || commentRefusal === undefined
               ? {
                   composed: composedBroadcast(
-                    { ...composition, delivery },
+                    { ...composition, ...compositionPlan(composition) },
                     { agents, current, refilling }
                   ),
-                  defaulted: composition.delivery === null,
                   kind: "broadcast",
                   onSend: sendBroadcast,
                 }
               : {
                   issueKey: commentOwner.issueKey,
                   kind: "comment",
-                  limitRefusal: preparedComment.refusal,
+                  limitRefusal: commentRefusal,
                   onSend: sendIssueComment,
                 }
           }
           onBody={setBody}
-          onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
         />

@@ -361,7 +361,7 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
 	if len(want) != 10 {
-		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
+		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10, the issue message as its comment: the expectation reads the wrong rows", len(want))
 	}
 	requireSearchItems(t, stored, want)
 	for key, name := range map[searchItemKey]string{
@@ -372,10 +372,12 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 		{"comment", f.issueComment}:     "",
 		{"comment", f.sessionComment}:   "",
 		{"ask", f.blockAsk}:             "",
-		{"message", f.issueMessage}:     "",
+		{"message", f.issueMessage}:     "<absent>",
 		{"document", f.image}:           "<absent>",
 		{"document", f.sessionDocument}: "<absent>",
 		{"message", f.directMessage}:    "<absent>",
+		{"comment", f.issueMessage}:     "",
+		{"comment", f.directMessage}:    "<absent>",
 		{"comment", f.documentComment}:  "",
 		{"ask", f.issueAsk}:             "",
 	} {
@@ -439,7 +441,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 		}
 		kind, id, done, completed = searchItemsFillRecord(t, store)
 		if done || completed {
-			t.Fatalf("the record reads done at (%q, %q), before the message kind was read", kind, id)
+			t.Fatalf("the record reads done at (%q, %q), before the ask kind was read", kind, id)
 		}
 		insideComments = kind == "comment" && id != ""
 	}
@@ -460,6 +462,26 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	}
 }
 
+func TestSearchTableFillAtTheMessageKindIsDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItems(t, store)
+	seedSearchItemsExec(t, store, "an empty search table", `delete from search_items`)
+	seedSearchItemsExec(t, store, "a cursor at the message kind",
+		`update search_items_fill set kind = 'message', id = '', done = false, completed_at = null`)
+
+	written, err := store.FillSearchItems(ctx)
+	if err != nil || written != 0 {
+		t.Fatalf("the fill from the message kind wrote %d rows, %v; want none and no error", written, err)
+	}
+	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
+		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
+	}
+	if stored := storedSearchItems(t, store); len(stored) != 0 {
+		t.Errorf("the fill from the message kind wrote %v, want nothing", stored)
+	}
+}
 func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -720,8 +742,12 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
 		}
 		drainSearchItems(t, store)
-		if _, held := storedSearchItems(t, store)[searchItemKey{"message", row.id}]; held != row.held {
-			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
+		stored := storedSearchItems(t, store)
+		if _, held := stored[searchItemKey{"message", row.id}]; held {
+			t.Errorf("after %s search_items holds a row of kind message for the message, which no source reads", row.name)
+		}
+		if _, held := stored[searchItemKey{"comment", row.id}]; held != row.held {
+			t.Errorf("after %s search_items holds a row for the message's comment: %v, want %v", row.name, held, row.held)
 		}
 	}
 }
@@ -744,8 +770,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 		  from search_items s
 		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
 		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
-		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
-		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
+		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks) x
 		    on x.kind = s.kind and x.id = s.id`)
 	if err != nil {
 		t.Fatalf("compare the vectors: %v", err)
@@ -764,7 +789,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 	rows.Close()
 	for _, key := range []searchItemKey{
-		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"message", f.issueMessage},
+		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"comment", f.issueMessage},
 	} {
 		if !compared[key] {
 			t.Errorf("%s %s has no row to compare", key.kind, key.id)

@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `dispatch comment --session <id>` posts a direct post to one session at
+  `POST /api/v1/agents/{session_id}/comments`, and `--delivery` names the mode a comment's
+  mentions are sent in. `dispatch comment --reply-to <id>` with no issue, project or ref reads the
+  comment it answers: it replies on that comment's issue or document, answers a post of this
+  session's direct conversation at `POST /api/v1/comments/{id}/direct-replies` (attempt 1,
+  follow-up), or posts a person's next post in another session's conversation, deciding by the
+  credential where whoami says whose it is. `dispatch read --comment <id>` reads a comment's
+  conversation, a direct one by its root, as this session. `dispatch issue-update` posts the
+  closing reason as a comment. A direct post's frame decodes with its direct-reply address and an
+  issue-less reply hint, and its card gives its body as its words. The client treats an /api/v2
+  `404 NO_ROUTE` as no route, on reads and on the write loop alike. `DispatchClient` gains
+  `acceptCommentDelivery`, a session's take of a direct post as its user's turn at
+  `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`, which sends the listener's
+  first-handling proof as `first_handling` with its key as the Idempotency-Key, since Dispatch
+  keys a PUT only at /api/v2; and the list of people's answers holds back every item Dispatch
+  marks targeted, a direct post listed as a comment among them, until the session takes it.
+time: 2026-12-21T16:00:00Z
+custom:
+    Issue: INFRA-9373

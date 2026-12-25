@@ -10,16 +10,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,18 +37,34 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
-var previousBuildParts = []struct {
+const releaseOneRelease = "a8f01faa6a98655bb7396a6a4104f9a272dbd7eb"
+
+type buildPart struct {
 	path string
 	dir  bool
-}{
-	{"COMMIT", false},
-	{"envoy-dispatch", false},
-	{"dispatch.js", false},
-	{"web/index.html", false},
-	{"pmdoc/testdata/corpus", true},
-	{"pmdoc/schema/blocks.json", false},
-	{"text/testdata/dispatch-text-references.json", false},
-	{"text/testdata/dispatch-href-references.json", false},
+}
+
+// buildLayout is what one kind of earlier build's directory holds, as the script that builds it
+// lays it out, and that script with its first arguments.
+type buildLayout struct {
+	builder string
+	parts   []buildPart
+}
+
+// dispatchBuild is a Dispatch build, build-dispatch-build.sh's directory: every part of it a row
+// reads. The previous, first-rollout, rank-first and release-one base builds are Dispatch builds.
+var dispatchBuild = buildLayout{
+	builder: "packages/envoy/scripts/build-dispatch-build.sh",
+	parts: []buildPart{
+		{"COMMIT", false},
+		{"envoy-dispatch", false},
+		{"dispatch.js", false},
+		{"web/index.html", false},
+		{"pmdoc/testdata/corpus", true},
+		{"pmdoc/schema/blocks.json", false},
+		{"text/testdata/dispatch-text-references.json", false},
+		{"text/testdata/dispatch-href-references.json", false},
+	},
 }
 
 type previousBuild struct {
@@ -60,37 +80,45 @@ func openPreviousBuild(t *testing.T) previousBuild {
 
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
+	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, dispatchBuild, "first-rollout", "firstRolloutRelease")
 }
 
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, dispatchBuild, "rank-first", "rankFirstRelease")
 }
 
-func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
+func openPinnedBuild(t *testing.T, variable, release string, layout buildLayout, what, pin string) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + release
-	build := openBuild(t, variable, buildArguments)
+	build := openBuildOf(t, variable, layout, buildArguments)
 	if build.commit != release {
-		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			variable, build.dir, build.commit, what, release, pin, buildArguments)
+		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with %s %s --out <dir>.",
+			variable, build.dir, build.commit, what, release, pin, layout.builder, buildArguments)
 	}
 	return build
 }
 
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
+	return openBuildOf(t, variable, dispatchBuild, buildArguments)
+}
+
+// openBuildOf reads the build of layout the variable names. It skips the test when the variable is
+// unset, naming the builder's arguments that build it, and fails it when the directory the
+// variable names lacks any part of layout.
+func openBuildOf(t *testing.T, variable string, layout buildLayout, buildArguments string) previousBuild {
+	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
-		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
-			variable, buildArguments, variable)
+		t.Skipf("%s is unset. Build it with %s %s --out <dir>, then set %s=<dir>.",
+			variable, layout.builder, buildArguments, variable)
 	}
 	if dir == "" {
-		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
+		t.Fatalf("%s is set but empty. Set it to the directory %s wrote.", variable, layout.builder)
 	}
 	var missing []string
-	for _, part := range previousBuildParts {
+	for _, part := range layout.parts {
 		info, err := os.Stat(filepath.Join(dir, part.path))
 		switch {
 		case err != nil:
@@ -104,12 +132,12 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		}
 	}
 	if len(missing) > 0 {
-		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
-			variable, dir, strings.Join(missing, ", "), buildArguments)
+		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with %s %s.",
+			variable, dir, strings.Join(missing, ", "), layout.builder, buildArguments)
 	}
 	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {
-		t.Fatalf("read the previous build's COMMIT: %v", err)
+		t.Fatalf("read %s's COMMIT: %v", variable, err)
 	}
 	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
 }
@@ -206,15 +234,15 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild and ta
 
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, false, steps)
+	runLaneSteps(t, dsn, nil, nil, steps)
 }
 
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
-	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, seedThroughTheEarlierBuild, nil, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), seedEnv map[string]string, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild, taskprogressroll and twobuild_release_one rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -235,8 +263,18 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
+			lane := testnats.Connect(t, nats)
+			js, err := lane.JetStream()
+			if err != nil {
+				t.Fatalf("open JetStream on the lane step's NATS: %v", err)
+			}
+			declareClickHouseDurable(t, js)
+			lane.Close()
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			if seed != nil && i == 0 {
+				options.Env = seedEnv
+			}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				options.Binary = step.binary.path
@@ -249,13 +287,25 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
-			if seed && i == 0 {
-				seedThroughTheEarlierBuild(t, p, dsn)
+			if seed != nil && i == 0 {
+				seed(t, p, dsn)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+	}
+}
+
+// declareClickHouseDurable declares on js's server the durable a deployment's listener declares
+// for ClickHouse (bus.EnsureClickHouseDurable). At its stop a process of any build waits up to
+// githubrateevents.ShutdownGrace for that durable to read its GitHub rate lane, so without it each
+// stop takes that grace.
+func declareClickHouseDurable(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
 
@@ -371,6 +421,18 @@ func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit strin
 	}
 }
 
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
+}
+
 func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	type record struct {
 		Seq         int
@@ -420,6 +482,12 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	options := b.options(values)
 	options.WebDist = lanePage(t)
 	return b.executable.start(t, dsn, options)
+}
+
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows

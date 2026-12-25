@@ -8,21 +8,12 @@ import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Actor,
-  Artifact,
-  CommentWithTrees,
-  MessageDelivery,
-  MessageDeliveryMode,
-  MessageWithTrees,
-} from "../../api/types";
+import type { Actor, Artifact, CommentWithTrees } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
-import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { compareTimestamps } from "../../lib/timestamps";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   linkText,
@@ -30,19 +21,11 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
-import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
-import {
-  AgentName,
-  type AgentPart,
-  AgentParts,
-  type AgentText,
-  useAgentText,
-} from "../refs/AgentName";
+import { type AgentPart, AgentParts, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import {
   linkMarkOf,
@@ -50,32 +33,21 @@ import {
   type MarkdownRendering,
   renderWithEngine,
 } from "../refs/markdown-engine";
-import { PostBody } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
-import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
-import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout } from "../threads/thread-layout";
-import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import type { ReplyTarget } from "./composer-model";
+import { agentThreadOf, type ReplyTarget } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
   commentDeliveries,
-  type MessageConversation,
 } from "./conversation-model";
 import {
-  deliveryMode,
   duplicateText,
   endedByDeleteText,
   failureGuidance,
@@ -84,12 +56,13 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  withdrawnText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
-import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
+import { TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { capabilitiesForTarget } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
@@ -99,33 +72,6 @@ function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, st
   return sessionId === undefined
     ? target
     : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
-
-function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
-  const last = deliveries.at(-1);
-  return last === undefined || last.session_id === ""
-    ? targetPart(target)
-    : { sessionId: last.session_id, storedTitle: undefined };
-}
-
-function useDeliveryRetry(
-  issueKey: string,
-  messageId: string,
-  targetName: AgentPart,
-  text: Pick<AgentText, "part">
-) {
-  const messagesKey = ["issue-messages", issueKey];
-  const [, holdThroughRead] = useReadBound(messagesKey);
-  const queryClient = useQueryClient();
-  return useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) =>
-      holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
-  });
 }
 
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
@@ -143,170 +89,7 @@ export function UnreadMark({ at, corner = false }: { at: string; corner?: boolea
   return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
 }
 
-function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | undefined {
-  if (root.kind !== "targeted-message" || root.root.target === null) {
-    return undefined;
-  }
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(root.root.deliveries ?? []),
-    ...root.replies.flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: root.root.target };
-}
-
-function replyTargetFor(
-  message: MessageWithTrees,
-  root: MessageConversation,
-  issueKey: string
-): ReplyTarget {
-  const thread = threadDelivery(root);
-  return {
-    actor: message.author,
-    excerpt: message.body,
-    excerptTree: message.body_tree,
-    id: message.id,
-    parentKind: "message",
-    to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
-    ...(thread === undefined ? {} : { thread }),
-  };
-}
-
 export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
-
-function ConversationReply({
-  currentReplyId,
-  issueKey,
-  markRef,
-  onQuoteReply,
-  onReply,
-  reply,
-  replyDisabled,
-  root,
-}: {
-  currentReplyId: string | undefined;
-  issueKey: string;
-  markRef?: DwellRef;
-  onReply: (target: ReplyTarget) => void;
-  onQuoteReply: QuoteReply | undefined;
-  reply: MessageWithTrees;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  const text = useAgentText(reply, root.root.target);
-  const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
-  const retry = useDeliveryRetry(issueKey, reply.id, targetName, text);
-  const lastAttempt = (reply.deliveries ?? []).at(-1);
-  const answer = root.replies.find(
-    (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
-  );
-  const parent = [root.root, ...root.replies].find((node) => node.id === reply.in_reply_to);
-  return (
-    <ReplyTurn
-      actions={<CopyRefButton route={{ id: reply.id, key: issueKey, kind: "message" }} />}
-      at={reply.created_at}
-      author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            taskComments={WHOLE_TEXT}
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-            wholeText
-          />
-        </QuotableText>
-      }
-      current={reply.id === currentReplyId}
-      deleted={postDeletion(reply)}
-      edited={reply.edited_at}
-      markRef={markRef}
-      delivery={
-        lastAttempt === undefined
-          ? undefined
-          : {
-              answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: replyRetry({ tabTarget: root.root.target }, retry),
-              targetName,
-            }
-      }
-      onReply={() => onReply(replyTargetFor(reply, root, issueKey))}
-      quote={{
-        author: parent?.author,
-        block: reply.reply_block,
-        deleted: postDeletion(parent),
-        edited: parent?.edited_at,
-        excerpt: parent?.body ?? "",
-        excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
-        to:
-          reply.in_reply_to === null
-            ? undefined
-            : buildIssuePath({ id: reply.in_reply_to, key: issueKey, kind: "message" }),
-      }}
-      replyDisabled={replyDisabled}
-      turnID={conversationItemId("message", reply.id)}
-    />
-  );
-}
-
-function Thread({
-  currentReplyId,
-  issueKey,
-  onQuoteReply,
-  onReply,
-  replyDisabled,
-  root,
-}: {
-  currentReplyId: string | undefined;
-  issueKey: string;
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
-  const [threadOrder] = useThreadOrder();
-  const { shown } = threadLayout({ collapse: false, order: threadOrder, replies: root.replies });
-  if (root.replies.length === 0) return null;
-  return (
-    <ThreadReplies>
-      {shown.map((reply) => (
-        <ConversationReply
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          key={reply.id}
-          markRef={reply === newest ? markRef : undefined}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          reply={reply}
-          replyDisabled={replyDisabled}
-          root={root}
-        />
-      ))}
-    </ThreadReplies>
-  );
-}
 
 export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
@@ -346,141 +129,22 @@ export function AvatarTurn({
   );
 }
 
-function MessageByline({
-  actions,
-  item,
-  layout,
-}: {
-  actions?: ReactNode;
-  item: MessageConversation;
-  layout: string;
-}): ReactNode {
-  const message = item.root;
-  const firstScreen = useTurnFirstScreen();
-  return (
-    <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
-      <AgentName actor={message.author} className="font-semibold" inline />
-      {}
-      <span {...firstScreen}>
-        <Timestamp at={message.created_at} />
-        <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
-      </span>
-      {actions}
-      <UnreadMark at={item.at} />
-    </p>
-  );
-}
-
-function MessageTurnText({
-  issueKey,
-  item,
-  onQuoteReply,
-}: {
-  issueKey: string;
-  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
-  onQuoteReply: QuoteReply | undefined;
-}): ReactNode {
-  const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
-  return (
-    <QuotableText
-      onQuote={
-        onQuoteReply === undefined || deleted !== null
-          ? undefined
-          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
-      }
-    >
-      {item.kind === "message" ? (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      ) : (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      )}
-    </QuotableText>
-  );
-}
-
-export function MessageTurn({
-  current,
-  currentReplyId,
-
-  issueKey,
-  item,
-  onPin,
-  onQuoteReply,
-  onReply,
-  pinned,
-  register,
-  replyDisabled,
-}: {
-  current: boolean;
-  currentReplyId: string | undefined;
-
-  issueKey: string;
-  item: Extract<Conversation, { kind: "message" }>;
-  onPin: () => void;
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  pinned: boolean;
-  register?: DwellRef;
-  replyDisabled: boolean;
-}): ReactNode {
-  return (
-    <AvatarTurn
-      actions={
-        <>
-          <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
-          {postDeletion(item.root) === null ? (
-            <ReplyButton
-              disabled={replyDisabled}
-              onClick={() => onReply(replyTargetFor(item.root, item, issueKey))}
-            />
-          ) : null}
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </>
-      }
-      author={item.root.author}
-      current={current}
-      id={item.id}
-      register={register}
-      under={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
-    >
-      <MessageByline item={item} layout="flex items-baseline gap-2" />
-      <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-    </AvatarTurn>
-  );
-}
-
 function commentReplyTarget(
   comment: CommentWithTrees,
   text: Pick<AgentText, "sessionText">,
   issueKey: string
 ): ReplyTarget {
   const author = comment.author;
+  const base = {
+    actor: author,
+    excerpt: comment.body,
+    excerptTree: comment.body_tree,
+    id: comment.id,
+    parentKind: "comment" as const,
+    to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
+  };
+  const thread = agentThreadOf(comment);
+  if (thread !== undefined) return { ...base, thread };
   const targets =
     author.kind === "session"
       ? [`session:${author.id}`]
@@ -495,15 +159,7 @@ function commentReplyTarget(
           : text.sessionText(sessionId, undefined),
     };
   });
-  return {
-    actor: author,
-    excerpt: comment.body,
-    excerptTree: comment.body_tree,
-    id: comment.id,
-    mentions,
-    parentKind: "comment",
-    to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
-  };
+  return { ...base, mentions };
 }
 
 function storedMentionTitles(
@@ -551,6 +207,10 @@ function CommentDeliveryList({
     [comment.body, comment.body_tree]
   );
   const offered = resendable(deleted);
+  const latest = new Map<string, number>();
+  for (const delivery of deliveries) {
+    latest.set(delivery.target, Math.max(latest.get(delivery.target) ?? 0, delivery.attempt));
+  }
   return (
     <ul
       aria-label="Mention deliveries"
@@ -565,11 +225,21 @@ function CommentDeliveryList({
           answeredWithError: delivery.answeredWithError,
           error: delivery.error,
         };
-        const safeRetry = offered && isSafeRetry(outcome);
+        const actionable = offered && latest.get(delivery.target) === delivery.attempt;
+        const safeRetry = actionable && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
+        const guidance = actionable ? failureGuidance(outcome, "mention") : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
+        const withdrawn = delivery.withdrawn_at != null;
+        const otherModes =
+          actionable && !ended && (withdrawn || delivery.state === "failed")
+            ? (["btw", "steer"] as const).filter(
+                (mode) =>
+                  mode !== delivery.delivery &&
+                  (capabilities === undefined || capabilities.includes(mode))
+              )
+            : [];
         return (
           <li
             className="flex flex-wrap items-center gap-x-2"
@@ -577,7 +247,9 @@ function CommentDeliveryList({
           >
             <span>
               <AgentParts parts={[recipient]} /> ·{" "}
-              {delivery.state === "queued" ? (
+              {withdrawn ? (
+                withdrawnText
+              ) : delivery.state === "queued" ? (
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
@@ -605,6 +277,16 @@ function CommentDeliveryList({
                 {retrying ? "Retrying…" : "Retry"}
               </button>
             )}
+            {otherModes.map((mode) => (
+              <button
+                className={`min-h-8 font-medium ${linkText}`}
+                key={mode}
+                {...heldPress(retrying, () => onRetry({ ...delivery, delivery: mode }, recipient))}
+                type="button"
+              >
+                Use {MODE_LABELS[mode]} instead
+              </button>
+            ))}
             {canRetry ? null : (
               <span className={textMutedOnSurface}>
                 <AgentParts
@@ -704,12 +386,16 @@ export function CommentTurn({
   const { sending: replySending, sendingNow: replySendingNow } = useSending(replySendKey, {
     untilDeadline: true,
   });
+  const commentsKey = ["comments", issueKey];
+  const [, holdThroughRead] = useReadBound(commentsKey);
   const retryGuard = useSubmitGuard();
   const retry = useKeyedWrite({
     label: ({ delivery, recipient }: { delivery: CommentDeliveryAttempt; recipient: AgentPart }) =>
       `Delivery of the comment to ${agentText.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
+    onMutate: pressOfWrite,
     onSettled: () => retryGuard.release(),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+    onSuccess: (_attempt, _delivery, press: WritePress) =>
+      holdThroughRead(invalidateWaitingForPaused(queryClient, commentsKey), press),
     method: "POST",
     write: ({ delivery }, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
@@ -838,68 +524,5 @@ export function CommentTurn({
         <TurnPin onPin={onPin} pinned={pinned} />
       </div>
     </li>
-  );
-}
-
-export function TargetedMessageTurn({
-  current,
-  currentReplyId,
-  issueKey,
-  item,
-  onQuoteReply,
-  onReply,
-  register,
-  replyDisabled,
-}: {
-  current: boolean;
-  currentReplyId: string | undefined;
-  issueKey: string;
-  item: Extract<Conversation, { kind: "targeted-message" }>;
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  register?: DwellRef;
-  replyDisabled: boolean;
-}): ReactNode {
-  const text = useAgentText(item.root);
-  const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
-  const retry = useDeliveryRetry(issueKey, item.root.id, targetName, text);
-  const asker = item.root.author;
-
-  return (
-    <TargetedMessageCard
-      answeredBy={item.answer?.author}
-      body={
-        <>
-          <MessageByline
-            actions={<CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />}
-            item={item}
-            layout="flex flex-wrap items-center gap-x-2"
-          />
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </>
-      }
-      capabilities={{ tabTarget: item.root.target }}
-      current={current}
-      deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
-      header={<Avatar actor={asker} />}
-      onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
-      onRetry={retry.mutate}
-      register={register}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={targetName}
-      thread={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
-      turnID={item.id}
-    />
   );
 }

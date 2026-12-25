@@ -25,7 +25,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	seedMember(t, database, deps, "bob", "full", "")
 
@@ -36,9 +36,9 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 		"body": "The second draft", "target": "session:s1", "delivery": "btw",
 	}, "alice")
 	awaitIntentsSettled(t, database, targeted.ID, delivered.ID)
-	seedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
-	seedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)
-	seedExec(t, database, "the delivery-only root sorts first", `update messages set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
+	seedExec(t, database, "a mention-only root", `delete from comment_deliveries where comment_id = $1`, targeted.ID)
+	seedExec(t, database, "a delivery-only root", `delete from comment_mentions where comment_id = $1`, delivered.ID)
+	seedExec(t, database, "the delivery-only root sorts first", `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
 	makeMessageProjectPrivate(t, deps)
 
 	for _, login := range []string{"alice", "bob"} {
@@ -136,6 +136,9 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 	})
 
+	// The session's direct replies are written as rows: the shared agent token replyTo sends acts
+	// as no person and proves no session, so while VAULT is private the sight gate holds
+	// POST /messages/{id}/reply to a conversation with s1 (access.PartyClause over its parties).
 	roots := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
 		response := postAgentMessage(t, handler, "s1", map[string]any{"body": "Please check the server.", "delivery": "btw"}, login)
@@ -145,8 +148,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		root := decodeBody[model.Message](t, response)
 		roots[login] = root.ID
 		seedExec(t, deps.Store, "the session's reply to "+login, `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1`,
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select direct_session_id, id, id, '{"kind":"session","id":"s1"}'::jsonb, $2::text from comments where id = $1`,
 			root.ID, "The server is ready.")
 	}
 
@@ -244,7 +247,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
-			probe := &holdConversationStatement{prefix: agentConversationRootsCTE}
+			probe := &holdConversationStatement{prefix: agentCommentRoots}
 			handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{
 				store:    &store.Store{Pool: storetest.Traced(t, database.Pool, probe, nil)},
 				identity: headerIdentity(database),
@@ -258,20 +261,26 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			}, "bob")
 			before := func() {
 				makeMessageProjectPrivate(t, deps)
-				seedExec(t, database, "messages written after the project became private", `
-					insert into messages (issue_key, author, body, target, in_reply_to)
-					select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1
-					union all
-					select $3, '{"kind":"user","id":"alice"}', $2, 'session:s1', null
-				`, message.ID, late, issue.Key)
-				seedExec(t, database, "late delivery and request key on Bob's existing message", `
-					with delivery as (
-						insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-						values ($1, 2, 'btw', 's1', 'sent')
-						returning message_id
+				seedExec(t, database, "posts written after the project became private", `
+					with reply as (
+						insert into comments (issue_key, author, body, reply_to, answers)
+						select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, id, id from comments where id = $1
+					), root as (
+						insert into comments (issue_key, author, body)
+						values ($3, '{"kind":"user","id":"alice"}', $2)
+						returning id
 					)
-					insert into message_send_request_keys (message_id, send_request_key)
-					select message_id, 'late-request-key' from delivery
+					insert into comment_mentions (comment_id, target, delivery)
+					select id, 'session:s1', 'btw' from root
+				`, message.ID, late, issue.Key)
+				seedExec(t, database, "late delivery and request key on Bob's existing post", `
+					with delivery as (
+						insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+						values ($1, 'session:s1', 2, 'btw', 's1', 'sent')
+						returning comment_id
+					)
+					insert into comment_send_request_keys (comment_id, send_request_key)
+					select comment_id, 'late-request-key' from delivery
 				`, message.ID)
 			}
 			probe.before.Store(&before)

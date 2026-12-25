@@ -1,4 +1,4 @@
-import type { MessageWithTrees } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentCommentsQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -97,8 +97,9 @@ interface KeptEditSave {
   readonly ifMatch: string;
 }
 
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "trimsBody"> & {
+type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "messageRoute" | "trimsBody"> & {
   readonly asWritten?: true;
+  readonly commentRoutes?: true;
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
   readonly editSave?: KeptEditSave;
@@ -157,7 +158,7 @@ function refreshAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    const conversation = agentMessagesQuery(owner.sessionId).queryKey;
+    const conversation = agentCommentsQuery(owner.sessionId).queryKey;
     if (!inInbox) return invalidateWaitingForPaused(client, conversation);
     keys.push(conversation);
   } else {
@@ -173,11 +174,7 @@ function refreshAfter(
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
-      keys.push(
-        ["events", owner.issueKey],
-        ["issue", owner.issueKey],
-        ["issue-messages", owner.issueKey]
-      );
+      keys.push(["events", owner.issueKey], ["issue", owner.issueKey]);
     } else {
       keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
     }
@@ -309,10 +306,12 @@ const keptRequest = shape.record({
   anchor: shape.optional(keptAnchor),
   asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
+  commentRoutes: shape.optional(shape.oneOf(true)),
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
   editSave: shape.optional(keptEditSave),
   kind: keptKind,
+  mentions: shape.optional(shape.array(shape.string)),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   owner: keptOwner,
   pickedDelivery: shape.optional(keptDelivery),
@@ -350,8 +349,10 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
     : { base, blocks: kept.blocks, id, ifMatch: kept.ifMatch, save: saveCommentEdit };
 }
 
-function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
-  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
+function keptRequestOf({ edit, messageRoute, trimsBody, ...sent }: SentRequest): KeptSentRequest {
+  const routed =
+    messageRoute === true || edit !== undefined ? sent : { ...sent, commentRoutes: true as const };
+  const request = trimsBody === true ? routed : { ...routed, asWritten: true as const };
   if (edit === undefined) return { ...request, edit: null };
   const { base, blocks, id, ifMatch } = edit;
   const kept = { ...request, edit: { base, id } };
@@ -366,14 +367,20 @@ const HELD_EDIT_NAME = "comment-body-save";
 
 function restoredRequest({
   asWritten,
+  commentRoutes,
   draft,
   edit,
   editSave,
   ...request
 }: KeptSentRequest): SentRequest {
+  const messageRoute =
+    commentRoutes !== true &&
+    edit === null &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message");
   return {
     ...request,
     ...(asWritten === true ? {} : { trimsBody: true as const }),
+    ...(messageRoute ? { messageRoute: true as const } : {}),
     draft: restoredDraft(draft),
     edit: edit === null ? undefined : restoredEdit(edit, editSave),
   };
@@ -470,11 +477,13 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
     };
   },
-  resume: ({ draft, request }, wire) => {
+  resume: ({ draft, request }, wire, carried) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
-    return edit !== undefined || wire === null
-      ? sendAttempt(request)
+    return edit !== undefined ||
+      wire === null ||
+      (request.messageRoute === true && carried === null)
+      ? sendAttempt(request, carried)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -776,7 +785,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
-            ? { method, write: sendAttempt(request) }
+            ? { method, write: sendAttempt(request, this.#writes.carried(request.sendKey)) }
             : { request: wire }),
       })
       .catch(() => {});
@@ -941,7 +950,7 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
 export function useSessionSendLandings(
   sessionId: string,
   listener:
-    | ((send: HeldSend, answer: MessageWithTrees | null, readBack?: Promise<void>) => void)
+    | ((send: HeldSend, answer: CommentWithTrees | null, readBack?: Promise<void>) => void)
     | undefined
 ): void {
   const store = useHeldSends();
@@ -959,7 +968,7 @@ export function useSessionSendLandings(
         ) {
           latest.current?.(
             send,
-            (outcome.answer ?? null) as MessageWithTrees | null,
+            (outcome.answer ?? null) as CommentWithTrees | null,
             outcome.readBack
           );
         }

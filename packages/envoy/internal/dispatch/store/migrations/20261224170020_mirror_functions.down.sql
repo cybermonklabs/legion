@@ -1,0 +1,48 @@
+-- The rollback an operator runs by hand, after the rollbacks of every mirror trigger migration that
+-- follows it: the mirror's functions go, and with them the queue of block texts the carried indexes
+-- owe, whose rows release 1's texts arm would have drained.
+drop function mirror_owed_queue();
+drop function mirror_owed(text, text, uuid);
+drop function mirror_word_question(text, text);
+drop function mirror_issue_pins(text, text, jsonb, jsonb);
+drop function mirror_comment_ref_to_message(uuid, text, text);
+drop function mirror_message_ref_to_comment(uuid, text, text);
+drop function mirror_request_key(text, text);
+drop function mirror_kept_expiry(text, text, text, uuid);
+drop function mirror_role_note(bigint, text, text);
+drop function mirror_ask_rewrite(uuid, text);
+drop function mirror_comment_send_key_to_message(uuid);
+drop function mirror_message_send_key_to_comment(uuid);
+drop function mirror_comment_dismissal_to_message(uuid, text);
+drop function mirror_message_dismissal_to_comment(uuid, text);
+drop function mirror_going_post(uuid, uuid, text);
+drop function mirror_comment_history_to_message(uuid, timestamptz, jsonb);
+drop function mirror_message_history_to_comment(uuid, timestamptz, jsonb);
+drop function mirror_comment_block_ref_to_message(uuid, text, text, text, text);
+drop function mirror_message_block_ref_to_comment(uuid, text, text, text, text);
+drop function mirror_comment_block_state_to_message(uuid);
+drop function mirror_message_block_state_to_comment(uuid);
+drop function mirror_comment_block_to_message(uuid, text);
+drop function mirror_message_block_to_comment(uuid, text);
+drop function mirror_comment_delivery_to_message(uuid, text, integer);
+drop function mirror_message_delivery_to_comment(uuid, integer);
+drop function mirror_comment_mentions_to_message(uuid);
+drop function mirror_message_mention(uuid);
+drop function mirror_comment_to_message(uuid);
+drop function mirror_message_to_comment(uuid);
+drop function mirror_carry_comment(uuid);
+drop function mirror_carry_message(uuid);
+drop function mirror_note_revision_body(uuid, integer, text);
+drop function mirror_note_block_text(uuid, integer, text, text);
+drop function mirror_carried_revision(uuid, boolean);
+drop function mirror_move_owner(uuid, text);
+drop function mirror_carried_inserted(uuid);
+drop function mirror_comment_target(uuid);
+drop function mirror_message_carried_role(uuid);
+drop function mirror_message_owner(uuid);
+drop function mirror_thread_head(uuid);
+drop function mirror_leave(text);
+drop function mirror_enter();
+drop function mirror_armed();
+drop table mirror_carry_armed;
+drop table comment_block_texts_owed;

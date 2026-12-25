@@ -4,7 +4,7 @@ The Codex session of [`live-conversation.ts`](../live-conversation.md#live-conve
 
 The stand-in `codex` runs no model, so the driver plays the rest of Codex: it writes the session's rollout lines as Codex 0.154.0 writes them, and, after a tool call, runs each `PostToolUse` command the installed plugin's `hooks/hooks.json` declares, through `sh -c` in the session's directory, with `PLUGIN_ROOT` and `PLUGIN_DATA`, the event's JSON on its standard input, killed at the hook's own `timeout`.
 It writes the `additionalContext` the hook printed into the rollout as a developer item of kind `hooks.additional_context`, word for word.
-Every row whose sender is a delivery comes from the plugin itself: an Envoy card goes through the listener (`POST /v1/messages/send`) and a person's message through Dispatch (`POST /api/v1/agents/<id>/messages`, as the live view's Send makes it), and the plugin hands each to `codex queue` while the session is idle, or to its inbox for the hook while a turn runs.
+Every row whose sender is a delivery comes from the plugin itself: an Envoy card goes through the listener (`POST /v1/messages/send`) and a person's post through Dispatch (`POST /api/v1/agents/<id>/comments`, as the live view's Send makes it), and the plugin hands each to `codex queue` while the session is idle, or to its inbox for the hook while a turn runs.
 No provenance record and no frame is written by hand.
 
 A turn opens with a `task_started` line, and nothing the plugin does shows that its follower read that line, so `inTurn` sends an Envoy card after it.

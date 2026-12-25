@@ -777,9 +777,9 @@ func readMessageState(s *shapeSeed) {
 	id := s.payloadString("id")
 	s.insertMessage(id, s.event.CreatedAt)
 	s.appendCaptured()
-	s.checkFields("messages", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
+	s.checkFields("comments", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
 	if s.issue != nil {
-		s.checkLegacyBody("messages", "message.edited", id, messageBodyRoutes)
+		s.checkLegacyBody("comments", "message.edited", id, messageBodyRoutes)
 	}
 }
 
@@ -820,13 +820,13 @@ func readMessageDelivery(s *shapeSeed) {
 		messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
 		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
 	s.appendCaptured()
-	s.checkFields("message_deliveries", []payloadField{
+	s.checkFields("comment_deliveries", []payloadField{
 		field("delivery", textValue, "delivery"),
 		field("session_id", textValue, "session_id"),
 		field("state", textValue, "state"),
 		field("error", nonEmptyTextValue, "error"),
 		field("duplicate", scalarValue, "duplicate"),
-	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
+	}, "comment_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
 func readProjectSteps(s *shapeSeed) {

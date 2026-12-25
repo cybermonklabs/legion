@@ -339,8 +339,8 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 			"issue/CORE-1":               nil,
 			"comment/" + deletedComment:  &deletedAt,
 			"comment/" + standingComment: nil,
-			"message/" + deletedMessage:  &deletedAt,
-			"message/" + standingMessage: nil,
+			"comment/" + deletedMessage:  &deletedAt,
+			"comment/" + standingMessage: nil,
 			"ask/" + ask:                 nil,
 			"comment/c-no-uuid":          nil,
 		} {

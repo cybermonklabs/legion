@@ -115,7 +115,8 @@ func entriesOf(entries []Entry) []string {
 
 // The record of a held reply on an ask, at its time: the ask with its replies before it, the
 // issue's primary document at the version current then, its title and decisions document, the
-// writer's comments and messages on the issue, and the reader's words recorded before it.
+// writer's posts on the issue, each once as a comment, the message the base wrote among them, and
+// the reader's words recorded before it.
 func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -145,7 +146,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	if want := []string{
 		"comment, the writer agent: It has the least load.",
 		"comment, the writer agent: I moved the store.",
-		"message, the writer agent: Status: the tests pass.",
+		"comment, the writer agent: Status: the tests pass.",
 		"comment, the writer agent: The store is the database.",
 	}; !reflect.DeepEqual(entriesOf(record.WriterTexts), want) {
 		t.Errorf("writer's texts = %q, want %q", entriesOf(record.WriterTexts), want)
@@ -221,8 +222,8 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 }
 
 // A reply in a comment thread reads the thread from its first comment, and the document that
-// comment quotes; a reply to a direct message reads its message thread; a project document's
-// record names its project.
+// comment quotes; a reply in a direct conversation the base wrote as messages reads that
+// conversation's comments; a project document's record names its project.
 func TestBuildRecordReadsEachThread(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -241,15 +242,15 @@ func TestBuildRecordReadsEachThread(t *testing.T) {
 		t.Error("a reply's input does not show the quoted place")
 	}
 
-	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindMessage, Body: "It keeps rows."}, InReplyTo: s.directReply, Writer: "s-writer", At: recordAt})
+	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindComment, Body: "It keeps rows."}, ReplyTo: s.directReply, Writer: "s-writer", At: recordAt})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"message, person sami: Can you explain the store?", "message, the writer agent: The store is the database."}; !reflect.DeepEqual(entriesOf(record.Thread), want) {
-		t.Errorf("message thread = %q, want %q", entriesOf(record.Thread), want)
+	if want := []string{"comment, person sami: Can you explain the store?", "comment, the writer agent: The store is the database."}; !reflect.DeepEqual(entriesOf(record.Thread), want) {
+		t.Errorf("direct conversation = %q, want %q", entriesOf(record.Thread), want)
 	}
 	if record.IssueKey != "" || record.Document != nil || len(record.WriterTexts) != 0 {
-		t.Errorf("a direct message's record = %+v, want no issue", record)
+		t.Errorf("a direct conversation's record = %+v, want no issue", record)
 	}
 
 	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})

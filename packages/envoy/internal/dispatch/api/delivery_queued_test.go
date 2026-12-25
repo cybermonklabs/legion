@@ -568,7 +568,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 				earlier := rig.send(t, "an earlier release's switch",
 					map[string]any{"body": line, "delivery": "steer", "connected_only": true})
 				if _, err := rig.database.Pool.Exec(context.Background(),
-					`update message_deliveries set connected_only = null where message_id = $1`, earlier.ID); err != nil {
+					`update comment_deliveries set connected_only = null where comment_id = $1`, earlier.ID); err != nil {
 					t.Fatalf("write the switch's attempt 1 as an earlier release wrote it: %v", err)
 				}
 				judged := []judgedAttempt{
@@ -643,7 +643,13 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			name: "the line in a message a session sent",
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
 				retried := rig.store(t, session, line)
-				judged := []judgedAttempt{rig.press(t, "a person's Retry of a session's message", retried, "steer", 1, false)}
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+					values ($1::uuid, 1, 'steer', 's1', 'failed', 'the session is stopped')
+				`, retried); err != nil {
+					t.Fatalf("write the session's message's first attempt: %v", err)
+				}
+				judged := []judgedAttempt{rig.press(t, "a person's Retry of a session's message", retried, "steer", 2, false)}
 				stranded := rig.strand(t, session, line, "steer", false)
 				rig.sweep(t)
 				return append(judged, rig.attempt(t, "the sweep's resume of a session's message", stranded, 1, false))
@@ -853,7 +859,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 func connectedOnlyFlags(t *testing.T, database *store.Store, messageID string) []bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+model.ConnectedOnlySQL+` from message_deliveries where message_id = $1 order by attempt
+		select `+model.ConnectedOnlySQL+` from comment_deliveries where comment_id = $1 order by attempt
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the connected_only flags of %s: %v", messageID, err)

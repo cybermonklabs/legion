@@ -27,12 +27,6 @@ var markedItems = []markedItem{{
 	writeText: `update comments set body = 'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid`,
 	writeElse: `update comments set resolved = true where id = $1::uuid`,
 }, {
-	kind: ItemMessage,
-	insert: `insert into messages (issue_key, author, body)
-	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one paragraph.')
-	         returning id::text`,
-	writeElse: `update messages set target = 'inbox' where id = $1::uuid`,
-}, {
 	kind: ItemAsk,
 	insert: `insert into asks (issue_key, author, question, options)
 	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]')
@@ -84,19 +78,17 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 			requireWindowsOwed(t, database, item.kind, id, false, "a write of another column of the "+string(item.kind))
 
-			if item.writeText != "" {
-				if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
-					t.Fatalf("write the %s's text again: %v", item.kind, err)
-				}
-				requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
-				requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
-				indexOwedItem(t, database, item.kind, id, "the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
-				windowItem(t, database, item.kind, id, "the index of the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
+			if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
+				t.Fatalf("write the %s's text again: %v", item.kind, err)
 			}
+			requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
+			requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
+			indexOwedItem(t, database, item.kind, id, "the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
+			windowItem(t, database, item.kind, id, "the index of the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
 
 			if _, err := database.Pool.Exec(ctx, `
 				delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2
@@ -171,6 +163,79 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	}
 	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) == 0 {
 		t.Fatal("the comment holds no window after the arm was let through")
+	}
+}
+
+// TestTheWindowArmOfADirectPostWaitsForItsRow: a direct post has no owner, so the window arm takes
+// the post's row (LockCommentOwners), as its drains and its api writers do, and a window arm
+// started while a writer holds that row waits for it, writing nothing until it is released.
+func TestTheWindowArmOfADirectPostWaitsForItsRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', 'The first paragraph.' || E'\n\n' || 'The second paragraph.', 'ses_windows')
+		returning id::text
+	`).Scan(&id); err != nil {
+		t.Fatalf("insert the direct post: %v", err)
+	}
+	indexOwedItem(t, database, ItemComment, id, "the insert")
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := LockCommentOwners(ctx, holder, []string{id}); err != nil {
+		t.Fatalf("hold the direct post's row: %v", err)
+	}
+	windowed := make(chan error, 1)
+	go func() {
+		windowed <- func() error {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if _, err := WriteItemWindows(ctx, tx, ItemComment, id); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}()
+	}()
+	type seen struct {
+		err     error
+		early   bool
+		waiting int
+	}
+	got := testwait.Until(t, "the window arm to queue behind the direct post's row, or to answer", func() (seen, bool) {
+		select {
+		case err := <-windowed:
+			return seen{err: err, early: true}, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen{waiting: waiting}, waiting > 0
+	})
+	if got.early {
+		t.Fatalf("the window arm answered (%v) while a writer held the direct post's row: it wrote the windows under no lock of the post", got.err)
+	}
+	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) != 0 {
+		t.Fatalf("the direct post holds windows %v while the arm waits, want none", windows)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the direct post's row: %v", err)
+	}
+	if err := testwait.Receive(t, "the window arm to write the direct post's windows once its row is released", windowed); err != nil {
+		t.Fatalf("write the direct post's windows: %v", err)
+	}
+	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) == 0 {
+		t.Fatal("the direct post holds no window after the arm was let through")
 	}
 }
 

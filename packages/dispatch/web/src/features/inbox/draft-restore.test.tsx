@@ -162,7 +162,7 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
     "live",
     {
       draw: () => {
-        answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
+        answerRequests(http.get("/api/v1/agents/:session/comments", () => Response.json([])));
         return <ReadersLiveView />;
       },
       field: async () =>

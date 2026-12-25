@@ -63,7 +63,8 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 func TestTheRefsStoreFormsDrainReadsItsIndexInOrder(t *testing.T) {

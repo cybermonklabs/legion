@@ -39,6 +39,75 @@ export function personSendFrame(send: {
   })
 }
 
+export interface CommentOwner {
+  readonly direct_session_id: string | null
+  readonly issue_key: string | null
+  readonly artifact_id: string | null
+}
+
+export function personPostFrame(post: {
+  readonly session: string
+  readonly eventId: string
+  readonly postId: string
+  readonly body: string
+  readonly mode?: "steer" | "aside" | "btw"
+  readonly target?: string
+  readonly owner?: CommentOwner
+  readonly broadcastId?: string
+}): string {
+  const mode = post.mode ?? "steer"
+  const target = post.target ?? `session:${post.session}`
+  const owner = post.owner ?? {
+    direct_session_id: post.session,
+    issue_key: null,
+    artifact_id: null,
+  }
+  const author = { id: "alice", kind: "user" }
+  const createdAt = "2026-09-30T00:00:00Z"
+  return JSON.stringify({
+    event_id: post.eventId,
+    source: "dispatch",
+    source_event_id: `src-${post.eventId}`,
+    topic: legacyAgentSubject(post.session),
+    dedupe_key: `agent.${post.session}.${post.postId}:${mode}`,
+    issued_at: 1_760_000_000_000,
+    payload_summary: post.body.split("\n")[0],
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: owner.issue_key,
+        artifact_id: owner.artifact_id,
+        project: "",
+        actor: author,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: post.postId,
+          ...owner,
+          artifact_name: "",
+          broadcast_id: post.broadcastId ?? null,
+          author,
+          body: post.body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: post.session }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: post.postId, target },
+    }),
+    trace_id: `trace-${post.eventId}`,
+  })
+}
+
 export function issueMessageFrame(message: {
   readonly eventId: string
   readonly messageId: string

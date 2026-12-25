@@ -134,6 +134,12 @@ type Deps struct {
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store
+	// EarlierCommentPosts reports whether a live process of a build before release 1 still
+	// writes messages (processes.EarlierCommentPosts, which cmd/dispatch passes): while one does,
+	// the intent pass and the adoption leave to that build's message senders what that build
+	// sends (leftToEarlierBuildOf, adoptableAtSQL). Nil reads as none, as this package's tests
+	// that run no earlier build pass it.
+	EarlierCommentPosts func(context.Context) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state
@@ -220,6 +226,18 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
+}
+
+// earlierCommentPosts is Deps.EarlierCommentPosts, false where none is set.
+func (d Deps) earlierCommentPosts(ctx context.Context) (bool, error) {
+	if d.EarlierCommentPosts == nil {
+		return false, nil
+	}
+	earlier, err := d.EarlierCommentPosts(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read whether a process of an earlier build writes messages: %w", err)
+	}
+	return earlier, nil
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -2026,9 +2044,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			// leaves to the mention or publishes as its fallback (threadLeave). A member of the
 			// comment's thread keeps the copy whatever the issue's claim is; a session the
 			// thread's document credits alone is considerCredit's (loadCommentRecipients,
-			// threadRecipient).
+			// threadRecipient). A direct conversation reaches its own session alone, whatever
+			// follow rows its thread holds.
+			direct := payloadString(event.Payload, "direct_session_id")
 			for _, recipient := range recipients {
 				switch {
+				case direct != "" && recipient.sessionID != direct:
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
 					consider(recipient.sessionID)

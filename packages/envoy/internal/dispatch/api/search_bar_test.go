@@ -420,7 +420,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	unfiltered := searchResponse(t, handler, "q=astrolabe")
 	for _, want := range []struct{ kind, id string }{
 		{"comment", editedComment}, {"comment", keptComment},
-		{"message", editedMessage}, {"message", keptMessage},
+		{"comment", editedMessage}, {"comment", keptMessage},
 	} {
 		if searchResultOf(unfiltered, want.kind, want.id) == nil {
 			t.Fatalf("unfiltered results = %#v, want the %s %s, or the filter below decides nothing",
@@ -432,7 +432,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		"q": {"astrolabe"}, "updated_since": {cut.Format(time.RFC3339Nano)},
 	}.Encode())
 	for _, want := range []struct{ kind, id string }{
-		{"comment", editedComment}, {"message", editedMessage},
+		{"comment", editedComment}, {"comment", editedMessage},
 	} {
 		if searchResultOf(body, want.kind, want.id) == nil {
 			t.Fatalf("results = %#v, want the %s %s, whose text was written by an edit after the watermark",
@@ -440,7 +440,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		}
 	}
 	for _, gone := range []struct{ kind, id string }{
-		{"comment", keptComment}, {"message", keptMessage},
+		{"comment", keptComment}, {"comment", keptMessage},
 	} {
 		if searchResultOf(body, gone.kind, gone.id) != nil {
 			t.Fatalf("results = %#v, want nothing of the %s %s, written before the watermark and never edited",
@@ -474,8 +474,8 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	want := map[[2]string]*time.Time{
 		{"comment", editedComment}: new(editedAt("comments", editedComment)),
 		{"comment", keptComment}:   nil,
-		{"message", editedMessage}: new(editedAt("messages", editedMessage)),
-		{"message", keptMessage}:   nil,
+		{"comment", editedMessage}: new(editedAt("comments", editedMessage)),
+		{"comment", keptMessage}:   nil,
 	}
 	for _, query := range []string{"q=astrolabe&keywords_only=true", "q=astrolabe"} {
 		page := searchResponse(t, handler, query)
@@ -501,15 +501,16 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := searchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
-	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
-	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
+	deletedMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the sextant, to withdraw.")
+	keptMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the compass that stands.")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, deletedMessage, keptMessage)
 	left := map[string]string{}
-	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
+	for _, ownerKey := range []string{"comment/" + deletedComment, "comment/" + deletedMessage} {
 		left[ownerKey] = postWindowRows(t, database, ownerKey)
 	}
 	const commentQuery = "q=remark&keywords_only=true"
@@ -517,6 +518,13 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	for _, id := range []string{deletedComment, keptComment} {
 		if hit := searchHit(t, commentPage, "comment", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
 			t.Fatalf("before the delete, the comment %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
+		}
+	}
+	requireNoKeywordHit(t, handler, "q=wibbleflorp")
+	messagePage := searchResponse(t, handler, "q=wibbleflorp")
+	for _, id := range []string{deletedMessage, keptMessage} {
+		if hit := searchHit(t, messagePage, "comment", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
+			t.Fatalf("before the delete, the moved post %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
 		}
 	}
 
@@ -531,55 +539,52 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			cleared.Results, keptComment, deletedComment)
 	}
 	writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedComment, left["comment/"+deletedComment])
-	writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage, left["message/"+deletedMessage])
+	writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedMessage, left["comment/"+deletedMessage])
 	for ownerKey := range left {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	if err := served.stampSearchPostMarks(context.Background(), commentPage.Results); err != nil {
-		t.Fatalf("stamp the page answered before the delete: %v", err)
+	if after := searchResponse(t, handler, "q=wibbleflorp"); searchResultOf(after, "comment", deletedMessage) != nil ||
+		searchResultOf(after, "comment", keptMessage) == nil {
+		t.Fatalf("after the delete, results = %#v, want the moved post %s that stands and not the deleted %s, whose windows stand",
+			after.Results, keptMessage, deletedMessage)
 	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	messagePage := searchResponse(t, handler, "q=wibbleflorp")
+	for _, page := range []displaymodel.SearchResponse{commentPage, messagePage} {
+		if err := served.stampSearchPostMarks(context.Background(), page.Results); err != nil {
+			t.Fatalf("stamp a page answered before the delete: %v", err)
+		}
+	}
 	for _, want := range []struct {
-		kind, id string
-		page     displaymodel.SearchResponse
-		at       *time.Time
-		cleared  bool
+		id   string
+		page displaymodel.SearchResponse
+		at   *time.Time
 	}{
-		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
-		{"comment", keptComment, commentPage, nil, false},
-		{"message", deletedMessage, messagePage, message.DeletedAt, true},
-		{"message", keptMessage, messagePage, nil, true},
+		{deletedComment, commentPage, comment.DeletedAt},
+		{keptComment, commentPage, nil},
+		{deletedMessage, messagePage, message.DeletedAt},
+		{keptMessage, messagePage, nil},
 	} {
-		hit := searchHit(t, want.page, want.kind, want.id)
+		hit := searchHit(t, want.page, "comment", want.id)
 		if want.at == nil {
 			if hit.DeletedAt != nil || hit.DeletedBy != nil {
-				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
+				t.Fatalf("the comment %s, which stands, carries the delete mark %v by %#v", want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
 		}
-		if want.cleared && hit.Snippet != "" {
-			t.Fatalf("the deleted %s %s's snippet = %q, want the empty one its cleared body gives", want.kind, want.id, hit.Snippet)
-		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
-			t.Fatalf("the deleted %s %s's deleted_at = %v, want the delete's time %v", want.kind, want.id, hit.DeletedAt, *want.at)
+			t.Fatalf("the deleted comment %s's deleted_at = %v, want the delete's time %v", want.id, hit.DeletedAt, *want.at)
 		}
 		if hit.DeletedBy == nil || hit.DeletedBy.Kind != "user" || hit.DeletedBy.ID != "alice" {
-			t.Fatalf("the deleted %s %s's deleted_by = %#v, want the user alice, who deleted it", want.kind, want.id, hit.DeletedBy)
+			t.Fatalf("the deleted comment %s's deleted_by = %#v, want the user alice, who deleted it", want.id, hit.DeletedBy)
 		}
 	}
 
 	windowOwedItems(t, database)
-	for ownerKey := range left {
+	for _, ownerKey := range []string{"comment/" + deletedComment, "comment/" + deletedMessage, "message/" + deletedMessage} {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {
 			t.Fatalf("%s keeps %d windows after the tick", ownerKey, windows)
 		}
-	}
-	if after := searchResponse(t, handler, "q=wibbleflorp"); searchResultOf(after, "message", deletedMessage) != nil {
-		t.Fatalf("after the tick, results = %#v still hold the deleted message %s", after.Results, deletedMessage)
 	}
 }
 
@@ -616,16 +621,17 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := searchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
-	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
-	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
+	deletedMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the sextant, to withdraw.")
+	keptMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the compass that stands.")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, deletedMessage, keptMessage)
 
-	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage}
-	kept := []string{"comment/" + keptComment, "message/" + keptMessage}
+	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage, "comment/" + deletedMessage}
+	kept := []string{"comment/" + keptComment, "message/" + keptMessage, "comment/" + keptMessage}
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	before := searchResponse(t, handler, "q=wibbleflorp")
 	for _, ownerKey := range deleted {
@@ -633,8 +639,8 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", ownerKey)
 		}
 	}
-	searchHit(t, before, "message", deletedMessage)
-	searchHit(t, before, "message", keptMessage)
+	searchHit(t, before, "comment", deletedMessage)
+	searchHit(t, before, "comment", keptMessage)
 
 	deleteThreadComment(t, handler, deletedComment, "alice")
 	deleteIssueMessage(t, handler, deletedMessage, "alice")
@@ -645,15 +651,19 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 				ownerKey, windows)
 		}
 	}
+	if copies := movedPostCopies(t, database, deletedMessage); copies != 0 {
+		t.Fatalf("the deleted moved post %s keeps %d copies of its windows after its delete answered", deletedMessage, copies)
+	}
 	for _, ownerKey := range kept {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
 			t.Fatalf("%s, which stands, holds no window after the other posts' deletes", ownerKey)
 		}
 	}
+	requireMovedPostCopied(t, database, keptMessage)
 	after := searchResponse(t, handler, "q=wibbleflorp")
-	searchHit(t, after, "message", keptMessage)
-	if hit := searchResultOf(after, "message", deletedMessage); hit != nil {
-		t.Fatalf("the meaning arm still returns the deleted message %s after its delete: %#v", deletedMessage, hit)
+	searchHit(t, after, "comment", keptMessage)
+	if hit := searchResultOf(after, "comment", deletedMessage); hit != nil {
+		t.Fatalf("the moved posts' arm still returns the deleted moved post %s after its delete: %#v", deletedMessage, hit)
 	}
 }
 

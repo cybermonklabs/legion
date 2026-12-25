@@ -19,28 +19,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) mayQueueForUnknownSession(
-	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
-) bool {
+func (s *server) mayQueueForUnknownSessionOf(target, attemptSessionID string, connectedOnly bool, failure string) bool {
 	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(messageTarget(message.Target))
-	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
+	route, err := model.ParseRoute(target)
+	return err == nil && route.Kind == "session" && route.ID == attemptSessionID
+}
+
+type queuedSend struct {
+	sessionID, delivery, body string
+	urgency                   *string
+	frame                     []byte
 }
 
 func (s *server) queueForUnknownSession(
-	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string,
+	ctx context.Context, send queuedSend, key string, wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
-	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
+	frame, err := s.sessionAudienceFrame(ctx, send.frame, "")
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	envelope := queuedEnvelope(listenerSendInput(
-		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, frame, false,
-	))
+	envelope := queuedEnvelope(listenerSendInput(send.sessionID, send.delivery, send.body, key, send.urgency, wanted, frame, false))
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}

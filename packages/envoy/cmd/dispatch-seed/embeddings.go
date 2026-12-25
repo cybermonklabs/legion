@@ -141,9 +141,16 @@ func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 }
 
 const meaningVectorCopies = `
-	with batch as materialized (
+	with keys as materialized (
+	  select k.kind, k.id from unnest($1::text[], $2::text[]) as k (kind, id)
+	), copied_keys as (
+	  select k.kind, k.id from keys k
+	  union all
+	  select 'comment_block', 'comment/' || substr(k.id, 9) from keys k
+	   where k.kind = 'message_block' and k.id like 'message/%'
+	), batch as materialized (
 	  select e.kind, e.id, e.model, e.embedding, o.project_key, o.owner_id, o.author_kind
-	    from unnest($1::text[], $2::text[]) as k (kind, id)
+	    from copied_keys k
 	    join public.embeddings e on e.kind = k.kind and e.id = k.id
 	    left join lateral public.meaning_vectors_owner(e.kind, e.id) o on true
 	   where e.embedding is not null and e.model is not null
@@ -188,10 +195,10 @@ var windowedKinds = []struct {
 		},
 	},
 	{
-		refs.ItemMessage.WindowKind(),
+		refs.ItemComment.WindowKind(),
 		func(plan *seedPlan) int { return len(plan.messages) },
 		func(plan *seedPlan, index int) string {
-			return refs.ItemMessage.WindowOwnerKey(plan.messages[index].ID)
+			return refs.ItemComment.WindowOwnerKey(plan.messages[index].ID)
 		},
 	},
 }

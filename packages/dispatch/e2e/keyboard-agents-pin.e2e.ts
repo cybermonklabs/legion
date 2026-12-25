@@ -11,8 +11,8 @@ import {
   setLiveSessions,
   shownAgentRows,
 } from "./agents";
-import { createAgentMessage, createMessage, replyToMessageDelivery } from "./api";
-import { holdPosts, MESSAGE_REFUSED, pasteFile, refusePosts } from "./sends";
+import { createComment, createDirectPost, replyToDirectPost } from "./api";
+import { DIRECT_POST_REFUSED, holdPosts, pasteFile, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -197,7 +197,7 @@ test.describe("agents page pins", () => {
     browser,
   }) => {
     await seedWithFold();
-    const asked = await createAgentMessage("silent-session", {
+    const asked = await createDirectPost("silent-session", {
       body: "Are you free?",
       delivery: "btw",
     });
@@ -224,15 +224,15 @@ test.describe("agents page pins", () => {
 
       const posted = page.waitForRequest(
         (request) =>
-          request.method() === "POST" && new URL(request.url()).pathname.endsWith("/messages")
+          request.method() === "POST" && new URL(request.url()).pathname.endsWith("/comments")
       );
       await field.click();
       await page.keyboard.press("Control+Enter");
       const request = await posted;
-      expect(new URL(request.url()).pathname).toBe("/api/v1/agents/silent-session/messages");
+      expect(new URL(request.url()).pathname).toBe("/api/v1/agents/silent-session/comments");
       expect(request.postDataJSON()).toMatchObject({
         body: "Yes, go ahead",
-        in_reply_to: asked.id,
+        reply_to: asked.id,
       });
     } finally {
       await context.close();
@@ -243,10 +243,10 @@ test.describe("agents page pins", () => {
     browser,
   }) => {
     await seedWithFold();
-    const root = await createMessage("CORE-1", {
+    const root = await createComment("CORE-1", {
       body: "Can this ship?",
       delivery: "btw",
-      target: "session:silent-session",
+      mentions: [{ target: "session:silent-session" }],
     });
     const context = await asUser(browser, "alice");
     try {
@@ -271,15 +271,15 @@ test.describe("agents page pins", () => {
 
       const posted = page.waitForRequest(
         (request) =>
-          request.method() === "POST" && new URL(request.url()).pathname.endsWith("/messages")
+          request.method() === "POST" && new URL(request.url()).pathname.endsWith("/comments")
       );
       await field.click();
       await page.keyboard.press("Control+Enter");
       const request = await posted;
-      expect(new URL(request.url()).pathname).toBe("/api/v1/issues/CORE-1/messages");
+      expect(new URL(request.url()).pathname).toBe("/api/v1/issues/CORE-1/comments");
       expect(request.postDataJSON()).toMatchObject({
         body: "Yes, go ahead",
-        in_reply_to: root.id,
+        reply_to: root.id,
       });
     } finally {
       await context.close();
@@ -295,7 +295,7 @@ test.describe("agents page pins", () => {
       const page = await context.newPage();
       await openAgents(page);
       const rows = shownAgentRows(page);
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
       const silentRow = await roveToSilent(page);
       const field = silentRow.getByRole("textbox", { name: "Comment" });
 
@@ -370,11 +370,11 @@ test.describe("agents page pins", () => {
     };
     await setLiveSessions([plannerSession, reviewerSession, stale]);
     for (const turn of ["First", "Second"]) {
-      const asked = await createAgentMessage(stale.session_id, {
+      const asked = await createDirectPost(stale.session_id, {
         body: `${turn} question`,
         delivery: "btw",
       });
-      await replyToMessageDelivery(
+      await replyToDirectPost(
         asked.id,
         { attempt: 1, body: `${turn} answer` },
         { id: stale.session_id, kind: "session" }
@@ -395,7 +395,7 @@ test.describe("agents page pins", () => {
       const sent = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/messages`
+          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/comments`
       );
       await field.fill("Third question");
       await field.press("Control+Enter");
@@ -429,12 +429,12 @@ test.describe("agents page pins", () => {
     };
     await setLiveSessions([plannerSession, reviewerSession, stale]);
     const actor = { id: stale.session_id, kind: "session" as const };
-    const first = await createAgentMessage(stale.session_id, {
+    const first = await createDirectPost(stale.session_id, {
       body: "First question",
       delivery: "btw",
     });
-    await replyToMessageDelivery(first.id, { attempt: 1, body: "First answer" }, actor);
-    const second = await createAgentMessage(stale.session_id, {
+    await replyToDirectPost(first.id, { attempt: 1, body: "First answer" }, actor);
+    const second = await createDirectPost(stale.session_id, {
       body: "Second question",
       delivery: "btw",
     });
@@ -470,9 +470,9 @@ test.describe("agents page pins", () => {
       const refetched = page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
-          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/messages`
+          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/comments`
       );
-      await replyToMessageDelivery(second.id, { attempt: 1, body: "Second answer" }, actor);
+      await replyToDirectPost(second.id, { attempt: 1, body: "Second answer" }, actor);
       await refetched;
       await expect.poll(unread).toBe(1);
       await page.clock.runFor(DWELL_MS * 2);
@@ -526,11 +526,11 @@ test.describe("agents page pins", () => {
           marks.push(request.postData() ?? "");
         }
       });
-      const asked = await createAgentMessage(stale.session_id, {
+      const asked = await createDirectPost(stale.session_id, {
         body: "Are you there?",
         delivery: "btw",
       });
-      await replyToMessageDelivery(
+      await replyToDirectPost(
         asked.id,
         { attempt: 1, body: "Yes, here" },
         { id: stale.session_id, kind: "session" }
@@ -559,8 +559,8 @@ test.describe("agents page pins", () => {
       await openAgents(page);
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const notice = row.getByText("Couldn't send — Dispatch refused the message");
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const notice = row.getByText(`Couldn't send — ${DIRECT_POST_REFUSED.error}`);
+      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");

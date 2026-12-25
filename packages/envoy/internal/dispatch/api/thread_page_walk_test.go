@@ -184,7 +184,9 @@ func TestThreadPagesWalkEveryThreadOnceNewestActivityFirst(t *testing.T) {
 	issue := createInteractionIssue(t, h, "PROJ", "Walking thread pages", "A spec with selected words.")
 	t.Run("asks", func(t *testing.T) { walkAskPages(t, h, db, issue.Key) })
 	t.Run("comments", func(t *testing.T) { walkCommentPages(t, h, db, issue.Key, issue.PrimaryArtifactID) })
-	t.Run("messages", func(t *testing.T) { walkMessagePages(t, h, db, issue.Key) })
+	t.Run("messages", func(t *testing.T) {
+		walkMessagePages(t, h, db, createInteractionIssue(t, h, "MSGS", "Walking message pages", "A spec").Key)
+	})
 }
 
 func walkCommentPages(t *testing.T, h http.Handler, db *store.Store, key, artifact string) {
@@ -300,15 +302,16 @@ func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
 		requirePageIDs(t, h, target, "comments", "&person=in&author="+authorSession(), 1, sessionReply)
 	})
 	t.Run("messages", func(t *testing.T) {
-		target := "/api/v1/issues/" + issue.Key + "/messages"
+		messages := createInteractionIssue(t, h, "MSGS", "Message threads by an author", "A spec")
+		target := "/api/v1/issues/" + messages.Key + "/messages"
 		user := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
 		agent := model.Actor{Kind: "session", ID: authorSession()}
-		person := seedPageMessage(t, db, issue.Key, user("alice"), nil, nil, 1)
-		answered := seedPageMessage(t, db, issue.Key, user("bob"), nil, nil, 2)
-		seedPageMessage(t, db, issue.Key, user("alice"), &answered, nil, 3)
-		session := seedPageMessage(t, db, issue.Key, agent, nil, new("role:reviewer"), 4)
-		sessionReply := seedPageMessage(t, db, issue.Key, user("bob"), nil, nil, 5)
-		seedPageMessage(t, db, issue.Key, agent, &sessionReply, nil, 6)
+		person := seedPageMessage(t, db, messages.Key, user("alice"), nil, nil, 1)
+		answered := seedPageMessage(t, db, messages.Key, user("bob"), nil, nil, 2)
+		seedPageMessage(t, db, messages.Key, user("alice"), &answered, nil, 3)
+		session := seedPageMessage(t, db, messages.Key, agent, nil, new("role:reviewer"), 4)
+		sessionReply := seedPageMessage(t, db, messages.Key, user("bob"), nil, nil, 5)
+		seedPageMessage(t, db, messages.Key, agent, &sessionReply, nil, 6)
 		requireThreadAuthors(t, h, target, "messages", []string{answered, person}, []string{sessionReply, session})
 		requirePageIDs(t, h, target, "messages", "&person=in&author=alice", 1, answered, person)
 		requirePageIDs(t, h, target, "messages", "&person=in&author="+authorSession(), 1, sessionReply)
@@ -360,7 +363,7 @@ func walkMessagePages(t *testing.T, h http.Handler, db *store.Store, key string)
 			input["in_reply_to"] = *parent
 		}
 		row := createIssueMessage(t, h, key, input, "alice")
-		return expectedThread{row.ID, timeFixtureEntry(t, db, "messages", row.ID, n)}
+		return expectedThread{row.ID, timeFixtureEntry(t, db, "comments", row.ID, n)}
 	}
 	want := make([]expectedThread, 45)
 	for i := range want {
@@ -392,6 +395,11 @@ func seedPageMessage(t *testing.T, db *store.Store, key string, author model.Act
   values ($1,$2,$3,$4,$5,$6) returning id::text`, key, author, fmt.Sprintf("Message %d", n), parent, target, fixtureTime(n)).Scan(&id)
 	if err != nil {
 		t.Fatalf("seed message: %v", err)
+	}
+	if target != nil {
+		if _, err := db.Pool.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', '', 'failed')`, id); err != nil {
+			t.Fatalf("seed message %s's first attempt: %v", id, err)
+		}
 	}
 	return id
 }

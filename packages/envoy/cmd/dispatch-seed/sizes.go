@@ -133,8 +133,8 @@ func newSizes(scale float64) sizes {
 	if most := s.Issues * min(s.Priorities, contracts.MaxIssueAdvances); s.Advances > most {
 		s.Advances = most
 	}
-	if s.OldSessionWindowDeliveries < len(deliveryTypes) {
-		s.OldSessionWindowDeliveries = len(deliveryTypes)
+	if s.OldSessionWindowDeliveries < len(deliveryTurns) {
+		s.OldSessionWindowDeliveries = len(deliveryTurns)
 	}
 	if s.WindowDeliveries < s.OldSessionWindowDeliveries {
 		s.WindowDeliveries = s.OldSessionWindowDeliveries

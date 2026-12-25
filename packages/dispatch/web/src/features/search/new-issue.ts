@@ -86,7 +86,12 @@ export async function fileNewIssue(
       "its first message",
       `The first message on ${issue.key}`,
       "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
+      (bounds) =>
+        api.createComment(
+          issue.key,
+          { body: words, delivery: "aside", mentions: [{ target }] },
+          bounds
+        )
     )
   );
 }

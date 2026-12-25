@@ -114,7 +114,7 @@ func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testi
 	handler, database, issue, question := settledQuestionFixture(t, "A new message citing a question")
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Answered by #q1."}, "alice")
-	if edges := questionEdges(t, database, "message", message.ID, question); edges != 1 {
+	if edges := questionEdges(t, database, "comment", message.ID, question); edges != 1 {
 		t.Fatalf("the new message's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }

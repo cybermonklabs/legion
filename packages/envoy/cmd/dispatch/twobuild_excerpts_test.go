@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -30,12 +29,6 @@ import (
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
-
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
 	excerptItemsOverBlockBound = 2_000
@@ -163,26 +156,6 @@ func hasTable(t *testing.T, database *store.Store, table string) bool {
 	return exists
 }
 
-type processOutputs []*dispatchProcess
-
-func (o processOutputs) String() string {
-	var out strings.Builder
-	for i, p := range o {
-		if p == nil {
-			continue
-		}
-		if i > 0 {
-			out.WriteString("\n---\n")
-		}
-		out.WriteString(p.Output.String())
-	}
-	return out.String()
-}
-
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
-
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
@@ -197,47 +170,6 @@ func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
 		t.Fatalf("wake the block-index pass: %v", err)
 	}
-}
-
-func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
-	}
-	var taken []string
-	defer func() {
-		if len(taken) == len(leases) {
-			return
-		}
-		if len(taken) == 0 {
-			conn.Release()
-			return
-		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
-	}()
-	for _, name := range leases {
-		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				t.Fatalf("%s: take the %q lease: %v", label, name, err)
-			}
-			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
-		})
-		taken = append(taken, name)
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
-				t.Errorf("%s: free held worker leases: %v", label, err)
-			}
-		})
-	}
-	t.Cleanup(release)
-	return release
 }
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {

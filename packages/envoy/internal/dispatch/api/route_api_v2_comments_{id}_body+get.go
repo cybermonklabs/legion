@@ -31,6 +31,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "body", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		IDs:      v2CommentIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, commentMissingRefusal},
 	}
 })

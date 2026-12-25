@@ -348,6 +348,20 @@ export const WRITE_ROWS = {
     in_reply_to: messageFields.in_reply_to.optional(),
     duplicate: z.boolean().optional(),
   }),
+  agentComment: writeObject({
+    id: commentFields.id,
+    deliveries: z
+      .array(
+        z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+      )
+      .nullish(),
+  }),
+  directReply: writeObject({
+    id: commentFields.id,
+    body: commentFields.body,
+    answers: commentFields.answers,
+    duplicate: z.boolean().optional(),
+  }),
   deliveryReply: writeObject({}),
   acceptMessageDelivery: writeObject({
     message_id: z.string(),

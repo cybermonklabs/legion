@@ -114,6 +114,8 @@ func settleSearchAsk(id, text string) searchItemsStatement {
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
+// insertSearchMessage writes a message as a base process writes it, which the mirror carries to
+// the comment with its id: the item search_items holds of it is that comment.
 func insertSearchMessage(id, body string) searchItemsStatement {
 	return searchItemsSQL(`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
 		id, searchItemsAuthorJSON, body)
@@ -215,8 +217,9 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	for key := range want {
 		kinds[key.kind] = true
 	}
-	if held := slices.Sorted(maps.Keys(kinds)); !slices.Equal(held, []string{"ask", "comment", "document", "issue", "message"}) {
-		t.Fatalf("the fixture holds items of the kinds %v, want all five", held)
+	// The message is the comment with its id, so it is an item of the comment kind.
+	if held := slices.Sorted(maps.Keys(kinds)); !slices.Equal(held, []string{"ask", "comment", "document", "issue"}) {
+		t.Fatalf("the fixture holds items of the kinds %v, want all four", held)
 	}
 	fake := clocktest.New(fillClockStart)
 

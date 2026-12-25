@@ -193,7 +193,7 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update events set published_at = now() where id = any($1::bigint[])
-	`, []int64{eventOfPost(t, rig.database, "message.created", expiredPost), eventOfPost(t, rig.database, "message.created", freshPost)}); err != nil {
+	`, []int64{eventOfPost(t, rig.database, "comment.created", expiredPost), eventOfPost(t, rig.database, "comment.created", freshPost)}); err != nil {
 		t.Fatalf("publish the messages' events: %v", err)
 	}
 	box := holding(t, rig.deps(t))
@@ -207,22 +207,14 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 		t.Fatalf("the expired message's sends = %v, want only the prior stored send", sends)
 	}
 	got := intentByID(t, rig.database, expired.ID)
-	attempt := messageAttempt(t, rig.database, expiredPost, 1)
+	attempt := commentAttempt(t, rig.database, expiredPost, "session:"+expiredSession, 1)
 	if got.State != model.IntentFailed || got.LastError == nil ||
 		!strings.Contains(*got.LastError, "may already have been delivered") ||
 		attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError ||
 		attempt.sessionID == nil || *attempt.sessionID != expiredSession {
 		t.Fatalf("expired intent = %+v, attempt = %+v; want the prior recipient and the same uncertain failure", got, attempt)
 	}
-	var receipts int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*) from events
-		where type = 'message.delivery' and payload->>'message_id' = $1 and payload->>'attempt' = '1'
-		  and payload->>'state' = 'failed'
-	`, expiredPost).Scan(&receipts); err != nil {
-		t.Fatalf("count the message's failed receipts: %v", err)
-	}
-	if receipts != 1 {
+	if receipts := commentReceiptsIn(t, rig.database, expiredPost, "session:"+expiredSession, 1, model.DeliveryStateFailed); receipts != 1 {
 		t.Fatalf("the expired message has %d failed receipts, want one", receipts)
 	}
 }

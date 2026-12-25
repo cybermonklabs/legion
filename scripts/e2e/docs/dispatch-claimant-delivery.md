@@ -2,8 +2,8 @@
 
 - `dispatch-claimant-delivery.sh`
 
-  Dispatch's outbox delivers a person's answer, comment or untargeted message on an issue a session has claimed to that session's own `notifications.agent.<session>`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names and a NATS of the run's own:
-  a person's answer to an ask another session opened reaches the asker and the claimant, a person's reply in a person's thread on the issue's spec and a person's untargeted message reach the claimant, while a message targeted at another session, another session's comment and a person's comment on an unclaimed issue reach no claimant.
+  Dispatch's outbox delivers a person's answer or comment on an issue a session has claimed to that session's own `notifications.agent.<session>`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names and a NATS of the run's own:
+  a person's answer to an ask another session opened reaches the asker and the claimant, a person's reply in a person's thread on the issue's spec and a person's comment mentioning nobody reach the claimant, while a person's comment mentioning another session, another session's comment and a person's comment on an unclaimed issue reach no claimant.
   A person's comment mentioning a session skips that session's own copy only when the mention's send landed:
   a delivered mention of the claimant leaves its topic out, a failed one reaches it, and a failed mention of an ask's follower still reaches the follower.
   Run against a base binary (`DISPATCH_BIN`), it is the change's negative control
@@ -56,11 +56,11 @@ Each item below names a case and how it is driven, then what the event's envelop
 
   `agent.P`, among any others
 
-- `untargeted-message` — the person posts a message on `CLM-1` with no target
+- `untargeted-comment` — the person comments on `CLM-1`, mentioning nobody
 
   exactly `agent.P`
 
-- `targeted-message` — the person sends a message on `CLM-1` targeted at `session:Q`
+- `mention-other-session` — the person comments on `CLM-1` mentioning `session:Q` (`delivery` `aside`)
 
   no `agent.P`
 
@@ -108,7 +108,7 @@ mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
 go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" CLAIMANT_E2E_DISPATCH_PORT=15300 bash scripts/e2e/dispatch-claimant-delivery.sh
-# → FAIL case3-ask-answer (agent.C alone), FAIL case2-thread-reply, FAIL untargeted-message and
+# → FAIL case3-ask-answer (agent.C alone), FAIL case2-thread-reply, FAIL untargeted-comment and
 #   FAIL mention-failed-claimant (no agent topic), ok for the other five, exit 1
 # Built the same way from 15e414ed9b6b:
 # → FAIL mention-failed-claimant and FAIL mention-failed-follower (no agent topic), ok for the

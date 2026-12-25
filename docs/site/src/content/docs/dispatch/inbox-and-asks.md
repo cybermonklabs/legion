@@ -160,9 +160,10 @@ Project and Assignee. Each opens a list you can search, and every value in it ca
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it, and picking it never empties the list.
 
-Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
-ask type after the answer. **Threads** includes comment threads, messages on issues and direct
-conversations with agents.
+Type offers four choices: Question, Decision, Approval and Threads.
+An ask's thread keeps its ask type after the answer.
+**Threads** includes comment threads, an issue message's thread among them, and direct conversations with agents.
+An address saved with the old types `comment`, `message`, `agent` or `reply` opens **Threads**.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
@@ -300,12 +301,14 @@ shift-click selects no text on the page.
 
 Some rows in the Inbox are threads rather than open questions:
 
-- A thread you wrote in — an ask, a comment thread or a message thread on an issue — that
-  somebody else has written in too, whether you have read it or not. An ask's thread keeps its
-  type: **Question**, **Decision** or **Approval**. A comment or message thread is under **Threads**.
-- A direct message you sent an agent session is also under **Threads** when the session has
-  answered, including a message it took as a turn of its live conversation.
-  A message starting with `/` or `!` that the session took as a turn is not an Agent row:
+- A thread you wrote in — an ask or a comment thread, an issue message's thread among them — that
+  somebody else has written in too, whether you have read it or not.
+  An ask's thread keeps its type: **Question**, **Decision** or **Approval**.
+  A comment thread is under **Threads**.
+
+- A direct post you sent an agent session is also under **Threads** when the session has
+  answered, including a post it took as a turn of its live conversation.
+  A post starting with `/` or `!` that the session took as a turn is not an Agent row:
   its command output is in the live conversation.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
@@ -430,10 +433,12 @@ them as you type. Under the list, each recipient shows its state before you send
 
 The **Issue** picker is above the message box whether you pick one recipient or several. With
 an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
-the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
-you pick. An issue comment can reach at most 10 distinct agents or roles, including ones you
-mention in the text. References in code do not count. The dialog refuses more without sending
-anything.
+the issue's **Conversation**. An issue comment can reach at most 10 distinct agents or roles,
+including ones you mention in the text. References in code do not count. The dialog refuses more
+without sending anything.
+
+A message goes as a Send unless it starts with `/btw ` or `/aside `, which picks that mode for
+each recipient, whether the dialog posts it on an issue, sends it to one session or broadcasts it.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own

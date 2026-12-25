@@ -619,8 +619,8 @@ export function useIssueTableActions({
     const prefix = `Merged into ${into} (`;
     const alreadySaid =
       resumed &&
-      (await api.listIssueMessages(from)).some(({ message }) =>
-        posted === undefined ? message.body.startsWith(prefix) : message.body === posted
+      (await api.listComments(from)).some(({ body }) =>
+        posted === undefined ? body.startsWith(prefix) : body === posted
       );
     if (!recovery.active(record.id)) return;
     if (!alreadySaid) {
@@ -630,7 +630,7 @@ export function useIssueTableActions({
       await request(
         {
           method: "POST",
-          path: `/api/v1/issues/${encodeURIComponent(from)}/messages`,
+          path: `/api/v1/issues/${encodeURIComponent(from)}/comments`,
           body: { body },
         },
         `Record the merge reason on ${from}`,

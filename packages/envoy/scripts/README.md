@@ -1255,8 +1255,9 @@ Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test
 own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
 binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
 `-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
-default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
-give-up fails 60 s into its run), with a kill a minute past it.
+default; a wait of `internal/testwait` gives up 30 s before the deadline, or a quarter of the
+`-test.timeout` where that is less, so under `90s` a row caught by a give-up fails 67.5 s into its
+run), with a kill a minute past it.
 For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
 makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
 `go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
@@ -2005,7 +2006,7 @@ where no model can be called, and production's embedder does not answer a develo
   words (`keywords_only=false`, limit 20), read `--reads` times with each read's time and
   `took_ms`; every item those hits and the `where` column name, as the card reads each kind (an
   issue with its status, assignee, claim, children and primary document; a document's newest text
-  with its blocks; a comment, an ask or a message); and each project. A read that answers degraded
+  with its blocks; a comment or an ask); and each project. A read that answers degraded
   is read again, up to three tries. One that stays degraded makes the corpus UNKNOWN (exit 2), and
   so does an item the hits or `where` name that could not be read (a hit of a kind the card reads no
   body of is not one), and a failed meaning control: one query whose hit production finds with
@@ -2120,8 +2121,9 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --listener] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --listener --out <dir>
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
 
@@ -2144,6 +2146,14 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
+
+`--listener` builds only `listener` and `COMMIT`, with `go build ./cmd/listener` in the archived `packages/envoy`.
+It makes no Bun install, web build or Dispatch build.
+Without `--archive`, it keeps the ancestor and floor-release checks.
+With `--archive`, it reads the supplied source and Go module environment without requiring Git or Bun.
+Its cache entry needs an executable `listener` and the same `COMMIT`; a Dispatch build does not satisfy it.
+`--listener` refuses `--web-only`, `--repo` and `--receipt`.
+Its standard-error receipt lists the listener's checksum alone.
 
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
@@ -2197,7 +2207,7 @@ release in main's history) or `first-rollout` (the commit `dispatch-build-pins.t
 first-rollout tag must still name it). `resolve` prints the full commit with
 `build-dispatch-build.sh --resolve`'s checks.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
-restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+restored cache entries (a colon-separated list), it copies an entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
 incomplete; with no such entry it builds.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
@@ -2217,10 +2227,12 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
-`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
+rank-first and release-1 commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin
+must descend from.
+`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file, and
+`TestTheReleaseOneListenerBuildMustBeAtItsPin`'s helper in `cmd/listener` reads
+`RELEASE_ONE_LISTENER_COMMIT`.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
@@ -2240,12 +2252,50 @@ edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
+Release 1 holds three builds from the `dispatch_release_one_source` repository (`MODULE.bazel`,
+pinned by `RELEASE_ONE_BASE_COMMIT`): `:dispatch_release_one_base_release`,
+`:dispatch_release_one_listener_release` and `:dispatch_release_one_t0_pi_envoy`.
+`RELEASE_ONE_BASE_COMMIT` and `RELEASE_ONE_LISTENER_COMMIT` must name the same commit of main;
+the BUILD file refuses unequal pins at load time.
+That repository's install includes pi-envoy's and pi-shared's dependencies (`include_pi_envoy`,
+`include_pi_shared`); every other source excludes pi-envoy.
+The base uses `dispatch_release_build`.
+The listener uses `dispatch_release_listener_build`, which runs the unified
+`build-dispatch-build.sh --listener --archive` offline with the source's Go module proxy and
+`GOTOOLCHAIN=local`, writing `listener` and `COMMIT`.
+`dispatch_release_plugin_pack` extracts the same source and install and runs that commit's
+`scripts/e2e/lib/pack-plugin.sh pi-envoy <out>` with the declared Bun and jq, writing
+`pi-envoy.tgz` and `COMMIT`.
+The three builds are independent actions, with mnemonics `DispatchReleaseBuild`,
+`DispatchReleaseListenerBuild` and `DispatchReleasePluginPack`.
+Editing one kind's command changes only its key.
+Editing `build-dispatch-build.sh` changes the base and listener keys, including held releases
+that use that builder.
+All three release-1 targets are `manual`.
+
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
-`bazel/go/wrapper.sh`. It selects either the build tag's tests or one test, whose pass
+`bazel/go/wrapper.sh`.
+For `--declare DISPATCH_RELEASE_ONE_BASE_BUILD=...` and
+`--declare DISPATCH_RELEASE_ONE_LISTENER_BUILD=...`, a variable the caller already set wins over
+the declared runfile, including a value passed with `--test_env`.
+The test's pin check then compares that directory's `COMMIT` with its pin.
+Every other `--declare` still exports its runfile over a caller's value.
+It selects either the build tag's tests or one test, whose pass
 `require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
+Where Go shards a run, `dispatch-build-test.sh` writes the shard's own tests and the binary's to
+`shard-tests.txt` and `declared-tests.txt` in the undeclared outputs and exports their paths as
+`GO_TEST_SHARD_TESTS` and `GO_TEST_DECLARED_TESTS`, as `bazel/go/wrapper.sh --shard` does.
+A tagged target's `skip` tests (`--skip`) run on none of its shards; none of them may be dedicated.
+`dispatch_twobuild_same_test` names its release-1 rows in `DISPATCH_RELEASE_ONE_TEMPLATE_ROWS`;
+where the run selects one of them that its own tests hold (`GO_TEST_SHARD_TESTS` under Go
+sharding), the inner's TestMain first runs the first such row alone, in a mode where it makes the
+templates it clones and ends, with its output kept out of the case report, so the base's migration,
+first boot and seed and this tree's migrate step count toward no row's case.
+Each single-row release-one target names none and makes those templates in its own case, from an
+empty database.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned

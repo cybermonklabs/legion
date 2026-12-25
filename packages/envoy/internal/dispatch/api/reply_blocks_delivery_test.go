@@ -24,19 +24,6 @@ func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	}
 }
 
-func oweMessageIndex(t *testing.T, database *store.Store, messageID string) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		update message_block_state set owed_at = now() where message_id = $1
-	`, messageID)
-	if err != nil {
-		t.Fatalf("owe message %s its index: %v", messageID, err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("owe message %s its index: %d rows, want the message's block state", messageID, tag.RowsAffected())
-	}
-}
-
 func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID, body string) {
 	t.Helper()
 	var sum string
@@ -93,8 +80,8 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 
 // A session's reply to a message delivery writes as it goes and joins no document ledger either,
 // so the index the message it answers is owed runs at once there too. The reply names a block of
-// a message whose block state is owed and is answered as any other reply is: it carries the
-// block, and the message is indexed by the same transaction.
+// a message whose comment's block state is owed and is answered as any other reply is: it carries
+// the comment's block, and the comment is indexed by the same transaction.
 func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -107,7 +94,7 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": body, "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	oweMessageIndex(t, database, targeted.ID)
+	oweCommentIndex(t, database, targeted.ID)
 
 	answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+targeted.ID+"/reply", map[string]any{
 		"actor":             map[string]any{"kind": "session", "id": "s1"},
@@ -122,15 +109,15 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	if reply.InReplyTo == nil || *reply.InReplyTo != targeted.ID {
 		t.Fatalf("the session reply's in_reply_to = %v, want %s", reply.InReplyTo, targeted.ID)
 	}
-	ref := "dispatch://" + issue.Key + "/message/" + targeted.ID
-	tomorrow := &model.ReplyBlock{Node: "message/" + targeted.ID + "#b2", Ref: ref + "#b-b2", BlockID: "b2", Text: "Or tomorrow?"}
+	ref := "dispatch://" + issue.Key + "/comment/" + targeted.ID
+	tomorrow := &model.ReplyBlock{Node: "comment/" + targeted.ID + "#b2", Ref: ref + "#b-b2", BlockID: "b2", Text: "Or tomorrow?"}
 	requireReplyBlock(t, "the reply route's answer", reply.ReplyBlock, tomorrow)
-	event, replyBody := eventReplyBlock(t, handler, issue.Key, "message.answered", reply.ID)
-	requireReplyBlock(t, "the session reply's message.answered payload", event, tomorrow)
-	if replyBody != "Or tomorrow?" {
-		t.Fatalf("the session reply's reply_body = %q, want the block's text", replyBody)
+	event, replyBody := eventReplyBlock(t, handler, issue.Key, "comment.answered", reply.ID)
+	requireReplyBlock(t, "the session reply's comment.answered payload", event, tomorrow)
+	if replyBody != "" {
+		t.Fatalf("the session reply's comment.answered carries reply_body %q, want none", replyBody)
 	}
 	requireItemIndexed(t, database, "the owed message after the reply", `
-		select body_sha256, owed_at is null from message_block_state where message_id = $1
+		select body_sha256, owed_at is null from comment_block_state where comment_id = $1
 	`, targeted.ID, body)
 }

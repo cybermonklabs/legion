@@ -23,6 +23,7 @@ type keptItem struct {
 	issueKey     *string
 	spec         *string
 	specVersion  *int32
+	direct       bool
 }
 
 type keptTime struct {
@@ -94,15 +95,15 @@ const keywordBusyQuery = `
 
 const keywordItemsQuery = `
 	select 'issue', i.key, i.title, i.search::text, i.key, a.id::text,
-	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id)
+	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id), false
 	  from issues i left join artifacts a on a.issue_key = i.key and a.is_primary
 	union all
-	select 'comment', c.id::text, c.body, c.search::text, c.issue_key, null, null from comments c
-	union all
-	select 'message', m.id::text, m.body, m.search::text, m.issue_key, null, null from messages m
+	select 'comment', c.id::text, c.body, coalesce(c.search::text, ''), c.issue_key, null, null,
+	       c.issue_key is null and c.artifact_id is null
+	  from comments c
 	union all
 	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), k.search::text,
-	       k.issue_key, null, null
+	       k.issue_key, null, null, false
 	  from asks k`
 
 func (h *keywordHistory) read(open []int32) (keptTime, bool) {
@@ -145,7 +146,7 @@ func (h *keywordHistory) read(open []int32) (keptTime, bool) {
 	for rows.Next() {
 		var key keywordItem
 		var item keptItem
-		if err := rows.Scan(&key.kind, &key.id, &item.text, &item.search, &item.issueKey, &item.spec, &item.specVersion); err != nil {
+		if err := rows.Scan(&key.kind, &key.id, &item.text, &item.search, &item.issueKey, &item.spec, &item.specVersion, &item.direct); err != nil {
 			h.t.Fatalf("read the items: %v", err)
 		}
 		kept.items[key] = item
@@ -231,12 +232,12 @@ func (h *keywordHistory) verify() {
 	}
 	var directRows int
 	if err := h.database.Pool.QueryRow(ctx, `
-		select count(*) from search_text_versions v join messages m on m.id::text = v.id
-		 where v.kind = 'message' and m.issue_key is null`).Scan(&directRows); err != nil {
-		h.t.Fatalf("count the rows of the messages with no issue: %v", err)
+		select count(*) from search_text_versions v join comments c on c.id::text = v.id
+		 where v.kind in ('comment', 'message') and c.issue_key is null and c.artifact_id is null`).Scan(&directRows); err != nil {
+		h.t.Fatalf("count the rows of the posts with no issue and no document: %v", err)
 	}
 	if directRows != 0 {
-		fail("the keyword table holds %d rows of messages with no issue, want none", directRows)
+		fail("the keyword table holds %d rows of posts with no issue and no document, want none", directRows)
 	}
 	if failures > 25 {
 		h.t.Errorf("... and %d more failures", failures-25)
@@ -246,9 +247,9 @@ func (h *keywordHistory) verify() {
 func (h *keywordHistory) check(fail func(string, ...any), index int, key keywordItem, item keptItem, later []string) {
 	kept := h.kept[index]
 	got := h.versions[index][key]
-	if key.kind == "message" && item.issueKey == nil {
+	if item.direct {
 		if len(got) != 0 {
-			fail("after %s: the message with no issue %s has %d versions, want none", kept.step, key.id, len(got))
+			fail("after %s: the post with no issue and no document %s has %d versions, want none", kept.step, key.id, len(got))
 		}
 		return
 	}
@@ -299,9 +300,7 @@ func (h *keywordHistory) check(fail func(string, ...any), index int, key keyword
 func (h *keywordHistory) deleteMarks() map[keywordItem]*time.Time {
 	h.t.Helper()
 	rows, err := h.database.Pool.Query(h.t.Context(), `
-		select 'comment', id::text, deleted_at from comments where deleted_at is not null
-		union all
-		select 'message', id::text, deleted_at from messages where deleted_at is not null`)
+		select 'comment', id::text, deleted_at from comments where deleted_at is not null`)
 	if err != nil {
 		h.t.Fatalf("read the posts' delete marks: %v", err)
 	}

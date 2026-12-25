@@ -276,7 +276,7 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname ===
-            `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
+            `/api/v1/agents/${THREAD_SESSION.session_id}/comments`
       );
       const afterSend = inboxReadAfter(page, sent);
       await pane.getByRole("textbox", { name: "Comment" }).fill("Tell me when it is warm.");

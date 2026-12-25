@@ -58,7 +58,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
 		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
-		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
+		expertPressSendName:          37 + 2*timeoutBookkeepingStatements,
 		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
 		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
 		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
@@ -336,13 +336,13 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		relay:    true,
 	})
 	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
-		if write.PostKind != model.IntentPostMessage {
+		if write.PostKind != model.IntentPostComment {
 			return
 		}
 		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
 			var state string
 			if err := database.Pool.QueryRow(t.Context(), `
-				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+				select state from comment_deliveries where comment_id = $1 order by attempt desc limit 1
 			`, write.PostID).Scan(&state); err != nil {
 				t.Fatalf("read the send's attempt: %v", err)
 			}
@@ -453,7 +453,7 @@ func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.Respon
 	err := rig.database.Pool.QueryRow(t.Context(), `
 		select count(*), count(*) filter (
 			where attempt = 1 and state = 'sent' and session_id = $2 and envelope_id = $3)
-		from message_deliveries where message_id = $1
+		from comment_deliveries where comment_id = $1
 	`, message.ID, sessionID, "envelope-"+sessionID).Scan(&attempts, &sent)
 	if err != nil {
 		t.Fatalf("read stored Send attempts: %v", err)
@@ -672,15 +672,15 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 			continue
 		}
 		switch sql := strings.TrimSpace(event.sql); {
-		case from.IsZero() && strings.HasPrefix(sql, "select session_id from message_deliveries"):
+		case from.IsZero() && strings.HasPrefix(sql, "select comment_id::text") && strings.HasSuffix(sql, "for update"):
 			from = event.start
-		case sawSend && strings.HasPrefix(sql, "update message_deliveries set envelope_id"):
+		case sawSend && strings.HasPrefix(sql, "update comment_deliveries d"):
 			settlePID = event.pid
 		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
-			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=pending_route_lookup_start end=settle_commit_end settle_backend_pid=%d",
+			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=attempt_claim_start end=settle_commit_end settle_backend_pid=%d",
 				from.Sub(started), event.start.Add(event.elapsed).Sub(from), settlePID)
 			return
 		}
 	}
-	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
+	t.Log("first_attempt_client_bounds unavailable: attempt claim, fake send POST or settlement commit marker not found")
 }

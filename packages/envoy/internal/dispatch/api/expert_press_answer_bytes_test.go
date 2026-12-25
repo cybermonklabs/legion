@@ -5,6 +5,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"flag"
+	"maps"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,13 +25,19 @@ var expertPressBaselineJSON []byte
 var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
 	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
 
-// If this test fails because it is brittle, delete it.
+var expertPressUpdate = flag.String("expert-press-update", "",
+	"rewrite each case of testdata/expert_press_baseline.json whose response bytes differ, recording this head for it")
+
 func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	t.Parallel()
 	var baseline expertPressWireBaseline
 	if err := json.Unmarshal(expertPressBaselineJSON, &baseline); err != nil {
 		t.Fatalf("read expert press baseline: %v", err)
 	}
+	if *expertPressUpdate != "" && *expertPressDropClaimant {
+		t.Fatal("-expert-press-update would record the negative control's bytes: give it alone")
+	}
+	baseline.updates = map[string]string{}
 
 	database := storetest.Open(t)
 	rig := newExpertPressRig(t, database, agentSessions)
@@ -87,23 +96,23 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) {
 		got := rig.send(t, expertPressSession).Body.Bytes()
-		var messageID, attemptMessageID string
-		var messageCreated, attemptCreated time.Time
+		var postID, attemptPostID string
+		var postCreated, attemptCreated time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
-			select m.id::text, m.created_at, d.message_id::text, d.created_at
-			from messages m join message_deliveries d on d.message_id = m.id and d.attempt = 1
-			where m.target = $1 and m.body = $2 and m.author->>'id' = $3
-		`, "session:"+expertPressSession, expertPressSendBody, signedInLogin).
-			Scan(&messageID, &messageCreated, &attemptMessageID, &attemptCreated); err != nil {
-			t.Fatalf("read the committed Send message and its first attempt: %v", err)
+			select c.id::text, c.created_at, d.comment_id::text, d.created_at
+			from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
+			where c.direct_session_id = $1 and c.body = $2 and c.author->>'id' = $3
+		`, expertPressSession, expertPressSendBody, signedInLogin).
+			Scan(&postID, &postCreated, &attemptPostID, &attemptCreated); err != nil {
+			t.Fatalf("read the committed Send's direct post and its first attempt: %v", err)
 		}
-		if !attemptCreated.Equal(messageCreated) {
-			t.Fatalf("stored attempt created_at = %s, want the message's creation time %s", attemptCreated, messageCreated)
+		if !attemptCreated.Equal(postCreated) {
+			t.Fatalf("stored attempt created_at = %s, want the post's creation time %s", attemptCreated, postCreated)
 		}
 		baseline.require(t, expertPressSendName, got,
-			expertPressUUID(t, "id", messageID),
-			expertPressTime(t, "created_at", messageCreated),
-			expertPressUUID(t, "deliveries.0.message_id", attemptMessageID),
+			expertPressUUID(t, "id", postID),
+			expertPressTime(t, "created_at", postCreated),
+			expertPressUUID(t, "deliveries.0.message_id", attemptPostID),
 			expertPressTime(t, "deliveries.0.created_at", attemptCreated),
 		)
 	})
@@ -128,6 +137,9 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
 		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
 	})
+	if len(baseline.updates) > 0 {
+		writeExpertPressBaseline(t, baseline.updates, *expertPressUpdate)
+	}
 }
 
 func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
@@ -212,8 +224,9 @@ func expertPressTime(t *testing.T, field string, value time.Time) expertPressGen
 }
 
 type expertPressWireBaseline struct {
-	Heads map[string]string `json:"heads"`
-	Cases map[string]string `json:"cases"`
+	Heads   map[string]string `json:"heads"`
+	Cases   map[string]string `json:"cases"`
+	updates map[string]string
 }
 
 func (baseline expertPressWireBaseline) require(t *testing.T, name string, got []byte, fields ...expertPressGenerated) {
@@ -246,6 +259,10 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 		t.Fatal("baseline has an unbound generated field")
 	}
 	if !bytes.Equal(got, []byte(want)) {
+		if *expertPressUpdate != "" {
+			baseline.updates[name] = expertPressCapture(t, name, got, fields)
+			return
+		}
 		at := 0
 		for at < min(len(got), len(want)) && got[at] == want[at] {
 			at++
@@ -254,4 +271,59 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
 			head, at, len(got), len(want), got[start:], want[start:])
 	}
+}
+
+func expertPressCapture(t *testing.T, name string, got []byte, fields []expertPressGenerated) string {
+	t.Helper()
+	rest := string(got)
+	var captured strings.Builder
+	for _, field := range fields {
+		before, after, found := strings.Cut(rest, `"`+field.value+`"`)
+		if !found {
+			t.Fatalf("case %s answers no %q for %s in capture order", name, field.value, field.field)
+		}
+		captured.WriteString(before)
+		captured.WriteString(`"<generated:` + field.field + `>"`)
+		rest = after
+	}
+	captured.WriteString(rest)
+	return captured.String()
+}
+
+func writeExpertPressBaseline(t *testing.T, updates map[string]string, head string) {
+	t.Helper()
+	const path = "testdata/expert_press_baseline.json"
+	var committed expertPressWireBaseline
+	if err := json.Unmarshal(expertPressBaselineJSON, &committed); err != nil {
+		t.Fatalf("read expert press baseline: %v", err)
+	}
+	text := string(expertPressBaselineJSON)
+	names := slices.Sorted(maps.Keys(updates))
+	for _, name := range names {
+		text = expertPressReplaceValue(t, text, name, committed.Cases[name], updates[name])
+		text = expertPressReplaceValue(t, text, name, committed.Heads[name], head)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	t.Logf("rewrote %s: %s, at head %s", path, strings.Join(names, ", "), head)
+}
+
+func expertPressReplaceValue(t *testing.T, text, name, old, updated string) string {
+	t.Helper()
+	encode := func(value string) string {
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(value); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+		return strings.TrimSuffix(encoded.String(), "\n")
+	}
+	member := func(value string) string { return encode(name) + ": " + encode(value) }
+	from := member(old)
+	if count := strings.Count(text, from); count != 1 {
+		t.Fatalf("the baseline holds %d members %.80s, want one", count, from)
+	}
+	return strings.Replace(text, from, member(updated), 1)
 }
