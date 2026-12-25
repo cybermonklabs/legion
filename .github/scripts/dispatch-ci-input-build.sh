@@ -19,7 +19,7 @@ chmod +x "$work/bazel"
 bazel=("$work/bazel" "--output_base=$work/bazel-output")
 # Publishing must use source assembly even when the archive consumer has a matching pin.
 flags=(--config=ci --remote_cache= "--repository_cache=$work/downloads" "--repo_contents_cache=$work/contents"
-  --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS=1 --repo_env=TWO_BUILDS_PREVIOUS=)
+  --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS=1 --repo_env=TWO_BUILDS_PREVIOUS= --repo_env=TWO_BUILDS_PREVIOUS_TAG=)
 
 rows=$(python3 .github/scripts/dispatch-ci-input-inventory.py rows)
 names=()

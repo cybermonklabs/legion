@@ -1,0 +1,28 @@
+table: ci_check_map_heads
+owner: architecture
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: ci_check_map_heads_owe_insert
+    function: ci_check_map_heads_owe
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: ci_check_map_heads_owe_update
+    function: ci_check_map_heads_owe
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+functions:
+  - check_states_issue_repo
+  - check_states_link_holders
+  - check_states_owe
+  - check_states_owe_pull_request
+  - check_states_repo_spellings
+  - ci_check_map_heads_owe
+written_by: []

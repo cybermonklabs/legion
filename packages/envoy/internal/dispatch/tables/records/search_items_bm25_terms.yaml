@@ -1,0 +1,9 @@
+table: search_items_bm25_terms
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - search_items_bm25_terms_write

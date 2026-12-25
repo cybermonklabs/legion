@@ -4,6 +4,34 @@ class: entity
 lifecycle: lasting
 as_of: cut-read
 triggers:
+  - name: backlink_mark_graph_nodes_delete
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_insert
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_update
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
   - name: graph_nodes_block_schema_removed
     function: block_schema_changed
     owner: graph
@@ -33,6 +61,9 @@ triggers:
       - question_document_revisions
       - question_owner_revisions
 functions:
+  - backlink_mark_graph_nodes
+  - backlink_mark_pending
+  - backlink_mark_truncate
   - block_schema_changed
   - graph_nodes_question_revisions
   - question_document_bump

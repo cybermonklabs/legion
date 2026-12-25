@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: change-base.sh [--local-commit] [--list-blobs] [--name <pattern>]... <checkout> <commit> <out> <path>..."
+usage="usage: change-base.sh [--local-commit] [--list-blobs] [--oids-only] [--suffix <suffix>]... [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
 }
 
 patterns=()
+suffixes=()
 local_commit=false
 list_blobs=false
+oids_only=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --local-commit) local_commit=true; shift ;;
     --list-blobs) list_blobs=true; shift ;;
+    --oids-only) oids_only=true; shift ;;
+    --suffix)
+      if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]] || [[ $2 == *$'\n'* ]]; then
+        echo "change-base.sh: --suffix takes a nonempty file-name suffix with no / or newline; $usage" >&2
+        exit 2
+      fi
+      suffixes+=("$2")
+      shift 2
+      ;;
     --name)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]]; then
         echo "change-base.sh: --name takes a pattern of a file's own name, which holds no /; $usage" >&2
@@ -70,6 +81,16 @@ elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
 fi
 
 write_file() {
+  if [ "${#suffixes[@]}" -gt 0 ]; then
+    local base=${1##*/} matched=false suffix
+    for suffix in "${suffixes[@]}"; do
+      if [[ $base == *"$suffix" ]]; then
+        matched=true
+        break
+      fi
+    done
+    "$matched" || return 0
+  fi
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
@@ -93,9 +114,11 @@ for path in "$@"; do
     continue
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
-  empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
-  "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
-    fail "could not fetch the files below $name at $commit"
+  if ! "$oids_only"; then
+    empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
+    "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" -- "${suffixes[@]/#/*}" > /dev/null ||
+      fail "could not fetch the files below $name at $commit"
+  fi
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||
     fail "could not list the files below $name at $commit"

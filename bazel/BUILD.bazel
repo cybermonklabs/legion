@@ -68,4 +68,20 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
+harness_test(
+    name = "stage_change_base_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "stage_change_base_test",
+    ],
+    data = [
+        "change-base-archive.sh",
+        "change-base.sh",
+        "stage-change-base.py",
+        "stage_change_base_test.py",
+    ],
+)
+
 all_files()

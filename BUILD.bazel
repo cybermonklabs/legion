@@ -142,6 +142,15 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "ci_pull_requests_test",
+    size = "small",
+    src = ".github/scripts/ci-pull-requests.test.py",
+    data = [".github/scripts/ci-pull-requests.py"],
+    tools = ["git"],
+)
+
+# keep
 harness_test(
     name = "check_gitleaks_version_test",
     size = "small",

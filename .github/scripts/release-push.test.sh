@@ -593,10 +593,10 @@ check "no file: refused naming what is needed" \
 
 echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
 # The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
-# PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
-# stay as they were. The push goes with the deploy key, as the tag push does: the origin's
-# pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
-# there owner-only and is gone after.
+# PREVIOUS_RELEASE_COMMIT to R and PREVIOUS_RELEASE_TAG to the tag and changes nothing else, and the
+# clone's HEAD, index and work tree stay as they were. The push goes with the deploy key, as the tag
+# push does: the origin's pre-receive hook lists what lies under TMPDIR while it runs, so the case
+# reads that the key was there owner-only and is gone after.
 pp="$work/pp"
 mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
 git init -q --bare "$pp/origin.git"
@@ -606,7 +606,7 @@ git init -q -b main "$pp/a"
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nPREVIOUS_RELEASE_TAG=legion-envoy-v9.9.8\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
@@ -642,8 +642,8 @@ pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) |
 check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
-check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
-  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: it changes the previous release's commit and tag alone, to the release's" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n-PREVIOUS_RELEASE_TAG=legion-envoy-v9.9.8\n'"+PREVIOUS_RELEASE_COMMIT=$release"$'\n+PREVIOUS_RELEASE_TAG=legion-envoy-v9.9.9')"
 check "pushes: github-actions[bot] wrote it, and its message names the release" \
   "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
 check "pushes: the clone's HEAD, index and work tree are as they were" \

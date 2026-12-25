@@ -594,7 +594,10 @@ exports_files(
 
 exports_files(
     ["dispatch-build-pins.txt"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
 )
 
 filegroup(

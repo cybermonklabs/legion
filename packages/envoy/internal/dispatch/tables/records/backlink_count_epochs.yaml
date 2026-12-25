@@ -1,0 +1,16 @@
+table: backlink_count_epochs
+owner: graph
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: backlink_count_epochs_guard
+    function: backlink_counts_guard
+    owner: graph
+  - name: backlink_count_epochs_rise
+    function: backlink_count_epochs_rise
+    owner: graph
+functions:
+  - backlink_count_epochs_rise
+  - backlink_counts_guard
+written_by: []

@@ -1,8 +1,12 @@
 owner: posts
 functions:
+  - comment_list_mark
+  - comment_list_marks_guard
   - comment_side_table_watermark
   - comment_watermark_bump
+  - comment_watermarks_guard
   - comments_search
   - comments_watermark
   - comments_written_version
+  - delivery_intents_notify
   - messages_search
