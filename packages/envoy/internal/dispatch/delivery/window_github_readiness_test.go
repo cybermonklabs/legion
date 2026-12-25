@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -908,6 +909,19 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
 	if next := refresh("UNKNOWN read past the retry bound", 1, "MERGEABLE"); next != 0 {
 		t.Fatalf("an answered member asked for another pass in %v", next)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{base}', '"base-before-main-moved"')
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	before := reads()
+	if next, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || reads()-before != 1 || next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("an unanswered read of a staged member at an older main: err %v, reads %d, next pass in %v; want it read and retried within %v",
+			err, reads()-before, next, windowReadinessUnknownRetry)
 	}
 }
 

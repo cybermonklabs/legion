@@ -434,3 +434,35 @@ func TestStagingConclusionDropsAMemberWithAnUnreadMergeabilityAndAFailedRequirem
 		})
 	}
 }
+
+func TestStagingConclusionKeepsWaitingThroughAFailedIssueRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	pr := &r.readiness.Snapshot.PullRequests[0]
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+	publishOpenGate(t, r, "TEST-1")
+	unavailable := false
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		if unavailable {
+			return mergebot.IssueResults{}, errors.New("gate read unavailable")
+		}
+		return acceptedIssueResults(), nil
+	}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	pr.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+	judged := unjudge(r, 1, "head-1")
+	unavailable = true
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(departures(t, r, st.ID)) != 0 {
+		t.Fatalf("a failed issue read dropped a member that waits for its mergeability: %+v, departures %+v", st, departures(t, r, st.ID))
+	}
+	pr.GitHubReadiness.Conflict, unavailable = mergewindow.MergeableYes, false
+	r.readiness.Evaluation = judged
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+		t.Fatalf("the waiting staging did not pass on its run once both reads answered: %+v", st)
+	}
+}
