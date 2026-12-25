@@ -2531,7 +2531,7 @@ func TestMarksVCopy11(t *testing.T) {
 		{name: "2: the owner's end (a) before the replay"},
 		{name: "3: the replay's put timed out and the deposed create landed first", dropped: true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		if !t.Run(row.name, func(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			d := vcopyDeposedCreate(t, r, "ses_copy11_end_first", 1, false, nil)
 			replay, settled, pulls := newVcopyHold(t), newVcopySignal(d.sid), newVcopyHold(t)
@@ -2579,7 +2579,9 @@ func TestMarksVCopy11(t *testing.T) {
 			if !row.dropped {
 				d.requireRefused(t, "the deposed create held until the replay passed P")
 			}
-		})
+		}) {
+			return
+		}
 	}
 
 	t.Run("4: past the batch bound, the owner's end (a) before the deposed create lands", func(t *testing.T) {

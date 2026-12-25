@@ -325,6 +325,9 @@ func mail8HeldHook(t *testing.T, r *Rig, d *vcopyDeposed, restart bool, n uint64
 	if rec, ok := r.Record(t, d.sid); !ok || rec.Ended == nil || rec.Ended.Case != native.MarkEndCaseM || rec.Ended.N != n {
 		t.Fatalf("while the retire-end hook is held after the owner's retry, %s's record reads %+v (present %t), want the retry's fence ended (m) at N %d", d.sid, rec, ok, n)
 	}
+	if answer, ok := mail8EndM(t, r, d.sid); !ok || answer.Ended == nil || answer.Ended.Case != native.MarkEndCaseM || answer.Ended.N != n {
+		t.Fatalf("while the retire-end hook is held after the owner's retry, the owner's lane holds %+v (present %t), want the end (m) answer at N %d", answer.EndAnswer, ok, n)
+	}
 	released.Store(true)
 	got := mail8AwaitDone(t, "once the held call is released", d.sid, done)
 	mail8RequireEndedM(t, r, "once the held call is released", d.sid, n, got)
@@ -426,6 +429,25 @@ func TestMarksVMail8(t *testing.T) {
 
 		for _, sid := range []string{moved, lost} {
 			done := mail8StartRetire(t, r, sid)
+			if sid == lost {
+				if !testwait.Holds(mail8Within, 50*time.Millisecond, func() bool {
+					requests := r.RetirementRequests(t, sid)
+					for _, c := range contexts[sid] {
+						if !slices.ContainsFunc(requests, func(req listenerwire.CatchupOwnerRetirementRequest) bool { return req.ContextID == c.Ctx }) {
+							return false
+						}
+					}
+					return true
+				}) {
+					t.Fatalf("the loss-mark move back: fan-out requested %v, want every loss-mark context's retirement within %s", r.RetirementRequests(t, sid), mail8Within)
+				}
+				for _, c := range contexts[sid] {
+					if head := mail8Head(t, r, c); head.Status != listenerwire.CatchupStatusRegistered || head.Lost != listenerwire.CatchupLostKept {
+						t.Fatalf("before the loss-mark retirement commits, %s/%s's stored head reads %+v, want wire-registered with its loss marker kept", sid, c.Ctx, head)
+					}
+				}
+				mail8NotDoneDuringQuiet(t, "while the loss-mark contexts' stored heads still read registered", sid, done)
+			}
 			for _, c := range contexts[sid] {
 				vcopyRetireAtRequest(t, r, c)
 			}

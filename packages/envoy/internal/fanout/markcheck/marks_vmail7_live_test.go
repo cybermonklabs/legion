@@ -181,6 +181,13 @@ func TestMarksVMail7(t *testing.T) {
 	taker := r.StartFanout(t, 1, takerOpts)
 	b.Proxy.Withhold(livenessSubject(0), "")
 	testwait.Receive(t, "the new owner's takeover to reach its derivation of end (c)", reached)
+	for _, request := range r.RetirementRequests(t, takenC) {
+		for _, c := range contexts[takenC] {
+			if request.ContextID == c.Ctx {
+				t.Fatalf("before the session's own retirement during takeover: fan-out requested the retirement of %s/%s at revision %d, want none while its mark stands", takenC, c.Ctx, request.Revision)
+			}
+		}
+	}
 	for _, c := range contexts[takenC] {
 		c.Retire()
 	}

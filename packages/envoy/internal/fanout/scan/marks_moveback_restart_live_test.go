@@ -506,6 +506,7 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 		retry, _ := w.mark(t, sid, 1, 1)
 		w.requireNotOwner(t, "a written-back create with no live head", sid, retry)
 		ended := w.requireEndedAt(t, "a written-back create with no live head", sid, 1, 1, 0)
+		w.requireEndedM(t, "before the hook after the retry", sid, 1, 1)
 		create.Release()
 		time.Sleep(time.Second)
 		w.requireUnchanged(t, "the deposed create released after the retry", sid, ended)
@@ -526,6 +527,7 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 		if got := w.requireEndedAt(t, "a standing record with no live head", sid, 1, 2, 0); got <= standingAt {
 			t.Errorf("a standing record with no live head: the record is at %d, want ended past the standing record's %d", got, standingAt)
 		}
+		w.requireEndedM(t, "before the hook after the retry", sid, 1, 1)
 		step.AwaitDone(t, "after the retry", sid)
 		w.requireEndedM(t, "after the retry", sid, 1, 1)
 	})
@@ -562,6 +564,7 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWriteOfARetakeOfAKeptEndedRecor
 		retry, _ := w.mark(t, sid, 1, 2)
 		w.requireNotOwner(t, "a written-back retake with no live head", sid, retry)
 		ended := w.requireEndedAt(t, "a written-back retake with no live head", sid, 2, kept.Version+1, 0)
+		w.requireEndedM(t, "before the hook after the retry", sid, 1, 2)
 		retake.Release()
 		time.Sleep(time.Second)
 		w.requireUnchanged(t, "the deposed retake released after the retry", sid, ended)

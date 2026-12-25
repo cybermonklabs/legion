@@ -1,16 +1,28 @@
-Control mm-vmail-retake-no-heads of marks-v-mail (8): a retake of a record a move back ended takes the record
-without the owner check of the session's live heads, so a retake over a context that names another owner applies.
-It must fail TestARetakeAfterAMoveBackReadsTheHeads:
-go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestARetakeAfterAMoveBackReadsTheHeads$' ./internal/fanout/scan/
+Control mm-vmail-retake-no-heads of marks-v-mail (8): a nonpending retake of a kept ended record
+bypasses both the no-live-head refusal and the live-head owner check. Creates, raises, binding takes,
+stored owner-end decisions and pending-write fences remain unchanged.
+It must fail TestARetakeAfterAMoveBackReadsTheHeads, including its no-live-head later-N contrast,
+then TestMarksVMail8's existing post-move-back not_owner assertion:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestARetakeAfterAMoveBackReadsTheHeads$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go
-@@ -237,7 +237,7 @@
+@@ -178,6 +178,9 @@
+ 	p := classify(cur, in.Source)
+ 	switch h := in.Heads.(type) {
+ 	case NoLiveHeadConfirmed:
++		if !pending && p.kind == planRetake {
++			return withLiveHeads(cur, in, nil, p, pending, wb)
++		}
+ 		return withNoLiveHead(cur, in, pending, wb)
+ 	case HeadsUnknown:
+ 		return NoAnswer{}
+@@ -237,7 +240,7 @@
  			return AnswerEnded{Ended: native.MarkEndReport{Case: e.Kind, N: e.N}}
  		}
  	}
 -	if p.kind != planRaise {
-+	if p.kind != planRaise && p.kind != planRetake { // Control mm-vmail-retake-no-heads: a retake takes the record without the owner check.
++	if p.kind != planRaise && (pending || p.kind != planRetake) {
  		if d := ownerCheck(src.Owner, live); d != nil {
  			return d
  		}

@@ -348,7 +348,8 @@ func crcRequireCopy(t *testing.T, r *Rig, c *fanouttest.HeadContext, seq uint64)
 
 // crcProjectWakes counts each project wake a replica's owners decide, by session.
 type crcProjectWakes struct {
-	ch chan string
+	ch   chan string
+	seen map[string]bool
 }
 
 func newCRCProjectWakes() *crcProjectWakes { return &crcProjectWakes{ch: make(chan string, 1024)} }
@@ -361,14 +362,24 @@ func (w *crcProjectWakes) decided(write protocol.Write) {
 }
 
 // await waits until a project wake of sid is decided.
-func (w *crcProjectWakes) await(t *testing.T, what, sid string) {
+func (w *crcProjectWakes) await(t *testing.T, what, sid string, deadline time.Time) {
 	t.Helper()
-	for {
-		got := testwait.Receive(t, what, w.ch)
-		if got == sid {
-			return
-		}
+	if w.seen == nil {
+		w.seen = make(map[string]bool)
 	}
+	testwait.Until(t, what, func() (map[string]bool, bool) {
+		for {
+			select {
+			case got := <-w.ch:
+				w.seen[got] = true
+			default:
+				if !w.seen[sid] && time.Now().After(deadline) {
+					t.Fatalf("%s: no decided project wake of %s by %s; observed sessions %v", what, sid, deadline, w.seen)
+				}
+				return w.seen, w.seen[sid]
+			}
+		}
+	})
 }
 
 // crcOwnerKeyGate is partition's owner key's gate, nil where it records none.
@@ -716,6 +727,7 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		f := r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-a", CopyHooks{Marks: scan.MarksHooks{ProjectWakeDecided: wakes.decided}}))
 		marked, unmarked := crcContext(t, r, "ses_cr64_marked"), crcContext(t, r, "ses_cr64_unmarked")
 		registeredAt := time.Now()
+		deadline := registeredAt.Add(max(protocol.WakeAfter, r.Settings.AbsenceBound) + crcQuiet)
 		id, _ := r.Mark(t, marked.SID, 1, 1)
 		if answer := r.AwaitAnswer(t, marked.SID, id); answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalOff {
 			t.Fatalf("in the branch before the buckets exist the mark is answered %+v, want refused: off", answer.MarkAnswer)
@@ -729,10 +741,16 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		testwait.Pause(time.Until(registeredAt.Add(protocol.WakeAfter)))
 		for _, c := range []*fanouttest.HeadContext{marked, unmarked} {
 			crcRequireCopied(t, r, c, crcMail(t, r, c.SID, "after WakeAfter"))
-			wakes.await(t, "the project wake of "+c.SID+", absent past protocol.WakeAfter", c.SID)
+			wakes.await(t, "the project wake of "+c.SID+", absent past protocol.WakeAfter", c.SID, deadline)
 		}
 		for _, c := range []*fanouttest.HeadContext{marked, unmarked} {
-			crcAwaitRetirementAsked(t, r, c.SID+"'s context asked retired for its absence in the branch", c)
+			testwait.Until(t, c.SID+"'s context asked retired for its absence in the branch", func() (map[string]bool, bool) {
+				asked := crcRetirementsAsked(t, r, native.FanoutPartition(c.SID, r.partitions), c.SID)
+				if !asked[c.Ctx] && time.Now().After(deadline) {
+					t.Fatalf("no absence retirement request for %s/%s by %s; actual requests %v", c.SID, c.Ctx, deadline, asked)
+				}
+				return asked, asked[c.Ctx]
+			})
 		}
 	})
 	t.Run("an envoy_fanout emptied of wake-key after a held restore left envoy_session_marks absent", func(t *testing.T) {
