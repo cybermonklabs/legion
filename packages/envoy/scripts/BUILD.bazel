@@ -321,7 +321,10 @@ forced_order_binaries(
         test = ":forced-order-run.sh",
         tools = ["jq"],
     )
-    for suffix, order in [("", -1)] + [("_r3_treatment_%d" % (order + 1), order) for order in range(4)]
+    for suffix, order in [("", -1)] + [(
+        "_r3_treatment_%d" % (order + 1),
+        order,
+    ) for order in range(4)]
 ]
 
 # keep
