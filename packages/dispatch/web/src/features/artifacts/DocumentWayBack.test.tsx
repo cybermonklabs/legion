@@ -102,7 +102,13 @@ function pathOf(artifact: Artifact): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: artifact.slug });
 }
 
-function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
+function Page({
+  documentDelete,
+  isClosed,
+}: {
+  readonly documentDelete: boolean | undefined;
+  readonly isClosed: boolean;
+}): ReactNode {
   const { pathname } = useLocation();
   const route = parseIssuePath(pathname);
   const read = useQuery({
@@ -111,6 +117,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   });
   const artifact =
     route?.kind === "artifact" ? read.data?.find(({ slug }) => slug === route.slug) : undefined;
+  const controls = { ...toolbar(), documentDelete };
   return (
     <>
       <nav>
@@ -126,7 +133,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
           highlight={false}
           isClosed={isClosed}
           showVersionPicker={false}
-          toolbar={toolbar()}
+          toolbar={controls}
           version={undefined}
         >
           {null}
@@ -136,7 +143,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   );
 }
 
-function renderPage(path: string, isClosed = false) {
+function renderPage(path: string, isClosed = false, documentDelete?: boolean) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -144,7 +151,7 @@ function renderPage(path: string, isClosed = false) {
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <main id="main-content" tabIndex={-1}>
-          <Page isClosed={isClosed} />
+          <Page documentDelete={documentDelete} isClosed={isClosed} />
         </main>
         <Location />
       </QueryClientProvider>
@@ -400,39 +407,45 @@ async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
   return dialog;
 }
 
-test("the delete asks first, says the removal is permanent, sends the delete and leaves the person on the document's address", async () => {
-  const user = userEvent.setup();
-  let stored: Artifact[] = [document()];
-  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
-  );
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
-    stored = [];
-    return Promise.resolve();
-  });
-  const view = renderPage(`${documentPath}?v=1`);
-
-  try {
-    await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Delete" }));
-    const asked = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
-    expect(asked).toHaveTextContent(
-      "Delete Lauch notes?Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
+test.each([
+  { mode: "permanent removal", enabled: undefined, explanation: /permanent/i },
+  { mode: "recoverable delete", enabled: true, explanation: /restore.*back/i },
+])(
+  "$mode asks first, sends the confirmed delete, and leaves the person on the document's address",
+  async ({ enabled, explanation }) => {
+    const user = userEvent.setup();
+    let stored: Artifact[] = [document()];
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+      Promise.resolve(stored)
     );
-    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(deleteArtifact).not.toHaveBeenCalled();
-    await deleteThrough(user);
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+      stored = [];
+      return Promise.resolve();
+    });
+    const view = renderPage(`${documentPath}?v=1`, false, enabled);
 
-    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(documentPath));
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull());
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    try {
+      await screen.findByRole("heading", { name: "Lauch notes" });
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      const asked = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
+      expect(asked).toHaveTextContent(explanation);
+      await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(deleteArtifact).not.toHaveBeenCalled();
+      await deleteThrough(user);
+
+      await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(documentPath));
+      await waitFor(() =>
+        expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull()
+      );
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      deleteArtifact.mockRestore();
+    }
   }
-});
+);
 
 test("Remove hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
@@ -865,7 +878,6 @@ test("after a stopped correction, the next document's page shows none of it and 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -988,7 +1000,7 @@ function renderDeletedPage(artifact: Artifact) {
   return { ...view, queryClient };
 }
 
-test("the deleted page names who deleted it, says documents are not restored, and offers no Restore", async () => {
+test("the deleted page names who deleted it and offers Restore", () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = renderDeletedPage(deletedNotes);
 
@@ -999,8 +1011,7 @@ test("the deleted page names who deleted it, says documents are not restored, an
       "datetime",
       "2026-11-30T10:00:00Z"
     );
-    expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
-    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(within(page).getByRole("button", { name: "Restore" })).not.toBeNull();
   } finally {
     view.unmount();
     view.queryClient.clear();
