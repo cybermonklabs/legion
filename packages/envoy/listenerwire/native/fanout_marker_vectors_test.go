@@ -33,6 +33,26 @@ type fanoutMarkerInput struct {
 	FenceSeq              string `json:"fence_seq"`
 	ExpectedSeq           string `json:"expected_seq"`
 	Nonce                 string `json:"nonce"`
+	RebuildPlace          string `json:"rebuild_place"`
+	RebuildRecoveryIDs    idList `json:"rebuild_recovery_ids"`
+}
+
+type idList string
+
+func (l *idList) UnmarshalJSON(raw []byte) error {
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return err
+	}
+	*l = idList(strings.Join(ids, "\x00"))
+	return nil
+}
+
+func (l idList) ids() []string {
+	if l == "" {
+		return nil
+	}
+	return strings.Split(string(l), "\x00")
 }
 
 func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
@@ -65,6 +85,8 @@ func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
 		FenceSeq:              seqs[3],
 		ExpectedSeq:           seqs[5],
 		Nonce:                 in.Nonce,
+		RebuildPlace:          in.RebuildPlace,
+		RebuildRecoveryIDs:    in.RebuildRecoveryIDs.ids(),
 	}, nil
 }
 

@@ -15,6 +15,8 @@ const (
 	GapRangeDigestTag        = "envoy-gap-range-digest-v1"
 	FanoutMarkerIDTag        = "envoy-fanout-marker-id-v1"
 	RegistrationMarkerIDTag  = "envoy-registration-marker-id-v1"
+	EndPhaseMarkerIDTag      = "envoy-registration-marker-rebuild-end-id-v1"
+	OwnPlaceMarkerIDTag      = "envoy-registration-marker-rebuilt-id-v1"
 	GapLossRecordKeyTag      = "envoy-gap-loss-record-key-v1"
 	GapChallengeRecordKeyTag = "envoy-gap-challenge-record-key-v1"
 )
@@ -99,6 +101,14 @@ const (
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ","
+
+// The places of a rebuild's registration marker (FanoutMarker.RebuildPlace) and the most recovery
+// ids its id takes in.
+const (
+	RebuildPlaceEnd             = "end"
+	RebuildPlaceRebuilt         = "rebuilt"
+	FanoutRebuildRecoveryIDsMax = 3
+)
 
 // The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's
 // kind and form, and a refusal's reason.

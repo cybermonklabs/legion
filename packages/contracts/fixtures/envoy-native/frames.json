@@ -6449,6 +6449,100 @@
         "fence_seq": "4481"
       },
       "id": "eae6568d9a24401390f9b3f351627c83a79e515433fe2f8913a3d0be02b04fe3"
+    },
+    {
+      "name": "a rebuild's end-phase registration marker, before the rebuild_complete of its one restore",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
+      },
+      "id": "0bd202eb13ea105e3b8e1e4df40182c16985f18a74399dbaa3dac3164147f4ac"
+    },
+    {
+      "name": "a rebuild's end-phase registration marker before three rebuild_complete markers, their recovery ids in the rebuild's order",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": [
+          "restore-notifications-2",
+          "restore-mailboxes-1",
+          "restore-fanout-1"
+        ]
+      },
+      "id": "39db0673f749aa695d3a2336d489558915105697baf21751dfbd4c828f7d6bb9"
+    },
+    {
+      "name": "the end-phase registration marker of a later restore's rebuild, which takes another id",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": ["restore-mailboxes-2"]
+      },
+      "id": "c6f9e931891103a8a2d2b529cea921e52e463616f4f4af92e66dfaf2ef8fb680"
+    },
+    {
+      "name": "the same rebuild's end-phase registration marker in another mailbox",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.aa3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
+      },
+      "id": "6763c029228fdcd4776deac018dfabbfe020430cffe46db969f5bf6c049d5e80"
+    },
+    {
+      "name": "a registration marker a rebuild after a restore of ENVOY_MAILBOXES stores at the registration's own place, apart from the same rebuild's end-phase marker",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "rebuilt",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
+      },
+      "id": "499e7d587b476de4f9e77a980b5b86b5216e35ab939583098d9f2bfc30118ea3"
     }
   ],
   "fanout_marker_id_refusals": [
@@ -6537,6 +6631,90 @@
         "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
         "fence_partition": "3",
         "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild's registration marker with its place and no recovery id",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end"
+      }
+    },
+    {
+      "name": "a registration marker with a rebuild's recovery ids and no place",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
+      }
+    },
+    {
+      "name": "a rebuild's registration marker with four recovery ids",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": [
+          "restore-notifications-2",
+          "restore-mailboxes-1",
+          "restore-fanout-1",
+          "restore-mailboxes-2"
+        ]
+      }
+    },
+    {
+      "name": "a rebuild's registration marker at a place that is neither end nor rebuilt",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "start",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
+      }
+    },
+    {
+      "name": "a rebuild_complete marker with a rebuild's place",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-mailboxes-1",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "rebuild_place": "end",
+        "rebuild_recovery_ids": ["restore-mailboxes-1"]
       }
     }
   ],
