@@ -24,6 +24,12 @@ Each also declares its package's sleep_rule test, once, where it holds a TypeScr
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
 package that gains its first such file gets the test with no edit.
 
+A go_library's or go_test's `cdeps` apply only where rules_go compiles Go with cgo. On a platform
+with @rules_go//go/toolchain:cgo_off, such as the darwin_arm64 vet's (bazel/go/vet.bzl), rules_go
+compiles without cgo and never reads them, while analyzing them would still need a C/C++ toolchain
+for that platform, and the repository registers none. So these rules give `cdeps` as a select that
+is empty there, and vet_targets refuses a vetted Go target whose cdeps apply on every platform.
+
 Go tests compile their `srcs`; only `data` makes a source file available to read at runtime.
 Set `package_test_files = False` when `data` names the test's runtime files. Otherwise the
 test also receives `test_files` (the package's Go files and `testdata/`), declared on demand.
@@ -321,9 +327,20 @@ def _control_selects(name, srcs, embedsrcs):
         })
     return selected
 
+_CGO_OFF = Label("@rules_go//go/toolchain:cgo_off")
+
+def _cgo_cdeps(name, kwargs):
+    """kwargs with cdeps left out on a platform where rules_go compiles without cgo (the module docstring)."""
+    cdeps = kwargs.get("cdeps")
+    if not cdeps:
+        return kwargs
+    if type(cdeps) == "select":
+        fail("%s: give cdeps as a list; the rule selects it per platform" % name)
+    return kwargs | {"cdeps": select({_CGO_OFF: [], "//conditions:default": cdeps})}
+
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(name = name, **(kwargs | _control_selects(name, srcs, embedsrcs)))
+    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
 
 def go_binary(**kwargs):
     all_files()
@@ -369,6 +386,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     its parts and tagged tests, which compile those sources, take the same patch. A test without it
     keeps its sources as given."""
     all_files()
+    kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     data = _with_package_test_files(data) if package_test_files else data
