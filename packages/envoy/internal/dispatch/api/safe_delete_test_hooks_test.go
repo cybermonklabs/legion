@@ -199,8 +199,12 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	requireTaken(t, "the writer can see the private document",
 		agentRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, writer.Token),
 		http.StatusOK)
-	requireTaken(t, "compact the document as its owner using a personal bearer",
-		agentRequest(t, handler, http.MethodPost, path, nil, writer.Token), http.StatusNoContent)
+	request := newDispatchRequest(t, http.MethodPost, path, nil, "")
+	request.Header.Set("Authorization", "Bearer "+writer.Token)
+	request.Header.Set(contracts.IdempotencyKeyHeader, "not a request key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireTaken(t, "compact the document without the request-key layer", response, http.StatusNoContent)
 	if got := documentAppendCount(t, database, document.ID); got != 1 {
 		t.Fatalf("compaction left %d stored updates, want one", got)
 	}
