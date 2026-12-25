@@ -418,6 +418,9 @@ var rebuildFields = map[string]string{
 	"staleRelaunch":         built,
 	"floorHeld":             built,
 	"turnRepoint":           built,
+	"loggedHold":            built,
+	"refreshHold":           built,
+	"reregistering":         built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,
 	"turnStartRead":         built,
@@ -851,6 +854,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
+		h.reportActivity()
 		h.mustRefreshPass(gate, "sweep")
 		waiting := h.wantWaitingWake(WakePluginRefresh)
 		mu.Lock()

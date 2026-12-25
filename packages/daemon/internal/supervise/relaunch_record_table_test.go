@@ -412,9 +412,7 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
-		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},

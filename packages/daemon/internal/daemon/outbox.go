@@ -539,14 +539,24 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
-		noReader, err := r.refusedNoReaderEnd(row, kept)
-		if err != nil {
-			return err
+		var payload record.OutboxPayload
+		if row.Kind == record.OutboxKindNotice || row.Kind == record.OutboxKindControllerNotice {
+			decoded, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+			}
+			payload = decoded
+		}
+		if owners, ok := payload.(record.Notice); ok {
+			notice, key := owners.Published(row.ID)
+			if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
+				return err
+			}
 		}
 		told := func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}
-		if noReader != nil {
+		if noReader := r.refusedNoReaderEnd(row, payload, kept); noReader != nil {
 			return r.endRefusedNoReader(ctx, row, noReader, told)
 		}
 		var follow func(context.Context, pgx.Tx) error
@@ -2002,6 +2012,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {
+		notice, key := payload.Published(row.ID)
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach"); err != nil {
+			return err
+		}
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
 	}
@@ -2069,19 +2083,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	notice, key := payload.Published(row.ID)
-	held, err := r.heldClaim(ctx, nil, architect)
+	owner, err := r.heldClaim(ctx, nil, architect)
 	if err != nil {
 		return err
 	}
 	lingers := tree.root.Lingers()
-	stopped := stoppedWithTree(lingers, held)
-	if lingers && !stopped && held.ProjectReleased() {
-		until, starts, err := r.bootStartComing(ctx, held)
+	stopped := stoppedWithTree(lingers, owner)
+	if lingers && !stopped && owner.ProjectReleased() {
+		until, starts, err := r.bootStartComing(ctx, owner)
 		if err != nil {
 			return err
 		}
 		if starts {
-			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held, until))
+			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, owner, until))
 		}
 		stopped = true
 	}
@@ -2089,12 +2103,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree"); err != nil {
+			return err
+		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+	}
+	if waitsOnSuspendedOwner(lingers, owner) {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+			return err
+		}
 	}
 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
 		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)
@@ -2494,6 +2516,12 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
+		if payload.Kind == record.RefreshHeldAlertNotice {
+			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+			if payload.HeldIssue != "" {
+				alert.Detail += ", issue " + payload.HeldIssue
+			}
+		}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}

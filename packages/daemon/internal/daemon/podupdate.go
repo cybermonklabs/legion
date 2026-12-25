@@ -2175,16 +2175,7 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 	for _, c := range group {
 		viewed, busy := c, false
 		if m, ok := s.supervisor.Machine(c.Token); ok {
-			viewed = m.View().Claim
-			if viewed.Generation == c.Generation {
-				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
-				viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
-			} else {
-				viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
-				viewed.ActivityNextReminderAt = time.Time{}
-			}
+			viewed = withRowActivity(m.View().Claim, c)
 			busy = m.Deciding() != nil
 		}
 		if viewed.State == supervise.StateRetired {
@@ -2196,6 +2187,19 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 		read = append(read, viewed)
 	}
 	return read, deciding
+}
+
+func withRowActivity(viewed, row supervise.Claim) supervise.Claim {
+	if viewed.Generation == row.Generation {
+		viewed.ActivityAt, viewed.ActivityBackground = row.ActivityAt, row.ActivityBackground
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = row.ActivityBackgroundSince, row.ActivityKinds
+		viewed.ActivityNextReminderAt = row.ActivityNextReminderAt
+	} else {
+		viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
+		viewed.ActivityNextReminderAt = time.Time{}
+	}
+	return viewed
 }
 
 func masked(read []supervise.Claim, deciding []int) []supervise.Claim {

@@ -835,7 +835,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 	for _, row := range []struct {
 		name  string
 		drive func(t *testing.T) (*harness, string)
-		after func(h *harness)
 	}{
 		{name: "refused", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
@@ -923,18 +922,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
 			return h, doubt
 		}},
-		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
-			doubt := h.workingOnATask(deliver.Task)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
-			})
-			return h, doubt
-		}, after: func(h *harness) {
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			h.relaunched()
-		}},
 		{name: "replaceNow: the stall backstop", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
 			last := stalledFor(h)
@@ -978,9 +965,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			wantWindowAnswer(t, "the turn's end", h.handleQuiet(StreamTurnEnd{Claim: h.token}))
 			wantStillInDoubt(h, doubt, "the turn's end")
 			h.advance(pastTheWindowsBound)
-			if row.after != nil {
-				row.after(h)
-			}
 
 			wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 		})

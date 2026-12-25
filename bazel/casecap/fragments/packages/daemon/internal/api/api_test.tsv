@@ -730,7 +730,6 @@
 ["TestSpawnRefusesARequestItCannotName"]	300
 ["TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld"]	300
 ["TestStaleClaimIsRefusedOnHandoffComplete"]	300
-["TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn"]	300
 ["TestStartWaitViewUnmarshalsABareRole"]	300
 ["TestStartedByReleaseIsAFirstPhaseTheReleaseBegan"]	300
 ["TestStateNarrowedRepositoriesGolden"]	300
@@ -908,7 +907,6 @@
 ["TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions"]	300
 ["TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
 ["TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
-["TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
 ["TestUndecodableRegisterBodyReachesRegistration"]	300
 ["TestUnknownPathIsARefusedRoute"]	300
 ["TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim"]	300

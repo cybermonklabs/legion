@@ -49,6 +49,32 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
+func (w *workflowRuntime) enqueueOutboxDecided(ctx context.Context, issue string,
+	decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
+	if !claim.KeyOfProject(w.dispatchProject, issue) {
+		return false, nil
+	}
+	written := false
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		payload, err := decide(ctx, tx, w.records)
+		if err != nil || payload == nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
+		}
+		if err := w.records.Enqueue(ctx, tx, row); err != nil {
+			return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
+		}
+		written = true
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	return written, nil
+}
+
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)

@@ -36,7 +36,7 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	call.awaitReached(t, 3*time.Minute)
-	if _, found := r.heldClaim(implementer); !found {
+	if _, found := r.d.heldClaim(implementer); !found {
 		t.Fatal("implementer has no registered session")
 	}
 	call.release()
@@ -51,7 +51,7 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstMessageAwaitBlockedStart(t, r, tester)
-	if _, found := r.heldClaim(tester); !found {
+	if _, found := r.d.heldClaim(tester); !found {
 		t.Fatal("tester claim disappeared")
 	}
 	pane := r.rt.current(tester)
@@ -88,13 +88,13 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read due starts: %v", err)
 	}
-	during, found := r.heldClaim(tester)
+	during, found := r.d.heldClaim(tester)
 	if !found || during.Pending != nil {
 		t.Fatalf("tester before releasing the message = %+v, found %t; want no phase delivery", during, found)
 	}
 	r.front.unblockRole(tester)
 	firstMessageAwaitInput(t, r, tester, text)
-	before, found := r.heldClaim(tester)
+	before, found := r.d.heldClaim(tester)
 	if !found || before.Session == "" {
 		t.Fatal("tester has no session after its first message")
 	}
@@ -104,14 +104,14 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	}
 	waitFirstMessageStartSettled(t, r, issue, tester)
 	r.await("testing work in the same tester session", 3*time.Minute, func() bool {
-		held, exists := r.heldClaim(tester)
+		held, exists := r.d.heldClaim(tester)
 		if !exists || held.SessionFile == "" {
 			return false
 		}
 		data, err := os.ReadFile(held.SessionFile)
 		return err == nil && strings.Contains(string(data), "Phase: testing")
 	})
-	after, found := r.heldClaim(tester)
+	after, found := r.d.heldClaim(tester)
 	if !found || after.Session != before.Session || r.rt.current(tester).pid != pid {
 		t.Fatalf("tester changed session or process: before %s/%d, after %+v", before.Session, pid, after)
 	}

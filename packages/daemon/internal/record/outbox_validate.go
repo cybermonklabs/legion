@@ -1,9 +1,11 @@
 package record
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
@@ -114,6 +116,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validateObligation(); err != nil {
 			return err
 		}
+		if value.Kind == RefreshHeldNotice {
+			if err := namedClaim(value.Claim, issue); err != nil {
+				return err
+			}
+		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
 		}
@@ -169,6 +176,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldIssue(value.Kind, value.HeldIssue); err != nil {
+			return err
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -185,10 +198,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
-		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
-			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
+		if value.Claim != "" && value.Kind != ProviderErrorsNotice && value.Kind != RefreshHeldAlertNotice {
+			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role, and a refresh-held-alert names the held claim", value.Kind)
 		}
-		if err := namedClaim(value.Claim, issue); err != nil {
+		if err := namedClaim(value.Claim, cmp.Or(value.HeldIssue, issue)); err != nil {
 			return err
 		}
 		if value.Kind == ParkedDecisionNotice {
@@ -237,6 +250,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldIssue(value.Kind, value.HeldIssue); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -674,6 +693,30 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
 		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
+	}
+	return nil
+}
+
+func validateNoticeHeldSince(kind NoticeKind, heldSince *time.Time) error {
+	tells := kind == RefreshHeldNotice || kind == RefreshHeldAlertNotice
+	if !tells && heldSince != nil {
+		return fmt.Errorf("a %s notice carries the start of a held refresh; only a refresh-held or a refresh-held-alert notice does", kind)
+	}
+	if tells && (heldSince == nil || heldSince.IsZero()) {
+		return fmt.Errorf("a %s notice names the start of the hold it tells", kind)
+	}
+	return nil
+}
+
+func validateNoticeHeldIssue(kind NoticeKind, heldIssue string) error {
+	if heldIssue == "" {
+		return nil
+	}
+	if kind != RefreshHeldAlertNotice {
+		return fmt.Errorf("a %s notice names the issue of a held role; only a refresh-held-alert does", kind)
+	}
+	if !claim.IsIssueKey(heldIssue) {
+		return fmt.Errorf("a refresh-held-alert names the held issue %q, which is no issue key", heldIssue)
 	}
 	return nil
 }

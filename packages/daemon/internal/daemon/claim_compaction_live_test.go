@@ -830,15 +830,6 @@ type compactRun struct {
 	err error
 }
 
-func (r *claimCompactionLive) deliver(token claim.Token, task string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
-	}
-}
-
 func (r *claimCompactionLive) answeredTurn(token claim.Token, what string) {
 	r.t.Helper()
 	marker := what + "-" + randomSuffix(r.t)

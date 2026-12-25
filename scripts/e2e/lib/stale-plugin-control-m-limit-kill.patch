@@ -1,0 +1,65 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index 6fe2c82157..cf02d875a9 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -271,6 +271,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
+ 		}
+ 	}
+ 	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
++	// Control arm m-limit-kill: the limit past which a held replacement goes through.
++	sup.deps.RefreshHeldLimit = cfg.WorkerBackground
+ 	supervisionOf.holdReviewDeliveries(sup)
+ 	p.release.unmarked = sup.sendHeldTasks
+ 	return supervisionOf, nil
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 1cd1703a3c..0d28871b2a 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -492,6 +492,9 @@ type Deps struct {
+ 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+ 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
+ 	RefreshHeld             func(ctx context.Context, c Claim, held RefreshHeld)
++	// Control arm m-limit-kill: RefreshHeldLimit is `worker_background_hours`, past which a held
++	// replacement goes through.
++	RefreshHeldLimit time.Duration
+ 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
+ 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
+ 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 6d4d675e88..790ebd08de 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -4,6 +4,8 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"sync" // Control arm m-limit-kill: limitHeldSince's sync.Map.
++	"time" // Control arm m-limit-kill: the moment each launch was first held.
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -420,6 +422,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+ 		return false
+ 	}
++	// Control arm m-limit-kill: a hold that has stood past the limit since its launch was first
++	// held lets the replacement through, in place of the telling.
++	since, _ := limitHeldSince.LoadOrStore(fmt.Sprintf("%s:%d", m.claim.Token, m.claim.Generation), m.deps.Clock.Now())
++	if m.deps.Clock.Now().Sub(since.(time.Time)) > m.deps.RefreshHeldLimit {
++		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
++		return false
++	}
+ 	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
+ 	if tell := m.deps.RefreshHeld; tell != nil {
+ 		telling, cancel := m.bounded(ctx)
+@@ -444,6 +453,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 	return true
+ }
+ 
++// Control arm m-limit-kill: limitHeldSince is the moment each launch's replacement was first held,
++// keyed by the claim's token and its launch generation.
++var limitHeldSince sync.Map
++
+ func recordActivity(m *Machine, ctx context.Context, ev Event) error {
+ 	r := ev.(RequestActivity)
+ 	if m.deps.PutClaimActivity == nil {

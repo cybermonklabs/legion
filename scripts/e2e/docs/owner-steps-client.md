@@ -6,7 +6,7 @@
   `register_plan` with the architect's grant is taken, and `register_plan` and `stop_task` with an implementer's are refused `403 ARCHITECT_REQUIRED`;
   a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 HANDOFF_NOT_CURRENT_PHASE`, as a report of the phase `held`;
-  the pinned older plugin reads state during the turn its pane was in at upgrade, its report after the stop is refused, and its own registration is refused `409`;
+  the pinned older plugin reads state during the turn its pane was in at upgrade, its report after the stop is refused, and its own registration in that turn is taken with a new secret, launching nothing, since the relaunch waits for the turn's end;
   each host's own `legion` tool, Oh My Pi's and Claude Code's, finishes an implementer's step with one `handoff_complete` carrying its report, which the daemon writes as the Dispatch handoff record under the implementer's session and the tester's task carries, and the tester's `declare_wait` on the pull request's checks gives the issue's admission slot back until the fake GitHub settles them and the host's own phase reminder reports that news.
   No GitHub, no cluster
 
@@ -51,7 +51,7 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 | `control-client-plan-version-absent`, `client-register-plan` | `planRegister` with the architect's grant, version 1 of the first issue's `plan.md` | `200` with version 1 and one task `a` naming `implementer` and `tester` | the same call naming version 2, which Dispatch does not hold: `409 VERSION_NOT_IN_DISPATCH` |
 | `client-phase-worker-refused` | `planRegister` and `taskStop` with the implementer's grant | each `403 ARCHITECT_REQUIRED` | the architect's `200` above |
 | `client-return-to` | the tester's phase op `handoff_complete {verdict fail, return_to 1, report}` | taken; the issue stands in implementing and task `a`'s step 1 started a second time | `control-client-return-to-refused`: `return_to 2`, the tester's own place, is refused `409 RETURN_REFUSED` and the second issue stays in testing; its pass after that is taken |
-| `older-client-reads` | the fourth issue's tester, registered with the current daemon and recorded under the pinned client's contract before restart | the pinned client reads state using its own claim credential, exposes `planRegister` and `taskStop`, parses the held issue as held from testing, and gets `409 HANDOFF_NOT_CURRENT_PHASE` naming `held` on a stopped handoff; registration at its own contract is refused `409` | — |
+| `older-client-reads` | the fourth issue's tester, registered with the current daemon and recorded under the pinned client's contract before restart | the pinned client reads state using its own claim credential, exposes `planRegister` and `taskStop`, parses the held issue as held from testing, and gets `409 HANDOFF_NOT_CURRENT_PHASE` naming `held` on a stopped handoff; its own registration at its own contract, in its turn, is answered `200` with a new secret whose hash the store holds, at its launch's generation, with no launch and no charge | — |
 | `client-stop-task` | `taskStop` of task `a` with the architect's grant | `200 {}`, and the issue held `task-stopped` | task `zz`, which the plan does not hold: `404 TASK_NOT_FOUND` |
 | `client-stopped-report-refused` | the stopped task's tester's phase op `handoff_complete` | `409 HANDOFF_NOT_CURRENT_PHASE`, its message naming the phase `held` of the issue: the workflow core keeps no stopped state and reads a held task as a phase no role works | the second issue's taken pass |
 | `control-<host>-report-required` | the fifth issue (`omp`) or the sixth (`claude`), given the plan `implementer tester`, its gate opened and its pull request opened; the implementer's `handoff_complete` through the host's tool with no `report` | refused for want of its report: the issue stands in implementing, no tester was launched, and the record check of `<host>-one-call-completion` fails on it | — |
@@ -62,7 +62,7 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 
 Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
-- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
+- no historical daemon registers the older pane: the current daemon refuses a stale pane's first registration but lets an already registered pane finish its turn, and report that it runs nothing, before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
 
 - no Oh My Pi and no Claude Code process runs: each host's tool and reminder run in the script's own bun process, one call at a time, and the driver plays the session, reading the settlement off the tester's role topic and handing its key to the host's reminder as the host hands a delivery it injected.
 

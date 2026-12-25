@@ -344,3 +344,7 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && !holdsRole(held)
 }
+
+func waitsOnSuspendedOwner(lingers bool, held supervise.ClaimView) bool {
+	return !lingers && held.State == supervise.StateSuspended && !held.Released()
+}

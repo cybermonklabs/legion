@@ -4047,6 +4047,16 @@ type outboxClaimStore struct {
 	retirementMark int64
 }
 
+func takeSessions(t *testing.T, sup *supervisor, sessions ...string) {
+	t.Helper()
+	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
+	for _, s := range sessions {
+		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion", holder, supervise.RecordedHolds(s, "")); err != nil {
+			t.Fatalf("hold %s for %s, the claim that recorded it first: %v", s, holder, err)
+		}
+	}
+}
+
 func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4079,11 +4089,12 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	stored := s.claims[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if stored.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = stored.PodReplacement
 	}
+	c = withRowActivity(c, stored)
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()
@@ -4091,6 +4102,69 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 		hook(c)
 	}
 	return nil
+}
+
+// PutClaimActivity writes the five activity columns of token's claim and nothing else, by the
+// store's own rules (store.Store.PutClaimActivity): onto the row only while it records launch
+// generation, with the report's clock bounded to its receipt, and never over a newer report than
+// this one. A report of running work keeps the start of the stretch the recorded report is in,
+// or starts one where the recorded report said nothing runs. A dropped report that says nothing
+// runs, from inside the recorded stretch, moves the stretch's start to the recorded report's
+// moment and nothing else. It answers whether the row was at generation, which a report dropped
+// as older is too.
+func (s *outboxClaimStore) PutClaimActivity(_ context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
+	at := a.At.UTC()
+	if received := time.Now().UTC(); at.After(received) {
+		at = received
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known || c.Generation != generation {
+		return false, nil
+	}
+	if !c.ActivityAt.IsZero() && c.ActivityAt.After(at) {
+		if !a.BackgroundWork.Running && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(at) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
+		return true, nil
+	}
+	since := time.Time{}
+	if a.BackgroundWork.Running {
+		since = at
+		if c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() {
+			since = c.ActivityBackgroundSince
+		} else if c.ActivityBackground {
+			since = c.ActivityAt
+		}
+	}
+	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = at, a.BackgroundWork.Running, nil
+	c.ActivityBackgroundSince = since
+	if kinds := a.BackgroundWork.KnownKinds(); len(kinds) > 0 {
+		c.ActivityKinds = kinds
+	}
+	c.ActivityNextReminderAt = time.Time{}
+	if a.Phase.NextReminderAt != nil {
+		c.ActivityNextReminderAt = a.Phase.NextReminderAt.UTC()
+	}
+	s.claims[token] = c
+	return true, nil
+}
+
+// ClaimActivity is the report the row holds for launch generation of token's claim, and whether
+// it holds one, as the store answers it (store.Store.ClaimActivity): no report for a row at
+// another generation, a row whose launch has reported nothing, or a token no row holds.
+func (s *outboxClaimStore) ClaimActivity(_ context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
+		return supervise.ActivityReport{}, false, nil
+	}
+	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, BackgroundSince: c.ActivityBackgroundSince,
+		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
 func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
