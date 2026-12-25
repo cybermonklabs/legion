@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostTool, hostToolsBin, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
@@ -17,7 +17,7 @@ import { ownerCasesSet } from "./owner-cases";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
 import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { RunRow } from "./scored-runs-contracts";
-import { hostToolsBin, realGit } from "./tree-key-fixtures";
+import { realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
 const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -20,7 +21,7 @@ import (
 	"github.com/google/pprof/profile"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const clkTck = 100.0
@@ -462,7 +463,7 @@ type heapRead struct {
 
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	clk := clock.Real()
-	for next := clk.Now(); sleepUntilOn(ctx, clk, next); {
+	for next := clk.Now(); sleepUntil(ctx, next); {
 		var h heapRead
 		h.bytes, h.objects, h.err = heapLive(ctx, s.pprof)
 		h.at = clk.Now()
@@ -685,11 +686,52 @@ func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, 
 }
 
 type stat struct {
-	N   int     `json:"n"`
-	P50 float64 `json:"p50"`
-	P90 float64 `json:"p90"`
-	P99 float64 `json:"p99"`
-	Max float64 `json:"max"`
+	N     int     `json:"n"`
+	P50   float64 `json:"p50"`
+	P90   float64 `json:"p90"`
+	P95   float64 `json:"p95"`
+	P99   float64 `json:"p99"`
+	Max   float64 `json:"max"`
+	noP95 bool
+}
+
+// UnmarshalJSON reads a stat as summary.json holds it, marking one with no p95 (noP95).
+func (s *stat) UnmarshalJSON(b []byte) error {
+	type plain stat
+	var v struct {
+		plain
+		P95 *float64 `json:"p95"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*s = stat(v.plain)
+	if v.P95 == nil {
+		s.P95, s.noP95 = 0, true
+	} else {
+		s.P95 = *v.P95
+	}
+	return nil
+}
+
+// MarshalJSON writes a stat with no p95 (noP95) without one, so a summary.json written again (the
+// cgroup merge rewrites its replay block) does not turn it into a measured 0.
+func (s stat) MarshalJSON() ([]byte, error) {
+	type plain stat
+	if !s.noP95 {
+		return json.Marshal(plain(s))
+	}
+	return json.Marshal(struct {
+		plain
+		P95 *float64 `json:"p95,omitempty"`
+	}{plain: plain(s)})
+}
+
+func (s stat) measuredP95() float64 {
+	if s.noP95 {
+		return math.NaN()
+	}
+	return s.P95
 }
 
 func pct(sorted []float64, p float64) float64 {
@@ -705,7 +747,7 @@ func mkStat(xs []float64) stat {
 	}
 	ys := append([]float64(nil), xs...)
 	sort.Float64s(ys)
-	return stat{N: len(ys), P50: pct(ys, 50), P90: pct(ys, 90), P99: pct(ys, 99), Max: ys[len(ys)-1]}
+	return stat{N: len(ys), P50: pct(ys, 50), P90: pct(ys, 90), P95: pct(ys, 95), P99: pct(ys, 99), Max: ys[len(ys)-1]}
 }
 
 type resourcesSummary struct {

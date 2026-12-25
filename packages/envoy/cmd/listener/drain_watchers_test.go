@@ -48,23 +48,26 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			buckets := []string{bus.InterestBucket, bus.SessionBucket}
 			cacheWatcher := map[string]string{bus.InterestBucket: "interest registry", bus.SessionBucket: "session registry"}
 			holds := map[string]*testnats.ConsumerHold{}
-			deleted := map[string]string{}
+			deleted := map[string]deletedWatcher{}
+			if test.replaced {
+				listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
+			}
 			for _, bucket := range buckets {
 				stream := "KV_" + bucket
 				switch {
 				case test.lost:
 					holds[cacheWatcher[bucket]] = testnats.HoldConsumerLost(t, admin, stream, cacheWatcherConsumer(t, js, stream))
 				case test.replaced:
-					watcher := cacheWatcherConsumer(t, js, stream)
-					deleted[bucket] = watcher
-					if err := js.DeleteConsumer(t.Context(), stream, watcher); err != nil {
-						t.Fatalf("delete %s's watcher consumer %s: %v", bucket, watcher, err)
+					consumer := cacheWatcherConsumer(t, js, stream)
+					deleted[bucket] = deletedWatcher{stream: stream, consumer: consumer, watcher: cacheWatcher[bucket], warmUps: warmUpLines(listener, cacheWatcher[bucket])}
+					if err := js.DeleteConsumer(t.Context(), stream, consumer); err != nil {
+						t.Fatalf("delete %s's watcher consumer %s: %v", bucket, consumer, err)
 					}
 				}
 			}
 			if test.replaced {
 				for _, bucket := range buckets {
-					awaitReplacedConsumer(t, js, listener, instance, "KV_"+bucket, deleted[bucket])
+					awaitReplacedConsumer(t, js, listener, deleted[bucket])
 				}
 			}
 			if test.frozen {
@@ -232,11 +235,15 @@ func replacedByNATS(consumer *jetstream.ConsumerInfo) bool {
 	return consumer.Config.DeliverPolicy == jetstream.DeliverByStartSequencePolicy
 }
 
+func watcherConsumer(consumer *jetstream.ConsumerInfo) bool {
+	return !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy
+}
+
 func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) string {
 	t.Helper()
 	var watchers []string
 	for _, consumer := range streamConsumerInfos(t, js, stream) {
-		if !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy {
+		if watcherConsumer(consumer) {
 			watchers = append(watchers, consumer.Name)
 		}
 	}
@@ -246,21 +253,42 @@ func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) s
 	return watchers[0]
 }
 
-func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, instance, stream, deleted string) {
+type deletedWatcher struct {
+	stream, consumer, watcher string
+	warmUps                   int
+}
+
+func warmUpLines(listener *listenerProcess, watcher string) int {
+	return countRecords(listener, watcher+" cache warm-up", func(map[string]any) bool { return true })
+}
+
+func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, deleted deletedWatcher) {
 	t.Helper()
-	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the watcher's own under a new name once the listener's main connection was made again", func() (string, bool) {
-		_, remade := mainConnection(listener.Output.String(), instance)
-		for _, consumer := range streamConsumerInfos(t, js, stream) {
+	ctx := testwait.Context(t)
+	reading := "no listing answered"
+	by := testwait.Until(t, "a consumer on "+deleted.stream+" in the place of the watcher consumer "+deleted.consumer+" deleted from it: one of nats.go's, or the "+deleted.watcher+" watcher's own under a new name once the watcher stands on it", func() (string, bool) {
+		installed := warmUpLines(listener, deleted.watcher) > deleted.warmUps
+		consumers, err := bus.ListConsumers(ctx, js.Conn(), deleted.stream)
+		if err != nil {
+			if ctx.Err() != nil {
+				return reading + "; the listing the give-up ended: " + err.Error(), false
+			}
+			t.Fatalf("list %s's consumers: %v", deleted.stream, err)
+		}
+		listed := make([]string, 0, len(consumers))
+		for _, consumer := range consumers {
 			switch {
 			case replacedByNATS(consumer):
 				return "nats.go's ordered consumer " + consumer.Name, true
-			case remade && consumer.Name != deleted && !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy:
-				return "the watcher's own consumer " + consumer.Name + ", made again by the rewatch after the main connection was lost and made again, so this run does not judge nats.go's reset", true
+			case installed && consumer.Name != deleted.consumer && watcherConsumer(consumer):
+				return "the watcher's own consumer " + consumer.Name + ", made again by the listener, so this run does not judge nats.go's reset", true
 			}
+			listed = append(listed, consumer.Name+" ("+consumer.Config.DeliverPolicy.String()+", headers only "+strconv.FormatBool(consumer.Config.HeadersOnly)+")")
 		}
-		return "none of nats.go's, and none of the watcher's own under a new name; the listener's main connection was made again: " + strconv.FormatBool(remade), false
+		reading = "consumers [" + strings.Join(listed, ", ") + "]; the " + deleted.watcher + " watcher logged a warm-up since the delete: " + strconv.FormatBool(installed)
+		return reading, false
 	})
-	t.Logf("%s: the deleted watcher consumer %s was replaced by %s", stream, deleted, by)
+	t.Logf("%s: the deleted watcher consumer %s was replaced by %s", deleted.stream, deleted.consumer, by)
 }
 
 func consumersLeft(t *testing.T, js jetstream.JetStream, stream string) []string {

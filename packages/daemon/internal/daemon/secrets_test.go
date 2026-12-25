@@ -149,6 +149,46 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
+func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	project, _ := claim.ProjectToken("omp")
+	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
+	crashed, _ := claim.NewToken(project, "LEGION-3", claim.RoleArchitect)
+	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
+	keyDir := func(token claim.Token) string {
+		return runtime.SecretFilePath(stateDir, string(token)+"-agent_secrets")
+	}
+	for _, token := range []claim.Token{ended, crashed, live} {
+		writeFile(t, runtime.SecretFilePath(stateDir, string(token)))
+		for _, name := range []string{"key.pem", "registration.json"} {
+			writeFile(t, filepath.Join(keyDir(token), name))
+		}
+	}
+	liveLocator := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+
+	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
+	store.written(supervise.Claim{Token: ended})
+	store.written(supervise.Claim{Token: live, Locator: liveLocator})
+
+	want := []string{string(live), string(live) + "-agent_secrets", string(crashed), string(crashed) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after the claims' writes the secrets directory holds %v, want %v", got, want)
+	}
+
+	pruneAllBut(runtime.SecretsDir(stateDir), []supervise.Claim{{Token: crashed}, {Token: live, Locator: liveLocator}}, quietLogger())
+
+	want = []string{string(live), string(live) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after boot's prune the secrets directory holds %v, want %v", got, want)
+	}
+	for _, name := range []string{"key.pem", "registration.json"} {
+		if _, err := os.Stat(filepath.Join(keyDir(live), name)); err != nil {
+			t.Errorf("the live claim's %s: %v", name, err)
+		}
+	}
+}
+
 func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {

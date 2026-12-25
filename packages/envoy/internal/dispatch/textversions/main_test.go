@@ -9,6 +9,5 @@ import (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m, kindsTemplate, sweepTemplate, sizeTemplate, sweptSizeTemplate,
-		issuesTemplate, filledIssuesTemplate, staleTemplate, keptRoundTemplate))
+	os.Exit(storetest.Main(m))
 }

@@ -533,26 +533,37 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	answer := make(chan struct{})
-	github := newLimitedGitHub(t, named, func(http.ResponseWriter, string, int) bool {
+	job := goroutineHeader()
+	free := func() bool {
+		var recorded int64
+		for _, repo := range repos {
+			if recordsOn(w, repo) {
+				recorded++
+			}
+		}
+		n := inFlight.Load()
+		if n > repositoryReads || n+recorded == int64(len(repos)) {
+			return true
+		}
+		if n != repositoryReads {
+			return false
+		}
+		status, frames, found := goroutineDump(job)
+		return found && strings.HasPrefix(status, "chan send") && strings.Contains(frames, frameOf(eachRepository))
+	}
+	end := time.Now().Add(testwait.Remaining(t))
+	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
 		now := inFlight.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		<-answer
+		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
+			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
+		}
 		inFlight.Add(-1)
 		return false
 	})
-	var answering sync.Once
-	t.Cleanup(func() { answering.Do(func() { close(answer) }) })
 	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-	prepared := make(chan struct{})
-	go func() {
-		w.prepareAtStart(ctx)
-		close(prepared)
-	}()
-	testwait.Eventually(t, "GitHub holding repositoryReads reads of the first job at once", func() bool { return inFlight.Load() >= repositoryReads })
-	answering.Do(func() { close(answer) })
-	testwait.Receive(t, "the first job to return once GitHub answers", prepared)
+	w.prepareAtStart(ctx)
 	for _, repo := range repos {
 		if !recordsOn(w, repo) {
 			t.Fatalf("%s is not recorded on after the first job, want every repository the records name", repo)
@@ -598,9 +609,7 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -1896,7 +1897,7 @@ test("a board move then a header status change land in press order after an outa
   queryClient.setQueryData(projectIssuesQueryKey("CORE", []), [summary]);
   let moveCard: ((key: string, status: IssueStatus, index: number) => Promise<void>) | undefined;
   function Board(): null {
-    moveCard = useBoardMoves("CORE").moveCard;
+    moveCard = useBoardMoves("CORE", testBoardMoveView(queryClient, "CORE")).moveCard;
     return null;
   }
   const board = render(

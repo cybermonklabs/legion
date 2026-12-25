@@ -184,8 +184,12 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
-opens them in full, and Dispatch remembers that choice.
+Icebox and Done start folded, with their issue counts visible. They still take drops.
+**Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
+
+The Board loads the first 50 cards of every open column at once, whether or not the column is in
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -256,8 +260,9 @@ assignee, or on the project's default assignee while nobody holds the issue. Eve
 default, so every ask reaches somebody.
 Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
 who has signed in. For a limited member, the API accepts themselves, the project owner, or
-someone who has written or acted in that project. The web picker does not list people for
-limited members. An invitation alone does not make someone assignable.
+someone who wrote, acted, or was named on an item the member can read in that project.
+The web picker does not list people for limited members. An invitation alone does not make
+someone assignable.
 An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
@@ -361,8 +366,19 @@ is down, and again at once when Dispatch is reachable again; while Dispatch keep
 change with an error, or the change keeps failing on its way while the rest of Dispatch answers,
 the tries spread out, up to 30 seconds apart; when Dispatch answers that it is too busy and says
 how long to leave it, the page waits exactly that, for a change and for what the page reads alike.
-A change Dispatch is slow to finish is waited
-for and made once, and an upload still going up is never cut off, however long a slow link takes.
+A change Dispatch is slow to finish is waited for and made once. A try that gets no answer and
+shows no progress for 15 seconds is given up and made again under the same name. For an upload,
+progress is the browser sending more of the file, or Dispatch saying it has received more of it:
+the browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a
+slow link, so Dispatch's count is what keeps a slow upload going. While an upload shows no other
+progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
+grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
+not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
+reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
+process keeps that count for the uploads it receives itself, so where more than one Dispatch
+process serves the page, a slow upload can still be given up and tried again while it is going
+up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
+bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -428,11 +444,15 @@ stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
-  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge checks use the newest such
+  merge in each repository. A newer merge into a side branch does not change the comparison until
+  a pull request lands that work on the default branch. Each result carries the whole commit, the
+  reading its role recorded, whether that commit is one of the compared commits, and whether the
+  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier

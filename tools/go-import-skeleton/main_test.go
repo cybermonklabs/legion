@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// skeleton keeps what the go command reads to load a file's imports (the build constraint, the
-// package clause, every import and a cgo preamble) and drops the rest, so an edit below the imports
-// leaves the skeleton as it was.
 func TestSkeleton(t *testing.T) {
 	for _, tc := range []struct {
 		name, src, want string
@@ -47,8 +44,6 @@ func TestSkeleton(t *testing.T) {
 	}
 }
 
-// run writes the skeleton of each .go file and each go.mod whole at its path under out, from
-// arguments or from a parameter file, writes no other file, and refuses a path outside out.
 func TestRun(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {

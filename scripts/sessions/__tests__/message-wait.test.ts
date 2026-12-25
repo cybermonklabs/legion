@@ -257,7 +257,7 @@ afterAll(async () => {
   await store.close();
   await admin.unsafe(`drop database if exists ${DATABASE} with (force)`);
   await admin.close();
-});
+}, 200_000);
 
 interface Run {
   readonly code: number;

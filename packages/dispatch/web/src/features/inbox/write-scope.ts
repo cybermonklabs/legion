@@ -8,7 +8,13 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES, NO_FILTER_VALUE } from "../refs/routes";
+import {
+  INBOX_PRIORITY_VALUES,
+  INBOX_TYPE_VALUES,
+  INBOX_URGENCY_VALUES,
+  inboxFilterType,
+  NO_FILTER_VALUE,
+} from "../refs/routes";
 import { fieldNarrows, type InboxFilters, inFieldFilter } from "./grouping";
 import { type InboxListRow, threadType } from "./list-row";
 import { selectionKeepsThreads } from "./sections";
@@ -47,9 +53,11 @@ function chosen<T extends string>(
 }
 
 function scopeTypes(filters: InboxFilters): InboxThreadType[] | undefined {
-  const types = chosen(filters.type, INBOX_THREAD_TYPES);
-  if (types === undefined) return undefined;
-  return INBOX_THREAD_TYPES.every((type) => types.includes(type)) ? undefined : types;
+  const types = chosen(filters.type, INBOX_TYPE_VALUES);
+  if (types === undefined || INBOX_TYPE_VALUES.every((type) => types.includes(type))) {
+    return undefined;
+  }
+  return INBOX_THREAD_TYPES.filter((type) => types.includes(inboxFilterType(type)));
 }
 
 type ThreadRowValues = readonly string[] | "any";
@@ -57,7 +65,7 @@ type ThreadRowValues = readonly string[] | "any";
 const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, ThreadRowValues>> = {
   priority: { agent: [NO_FILTER_VALUE], reply: "any" },
   project: { agent: [NO_FILTER_VALUE], reply: "any" },
-  type: { agent: ["agent"], reply: INBOX_THREAD_TYPES.filter((type) => type !== "agent") },
+  type: { agent: [inboxFilterType("agent")], reply: INBOX_TYPE_VALUES },
   urgency: { agent: [NO_FILTER_VALUE], reply: [NO_FILTER_VALUE] },
 };
 

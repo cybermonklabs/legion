@@ -1,14 +1,25 @@
 package mergebot
 
-import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+type legacySnapshotChecksKey struct{}
 
 type SnapshotChecks struct {
-	Head                        string
-	Failed, Running, Successful []string
-	Statuses                    []string
+	Repo, Head                            string
+	Event                                 bool
+	Failed, Running, Successful, Statuses []string
 }
 
-func SnapshotChecksOf(pr mergewindow.PullRequest) SnapshotChecks {
-	return SnapshotChecks{Head: pr.ChecksHead, Failed: pr.FailedChecks, Running: pr.RunningChecks, Successful: pr.SuccessfulChecks,
-		Statuses: pr.StatusContexts}
+func withLegacySnapshotChecks(ctx context.Context, repo string, pull mergewindow.PullRequest) context.Context {
+	return context.WithValue(ctx, legacySnapshotChecksKey{}, SnapshotChecks{Repo: repo, Head: pull.ChecksHead,
+		Failed: pull.FailedChecks, Running: pull.RunningChecks, Successful: pull.SuccessfulChecks, Statuses: pull.StatusContexts, Event: pull.EventCIEvidence})
+}
+
+func LegacySnapshotChecks(ctx context.Context) SnapshotChecks {
+	checks, _ := ctx.Value(legacySnapshotChecksKey{}).(SnapshotChecks)
+	return checks
 }

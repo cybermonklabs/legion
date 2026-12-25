@@ -55,13 +55,6 @@ func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, f.podTrade(t, roleA), kA), roleA, person, project)
 }
 
-// TestASiblingRolesRefusedTradeLogsALineOfItsOwn: the trade a sibling role makes for another
-// role's session, refused because the registration is bound to another key, logs one WARN line of
-// its own naming the principal, the pod, the session, the key the registration is bound to and
-// the key the trade proved. writeError logs only a server error, so without it the broker's log
-// shows this refusal as it shows an expired grant or a registration not yet written. Neither
-// admitted trade logs it, and no line repeats the subject token.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault

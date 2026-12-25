@@ -5,23 +5,24 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 	t.Parallel()
-	spare := make([]model.BlockAttributeValue, 1, 128)
-	spare[0] = model.BlockAttributeValue{Name: "run", Value: "echo ok", Kind: "string"}
-	encoded := []model.BlockAttributeValue{{Name: "run", Value: strings.Repeat("x", 8192), Kind: "string"}}
+	spare := make([]blockwire.BlockAttributeValue, 1, 128)
+	spare[0] = blockwire.BlockAttributeValue{Name: "run", Value: "echo ok", Kind: "string"}
+	encoded := []blockwire.BlockAttributeValue{{Name: "run", Value: strings.Repeat("x", 8192), Kind: "string"}}
 	for _, tc := range []struct {
 		name       string
-		attributes []model.BlockAttributeValue
+		attributes []blockwire.BlockAttributeValue
 		heldBytes  int64
 	}{
 		{
 			name:       "spare attribute capacity",
 			attributes: spare,
-			heldBytes:  int64(cap(spare)) * int64(unsafe.Sizeof(model.BlockAttributeValue{})),
+			heldBytes:  int64(cap(spare)) * int64(unsafe.Sizeof(blockwire.BlockAttributeValue{})),
 		},
 		{
 			name:       "encoded attribute value",
