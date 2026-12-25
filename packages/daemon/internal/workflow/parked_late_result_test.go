@@ -148,13 +148,16 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 
 func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testing.T) {
 	t.Parallel()
-	lastLookEnded := func(rig *waitRig) {
-		rig.lastLook(waitChild)
-		rig.controllerMoves("backlog", 2)
-		rig.stands(waitChild, phase.Verifying, "backlog")
-		check := rig.check(waitChild)
-		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	lastLookEndedIn := func(parkedIn string) func(rig *waitRig) {
+		return func(rig *waitRig) {
+			rig.lastLook(waitChild)
+			rig.controllerMoves(parkedIn, 2)
+			rig.stands(waitChild, phase.Verifying, parkedIn)
+			check := rig.check(waitChild)
+			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+		}
 	}
+	lastLookEnded := lastLookEndedIn("backlog")
 	reopenedByAResult := func(rig *waitRig) {
 		rig.lastLook(waitChild)
 		rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
@@ -175,6 +178,8 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
 		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
+		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
+		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
 		{name: "a result opened it after a not-run close, then a person's done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
 	} {
