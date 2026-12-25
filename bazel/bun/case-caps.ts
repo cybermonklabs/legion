@@ -1,5 +1,6 @@
+import { dlopen, ptr } from "bun:ffi";
 import * as native from "bun:test";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { relative } from "node:path";
 
 type Registration = (...args: unknown[]) => unknown;
@@ -17,17 +18,39 @@ let activeScope: ScopeCaps | undefined;
 const path = process.env.LEGION_BUN_CAP_FILE;
 const workspace = process.env.LEGION_BUN_CAP_ROOT;
 if (!path || !workspace) throw new Error("Bun case caps: no declared cap fragment or workspace");
-const root = workspace;
+const root = realpathSync(workspace);
 const charges = process.env.LEGION_BUN_CAP_CHARGES;
 if (!charges) throw new Error("Bun case caps: no charge report path");
-const clock = process.hrtime.bigint.bind(process.hrtime);
+const darwin = process.platform === "darwin";
+const monotonicClockId = darwin ? 6 : 1;
+const { symbols: libc } = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+  clock_gettime: { args: ["i32", "ptr"], returns: "i32" },
+});
+const timespec = new DataView(new ArrayBuffer(16));
+const timespecPtr = ptr(timespec);
 const appendCharge = appendFileSync.bind(undefined, charges);
-const clocks = new Map<string, { rows: number; hooks: number; since: bigint }>();
+const clocks = new Map<string, { rows: number; hooks: number; since: bigint; charged: bigint }>();
+
+function clock(): bigint {
+  if (libc.clock_gettime(monotonicClockId, timespecPtr) !== 0) {
+    throw new Error("Bun case caps: clock_gettime(CLOCK_MONOTONIC) failed");
+  }
+  return timespec.getBigInt64(0, true) * 1_000_000_000n + timespec.getBigInt64(8, true);
+}
+
+native.afterAll(() => {
+  const lines = [];
+  for (const [file, state] of clocks) {
+    if (state.charged > 0n) lines.push(`[${JSON.stringify(file)},${state.charged}]\n`);
+  }
+  if (lines.length > 0) appendCharge(lines.join(""));
+  clocks.clear();
+});
 
 function charge(file: string, hook: boolean, delta: number): void {
   let state = clocks.get(file);
   if (!state) {
-    state = { rows: 0, hooks: 0, since: 0n };
+    state = { rows: 0, hooks: 0, since: 0n, charged: 0n };
     clocks.set(file, state);
   }
   const wasCharging = state.rows > 0 && state.hooks === 0;
@@ -37,7 +60,7 @@ function charge(file: string, hook: boolean, delta: number): void {
   if (charging !== wasCharging) {
     const now = clock();
     if (charging) state.since = now;
-    else appendCharge(`[${JSON.stringify(file)},${now - state.since}]\n`);
+    else state.charged += now - state.since;
   }
 }
 

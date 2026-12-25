@@ -76,6 +76,26 @@ run() (
   shift
   bash "$runner" bun - pkg --junit --case-cap-checker check script _main/bazel/bun/case-caps.ts -- bun run test --timeout=100 "$@"
 )
+
+write_fake_clock() {
+  cat > "$runfiles/_main/pkg/$1.test.ts" <<EOF
+import { afterEach, beforeAll, beforeEach, jest, test } from 'bun:test';
+beforeAll(() => $2, 90_000);
+beforeEach(() => { jest.useFakeTimers(); });
+afterEach(() => { jest.useRealTimers(); });
+test('fake clock does not charge a case for time it did not run', () => {
+  const date = jest.spyOn(Date, 'now').mockReturnValue(90_000_000);
+  const perf = jest.spyOn(performance, 'now').mockReturnValue(90_000_000);
+  try {
+    jest.advanceTimersByTime(70_000);
+  } finally {
+    perf.mockRestore();
+    date.mockRestore();
+  }
+});
+EOF
+}
+
 if [[ ${1:-} = --outside-live ]]; then
   write_hook() {
     cat > "$runfiles/_main/pkg/$1.test.ts" <<EOF
@@ -87,6 +107,8 @@ EOF
   write_hook hook65 65000
   write_hook hook59 59000
   write_hook fast 20
+  write_fake_clock fake65 'Bun.sleep(65_000)'
+  write_fake_clock fake-fast 'undefined'
   cat > "$runfiles/_main/pkg/module65.test.ts" <<'EOF'
 import { test } from 'bun:test';
 await Bun.sleep(65_000);
@@ -115,9 +137,11 @@ EOF
   outside_probe hook59 0 ./hook59.test.ts & within=$!
   outside_probe no-rows 1 ./fast.test.ts ./no-rows.test.ts --parallel=2 & no_rows=$!
   outside_probe overlap 1 ./overlap.test.ts & overlap=$!
+  outside_probe fake65 1 ./fake65.test.ts & fake=$!
   status=0
   outside_probe fast 0 ./fast.test.ts || status=1
-  for probe in "$hook" "$module" "$within" "$no_rows" "$overlap"; do wait "$probe" || status=1; done
+  outside_probe fake-fast 0 ./fake-fast.test.ts || status=1
+  for probe in "$hook" "$module" "$within" "$no_rows" "$overlap" "$fake"; do wait "$probe" || status=1; done
   [[ "$status" = 0 ]]
   printf '["","pkg/hook65.test.ts"]\t66\n' > "$runfiles/_main/seed.tsv"
   "$runfiles/check-real" --runner bun --target //pkg:mixed --bun-directory pkg \
@@ -193,6 +217,8 @@ if run retry --retry=1 > "$scratch/retry.log" 2>&1; then
   exit 1
 fi
 grep -F -- '--retry=1 is not allowed' "$scratch/retry.log"
+write_fake_clock fake-fast 'undefined'
+run fake-fast ./fake-fast.test.ts --timeout=60000
 printf 'test\nbun test && bun test\n' > "$runfiles/script"
 if run command > "$scratch/command.log" 2>&1; then
   echo 'the Bazel runner accepted a shell command instead of one literal Bun test' >&2

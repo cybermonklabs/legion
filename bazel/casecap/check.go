@@ -403,7 +403,11 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 		if err := visit(suite, nil, 1); err != nil {
 			return err
 		}
-		if err := observe(caseID([]string{"", file}), max(0, wall-float64(clock.charged)/1e9), true); err != nil {
+		charged := float64(clock.charged) / 1e9
+		if charged > wall+0.05 {
+			return fmt.Errorf("Bun charges %g s exceed the file time %s s for %q", charged, suite.Time, file)
+		}
+		if err := observe(caseID([]string{"", file}), max(0, wall-charged), true); err != nil {
 			return err
 		}
 	}

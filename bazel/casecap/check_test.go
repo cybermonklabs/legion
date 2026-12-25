@@ -102,6 +102,15 @@ func TestBunOutsideCaseCapIncludesFilesMissingFromJUnit(t *testing.T) {
 		"--bun-timings", timings, "--bun-charges", charges)
 }
 
+func TestBunOutsideCaseCapRejectsImpossibleCharges(t *testing.T) {
+	const report = `<testsuites name="bun test" tests="1">
+<testsuite name="a.test.ts" file="a.test.ts" time="65.058"><testcase name="one" file="a.test.ts" time="0.01"/></testsuite>
+</testsuites>`
+	timings, charges := bunClockFixture(t, `{"version":1,"files":{"a.test.ts":65058}}`, "[\"packages/example/a.test.ts\",72200000000]\n")
+	checkFixture(t, "bun", report, "", "exceed the file time", 2,
+		"--bun-timings", timings, "--bun-charges", charges)
+}
+
 func bunClockFixture(t *testing.T, timings, charges string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
