@@ -448,11 +448,15 @@ test("on a worker thread, no thread but the main one answers, whatever a worker 
 test("on a worker thread, a subagent gives the main thread 2 s to answer", async () => {
   resetEnvoySessionsForTests();
   const request: WorkerTask = {
-    kind: "asked-wait",
+    kind: "resolve-on-held-timers",
     transcript: scout.file,
     sessionID: scout.id,
   };
-  expect(await onWorkerThread(request)).toBe("[2000]");
+  expect(JSON.parse(await onWorkerThread(request))).toEqual({
+    asked: [2_000],
+    settledBeforeTimer: false,
+    session: "",
+  });
 });
 
 test("on both threads, an error reading the host's roster fails the resolution", async () => {

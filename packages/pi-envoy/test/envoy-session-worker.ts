@@ -1,4 +1,5 @@
 import { parentPort } from "node:worker_threads";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   createWorkerDirectReplyLink,
   recordEnvoySession,
@@ -9,8 +10,11 @@ import {
 } from "../src/envoy-session";
 
 export type WorkerTask =
-  | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
-  | { readonly kind: "asked-wait"; readonly transcript: string; readonly sessionID: string }
+  | {
+      readonly kind: "resolve" | "resolve-on-held-timers";
+      readonly transcript: string;
+      readonly sessionID: string;
+    }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-address" | "direct-received" | "direct-written" | "direct-close" }
   | {
@@ -37,19 +41,25 @@ async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
     case "resolve":
       return resolveEnvoySession(request.transcript, request.sessionID);
-    case "asked-wait": {
+    case "resolve-on-held-timers": {
       const real = globalThis.setTimeout;
-      const asked: (number | undefined)[] = [];
+      const held: { readonly run: () => void; readonly ms: number | undefined }[] = [];
       globalThis.setTimeout = ((run: () => void, ms?: number) => {
-        asked.push(ms);
-        return real(run, 0);
+        held.push({ run, ms });
       }) as unknown as typeof setTimeout;
       try {
-        await resolveEnvoySession(request.transcript, request.sessionID);
+        let settled = false;
+        const resolving = resolveEnvoySession(request.transcript, request.sessionID).finally(() => {
+          settled = true;
+        });
+        await turn();
+        const settledBeforeTimer = settled;
+        for (const timer of held) timer.run();
+        const session = await resolving;
+        return JSON.stringify({ asked: held.map(({ ms }) => ms), settledBeforeTimer, session });
       } finally {
         globalThis.setTimeout = real;
       }
-      return JSON.stringify(asked);
     }
     case "direct-start":
       received = Promise.withResolvers<string>();
