@@ -987,8 +987,50 @@ func (s *replacementTaskStore) RunningTaskBranches(_ context.Context, project, i
 	return slices.Clone(s.branches), nil
 }
 
-func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
+func TestTheLaunchAfterAReplacementRestoresTheTestersTaskCopy(t *testing.T) {
 	t.Parallel()
+	checkReplacementTaskCopy(t, workerSpec(t), ".sdk", "sdk.txt", ".awaiting-push")
+}
+
+func TestTheLaunchAfterAReplacementRestoresTheReviewersTaskCopy(t *testing.T) {
+	t.Parallel()
+	checkReplacementTaskCopy(t, testSpec(t, otherToken, claim.RoleReviewer, testTree), ".docs.2", "docs.txt", ".waiting-for-push")
+}
+
+func TestTheLaunchAfterAReplacementPassesBothRunningBranchesToWorkspaceInit(t *testing.T) {
+	t.Parallel()
+	store := &replacementTaskStore{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Store = store }))
+	spec := workerSpec(t)
+	original := g.spawn(spec)
+
+	issueBranch := "legion/" + testTree
+	store.mu.Lock()
+	store.branches = []string{issueBranch + ".docs.2", issueBranch + ".sdk"}
+	store.mu.Unlock()
+
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	replacement := g.relaunchOnNewPod(original, &spec)
+	pod := g.pod(original.Sandbox.Name)
+	if pod == nil || string(pod.UID) != replacement.Sandbox.PodUID {
+		t.Fatalf("the replacement launch recorded pod %s, got %+v", replacement.Sandbox.PodUID, pod)
+	}
+	at := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
+		return c.Name == "workspace-init"
+	})
+	if at < 0 {
+		t.Fatal("the replacement pod has no workspace-init container")
+	}
+	const want = "legion/LEGION-208.docs.2\nlegion/LEGION-208.sdk"
+	if got := envOf(pod.Spec.InitContainers[at])["LEGION_WORKSPACE_TASK_BRANCHES"]; got != want {
+		t.Errorf("replacement workspace-init gets running task branches %q, want %q", got, want)
+	}
+}
+
+func checkReplacementTaskCopy(t *testing.T, spec runtime.SpawnSpec, suffix, file, unpublishedSuffix string) {
+	t.Helper()
 	store := &replacementTaskStore{fakeStore: newFakeStore()}
 	g := newRig(t, nil, withOptions(func(o *Options) { o.Store = store }))
 	local := newInitRigOf(t, buildLegion(t), goldenOptions())
@@ -1011,26 +1053,23 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 
 	issueBranch := "legion/" + testTree
 	issueHead := publish(issueBranch, "issue.txt")
-	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
-	name := testerLoc.Sandbox.Name
-	if reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
-		t.Fatalf("tester and reviewer started in different issue pods: %s and %s", testerLoc.Sandbox.PodUID, reviewerLoc.Sandbox.PodUID)
-	}
+	originalLoc := g.spawn(spec)
+	name := originalLoc.Sandbox.Name
 	original, err := local.create(g.pod(name).Spec)
 	if err != nil {
 		t.Fatalf("allocate the original pod's disk: %v", err)
 	}
 
-	sdkBranch, docsBranch := issueBranch+".sdk", issueBranch+".docs.2"
-	sdkHead := publish(sdkBranch, "sdk.txt")
-	docsHead := publish(docsBranch, "docs.txt")
+	taskBranch := issueBranch + suffix
+	taskHead := publish(taskBranch, file)
 	publish(issueBranch+".finished", "finished.txt")
+	branches := []string{taskBranch, issueBranch + unpublishedSuffix}
+	slices.Sort(branches)
 	store.mu.Lock()
-	store.branches = []string{sdkBranch, docsBranch}
+	store.branches = branches
 	store.mu.Unlock()
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: tester.Claim, Locator: &testerLoc}, stillDue); err != nil {
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	local.delete(original)
@@ -1038,20 +1077,20 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 	g.commandsMu.Lock()
 	clear(g.wanted)
 	g.commandsMu.Unlock()
-	tester = nextGeneration(tester, tester.Generation+1)
-	tester.ResumeSessionFile = resumeSession
+	spec = nextGeneration(spec, spec.Generation+1)
+	spec.ResumeSessionFile = resumeSession
 	type resumeResult struct {
 		loc runtime.Locator
 		err error
 	}
 	resumed := make(chan resumeResult, 1)
 	go func() {
-		loc, err := g.r.Resume(g.ctx, &testerLoc, tester)
+		loc, err := g.r.Resume(g.ctx, &originalLoc, spec)
 		resumed <- resumeResult{loc: loc, err: err}
 	}()
 	g.pendingPod(name, initializing)
 	pod := g.pod(name)
-	if string(pod.UID) == testerLoc.Sandbox.PodUID {
+	if string(pod.UID) == originalLoc.Sandbox.PodUID {
 		t.Fatalf("the launch is still using the original pod %s", pod.UID)
 	}
 	replacement, err := local.start(pod.Spec)
@@ -1071,8 +1110,7 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 	}
 	for _, copy := range []struct{ dir, file, head string }{
 		{issue, "issue.txt", issueHead},
-		{issue + ".sdk", "sdk.txt", sdkHead},
-		{issue + ".docs.2", "docs.txt", docsHead},
+		{issue + suffix, file, taskHead},
 	} {
 		if _, err := os.Stat(copy.dir); err != nil {
 			t.Errorf("replacement init did not restore working copy %s: %v", copy.dir, err)
@@ -1096,15 +1134,14 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 	if _, err := os.Stat(issue + ".finished"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("replacement init left a working copy for the finished task: stat error %v", err)
 	}
-	g.update(pod, func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
-	g.connect(tester.Claim)
-	got := testwait.Receive(t, "the tester's resume after workspace init", resumed)
-	if got.err != nil || got.loc.Sandbox == nil || got.loc.Sandbox.PodUID != string(pod.UID) {
-		t.Fatalf("the tester resumed as %+v, error %v, want the replacement pod %s", got.loc, got.err, pod.UID)
+	if _, err := os.Stat(issue + unpublishedSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("replacement init left a working copy for the unpublished task: stat error %v", err)
 	}
-	g.connect(reviewer.Claim)
-	if loc := g.resumeNext(reviewerLoc, &reviewer); loc.Sandbox.PodUID != string(pod.UID) {
-		t.Fatalf("the reviewer resumed into %s, want the replacement pod %s", loc.Sandbox.PodUID, pod.UID)
+	g.update(pod, func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.connect(spec.Claim)
+	got := testwait.Receive(t, string(spec.Role)+" resume after workspace init", resumed)
+	if got.err != nil || got.loc.Sandbox == nil || got.loc.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the %s resumed as %+v, error %v, want the replacement pod %s", spec.Role, got.loc, got.err, pod.UID)
 	}
 }
 
