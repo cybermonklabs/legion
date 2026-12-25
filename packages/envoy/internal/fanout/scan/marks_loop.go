@@ -622,7 +622,7 @@ func (l *marksLoop) ownCopyBelow(key protocol.ContextKey, p protocol.Position) (
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	copies := l.copies[key]
-	for i := len(copies) - 1; i >= 0; i-- {
+	for i := range copies {
 		if c := copies[i]; c.source.StreamID == p.StreamID && c.source.Seq < p.Seq {
 			return c.mailbox, true
 		}
