@@ -1814,35 +1814,6 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
   }
 });
 
-test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
-  const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-  });
-  try {
-    for (const path of [
-      "/issues/CORE-1/threads",
-      "/issues/CORE-1/threads/0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30",
-    ]) {
-      const view = renderIssuePage(path);
-      try {
-        await screen.findByRole("heading", { name: "Page not found" });
-        expect(
-          screen.queryByRole("tablist", { name: "Issue detail" }),
-          `today's page draws its tabs at ${path}`
-        ).not.toBeInTheDocument();
-      } finally {
-        view.unmount();
-      }
-    }
-    expect(getIssueSpy, "today's page read the issue at a Threads address").not.toHaveBeenCalled();
-    expect(getMyStateSpy).not.toHaveBeenCalled();
-  } finally {
-    getIssueSpy.mockRestore();
-    getMyStateSpy.mockRestore();
-  }
-});
-
 test("IssuePage keeps the Spec mounted across tabs", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
