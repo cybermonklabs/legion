@@ -1,9 +1,12 @@
 package bus
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -59,9 +62,56 @@ func (c refusedConn) Write([]byte) (int, error) {
 
 func (refusedConn) SetDeadline(time.Time) error { return nil }
 
+// repliedThenClosedConn is a socket whose peer read the client's writes, sent replies, and closed:
+// reads return replies, then io.EOF, and the close refuses each write that begins with refused
+// (EPIPE), as a write after it would be.
+type repliedThenClosedConn struct {
+	net.Conn
+	replies *strings.Reader
+	refused []byte
+}
+
+func (c *repliedThenClosedConn) Read(b []byte) (int, error) { return c.replies.Read(b) }
+
+func (c *repliedThenClosedConn) Write(b []byte) (int, error) {
+	if bytes.HasPrefix(b, c.refused) {
+		return refusedConn{}.Write(b)
+	}
+	return len(b), nil
+}
+
+func (*repliedThenClosedConn) SetDeadline(time.Time) error { return nil }
+
+func (*repliedThenClosedConn) Close() error { return nil }
+
+// A peer that answers the connect's PING with a PING of its own and then its PONG, and closes, has
+// refused the PONG nats.go writes to its PING (readConnectReply). The connect through a bus dial
+// must end with that refusal: reported written, the refused PONG let nats.go read on to the peer's
+// PONG and return a connection on a closed socket with no error (Review2404big, 3 of 3 at
+// 95460f1f). It catches a severableConn that reports a refused PONG of the handshake written.
+func TestAConnectWhosePeerClosedOnTheClientsPongEndsWithThatRefusal(t *testing.T) {
+	t.Parallel()
+	peer := &repliedThenClosedConn{
+		replies: strings.NewReader("INFO {\"server_id\":\"peer\",\"version\":\"2.15.4\",\"proto\":1,\"max_payload\":1048576}\r\n" +
+			"PING\r\nPONG\r\n"),
+		refused: []byte("PONG\r\n"),
+	}
+	dial := func(context.Context, string, string) (net.Conn, error) { return peer, nil }
+	conn, err := nats.Connect("nats://127.0.0.1:4222", nats.SetCustomDialer(newSeverableDialer(dial)),
+		nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err == nil {
+		conn.Close()
+		t.Fatal("the connect returned a connection, and no error, on a socket whose peer's close refused the client's PONG")
+	}
+	if !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the connect ended with %v, want the refused PONG's %v", err, syscall.EPIPE)
+	}
+}
+
 // A bus socket reports written only a write of a plaintext connect's handshake that the peer's
-// close refused. A TLS record's write is returned as it failed: the bytes behind it are no NATS
-// protocol line. nats.go clears the handshake's deadline when the handshake ends
+// close refused, the CONNECT or the PING after it. A PONG's write and a TLS record's are returned
+// as they failed: nats.go reads past a refused PONG itself (readConnectReply), and a TLS record is no
+// NATS protocol line. nats.go clears the handshake's deadline when the handshake ends
 // (processConnectInit); from then on a refused write is returned as it failed, as is a handshake
 // write that failed for any other reason. It catches a severableConn that hides every refused
 // write, which would leave nats.go writing into a closed socket after it connected.
@@ -70,6 +120,9 @@ func TestABusSocketReportsWrittenOnlyAHandshakeWriteThePeersCloseRefused(t *test
 	conn := &severableConn{Conn: refusedConn{}, socket: refusedConn{}}
 	if n, err := conn.Write([]byte("PING\r\n")); err != nil || n != len("PING\r\n") {
 		t.Fatalf("a handshake write the peer's close refused = %d, %v; want it reported written", n, err)
+	}
+	if _, err := conn.Write([]byte("PONG\r\n")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("a PONG's write the peer's close refused = %v, want %v: nats.go reads past that refusal itself, and a PONG reported written lets a PONG the server sent before its close finish the connect", err, syscall.EPIPE)
 	}
 	if _, err := conn.Write([]byte{0x16, 0x03, 0x01, 0x00, 0x05}); !errors.Is(err, syscall.EPIPE) {
 		t.Fatalf("a TLS record's write the peer's close refused = %v, want %v", err, syscall.EPIPE)
