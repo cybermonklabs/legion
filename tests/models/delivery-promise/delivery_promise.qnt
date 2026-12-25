@@ -186,23 +186,23 @@ module promise {
     }
 
 
-  def profile: str = baseOf(env.profile)
-  def now: int = env.now
+  val profile: str = baseOf(env.profile)
+  val now: int = env.now
   def src(i: int): Src = stream[i - 1]
-  def items: List[Item] = mailbox.items
+  val items: List[Item] = mailbox.items
   def itemAt(q: int): Item = mailbox.items[q - 1]
   def proc(t: int): Proc = fanout.procs.get(t)
   def client(c: str): Client = clients.get(c)
-  def mboxFence: Fence = newestFence(mailbox.fences)
+  val mboxFence: Fence = newestFence(mailbox.fences)
   def fenceBefore(q: int): Fence = mailbox.fences.foldl(NO_FENCE, (f, g) => if (g.at < q) g else f)
   def holdsMboxFence(t: int): bool = mboxFence == { term: t, at: proc(t).fence }
-  def copyFence: Fence = newestFence(fanout.copyFences)
+  val copyFence: Fence = newestFence(fanout.copyFences)
   def copyFenceBefore(i: int): Fence = fanout.copyFences.foldl(NO_FENCE, (f, g) => if (g.at < i) g else f)
   def ownerAt(r: int): OwnerKey = fanout.ownerLog.foldl(fanout.ownerLog[0], (k, w) => if (w.rev <= r) w else k)
   def allowed(k: str): bool = env.budget.keys().contains(k) and env.budget.get(k) > 0
   def spend(k: str): Env = { ...env, budget: env.budget.set(k, env.budget.get(k) - 1) }
-  def fanoutRestoreAhead: bool = allowed("restore") and restoreForms(env.profile).contains("fanout")
-  def everything: Set[int] = 1.to(stream.length())
+  val fanoutRestoreAhead: bool = allowed("restore") and restoreForms(env.profile).contains("fanout")
+  val everything: Set[int] = 1.to(stream.length())
 
 
   pure def isContextRecord(e: Src): bool = e.kind == "register" or e.kind == "follow" or e.kind == "retire"
@@ -252,7 +252,7 @@ module promise {
 
   def held(i: int): bool = src(i).kind == "msg" and src(i).topic == "G" and freshness(i) == "pending"
 
-  def passRequired: bool = everything.exists(i => held(i))
+  val passRequired: bool = everything.exists(i => held(i))
 
 
   def recipient(p: Proc, c: str, i: int): bool = registeredIn(p.applied, c, i) and acceptsMsg(p.applied, c, i)
@@ -319,8 +319,8 @@ module promise {
 
   def setProc(t: int, p: Proc): Fanout = { ...fanout, procs: fanout.procs.set(t, p) }
 
-  def nextOwnerRev: int = fanout.lastOwnerRev + 2
-  def checkpointRev: int = fanout.lastOwnerRev + 1
+  val nextOwnerRev: int = fanout.lastOwnerRev + 2
+  val checkpointRev: int = fanout.lastOwnerRev + 1
 
   def ownerWritten(term: int, phase: str): Fanout =
     val k = { term: term, phase: phase, rev: nextOwnerRev }
@@ -655,7 +655,7 @@ module promise {
   def registrationOf(c: str): int = everything.fold(0, (m, j) => if (src(j).kind == "register" and src(j).ctx == c) max2(m, j) else m)
 
   // A scope change only widens scope, so N starts only on a registration that covers O's topic A.
-  def startNEnabled: bool =
+  val startNEnabled: bool =
     client("N").st == "idle" and registrationOf("N") > 0 and src(registrationOf("N")).topics.contains("A")
 
   action startN: bool =
@@ -701,9 +701,9 @@ module promise {
     env' = spend("takeover"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
   }
 
-  def stoppedProc: int = TERMS.fold(0, (m, u) => if (proc(u).role == "stopped") max2(m, u) else m)
+  val stoppedProc: int = TERMS.fold(0, (m, u) => if (proc(u).role == "stopped") max2(m, u) else m)
 
-  def fencedOut: bool = stoppedProc > 0 and TERMS.forall(u => proc(u).role != "active" and proc(u).role != "acquiring")
+  val fencedOut: bool = stoppedProc > 0 and TERMS.forall(u => proc(u).role != "active" and proc(u).role != "acquiring")
 
   def restarted(old: int, n: int, cur: int): Fanout = {
     ...ownerActivated(n),
@@ -784,7 +784,7 @@ module promise {
     env' = spend("expire"), stream' = stream, fanout' = fanout, clients' = clients, fate' = fate,
   }
 
-  def lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
+  val lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
 
   pure def restoreForms(p: str): Set[str] =
     val b = baseOf(p)
@@ -933,7 +933,7 @@ module promise {
   action systemStep: bool = any { environmentStep, fanoutStep, clientStep }
 
 
-  def fanoutBusy: bool =
+  val fanoutBusy: bool =
     TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
     fencedOut
 
@@ -941,7 +941,7 @@ module promise {
 
   def quiescentFor(s: str): bool = not(fanoutBusy) and CONTEXTS.forall(c => sessionOf(c) == s implies not(clientBusy(c)))
 
-  def settled: bool = SESSIONS.forall(s => quiescentFor(s))
+  val settled: bool = SESSIONS.forall(s => quiescentFor(s))
 
   def promiseFor(s: str): bool = everything.forall(i => eligible(s, i) implies fate.keys().contains((s, i)))
 
