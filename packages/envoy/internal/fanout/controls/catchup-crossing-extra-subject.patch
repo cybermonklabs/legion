@@ -6,11 +6,11 @@ It must fail TestTheCatchupAccountsImportsAreExactlyTheLayoutsRows:
 
 --- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
 +++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
-@@ -323,6 +323,7 @@
+@@ -333,6 +333,7 @@
  		Crossing{Into: SessionAccount, From: placement.Of(native.MailboxStream), Subject: native.SessionLivePrefix + ">", Delivered: true},
  		// INFRA-7057 spec v43's row (its line 441), which adds catch-up's response threshold R to v24's.
  		Crossing{Into: SessionAccount, From: ServingAccount, Subject: catchupSessionRequests, Served: true, ResponseThreshold: CatchupResponseThreshold},
 +		Crossing{Into: SessionAccount, From: ServingAccount, Subject: native.CatchupPrefix + "*.daemon.>", Served: true, ResponseThreshold: CatchupResponseThreshold},
  		Crossing{Into: SessionAccount, From: ServingAccount, Subject: catchupLiveFrames, Delivered: true, Served: true},
  	)
- 	crossings = append(crossings, markCrossings(fanoutAccount, placement)...)
+ 	crossings = append(crossings, markCrossings(fanoutAccount, placement, owners)...)

@@ -5,15 +5,16 @@ It must fail TestAMalformedPublicationIDIsRefused, then TestMarksVOwner9:
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -6,6 +6,7 @@
+@@ -6,7 +6,8 @@
  	"errors"
+ 	"maps"
  	"slices"
  	"strconv"
 +	"strings"
  	"sync/atomic"
  	"time"
  
-@@ -99,13 +100,8 @@
+@@ -102,13 +103,8 @@
  	var bad *native.ErrBadPublicationID
  	switch {
  	case errors.As(err, &bad):
