@@ -8231,7 +8231,7 @@ jq -e --arg i "$inst" --arg s "$restore_snapshot" '.instance.name == $i and .sna
   and $t.probe.ended_at <= $t["fills-after-multiply"].started_at
   and .meaning_graphs_dropped.indexes == ["meaning_vectors_p0_hnsw", "meaning_vectors_p1_hnsw"]
   and .meaning_graphs_dropped.sql == ["drop index public.\"meaning_vectors_p0_hnsw\"", "drop index public.\"meaning_vectors_p1_hnsw\""]
-  and (.meaning_graphs_dropped.listed_by | test("pg_inherits") and test("meaning_vectors") and test("_hnsw"))
+  and (.meaning_graphs_dropped.listed_by | test("pg_inherits") and test("meaning_vectors") and test("pg_am") and test("hnsw"))
   and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on"}
   and .build_started_at == "2026-12-19T10:00:00Z" and ((has("graph_wait_estimate") or has("graph_wait_measured") or has("first_wave_replay_start")) | not)
   and .frozen_at >= ([.steps[] | select(.step == "checkpoint")][0].ended_at) and (.frozen_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"))

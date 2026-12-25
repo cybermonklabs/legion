@@ -857,8 +857,8 @@
 #       background build, and failures, each failure line in order; a build still
 #       running at that bound stops prepare, naming it, before anything past the
 #       fill. Then dispatch-fill stopped and deleted (fill), where a fill paused for a backup stops
-#       prepare before that server starts; every meaning graph its pass built, each index named
-#       <partition>_hnsw on a partition of meaning_vectors, dropped, the list, its query and each
+#       prepare before that server starts; every meaning graph its pass built, each HNSW index
+#       on a partition of meaning_vectors, dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
 #       instance, PART-m1, which the sweeper deletes
 #       12 hours on (clone-m1). Then two sides at once, of which a failure of either stops prepare
@@ -9853,7 +9853,7 @@ prepare_m1_join() {
   PREPARE_M1=""
 }
 
-PREPARE_GRAPHS_SQL="select ic.relname from pg_inherits inh join pg_class pc on pc.oid = inh.inhrelid join pg_index ix on ix.indrelid = pc.oid join pg_class ic on ic.oid = ix.indexrelid where inh.inhparent = 'public.meaning_vectors'::regclass and ic.relname = pc.relname || '_hnsw' order by 1"
+PREPARE_GRAPHS_SQL="select ic.relname from pg_inherits inh join pg_class pc on pc.oid = inh.inhrelid join pg_index ix on ix.indrelid = pc.oid join pg_class ic on ic.oid = ix.indexrelid join pg_am am on am.oid = ic.relam where inh.inhparent = 'public.meaning_vectors'::regclass and am.amname = 'hnsw' order by 1"
 
 prepare_drop_meaning_graphs() {
   local started log=$RUN_DIR/logs/prepare-drop-meaning-graphs.log names idx rc=0
