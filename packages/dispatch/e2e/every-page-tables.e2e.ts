@@ -46,7 +46,7 @@ import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type BrowserContext, expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const EVERY_PAGE_TABLES_FILE = new URL(
@@ -168,13 +168,14 @@ async function pageReads(
       COMPACT_QUERY
     );
     expect(compactShell, `${address}: whether the shell is the compact one`).toBe(compact);
-    await expect
-      .poll(() => sockets.received.includes("events_start"), {
-        message: `${address} never started its event feed: no events_start reached its live socket`,
-        timeout: 30_000,
-      })
-      .toBe(true);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      expect
+        .poll(() => sockets.received.includes("events_start"), {
+          message: `${address} never started its event feed: no events_start reached its live socket`,
+          timeout: 30_000,
+        })
+        .toBe(true)
+    );
     const views = new Map<string, LiveSubscribe>();
     for (const frame of sockets.sent) {
       if (frame.type === "subscribe" && !views.has(frame.view.kind)) {
