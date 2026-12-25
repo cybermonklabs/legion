@@ -1410,6 +1410,9 @@ It writes it through `eventline.APIError`, which takes the caller's name, the AP
 `family` is the request's subject after `$JS.API.` up to its stream or consumer name (`CONSUMER.INFO`, `STREAM.MSG.GET`), `code` the error code (10014 for a missing consumer) and `caller` the function that handled the answer, as `census -jsapi` names it ("The tools that check the lines", below).
 A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `sentAgainOn`'s reads.
 A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `subjectListed` and `lastOnSubject`.
+A subscribe that binds a durable without `SkipConsumerLookup` reads the consumer inside nats.go's `Subscribe` or `PullSubscribe`, which returns that read's API error, so the function that subscribes writes its line as `CONSUMER.INFO`: `bind` in the bus and `RunnerConsumer.Bind`.
+After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and returns that read's error, and writes its line as `CONSUMER.INFO` too.
+Where that second read finds no consumer or no stream, nats.go sends the create and returns the create's answer: `refusalReads.AddConsumer` leaves an answer of no such consumer or no such stream to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`, since the error does not say which of the two requests it answers.
 These answers write no line:
 
 - an answer with no error, and a transport error, which carries no code;
@@ -1420,7 +1423,7 @@ These answers write no line:
 
 - the answer to a key-value write, which is a publish acknowledgement, not an API answer, and the answer to a body's put, whose one error carries its publishes' acknowledgements and also the answers to nats.go's own read of the object's meta and its purges of the object's chunks (`obs.Put`), so no line can name an API answer of it alone;
 
-- an answer that nats.go handles inside itself, such as a durable bind's own consumer read inside `Subscribe`, which reaches no call site;
+- an answer that nats.go handles inside itself and does not return, which reaches no call site: the answer of no such consumer or no such stream to the read inside nats.go's `AddConsumer`, on which it sends the create;
 
 - the answer to a call of one of this module's own interfaces whose implementation writes the line itself: the caller writes none, since that would be a second line for one answer.
 
@@ -1586,7 +1589,7 @@ The `TestTheQueryFiles` tests (`internal/linequery`) hold each file's counting a
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
 It type-checks the non-test files of every package the listener, Dispatch, the intake receiver and the daemon build, and takes as a site each call, outside a request helper's or a wrapper's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes, pulls and a subscription's `Unsubscribe` left out, but a key-value watcher's `Stop` in, since it deletes the consumer nats.go made for the watch), of a bus request helper or wrapper method, of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
-A site passes where a call of `eventline.APIError` or `eventline.APIErrorCode` in its own function, with a constant caller spelled as the census names that function (`Recv.Method` for a method, the function's name otherwise), covers it, or where `jsapi-exceptions.txt` beside the command names the site with the reason its answer gets no line there: nats.go handles the answer itself, the answer is a publish acknowledgement (a key-value write) or a body's put, whose one error carries nats.go's own meta read and purge answers with its publishes' acknowledgements, or the function forwards the answer unread to a caller whose site writes it.
+A site passes where a call of `eventline.APIError` or `eventline.APIErrorCode` in its own function, with a constant caller spelled as the census names that function (`Recv.Method` for a method, the function's name otherwise), covers it, or where `jsapi-exceptions.txt` beside the command names the site with the reason its answer gets no line there: the answer is a publish acknowledgement (a key-value write) or a body's put, whose one error carries nats.go's own meta read and purge answers with its publishes' acknowledgements, or the function forwards the answer unread to a caller whose site writes it.
 The census prints `MISSING` for any other site.
 A line helper call covers the nearest site that starts before the call ends and that no other call covers, so a function with two sites needs two calls, and a site inside the call's own arguments is covered by it; it also covers each earlier such site that lies, beside each site the call covers, in another arm of one `if` or `switch`, since only one arm's request is sent.
 The census reads no family from a line helper call, so a reader of the census holds each site to its own family.

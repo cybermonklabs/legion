@@ -169,15 +169,24 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		_, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
 		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 		switch {
-		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+		case consumerOrStreamMissing(err):
 			return r.UpdateConsumer(stream, cfg, opts...)
 		case err != nil:
 			return nil, eventline.Written(err)
 		}
-		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
+		info, err := refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
 		})
+		if consumerOrStreamMissing(err) {
+			return info, err
+		}
+		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
+		return info, eventline.Written(err)
 	})
+}
+
+func consumerOrStreamMissing(err error) bool {
+	return errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound)
 }
 
 func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
