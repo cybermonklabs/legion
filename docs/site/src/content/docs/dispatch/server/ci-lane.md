@@ -23,20 +23,19 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
   A head is a commit a pull request points to; it reads whole when the record can show all of its CI.
-
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
-  It keeps both legacy polling loops where NATS and a GitHub App key are configured.
-  This remains the default until `ci-lane serve`.
+  The results routes, the check-state settler and the merge bot's gate read each check CI proves from the record alone, and the merge window reads its view of a head's checks from it.
+  The dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole, and reads GitHub for any other head.
+  No Dispatch process answers a listener's verify request, so a listener with `ENVOY_CI_VERIFY` on announces no head's checks: run every listener with it off.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
 ## Activations and suspensions
 
-An activation (INFRA-7179 spec v25) is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
+An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
 You record it with `ci-lane activate` once that holds.
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
-After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it (INFRA-7179 spec v26; [CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
+After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
 Record an activation when the copies are first turned on, and again at the end of each interval in which the lane did not carry every delivery:
 
@@ -165,12 +164,11 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
-   This changes serving only; copies still arrive and the intake still stores them.
+1. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+2. Only then turn the copies off, or roll the listener back.
 
-3. Only then turn the copies off, or roll the listener back.
+While the lane is suspended, no head reads whole, so every check CI proves reads unread: the results routes answer it `read_failed`, and neither the merge window nor the merge bot's gate counts it as passed.
 
 ## Recovery
 
@@ -185,17 +183,6 @@ When the copies are to carry every delivery again:
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
-
-5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
-   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
-   Keep verification on until the guarded listener is deployed:
-   the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
-
-6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
-   This switches the results endpoints, check-state settling, merge decisions and the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
-   The proxy answers a head's check runs and workflow runs from it where the record reads the head whole, and reads GitHub for any other head.
-   A new activation does not inherit the switch.
-   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
 ## An outage nobody planned
 

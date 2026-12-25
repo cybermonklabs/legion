@@ -80,15 +80,13 @@
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
 // Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// architecture_import and delivery_reconcile in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
+// All three loops are off without the App private key. Webhook redelivery also requires NATS.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.

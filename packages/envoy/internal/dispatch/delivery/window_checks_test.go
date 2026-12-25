@@ -152,8 +152,8 @@ func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head
 	return evidence
 }
 
-// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
-func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
+// The window never takes the view an older build wrote from the listener's record as evidence.
+func TestTheWindowReadsOnlyTheEventCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedWindowRepository(t, ctx, pool)
@@ -171,14 +171,10 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 		}
 		return read.PullRequests[i].Facts
 	}
-	older := facts()
-	if older.ChecksHead != "h1" || !slices.Equal(older.FailedChecks, []string{"build"}) {
-		t.Fatalf("legacy mode does not read the legacy failure: %+v", older)
-	}
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	if missing := facts(); missing.ChecksHead != "" || len(missing.FailedChecks) != 0 ||
 		!slices.Contains(missing.Unread, mergewindow.UnreadChecks) {
-		t.Fatalf("event mode fell back to legacy without an event view: %+v", missing)
+		t.Fatalf("the window read an older build's view without an event view: %+v", missing)
 	}
 	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 1, "success"}))
 	lane := facts()
@@ -278,7 +274,7 @@ func newEventWindowTest(t *testing.T) *eventWindowTest {
 	w := &eventWindowTest{t: t, pool: pool, ctx: ctx, sha: repairSHA(811), at: time.Now().UTC().Truncate(time.Second), epoch: 1}
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, w.sha)
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	return w
 }
 

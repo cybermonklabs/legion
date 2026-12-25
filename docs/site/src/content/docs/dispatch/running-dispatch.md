@@ -583,7 +583,7 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` reports three background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
@@ -597,7 +597,6 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
   deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -606,9 +605,8 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All four are `off` without the App's private key;
-    `webhook_redelivery` and `ci_reconcile` are also `off` without NATS. In event serving,
-    `ci_reconcile` is `off` even when both are configured.
+  - `off`: this server does not run the read. All three are `off` without the App's private key;
+    `webhook_redelivery` is also `off` without NATS.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -653,8 +651,6 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
-  Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
   fails, a project's default repository is one the App is not installed on or whose App
@@ -840,7 +836,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_results_repair` (the delivery reconcile's CI-results repair),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -848,9 +844,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
-  intakes), `results` (results reads, including check-run listings only in legacy serving),
-  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
-  itself) and `other` (a call no part of Dispatch names, which none makes).
+  intakes), `results` (results reads), `proxy` (the GitHub proxy), `api` (every other route of
+  the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch names,
+  which none makes).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -1104,9 +1100,8 @@ first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Timer loops, including the [HNSW freeze](#hnsw-heap-freezing) and the legacy CI reconcile, record each pass in `duty_passes` under a named session-level advisory lease.
+Timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-The lease pool also reserves the legacy CI verify loop's own lease, even when the server is serving the event-fed CI record and runs neither legacy loop.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 

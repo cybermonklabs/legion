@@ -6,19 +6,16 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -42,36 +39,6 @@ func openVerifyingStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *
 func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, ttl time.Duration) *Store {
 	t.Helper()
 	return openStore(t, conn, WithTTL(ttl), WithVerify(true), WithClock(stampsOn(t, fake)))
-}
-
-func newVerifyWatch(t *testing.T) *VerifyWatch {
-	t.Helper()
-	requests := NewVerifyWatch(logging.New("writer"))
-	ended := testwait.Context(t)
-	t.Cleanup(func() { requests.End(ended) })
-	return requests
-}
-
-func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
-	t.Helper()
-	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
-	if _, err := s.requestVerify(t.Context(), st.head(), 1, id.New()); err != nil {
-		t.Fatalf("write a verify request: %v", err)
-	}
-	return st
-}
-
-func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writer {
-	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t), append([]WriterOption{WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}, opts...)...)
-	if err != nil {
-		t.Fatalf("open a writer: %v", err)
-	}
-	return writer
 }
 
 func readyHead(t *testing.T, s *Store, caches ...*Store) {
@@ -151,17 +118,17 @@ func storedRequest(t *testing.T, s *Store) uint64 {
 	return revision
 }
 
-func answer(t *testing.T, writer *Writer, revision uint64, caches ...*Store) {
+func answer(t *testing.T, writer *Store, revision uint64, caches ...*Store) {
 	t.Helper()
-	if _, err := writer.MarkVerified(context.Background(), verifyHead, revision, streamOf(t, writer)); err != nil {
+	if _, err := writeAnswer(context.Background(), writer, verifyHead, revision, streamOf(t, writer)); err != nil {
 		t.Fatalf("mark verified at %d: %v", revision, err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.VerifiedRev >= revision }, caches...)
 }
 
-func streamOf(t *testing.T, writer *Writer) int64 {
+func streamOf(t *testing.T, writer *Store) int64 {
 	t.Helper()
-	stream, err := streamIdentity(testnats.Context(t), writer.store.kv())
+	stream, err := streamIdentity(testnats.Context(t), writer.kv())
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
@@ -183,7 +150,7 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	now := fake.Now().UnixMilli()
@@ -207,69 +174,6 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 	}
 }
 
-func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := verifyFake()
-	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
-	writerClock, steps, start := onBackoffFake(writer.store)
-	readyHead(t, s)
-	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
-	read := asked(t, z)
-
-	var once sync.Once
-	attempts := 0
-	var dropped bool
-	var rewritten error
-	writer.store.casHook = func(string) {
-		attempts++
-		once.Do(func() {
-			fake.Advance(verifyTimeout)
-			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
-			wait, held := waiting(z)
-			if !held {
-				dropped = true
-				return
-			}
-			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation, wait.claimID)
-		})
-	}
-	stream := streamOf(t, writer)
-	var marked error
-	drive(t, writerClock, steps, start, func() {
-		_, marked = writer.MarkVerified(context.Background(), verifyHead, read, stream)
-	})
-	if dropped {
-		t.Fatal("the claim refresh dropped the verify wait")
-	}
-	if rewritten != nil {
-		t.Fatalf("rewrite the request under the same claim: %v", rewritten)
-	}
-	if marked != nil {
-		t.Fatalf("mark verified: %v", marked)
-	}
-	writer.store.casHook = nil
-	if attempts < 2 {
-		t.Fatalf("the answer was written in %d attempts; the test needs its first to lose", attempts)
-	}
-	if again, stored := asked(t, z), storedRequest(t, s); again != read || stored <= read {
-		t.Fatalf("after the interleaved rewrite the listener waits at %d and the bucket's request is at %d, want the original wait at %d and a newer stored request", again, stored, read)
-	}
-	st, _ := recordRunsStored(t, s)
-	if st.VerifiedRev != read {
-		t.Fatalf("the retried answer wrote VerifiedRev %d, want the revision read, %d", st.VerifiedRev, read)
-	}
-
-	later := fake.Now().UnixMilli()
-	waitHeadCached(t, func(st State) bool { return st.VerifiedRev == read && st.Claim != nil }, s)
-	z.pass(t.Context(), pub, logging.New("test"), later)
-	if pub.count() != 1 {
-		t.Fatalf("the retried answer, at the claim's request %d, published %d settlements after the request's timeout, want 1", read, pub.count())
-	}
-}
-
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -287,7 +191,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn)
+			writer := unwatchedStore(t, conn, nil)
 			mergeWindow := recordRunsCheck("merge-window", 2, "completed", tc.mergeWindow, "2026-11-22T00:06:00Z")
 			mergeWindow.AppID = "5341305"
 			for _, run := range []contracts.CIObservation{
@@ -366,48 +270,12 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 	}
 }
 
-func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s := openVerifyingStore(t, conn, verifyFake())
-	writer := dispatchWriter(t, conn)
-	readyHead(t, s)
-	st, _ := recordRunsStored(t, s)
-	claimID := id.New()
-	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
-	if err != nil {
-		t.Fatalf("write the request: %v", err)
-	}
-	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
-	if err != nil {
-		t.Fatalf("write the newer request: %v", err)
-	}
-
-	if err := writer.DoneVerifying(context.Background(), verifyHead, answered); err != nil {
-		t.Fatalf("done verifying the answered request: %v", err)
-	}
-	requests, err := writer.VerifyRequests(context.Background())
-	if err != nil {
-		t.Fatalf("list the requests: %v", err)
-	}
-	if len(requests) != 1 || requests[0].Revision != newer || requests[0].Head != verifyHead {
-		t.Fatalf("the requests after the answered one's delete are %+v, want the newer one at %d", requests, newer)
-	}
-
-	if err := writer.DoneVerifying(context.Background(), verifyHead, newer); err != nil {
-		t.Fatalf("done verifying the newer request: %v", err)
-	}
-	if requests, err = writer.VerifyRequests(context.Background()); err != nil || len(requests) != 0 {
-		t.Fatalf("the requests after both were answered are %+v (%v), want none", requests, err)
-	}
-}
-
 func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
 	a, b := openVerifyingStore(t, conn, fake), openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, a, b)
 	za, pubA := testSummarizer(a, 0), &recPub{}
 	zb, pubB := testSummarizer(b, 0), &recPub{}
@@ -460,7 +328,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logs := &logtest.Buffer{}
@@ -471,7 +339,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	requested := asked(t, z)
 	for i := 1; i <= 3; i++ {
 		if i == 3 {
-			if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+			if err := deleteVerifyRequest(context.Background(), writer, verifyHead, requested); err != nil {
 				t.Fatalf("delete the request unanswered: %v", err)
 			}
 		}
@@ -566,12 +434,12 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 	storeConn := bustest.Connect(t, url)
 	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn, fake)
-	writer := dispatchWriter(t, writerConn)
+	writer := unwatchedStore(t, writerConn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 	answer(t, writer, asked(t, z), s)
-	return s, storeConn, z, pub, writer.store
+	return s, storeConn, z, pub, writer
 }
 
 func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
@@ -580,7 +448,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	ctx := context.Background()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
@@ -592,7 +460,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logger := logging.New("test")
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
-	requests, err := writer.VerifyRequests(ctx)
+	requests, err := listVerifyRequests(ctx, writer)
 	if err != nil || len(requests) != 1 {
 		t.Fatalf("the old bucket's requests are %+v (%v), want the head's one", requests, err)
 	}
@@ -620,13 +488,6 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	current := streamOf(t, writer)
 	if current == stale.Stream {
 		t.Fatalf("the recreated bucket kept the old stream's identity %d", current)
-	}
-
-	if _, err := writer.MarkVerified(ctx, verifyHead, stale.Revision, stale.Stream); err == nil {
-		t.Fatalf("an answer read at %d in the old bucket was written into the new one", stale.Revision)
-	}
-	if st, _ := recordRunsStored(t, s); st.VerifiedRev != 0 {
-		t.Fatalf("the new bucket's record holds VerifiedRev %d after a refused answer", st.VerifiedRev)
 	}
 
 	for _, stamp := range []struct {
@@ -665,52 +526,13 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	}
 }
 
-func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	ctx := context.Background()
-	s := openStore(t, conn)
-	writer := dispatchWriter(t, conn)
-	writerClock, steps, start := onBackoffFake(writer.store)
-	if err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-	attempts := 0
-	writer.store.casHook = func(string) {
-		attempts++
-		if attempts == 1 {
-			if err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
-				t.Errorf("the write that lands between the batch's read and its write: %v", err)
-			}
-		}
-	}
-	var err error
-	drive(t, writerClock, steps, start, func() {
-		_, err = writer.RecordRuns(ctx, []contracts.CIObservation{
-			recordRunsCheck("ci-ok", 7, "queued", "", "2026-11-22T00:07:00Z"),
-			recordRunsCheck("lint", 11, "completed", "success", "2026-11-22T00:07:30Z"),
-		})
-	})
-	writer.store.casHook = nil
-	if err != nil || attempts < 2 {
-		t.Fatalf("RecordRuns = %v in %d attempts; want it written after losing its first compare-and-swap", err, attempts)
-	}
-	st, _ := recordRunsStored(t, s)
-	if got := st.Checks["ci-ok"]; got.CheckRunID != 9 || got.Status != "completed" {
-		t.Fatalf("ci-ok is %+v, want run 9 completed: the retried batch's older run replaced the newer one", got)
-	}
-	if got := st.Checks["lint"]; got.CheckRunID != 11 {
-		t.Fatalf("lint is %+v, want run 11: the retried batch lost a run", got)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logs := &logtest.Buffer{}
@@ -768,7 +590,7 @@ type verifyRun struct {
 	start         time.Time
 	seen          map[uint64]bool
 	claims, stops []time.Duration
-	dispatch      *Writer
+	dispatch      *Store
 	giveUps       int
 }
 
@@ -791,7 +613,7 @@ func (run *verifyRun) until(offset time.Duration) {
 			run.seen[wait.generation] = true
 			run.claims = append(run.claims, at.Sub(run.start))
 			if run.dispatch != nil && len(run.claims) <= run.giveUps {
-				if err := run.dispatch.DoneVerifying(context.Background(), verifyHead, asked(run.t, run.z)); err != nil {
+				if err := deleteVerifyRequest(context.Background(), run.dispatch, verifyHead, asked(run.t, run.z)); err != nil {
 					run.t.Fatalf("delete the request of the episode that began at %v unanswered: %v", at.Sub(run.start), err)
 				}
 			}
@@ -808,7 +630,7 @@ func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublis
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStoreWithTTL(t, conn, fake, 24*time.Hour)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	run := newVerifyRun(t, s, fake)
 	run.dispatch, run.giveUps = writer, 5
@@ -837,7 +659,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	fake.Advance(time.Hour)
 	run := newVerifyRun(t, s, fake)
@@ -875,19 +697,19 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 	const statusAt = "2026-11-22T00:05:30Z"
 	for _, tc := range []struct {
 		name   string
-		change func(t *testing.T, s *Store, statuses *Writer)
+		change func(t *testing.T, s *Store, statuses *Store)
 		back   bool
 		want   int
 	}{
 		{name: "no observation in between", want: 1},
-		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Writer) {
+		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Store) {
 			if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 		}},
-		{name: "a status goes failure and back to success", back: true, change: func(t *testing.T, _ *Store, statuses *Writer) {
+		{name: "a status goes failure and back to success", back: true, change: func(t *testing.T, _ *Store, statuses *Store) {
 			for _, state := range []string{"failure", "success"} {
-				if changed, err := recordStatus(t, statuses.store, h.status("ci/build", state, statusAt)); err != nil || !changed {
+				if changed, err := recordStatus(t, statuses, h.status("ci/build", state, statusAt)); err != nil || !changed {
 					t.Fatalf("record the status %s: changed %v, %v", state, changed, err)
 				}
 			}
@@ -898,10 +720,10 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn)
-			statuses := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, clocktest.New(fake.Now()))))
+			writer := unwatchedStore(t, conn, nil)
+			statuses := unwatchedStore(t, conn, stampsOn(t, clocktest.New(fake.Now())))
 			readyHead(t, s)
-			if changed, err := recordStatus(t, statuses.store, h.status("ci/build", "success", statusAt)); err != nil || !changed {
+			if changed, err := recordStatus(t, statuses, h.status("ci/build", "success", statusAt)); err != nil || !changed {
 				t.Fatalf("record the status: changed %v, %v", changed, err)
 			}
 			waitHeadCached(t, func(st State) bool { return len(st.Statuses) == 1 }, s)
@@ -971,7 +793,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logs := &logtest.Buffer{}
@@ -980,7 +802,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	z.pass(t.Context(), pub, logger, start.UnixMilli())
 	requested := asked(t, z)
 	claimed, _ := recordRunsStored(t, s)
-	if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+	if err := deleteVerifyRequest(context.Background(), writer, verifyHead, requested); err != nil {
 		t.Fatalf("delete the request unanswered: %v", err)
 	}
 
@@ -1018,7 +840,7 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logger := logging.New("test")
@@ -1031,10 +853,10 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	s.StopWatch()
 
 	stream := streamOf(t, writer)
-	if changed, err := writer.MarkVerified(t.Context(), verifyHead, requested, stream); err != nil || !changed {
+	if changed, err := writeAnswer(t.Context(), writer, verifyHead, requested, stream); err != nil || !changed {
 		t.Fatalf("answer the request while the cache is stopped: changed %v, %v", changed, err)
 	}
-	if err := writer.DoneVerifying(t.Context(), verifyHead, requested); err != nil {
+	if err := deleteVerifyRequest(t.Context(), writer, verifyHead, requested); err != nil {
 		t.Fatalf("delete the answered request: %v", err)
 	}
 	if cached, ok := s.cached(verifyRecordKey); !ok || cached.VerifiedRev >= requested {

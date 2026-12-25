@@ -28,15 +28,6 @@ Each of these `storetest` harnesses has found or made the template the tests clo
 Seven of its tests stay serial, each with its comment:
 the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
-`internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
-A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
-The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
-The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
-Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
-Filing alone precedes verify-mode publication and is not an absence witness.
-Every test of the package runs in parallel beside the others.
-
 Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.

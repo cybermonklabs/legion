@@ -429,18 +429,6 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
       return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
     }
   );
-  if (
-    (await psql(
-      databaseUrl,
-      `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
-       where generation = 1 and op = 'activate'
-         and generation = (select max(generation) from ci_lane_controls)
-       returning generation`
-    )) !== "1"
-  ) {
-    throw new Error("could not select event serving for the head cell's activation");
-  }
-  await psql(databaseUrl, `select pg_notify('dispatch_ci_serving', '')`);
   return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 

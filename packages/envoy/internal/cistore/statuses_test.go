@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -42,7 +40,7 @@ func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservatio
 		err     error
 	)
 	testwait.Returns(t, fmt.Sprintf("the record of the %s status %q to return", observation.State, observation.Context), func() {
-		changed, err = s.recordStatus(context.Background(), observation)
+		changed, err = writeStatusRead(context.Background(), s, observation)
 	})
 	return changed, err
 }
@@ -163,27 +161,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	}
 
 	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t5)); ok {
-		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
-	}
-	before := getRecord(t, s, h.key()).revision
-	for _, state := range []string{"pending", "expected", "EXPECTED", "SUCCESS", "cancelled", ""} {
-		if changed, err := recordStatus(t, s, h.status("ci/build", state, t5)); err == nil || changed {
-			t.Fatalf("the store took a status in state %q: changed %v, %v; want it refused", state, changed, err)
-		}
-	}
-	if changed, err := recordStatus(t, s, h.status("", "success", t5)); err == nil || changed {
-		t.Fatalf("the store took a status with no context: changed %v, %v; want it refused", changed, err)
-	}
-	if after := getRecord(t, s, h.key()).revision; after != before {
-		t.Fatalf("a refused status wrote the record (revision %d to %d)", before, after)
-	}
-	kept(t, "the refused statuses", "error", t4, "")
-	other := head{h.owner, h.repo, "8", h.sha}
-	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
-		t.Fatal("the store took a pending status of a head it holds no record of")
-	}
-	if _, err := s.kv().WatchHandle().Get(testnats.Context(t), other.key()); !errors.Is(err, jetstream.ErrKeyNotFound) {
-		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
+		t.Fatalf("a newer pending status maps to %+v, want no observation", observation)
 	}
 }
 
@@ -692,7 +670,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z"))
 			case 1:
-				changed, err := s.recordStatus(context.Background(), status)
+				changed, err := writeStatusRead(context.Background(), s, status)
 				statusChanged = changed
 				return err
 			default:
@@ -741,7 +719,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return recordBigCheck(s, h, first)
 			case 1:
-				statusChanged, statusErr = s.recordStatus(context.Background(), status)
+				statusChanged, statusErr = writeStatusRead(context.Background(), s, status)
 				return nil
 			default:
 				return recordBigCheck(s, h, second)

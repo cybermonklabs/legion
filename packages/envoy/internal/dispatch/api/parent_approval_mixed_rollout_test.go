@@ -136,8 +136,8 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 // The old writer can publish a changed result without replacing the check set.
 func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *checkStatesRig, marks []int64, draft checkStatesComputed) {
 	t.Helper()
-	if len(draft.heads) != 1 || len(draft.heads[0].states) != 1 || draft.retry || !draft.expiresAt.IsZero() {
-		t.Fatal("legacy publication fixture needs one check change without a CI retry or expiry")
+	if len(draft.heads) != 1 || len(draft.heads[0].states) != 1 || draft.retry {
+		t.Fatal("legacy publication fixture needs one check change without a CI retry")
 	}
 	head := draft.heads[0]
 	state := head.states[0]

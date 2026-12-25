@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -158,10 +159,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	defer client.Close()
 	c := newLoopClock()
 	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID))...)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
-	if err != nil {
-		t.Fatalf("open the reconcile's writer: %v", err)
-	}
 	const secret = "s"
 	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
@@ -190,24 +187,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	var unrecorded []string
-	for _, status := range fixture.Statuses {
-		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
-			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
-			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
-			URL: status.TargetURL, Description: status.Description,
-		})
-		if !ok {
-			unrecorded = append(unrecorded, status.State)
-			continue
-		}
-		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {
-			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
-		}
-	}
-	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
-	}
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName
 		if err := json.Unmarshal(run["name"], &name); err != nil {
@@ -220,6 +199,28 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		postEvent("check_run", `{"action": "completed", "check_run": `+string(checkRun)+`,
 			"sender": {"login": "ci", "type": "Bot"},
 			"repository": `+repository+`}`, fmt.Sprintf("d%d", i+1))
+	}
+	var unrecorded []string
+	for _, status := range fixture.Statuses {
+		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
+			URL: status.TargetURL, Description: status.Description,
+		})
+		if !ok {
+			unrecorded = append(unrecorded, status.State)
+			continue
+		}
+		testwait.Until(t, "the status "+observation.Context+" to land on the head's record", func() (int, bool) {
+			records, err := store.RecordStatusHeld(ctx, observation)
+			if err != nil {
+				t.Fatalf("record the status %s: %v", observation.Context, err)
+			}
+			return records, records == 1
+		})
+	}
+	if !slices.Equal(unrecorded, wantUnrecorded) {
+		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 
 	c.settle(t, store, client.Conn, cistore.Key(head.owner, head.repo, head.number, head.sha))

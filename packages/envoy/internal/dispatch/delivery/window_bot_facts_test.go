@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -121,58 +119,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
 		}
 	})
-}
-
-func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
-	t.Parallel()
-	t.Run("statuses at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture(
-			cistore.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-			cistore.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
-		if got, want := windowSnapshotPull(t, ctx, pool, 7).StatusContexts, []string{"a-lint", "deploy/preview"}; !slices.Equal(got, want) {
-			t.Fatalf("the status contexts of #7 at h1 = %v, want %v", got, want)
-		}
-	})
-	t.Run("no status at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture())
-		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if pr.ChecksHead != "h1" || pr.StatusContexts != nil {
-			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status context", pr)
-		}
-		encoded, err := json.Marshal(pr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if value, held := fields["StatusContexts"]; held {
-			t.Fatalf("the snapshot's #7 with no status encodes StatusContexts as %s; want no such key, as the build before the field wrote", value)
-		}
-	})
-}
-
-func legacyWindowStatusFixture(statuses ...cistore.StatusRef) cistore.Summary {
-	return cistore.Summary{
-		SHA: "h1", Generation: 1, Snapshot: "1", Statuses: statuses,
-		CheckRuns: []cistore.CheckRunRef{{Name: "go-checks", ID: 100, Conclusion: "success"}},
-	}
-}
-
-func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
-	t.Helper()
-	if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, s.SHA, s, nil); err != nil {
-		t.Fatalf("record the legacy window view of #7 at %s: %v", s.SHA, err)
-	}
 }
 
 func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) mergewindow.PullRequest {

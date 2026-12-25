@@ -135,7 +135,7 @@ What the two processes share, and what each keeps to itself:
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
   Each take-over of the delivery intake's durable first marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`).
-  The settler re-reads each affected head from the listener's CI bucket in legacy serving and Dispatch's CI record in event serving.
+  The settler re-reads each affected head from Dispatch's CI record.
 
 - A delivery a process left behind is sent by another.
   No request of this build sends a delivery itself:

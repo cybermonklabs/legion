@@ -77,7 +77,6 @@
 ["TestBlockTextContentReadsEveryShape"]	300
 ["TestBlockTextContentReadsTheItemCorporaAsTheItemDoes"]	300
 ["TestBoundaryMaskFindsABoundaryAcrossWrites"]	300
-["TestCIReadBoundHasDeadline"]	300
 ["TestCheckBlockIgnoresOnlyTheBranchesAttribute"]	300
 ["TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree"]	300
 ["TestClonedActorsOwnEveryNestedReference"]	300

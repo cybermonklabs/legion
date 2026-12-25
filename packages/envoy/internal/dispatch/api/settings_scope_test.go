@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"

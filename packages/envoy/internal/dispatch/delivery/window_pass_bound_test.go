@@ -276,7 +276,7 @@ func TestAnApprovedPullRequestWithNoOwnedFileIsJudgedAheadOfTheBacklog(t *testin
 					}
 				}
 			}
-			cieventstest.ServeForTest(t, r.pool)
+			cieventstest.ActivateLongAgo(t, r.pool)
 			r.ci = cievents.StoreReader{Queryer: r.pool}
 			g.mu.Lock()
 			g.files[15] = []any{file("README.md", "")}

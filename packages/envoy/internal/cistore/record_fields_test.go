@@ -49,7 +49,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			s := openVerifyingStore(t, conn, fake)
 			requests := &recordFieldsRequests{KeyValue: s.watcher.KV().Legacy()}
 			useKV(t, s, requests)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			writer := unwatchedStore(t, conn, stampsOn(t, fake))
 			afterWriter := func() {
 				t.Helper()
 				_, revision := recordRunsStored(t, s)
@@ -70,7 +70,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			var statusAt string
 			if scenario == "a status returning to success needs one more answer" {
 				statusAt = "2026-11-22T00:05:00Z"
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", statusAt)); err != nil || !changed {
+				if changed, err := writeStatusRead(t.Context(), writer, h.status("ci/x", "success", statusAt)); err != nil || !changed {
 					t.Fatalf("record the initial success: changed %v, %v", changed, err)
 				}
 				afterWriter()
@@ -79,7 +79,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			pass := func() {
 				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			}
-			captureRequest := func() (State, contracts.CIVerifyRequest) {
+			captureRequest := func() (State, listedVerifyRequest) {
 				t.Helper()
 				request := asked(t, z)
 				claimed, _ := recordRunsStored(t, s)
@@ -105,8 +105,8 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 					wire.Generation != claimed.Generation || wire.Owner != h.owner || wire.Repo != h.repo || wire.Number != h.number || wire.SHA != h.sha {
 					t.Fatalf("request at %d names %+v, want claim %+v of %s", entry.Revision(), wire, claimed.Claim, verifyRecordKey)
 				}
-				listed := testwait.Until(t, "Dispatch to list the current claim's request", func() ([]contracts.CIVerifyRequest, bool) {
-					listed, err := writer.VerifyRequests(t.Context())
+				listed := testwait.Until(t, "the current claim's request to be listed", func() ([]listedVerifyRequest, bool) {
+					listed, err := listVerifyRequests(t.Context(), writer)
 					if err != nil {
 						t.Fatalf("list the claim's request: %v", err)
 					}
@@ -117,15 +117,15 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				}
 				return claimed, listed[0]
 			}
-			finish := func(claimed State, request contracts.CIVerifyRequest, settlements int, asks int64) State {
+			finish := func(claimed State, request listedVerifyRequest, settlements int, asks int64) State {
 				t.Helper()
-				if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || changed {
+				if changed, err := writeRead(t.Context(), writer, runs); err != nil || changed {
 					t.Fatalf("Dispatch reads the unchanged runs: changed %v, %v", changed, err)
 				}
-				if changed, err := writer.MarkVerified(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !changed {
+				if changed, err := writeAnswer(t.Context(), writer, request.Head, request.Revision, request.Stream); err != nil || !changed {
 					t.Fatalf("answer the captured request: changed %v, %v", changed, err)
 				}
-				if err := writer.DoneVerifying(t.Context(), request.Head, request.Revision); err != nil {
+				if err := deleteVerifyRequest(t.Context(), writer, request.Head, request.Revision); err != nil {
 					t.Fatalf("finish the captured request: %v", err)
 				}
 				afterWriter()
@@ -190,7 +190,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				t.Fatalf("first claim: requests %d, settlements %d; want one unanswered request", requests.puts.Load(), pub.count())
 			}
 			fake.Advance(time.Second)
-			if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || changed {
+			if changed, err := writeRead(t.Context(), writer, runs); err != nil || changed {
 				t.Fatalf("Dispatch records the unchanged runs: changed %v, %v", changed, err)
 			}
 			afterWriter()
@@ -209,7 +209,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			for _, state := range []string{"failure", "success"} {
 				fake.Advance(time.Second)
 				statusAt = fake.Now().Format(time.RFC3339)
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", state, statusAt)); err != nil || !changed {
+				if changed, err := writeStatusRead(t.Context(), writer, h.status("ci/x", state, statusAt)); err != nil || !changed {
 					t.Fatalf("record %s: changed %v, %v", state, changed, err)
 				}
 				st, _ := recordRunsStored(t, s)
@@ -224,10 +224,10 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				secondClaim.Claim.ID == firstClaim.Claim.ID || secondClaim.Generation <= firstClaim.Generation || secondClaim.Hash() != settled.Hash() {
 				t.Fatalf("returning to success: claim %+v, request %d, asks %d, settlements %d; want a new claim and request for the same snapshot", secondClaim.Claim, second.Revision, requests.puts.Load(), pub.count())
 			}
-			if changed, err := writer.MarkVerified(t.Context(), first.Head, first.Revision, first.Stream); err != nil || changed {
+			if changed, err := writeAnswer(t.Context(), writer, first.Head, first.Revision, first.Stream); err != nil || changed {
 				t.Fatalf("replay the earlier answer: changed %v, %v", changed, err)
 			}
-			if err := writer.DoneVerifying(t.Context(), first.Head, first.Revision); err != nil {
+			if err := deleteVerifyRequest(t.Context(), writer, first.Head, first.Revision); err != nil {
 				t.Fatalf("finish the earlier request again: %v", err)
 			}
 			afterWriter()
@@ -248,7 +248,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			writer := unwatchedStore(t, conn, stampsOn(t, fake))
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("merge-window", 2, "completed", "success", "2026-11-22T00:05:00Z")
 			run.AppID = "5341305"
@@ -268,7 +268,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			case "a verify answer":
 				answer(t, writer, 1, s)
 			case "a newer status in the same state":
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
+				if changed, err := writeStatusRead(t.Context(), writer, h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
 					t.Fatalf("newer status: changed %v, %v", changed, err)
 				}
 			case "a listener claim refresh":
@@ -356,7 +356,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	writer := unwatchedStore(t, conn, stampsOn(t, fake))
 	run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	if err := s.Record(t.Context(), run); err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -374,7 +374,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	before, revision := recordRunsStored(t, s)
 	fake.Advance(time.Minute)
 	run.AppID = "15368"
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+	if changed, err := writeRead(t.Context(), writer, []contracts.CIObservation{run}); err != nil || !changed {
 		t.Fatalf("restore the App: changed %v, %v", changed, err)
 	}
 	after, written := recordRunsStored(t, s)
@@ -408,7 +408,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			writer := unwatchedStore(t, conn, stampsOn(t, fake))
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 			putRecord(t, s, h, func(st *State) {
@@ -434,7 +434,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a runs App alone":
 					run.AppID = "15368"
 				}
-				if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+				if changed, err := writeRead(t.Context(), writer, []contracts.CIObservation{run}); err != nil || !changed {
 					t.Fatalf("record the run: changed %v, %v", changed, err)
 				}
 			case "a suite in a new state", "a suite newer in the same state", "a suite listing alone":
@@ -446,7 +446,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a suite listing alone":
 					suite.SuiteListsNoPullRequest = true
 				}
-				if changed, err := writer.RecordSuite(t.Context(), suite); err != nil || !changed {
+				if changed, err := writeSuiteRead(t.Context(), writer, suite); err != nil || !changed {
 					t.Fatalf("record the suite: changed %v, %v", changed, err)
 				}
 			case "a status in a new state", "a new status context", "a status newer in the same state":
@@ -456,7 +456,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				} else if tc.name == "a new status context" {
 					status.Context = "ci/y"
 				}
-				if changed, err := writer.RecordStatus(t.Context(), status); err != nil || !changed {
+				if changed, err := writeStatusRead(t.Context(), writer, status); err != nil || !changed {
 					t.Fatalf("record the status: changed %v, %v", changed, err)
 				}
 			case "a verify answer":
@@ -502,7 +502,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 			entered, release := kv.holdNextWrite()
 			batch := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 				if i == 0 {
-					_, err := s.recordRuns(t.Context(), []contracts.CIObservation{run})
+					_, err := writeRead(t.Context(), s, []contracts.CIObservation{run})
 					return err
 				}
 				conclusion := []string{"failure", "success"}[i-1]
@@ -517,7 +517,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 					return s.RecordSuite(t.Context(), observation)
 				case "a commit status":
 					at := []string{"2026-11-22T00:06:00Z", "2026-11-22T00:07:00Z"}[i-1]
-					_, err := s.recordStatus(t.Context(), h.status("ci/x", conclusion, at))
+					_, err := writeStatusRead(t.Context(), s, h.status("ci/x", conclusion, at))
 					return err
 				default:
 					return fmt.Errorf("unknown coalesced kind %q", kind)

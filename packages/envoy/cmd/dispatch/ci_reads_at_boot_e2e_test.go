@@ -106,7 +106,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
-	cieventstest.ServeForTest(t, s.database.Pool)
+	cieventstest.ActivateLongAgo(t, s.database.Pool)
 	if !s.base.After(s.activatedAt.Add(5 * time.Minute)) {
 		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)
 	}

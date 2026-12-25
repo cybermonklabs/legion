@@ -86,9 +86,8 @@ type issuers struct {
 }
 
 type gitHubReads struct {
-	runs              map[githubreads.Read]bool
-	ciReconcileActive func() bool
-	recordCopy        *githubreads.Copy
+	runs       map[githubreads.Read]bool
+	recordCopy *githubreads.Copy
 }
 
 type gitHubReadState string
@@ -130,7 +129,6 @@ type gitHubReadsMember struct {
 	WebhookRedelivery  gitHubReadEntry `json:"webhook_redelivery"`
 	ArchitectureImport gitHubReadEntry `json:"architecture_import"`
 	DeliveryReconcile  gitHubReadEntry `json:"delivery_reconcile"`
-	CIReconcile        gitHubReadEntry `json:"ci_reconcile"`
 }
 
 func (g *gitHubReads) member() *gitHubReadsMember {
@@ -139,17 +137,12 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 	rows, loaded := g.recordCopy.Rows()
 	entry := func(read githubreads.Read) gitHubReadEntry {
-		runs := g.runs[read]
-		if read == githubreads.CIReconcile && g.ciReconcileActive != nil {
-			runs = g.ciReconcileActive()
-		}
-		return gitHubReadEntryOf(read, runs, loaded, rows)
+		return gitHubReadEntryOf(read, g.runs[read], loaded, rows)
 	}
 	return &gitHubReadsMember{
 		WebhookRedelivery:  entry(githubreads.WebhookRedelivery),
 		ArchitectureImport: entry(githubreads.ArchitectureImport),
 		DeliveryReconcile:  entry(githubreads.DeliveryReconcile),
-		CIReconcile:        entry(githubreads.CIReconcile),
 	}
 }
 

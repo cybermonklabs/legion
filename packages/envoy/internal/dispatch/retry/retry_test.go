@@ -232,16 +232,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 2000 * ms, 2000 * ms},
 		},
 		{
-			caller:  "B7 cireconcile verifyRetryAfter",
-			backoff: Backoff{Base: 1 * minute, Cap: 8 * minute},
-			waits:   []time.Duration{1 * minute, 2 * minute, 4 * minute, 8 * minute, 8 * minute},
-		},
-		{
-			caller:  "B8 cireconcile unrecordedRetryAfter",
-			backoff: Backoff{Base: 10 * minute, Cap: 6 * time.Hour},
-			waits:   []time.Duration{10 * minute, 20 * minute, 40 * minute, 80 * minute, 160 * minute, 320 * minute, 360 * minute, 360 * minute},
-		},
-		{
 			caller:  "B10 api eventGapReread.schedule, its default first",
 			backoff: Backoff{Base: 10 * ms, Cap: max(250*ms, 10*ms)},
 			reading: byPrevious,

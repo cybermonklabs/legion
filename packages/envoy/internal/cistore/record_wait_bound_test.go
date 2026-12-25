@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -62,22 +61,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
-	t.Run("ReadRequests", func(t *testing.T) {
-		r := newBoundRig(t)
-		sent := r.conn.Stats().OutMsgs
-		r.proxy.Freeze()
-		t.Cleanup(r.proxy.Restore)
-		r.bound("ReadRequests", func() {
-			testwait.Until(t, "the read requests' listing to send its watch's create", func() (uint64, bool) {
-				out := r.conn.Stats().OutMsgs
-				return out, out > sent
-			})
-		}, func() error {
-			_, err := r.writer.ReadRequests(testnats.Context(t))
-			return err
-		})
-	})
-
 	t.Run("askOwedReads", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()
@@ -101,33 +84,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		r.bound("dropRequest", held, func() error {
 			r.store().dropRequest(t.Context(), h.key(), 1)
 			return loggedError(r.logs, "checks verify request not deleted")
-		})
-	})
-
-	t.Run("VerifyRequests", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(streamInfo, "")
-		r.bound("VerifyRequests", held, func() error {
-			_, err := r.writer.VerifyRequests(context.Background())
-			return err
-		})
-	})
-
-	t.Run("MarkVerified", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(streamInfo, "")
-		r.bound("MarkVerified", held, func() error {
-			_, err := r.writer.MarkVerified(context.Background(), ciHead, 1, 1)
-			return err
-		})
-	})
-
-	t.Run("MarkHeld", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(streamInfo, "")
-		r.bound("MarkHeld", held, func() error {
-			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, 1)
-			return err
 		})
 	})
 
@@ -191,56 +147,16 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 			return err
 		})
 	})
-
-	t.Run("ReadHeadFromLeader", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(h.key()))
-		r.bound("ReadHeadFromLeader", held, func() error {
-			_, err := r.writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
-			return err
-		})
-	})
-
-	t.Run("DoneReading", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
-		r.bound("DoneReading", held, func() error {
-			return r.writer.DoneReading(context.Background(), ciHead, 1)
-		})
-	})
-
-	t.Run("DoneVerifying", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
-		r.bound("DoneVerifying", held, func() error {
-			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
-		})
-	})
-
-	t.Run("casHead", func(t *testing.T) {
-		r := newBoundRig(t)
-		r.put(h, nil)
-		stream, err := streamIdentity(testnats.Context(t), r.listener.watcher.KV())
-		if err != nil {
-			t.Fatalf("read the bucket's stream: %v", err)
-		}
-		held := r.withhold(kvSubject(h.key()), "")
-		r.bound("casHead", held, func() error {
-			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, stream)
-			return err
-		})
-	})
 }
 
 type boundRig struct {
-	t        *testing.T
-	fake     *clocktest.Fake
-	start    time.Time
-	proxy    *testnats.Proxy
-	conn     *natsgo.Conn
-	writer   *Writer
-	logs     *logtest.Buffer
-	listener *Store
+	t         *testing.T
+	fake      *clocktest.Fake
+	start     time.Time
+	proxy     *testnats.Proxy
+	unwatched *Store
+	logs      *logtest.Buffer
+	listener  *Store
 }
 
 func newBoundRig(t *testing.T) *boundRig {
@@ -259,16 +175,10 @@ func newBoundRig(t *testing.T) *boundRig {
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
 	fake := clocktest.New(start)
 	logs := &logtest.Buffer{}
-	writer, err := OpenWriter(conn, js, logging.NewWithWriter("writer", logs), newVerifyWatch(t), WithWriterClock(fake))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
+	unwatched := unwatchedStore(t, conn, fake)
+	unwatched.logger = logging.NewWithWriter("writer", logs)
 	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Duration(1<<63-1)))
 	if err != nil {
 		t.Fatalf("jetstream with a parked default timeout: %v", err)
@@ -277,15 +187,15 @@ func newBoundRig(t *testing.T) *boundRig {
 	if err != nil {
 		t.Fatalf("open the bucket's jetstream handle: %v", err)
 	}
-	handle := bus.NewKeyValue(writer.store.kv().Legacy(), watch, streams)
-	writer.store.kv = func() bus.KeyValue { return handle }
+	handle := bus.NewKeyValue(unwatched.kv().Legacy(), watch, streams)
+	unwatched.kv = func() bus.KeyValue { return handle }
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the writer's startup: %v", err)
 	}
-	return &boundRig{t: t, fake: fake, start: start, proxy: proxy, conn: conn, writer: writer, logs: logs, listener: listener}
+	return &boundRig{t: t, fake: fake, start: start, proxy: proxy, unwatched: unwatched, logs: logs, listener: listener}
 }
 
-func (r *boundRig) store() *Store { return r.writer.store }
+func (r *boundRig) store() *Store { return r.unwatched }
 
 func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	r.t.Helper()
