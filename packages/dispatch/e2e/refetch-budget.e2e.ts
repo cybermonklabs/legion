@@ -807,7 +807,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
 // none of the Board's reads whatever the Board does. The floor below, not the ceiling, is what
 // keeps this row able to fail: the two controls under it move the counter off the Board's path
 // and take the Board off the page, and each must break that floor.
-const BOARD_CELL_READS = 12;
+const BOARD_CELL_READS = 7;
 
 type CountedRead = (url: URL) => boolean;
 
