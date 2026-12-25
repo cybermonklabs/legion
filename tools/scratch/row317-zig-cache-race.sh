@@ -139,6 +139,7 @@ while ((round < max_rounds)) && (($(date +%s) - start < max_secs)); do
 done
 
 echo "== cpu.stat at end:"; cat /sys/fs/cgroup/cpu.stat 2>/dev/null
+echo "memory.peak: $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo n/a)"
 echo "== summary ($round rounds)"
 for arm in shared private; do
   awk -F'\t' -v arm="$arm" 'NR > 1 && $2 == arm {
