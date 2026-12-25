@@ -4,11 +4,12 @@ import {
   createSources,
   droppedMembershipLimit,
   revisionPartSessions,
+  revisionRangeSessions,
   TranscriptObservationError,
 } from "./index";
 import { queries } from "./queries";
 import { type StoreReader, StoreResponseError, UnreadSessionsError } from "./store";
-import type { Sources } from "./types";
+import type { ReadCut, Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
 const host = "fixture-host";
@@ -256,7 +257,10 @@ async function fixture(
         );
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
         return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
-      if (sql.replaceAll("\r\n", "\n") === queries.selectedIntervalRevisions)
+      if (
+        sql.replaceAll("\r\n", "\n") === queries.selectedIntervalRevisions ||
+        sql.replaceAll("\r\n", "\n") === queries.memberRangeIntervalRevisions
+      )
         return new Response(revisions.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervalSizes)
         return new Response(intervalSizes.map((row) => JSON.stringify(row)).join("\n"));
@@ -1199,77 +1203,188 @@ test("a lone signal aborts an outstanding store request", async () => {
   }
 });
 
+/** One request of a classifier revisions read: its form, its first member's index, its size. */
+type RevisionPart = { form: "range" | "list"; start: number; size: number };
+
 /**
- * A store whose member keys are `count` sessions of one host, and whose revisions read answers
- * each part with one row for each session in it, after `fail(part, attempt)` refuses it or not.
+ * A store whose member keys are `count` sessions, the first half on one host and the rest on
+ * another, and whose revisions reads answer one row for each member that the request selects,
+ * after `fail(part, attempt)` refuses it with a ClickHouse code or not.
  */
-function revisionStore(count: number, fail: (part: number, attempt: number) => number | null) {
-  const parts: number[][] = [];
+function revisionStore(
+  count: number,
+  fail: (part: RevisionPart, attempt: number) => number | null = () => null
+) {
+  const keys = Array.from({ length: count }, (_, index) => ({
+    host: index < count / 2 ? "host-a" : "host-b",
+    sessionId: `s${String(index).padStart(6, "0")}`,
+  }));
+  const order = (a: (typeof keys)[number], b: (typeof keys)[number]) =>
+    a.host === b.host
+      ? a.sessionId.localeCompare(b.sessionId, "en")
+      : a.host.localeCompare(b.host, "en");
+  const parts: RevisionPart[] = [];
   const read: StoreReader = async function* (sql, params, decode) {
     if (sql === queries.sessionKeys) {
-      for (let index = 0; index < count; index++)
-        yield decode({ host: "many", sessionId: `s${String(index).padStart(6, "0")}` });
+      for (const key of keys) yield decode(key);
       return;
     }
-    if (sql !== queries.selectedIntervalRevisions) throw new Error("Unexpected query.");
-    const sessions = params.sessions as string[];
-    const part = Math.floor(Number(sessions[0]?.slice(1)) / revisionPartSessions);
-    const attempt = parts.filter(([seen]) => seen === part).length;
-    parts.push([part, sessions.length]);
+    let form: RevisionPart["form"];
+    let selected: typeof keys;
+    if (sql === queries.memberRangeIntervalRevisions) {
+      // A part of any size is a short request: it names no session list.
+      if ("sessions" in params || "hosts" in params) throw new Error("A range names a list.");
+      const low = { host: String(params.lowHost), sessionId: String(params.lowSession) };
+      const high = { host: String(params.highHost), sessionId: String(params.highSession) };
+      form = "range";
+      selected = keys.filter((key) => order(key, low) >= 0 && order(key, high) <= 0);
+    } else if (sql === queries.selectedIntervalRevisions) {
+      const hosts = params.hosts as string[];
+      form = "list";
+      selected = (params.sessions as string[]).map((sessionId, i) => ({
+        host: hosts[i] ?? "",
+        sessionId,
+      }));
+    } else throw new Error("Unexpected query.");
+    const first = selected[0]?.sessionId;
+    const part = {
+      form,
+      start: keys.findIndex(({ sessionId }) => sessionId === first),
+      size: selected.length,
+    };
+    const attempt = parts.filter(
+      (seen) => seen.form === form && seen.start === part.start && seen.size === part.size
+    ).length;
+    parts.push(part);
     const code = fail(part, attempt);
     if (code !== null) throw new StoreResponseError(500, code);
-    for (const sessionId of sessions)
-      yield decode({ host: "many", sessionId, revision: "7", certified: 1, refused: 0 });
+    for (const key of selected) yield decode({ ...key, revision: "7", certified: 1, refused: 0 });
   };
   const source = createSources({}, read, { revisionRetryDelays: [1, 1] });
-  return { source, parts };
+  return { source, parts, keys };
 }
-const allRevisions = async (source: Sources) =>
-  Array.fromAsync(source.intervalRevisions?.(cut, new AbortController().signal) ?? []);
-
-test("the classifier revisions of every member are read in parts", async () => {
-  const count = 2 * revisionPartSessions + 5;
-  const { source, parts } = revisionStore(count, () => null);
-  const rows = await allRevisions(source);
-  expect(rows).toHaveLength(count);
-  expect(parts.map(([, size]) => size)).toEqual([revisionPartSessions, revisionPartSessions, 5]);
-});
-
-test("a part the store stops at its time or memory limit is tried again", async () => {
-  for (const code of [159, 241]) {
-    const { source, parts } = revisionStore(2 * revisionPartSessions, (part, attempt) =>
-      part === 1 && attempt < 2 ? code : null
-    );
-    expect(await allRevisions(source)).toHaveLength(2 * revisionPartSessions);
-    expect(parts.map(([part]) => part)).toEqual([0, 1, 1, 1]);
-  }
-});
-
-test("a part that still fails names its sessions after the other parts were read", async () => {
-  const { source } = revisionStore(3 * revisionPartSessions, (part) => (part === 1 ? 159 : null));
-  const rows: unknown[] = [];
+const holds = (part: RevisionPart, index: number) =>
+  part.start <= index && index < part.start + part.size;
+/** Every row the read yields, and the failure that ends it, if any. */
+async function readRevisions(source: Sources, readCut: ReadCut = cut) {
+  const rows: { host: string; sessionId: string }[] = [];
   let failure: unknown = null;
   try {
-    for await (const row of source.intervalRevisions?.(cut, new AbortController().signal) ?? [])
+    for await (const row of source.intervalRevisions?.(readCut, new AbortController().signal) ?? [])
       rows.push(row);
   } catch (error) {
     failure = error;
   }
-  expect(rows).toHaveLength(2 * revisionPartSessions);
+  return { rows, failure, unique: new Set(rows.map((row) => `${row.host} ${row.sessionId}`)) };
+}
+
+test("the classifier revisions of every member are read in key ranges", async () => {
+  const count = 2 * revisionRangeSessions + 5;
+  const { source, parts } = revisionStore(count);
+  const { rows, failure, unique } = await readRevisions(source);
+  expect(failure).toBeNull();
+  expect(rows).toHaveLength(count);
+  expect(unique.size).toBe(count);
+  expect(parts).toEqual([
+    { form: "range", start: 0, size: revisionRangeSessions },
+    { form: "range", start: revisionRangeSessions, size: revisionRangeSessions },
+    { form: "range", start: 2 * revisionRangeSessions, size: 5 },
+  ]);
+});
+
+test("the range read filters the members and every table it scans by the range", () => {
+  const sql = queries.memberRangeIntervalRevisions;
+  const range = String.raw`\(host, session_id\) >= \(\{lowHost:String\}, \{lowSession:String\}\)\s+AND \(host, session_id\) <= \(\{highHost:String\}, \{highSession:String\}\)`;
+  expect(sql).not.toContain("{sessions:");
+  for (const table of [
+    "events.session_batches",
+    "events.session_invalidations",
+    "events.session_state_sets FINAL",
+  ])
+    expect(sql).toMatch(
+      new RegExp(
+        String.raw`FROM ${table.replaceAll(".", "\\.")}\s+WHERE ${range} AND \(host, session_id\) IN \(SELECT host, session_id FROM events\.issue_sessions FINAL WHERE [^]*? AND host != '' AND ${range}\)`
+      )
+    );
+  // Three scanned tables, and the members that each of them is joined to.
+  expect(sql.split("{lowHost:String}")).toHaveLength(7);
+  expect(sql.split("{highSession:String}")).toHaveLength(7);
+});
+
+test("a range the store stops at its time or memory limit is cut in half, down to 2,048", async () => {
+  for (const code of [159, 241]) {
+    const { source, parts } = revisionStore(revisionRangeSessions, (part) =>
+      holds(part, 5_000) && part.size > 2 * revisionPartSessions ? code : null
+    );
+    const { rows, failure, unique } = await readRevisions(source);
+    expect(failure).toBeNull();
+    expect(rows).toHaveLength(revisionRangeSessions);
+    expect(unique.size).toBe(revisionRangeSessions);
+    expect(parts.map(({ form, start, size }) => [form, start, size])).toEqual([
+      ["range", 0, 32_768],
+      ["range", 0, 16_384],
+      ["range", 0, 8_192],
+      ["range", 0, 4_096],
+      ["range", 4_096, 4_096],
+      ["range", 8_192, 8_192],
+      ["range", 16_384, 16_384],
+    ]);
+  }
+});
+
+test("a range of 2,048 the store stops is tried again after the others before it", async () => {
+  const { source, parts } = revisionStore(revisionRangeSessions, (part, attempt) =>
+    holds(part, 3_000) && (part.size > revisionPartSessions || attempt < 2) ? 159 : null
+  );
+  const { rows, failure } = await readRevisions(source);
+  expect(failure).toBeNull();
+  expect(rows).toHaveLength(revisionRangeSessions);
+  expect(parts.filter((part) => part.start === 2_048).map(({ size }) => size)).toEqual([
+    2_048, 2_048, 2_048,
+  ]);
+});
+
+test("a range of 2,048 that still fails names its sessions after the other parts were read", async () => {
+  const { source, parts, keys } = revisionStore(revisionRangeSessions, (part) =>
+    holds(part, 3_000) ? 159 : null
+  );
+  const { rows, failure } = await readRevisions(source);
+  expect(rows).toHaveLength(revisionRangeSessions - revisionPartSessions);
   expect(failure).toBeInstanceOf(UnreadSessionsError);
   const unread = failure as UnreadSessionsError;
   expect(unread.clickHouseCode).toBe(159);
-  expect(unread.sessions).toHaveLength(revisionPartSessions);
-  expect(unread.sessions[0]).toEqual({
-    host: "many",
-    sessionId: `s${String(revisionPartSessions).padStart(6, "0")}`,
-  });
+  expect(unread.sessions).toEqual(keys.slice(2_048, 4_096));
+  expect(parts.at(-1)).toEqual({ form: "range", start: 16_384, size: 16_384 });
 });
 
-test("another failure of a part still fails the read at once", async () => {
-  const { source, parts } = revisionStore(2 * revisionPartSessions, (part) =>
-    part === 0 ? 62 : null
-  );
-  await expect(allRevisions(source)).rejects.toThrow("ClickHouse 62");
+test("another failure of a range still fails the read at once", async () => {
+  const { source, parts } = revisionStore(revisionRangeSessions, () => 62);
+  const { failure } = await readRevisions(source);
+  expect(String(failure)).toContain("ClickHouse 62");
+  expect(failure).not.toBeInstanceOf(UnreadSessionsError);
   expect(parts).toHaveLength(1);
+});
+
+test("given sessions are named in lists of 2,048, each tried again, then named", async () => {
+  const count = 3 * revisionPartSessions + 5;
+  const { source, parts, keys } = revisionStore(count, (part, attempt) =>
+    part.start === revisionPartSessions && attempt < 2
+      ? 241
+      : part.start === 2 * revisionPartSessions
+        ? 159
+        : null
+  );
+  const { rows, failure } = await readRevisions(source, { ...cut, sessions: keys });
+  expect(rows).toHaveLength(count - revisionPartSessions);
+  expect(parts.map(({ form, start, size }) => [form, start, size])).toEqual([
+    ["list", 0, 2_048],
+    ["list", 2_048, 2_048],
+    ["list", 2_048, 2_048],
+    ["list", 2_048, 2_048],
+    ["list", 4_096, 2_048],
+    ["list", 4_096, 2_048],
+    ["list", 4_096, 2_048],
+    ["list", 6_144, 5],
+  ]);
+  expect((failure as UnreadSessionsError).sessions).toEqual(keys.slice(4_096, 6_144));
 });

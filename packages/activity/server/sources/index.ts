@@ -6,6 +6,7 @@ import {
   createReader,
   defaultExecutionSeconds,
   isRecoveryReadFailure,
+  type Params,
   StoreResponseError,
   UnreadSessionsError,
   wait,
@@ -303,11 +304,17 @@ export class TranscriptObservationError extends Error {
 }
 
 /**
- * Sessions in one part of the classifier revisions read: at today's speed (about 148,000 rows in
- * 22.5 s) a part takes well under a second, far below the store's 30 s limit on a busy store.
+ * Member sessions in one part of the read of every member's classifier revisions. The part names
+ * only its first and last member key, so its size costs no request length: 32,768 sessions take
+ * about 6 s on the real store, far below its 30 s limit, where a list of 2,048 took about 3 s.
+ */
+export const revisionRangeSessions = 32_768;
+/**
+ * Sessions in one part of a classifier revisions read of given sessions, which names them in a
+ * list, and the smallest part that a read by key range cuts a stopped part down to.
  */
 export const revisionPartSessions = 2_048;
-/** The waits before a part that the store stopped (time or memory limit) is tried again. */
+/** The waits before a smallest part that the store stopped (time or memory limit) is tried again. */
 export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
 /**
  * How many membership rows one read may drop before it fails instead. One row the schema refuses
@@ -605,35 +612,76 @@ export function createSources(
     async *intervalRevisions(cut, signal) {
       const decode = decoder("interval revision", revision);
       // One read of every member's revisions ran into the store's 30 s limit on a busy store, and
-      // it grows with the members. So it is read in parts, each far below that limit, and a part
-      // that the store stops (time or memory limit) is tried again. Sessions whose part still
-      // fails are named after the last part, so the writer keeps their last certified work.
+      // it grows with the members. So it is read in parts, each far below that limit. A part that
+      // the store stops (time or memory limit) is cut in half down to the smallest part, which is
+      // tried again. Sessions whose smallest part still fails are named after the last part, so
+      // the writer keeps their last certified work.
       const unread: SessionKey[] = [];
       let lastCode = 0;
-      for await (const params of batches(cut, signal, revisionPartSessions)) {
-        let rows: z.output<typeof revision>[] | null = null;
-        for (let attempt = 0; rows === null; attempt++) {
-          try {
-            rows = await Array.fromAsync(
-              read(queries.selectedIntervalRevisions, params, decode, signal)
-            );
-          } catch (cause) {
-            signal.throwIfAborted();
-            const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
-            if (code !== 159 && code !== 241) throw cause;
-            lastCode = code;
-            const delayMs = revisionRetryDelays[attempt];
-            if (delayMs === undefined) break;
-            await wait(delayMs, signal);
+      // The rows of one part, or null when the store stopped it at its time or memory limit.
+      const readPart = async (sql: string, params: Params) => {
+        try {
+          return await Array.fromAsync(read(sql, params, decode, signal));
+        } catch (cause) {
+          signal.throwIfAborted();
+          const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
+          if (code !== 159 && code !== 241) throw cause;
+          lastCode = code;
+          return null;
+        }
+      };
+      const readWithTries = async (sql: string, params: Params) => {
+        for (let attempt = 0; ; attempt++) {
+          const rows = await readPart(sql, params);
+          if (rows !== null) return rows;
+          const delayMs = revisionRetryDelays[attempt];
+          if (delayMs === undefined) return null;
+          await wait(delayMs, signal);
+        }
+      };
+      if (cut.sessions !== undefined) {
+        // Given sessions (the experiment members) can be no run of member keys, so they are named.
+        for await (const params of batches(cut, signal, revisionPartSessions)) {
+          const rows = await readWithTries(queries.selectedIntervalRevisions, params);
+          if (rows !== null) yield* rows;
+          else
+            for (const [index, sessionId] of params.sessions.entries())
+              unread.push({ host: params.hosts[index] ?? "", sessionId });
+        }
+      } else {
+        const params = parameters(cut);
+        const keys = await Array.fromAsync(
+          read(queries.sessionKeys, params, decoder("session key", session), signal)
+        );
+        // The members between keys[start] and keys[end - 1], both included, in the store's order.
+        const readRange = async function* (
+          start: number,
+          end: number
+        ): AsyncGenerator<z.output<typeof revision>> {
+          const low = keys[start];
+          const high = keys[end - 1];
+          if (!low || !high) return;
+          const range = {
+            ...params,
+            lowHost: low.host,
+            lowSession: low.sessionId,
+            highHost: high.host,
+            highSession: high.sessionId,
+          };
+          const smallest = end - start <= revisionPartSessions;
+          const rows = smallest
+            ? await readWithTries(queries.memberRangeIntervalRevisions, range)
+            : await readPart(queries.memberRangeIntervalRevisions, range);
+          if (rows !== null) yield* rows;
+          else if (smallest) unread.push(...keys.slice(start, end));
+          else {
+            const middle = start + Math.ceil((end - start) / 2);
+            yield* readRange(start, middle);
+            yield* readRange(middle, end);
           }
-        }
-        if (rows === null) {
-          params.sessions.forEach((sessionId, index) =>
-            unread.push({ host: params.hosts[index] ?? "", sessionId })
-          );
-          continue;
-        }
-        yield* rows;
+        };
+        for (let start = 0; start < keys.length; start += revisionRangeSessions)
+          yield* readRange(start, Math.min(start + revisionRangeSessions, keys.length));
       }
       if (unread.length > 0) throw new UnreadSessionsError(unread, lastCode);
     },

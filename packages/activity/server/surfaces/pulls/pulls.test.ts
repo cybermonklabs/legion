@@ -10,7 +10,9 @@ import {
   number,
   pullParams,
   refusal,
+  repo,
 } from "./route-fixture";
+import { publishRows } from "./rows-fixture";
 
 test("the INFRA-8087 review control: native time selects, the observation cutoff admits", async () => {
   const submitted = ms("2026-12-23T16:10:15Z");
@@ -919,6 +921,67 @@ test("record says whether a credited pull request is loaded and has a GitHub rec
       ]);
       const detail = await detailOf(await get("pulls/detail", pullParams(generation)));
       expect(detail.pull.record).toBe("loaded");
+    }
+  );
+});
+
+test("behind counts the selection's credited pull requests a refresh has not read again since they changed, from the earliest change", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await publishRows(
+    {
+      credits: [{ number }, { number: 42 }, { number: 43, issue: "VLX-999", project: "VLX" }],
+    },
+    async ({ db, generation, get }) => {
+      const listed = async (params: Record<string, string> = {}) => {
+        const list = await listOf(await get("pulls", { sort: "name", order: "asc", ...params }));
+        return { behind: list.behind, rows: list.rows.map((row) => [row.number, row.behind]) };
+      };
+      const opened = async (pull: number) =>
+        detailOf(await get("pulls/detail", { ...pullParams(generation), number: String(pull) }));
+      expect(await listed()).toEqual({
+        behind: null,
+        rows: [
+          [42, false],
+          [number, false],
+        ],
+      });
+      const first = await opened(number);
+      expect(first.behind).toBeNull();
+      expect(first.pull.behind).toBe(false);
+      const write = db.query(
+        "INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?)"
+      );
+      for (const [pull, clock] of [
+        [number, "14:20:00"],
+        [42, "14:05:00"],
+        [43, "13:00:00"],
+        [99, "12:00:00"],
+      ] as const)
+        write.run(repo, pull, t(clock));
+      const root = { count: 2, since: "2026-12-23T14:05:00.000Z" };
+      expect(await listed()).toEqual({
+        behind: root,
+        rows: [
+          [42, true],
+          [number, true],
+        ],
+      });
+      expect((await listed({ state: "merged", q: "nothing matches" })).behind).toEqual(root);
+      expect(await listed({ project: "VLX" })).toEqual({
+        behind: { count: 1, since: "2026-12-23T13:00:00.000Z" },
+        rows: [[43, true]],
+      });
+      expect((await listed({ scope: "all" })).behind).toEqual({
+        count: 3,
+        since: "2026-12-23T13:00:00.000Z",
+      });
+      const behindDetail = await opened(number);
+      expect(behindDetail.behind).toEqual(root);
+      expect(behindDetail.pull.behind).toBe(true);
+      db.run("DELETE FROM pulls_behind WHERE number = ?", [number]);
+      const caughtUp = await opened(number);
+      expect(caughtUp.pull.behind).toBe(false);
+      expect(caughtUp.behind).toEqual({ count: 1, since: "2026-12-23T14:05:00.000Z" });
     }
   );
 });

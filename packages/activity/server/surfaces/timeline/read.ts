@@ -7,7 +7,7 @@ import {
   workTimeParts,
 } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import type { ReadModel } from "../../model";
+import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
@@ -24,11 +24,13 @@ import {
   experimentScopeSql,
   idleHostMs,
   iso,
+  markSurfaceAge,
   readHostCoverage,
   readProjectWorkFall,
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
+import { timelineSurface } from "./storage";
 import {
   effortByKey,
   preparedTargets,
@@ -108,6 +110,24 @@ type CoverageTarget =
 
 const inWindow = "from_at < $to AND to_at > $from";
 
+/** Work coverage by host for the distinct sessions in each row of the `population` CTE. */
+export function workCoverageByHost(spans: string) {
+  return `${transcriptCoverage}, ${verifiedWorkCoverage}, present AS (
+    SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}
+  ), hosts AS (
+    SELECT p.rowKey, p.host, count(*) AS sessions,
+      count(*) FILTER (WHERE ${workIncomplete}) AS unmeasured
+    FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
+      LEFT JOIN ${spans} s USING (host, session_id)
+    GROUP BY p.rowKey, p.host
+  ), work_coverage_by_host AS (
+    -- A host with no confirmed transcript cutoff marks each of its sessions incomplete.
+    SELECT rowKey, host, sessions, transcript_through,
+      CASE WHEN transcript_through IS NULL THEN sessions ELSE unmeasured END AS partialWorkSessions
+    FROM hosts LEFT JOIN transcript_coverage USING (host)
+  )`;
+}
+
 const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($keys)";
 
 export class TimelineRead {
@@ -130,6 +150,9 @@ export class TimelineRead {
     const { from, to } = selection;
     this.selection = selection;
     this.receipt = { ...selection.receipt, workRule };
+    // Says on every Timeline page when its own rows are older than the generation, or when a
+    // fill in parts does not reach the start of the window yet.
+    markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
     // Every count reads session spans, also with prepared rows (the incomplete-work check reads
     // each session's end), so the read refuses stale spans before it reads anything else.
@@ -173,9 +196,10 @@ export class TimelineRead {
     }
   }
 
-  /** Whether the prepared target periods and sums describe this generation. */
+  /** Whether the prepared target periods and sums describe this generation and cover the window:
+   * while a fill in parts is not complete, an earlier window is read from the core tables. */
   private get prepared(): boolean {
-    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation);
+    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation, this.selection.from);
     return this.preparedRows;
   }
 
@@ -292,15 +316,7 @@ export class TimelineRead {
       partialWorkSessions,
       activityThrough,
     } of this.all<CoverageCounts>(
-      `${base}, ${transcriptCoverage}, ${verifiedWorkCoverage}, present AS (
-        SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}
-      ), hosts AS (
-        SELECT p.rowKey, p.host, count(*) AS sessions,
-          count(*) FILTER (WHERE ${workIncomplete}) AS unmeasured
-        FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
-          LEFT JOIN ${this.spans} s USING (host, session_id)
-        GROUP BY p.rowKey, p.host
-      ), idle_hosts AS MATERIALIZED (
+      `${base}, ${workCoverageByHost(this.spans)}, idle_hosts AS MATERIALIZED (
         -- An idle host (no record and no import in the last idleHostMs of the window) has
         -- imports that find nothing newer, so its import time does not bound the row's
         -- "measured through". A host that still imports is not idle, even if none of its new
@@ -311,16 +327,13 @@ export class TimelineRead {
           THEN (SELECT max(sp.to_at) FROM ${this.spans} sp WHERE sp.host = h.host) < $to - ${idleHostMs}
         END
       )
-      -- Counted per host first, so each host's transcript cut joins once, not once per session.
-      -- A host with no transcript import marks each of its sessions incomplete.
-      SELECT rowKey, sum(sessions) AS sessions,
-        sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
+      SELECT rowKey, sum(sessions) AS sessions, sum(partialWorkSessions) AS partialWorkSessions,
         -- When every host is idle, none bounds it: it is the window's end, and the page states no
         -- lag. (Null means that a host has no confirmed cutoff.)
-        CASE WHEN count(*) = count(h.transcript_through)
-          THEN coalesce(min(h.transcript_through) FILTER (WHERE i.host IS NULL), $to)
+        CASE WHEN count(*) = count(transcript_through)
+          THEN coalesce(min(transcript_through) FILTER (WHERE i.host IS NULL), $to)
         END AS activityThrough
-      FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN idle_hosts i USING (host)
+      FROM work_coverage_by_host LEFT JOIN idle_hosts i USING (host)
       GROUP BY rowKey`,
       values
     )) {

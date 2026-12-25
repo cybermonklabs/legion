@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { activityResolutionMs } from "../../../shared/timeline";
 import { readIndexedActivity } from "../../model/activity-index";
+import { preparedTargets } from "./target-work";
 
 const hour = 3_600_000;
 const preparedHours = [24, 168];
@@ -23,20 +24,23 @@ export const preparedDensityMigrationSql = `
 
 type DensityRow = { rowKey: string; bucket: number; count: number };
 
-// Reads the issue periods that `publishTargetWork` wrote in the same publish.
+// Reads the issue periods that `writeTargetPart` wrote. It stores a window once the prepared rows
+// cover it and only if it has no counts yet, so each part of a fill stores the windows it completes.
 export function publishIssueDensity(
   db: Database,
   generation: string,
   retainedFrom: number,
   to: number
 ): void {
-  db.run("DELETE FROM timeline_issue_density");
-  db.run("DELETE FROM timeline_density_windows");
   const writeWindow = db.query("INSERT INTO timeline_density_windows VALUES (?, ?, ?, ?)");
   const writeDensity = db.query("INSERT INTO timeline_issue_density VALUES (?, ?, ?, ?)");
+  const stored = db.query<{ n: number }, [number]>(
+    "SELECT count(*) AS n FROM timeline_density_windows WHERE from_at = ?"
+  );
   for (const hours of preparedHours) {
     const from = to - hours * hour;
-    if (from < retainedFrom) continue;
+    if (from < retainedFrom || !preparedTargets(db, generation, from) || stored.get(from)?.n)
+      continue;
     const bucket = timelineBucketMs(from, to);
     // The writer has already published packed points for this generation.
     const rows = readIndexedActivity(

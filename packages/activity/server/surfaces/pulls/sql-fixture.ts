@@ -3,9 +3,14 @@ import assert from "node:assert/strict";
 import { type Recording, recordSql, replaySql } from "../../sources/sql-workload";
 import type { SurfaceModule } from "../../surface-modules";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
+import { routes } from "./index";
+import { queries } from "./source";
 import {
+  at,
   fillPullsPerRead,
+  fillSizes,
   freshSteps,
+  historyCut,
   incrementalCases,
   incrementalSteps,
   storageSequences,
@@ -16,15 +21,19 @@ import {
   credit,
   fixtureRepo,
   jobRow,
+  type PullsWriter,
   publishSteps,
   pullDelivery,
+  pullsTables,
   pullsWriter,
   type ReadSql,
   type RunRow,
+  repo,
   reviewDelivery,
   runRow,
   type States,
   type Step,
+  StoreRefusal,
   type StoreRows,
   syntheticQuery,
   type Time,
@@ -201,6 +210,16 @@ function fixtureRows(): StoreRows {
 }
 
 const fixtureState = "fixture";
+
+/**
+ * Records a pull request of the two-refresh fixture as behind in the published read model, as a
+ * refresh does when it cannot read a changed pull request again within its budget.
+ */
+export function markBehind(db: Database, number: number, changedAt: number) {
+  db.query(
+    "INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?) ON CONFLICT (repo, number) DO UPDATE SET changed_at = min(changed_at, excluded.changed_at)"
+  ).run(fixtureRepo, number, changedAt);
+}
 
 export interface PullsFixture {
   db: Database;
@@ -468,6 +487,238 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
   assert((await detail("16:10:19.827")).includes("review:102"));
 }
 
+const loadedOf = (writer: PullsWriter) =>
+  writer.db
+    .query<{ number: number }, []>("SELECT number FROM pulls_load ORDER BY number")
+    .all()
+    .map(({ number }) => number);
+
+const longWaitMs = 120_000;
+
+async function listPage(writer: PullsWriter, extra: Record<string, string> = {}) {
+  const query = new URLSearchParams({
+    root: "DEMO-1",
+    from: new Date(historyCut.from).toISOString(),
+    to: new Date(historyCut.to).toISOString(),
+    ...extra,
+  });
+  const response = await writer.fetch(
+    new Request(`http://localhost/api/pulls?${query}`, {
+      headers: { "Tailscale-User-Login": "fixture@example.com" },
+    })
+  );
+  const body: unknown = await response.json();
+  return { status: response.status, body };
+}
+
+/**
+ * The history fills the storage tests check, run the same way by the tests and by the recorder.
+ * Each starts from a foreground refresh that loads nothing and goes on in the writer's wait.
+ */
+export const historyFills = {
+  /** The whole fill in one wait, counting its parts by their reads of listed pull requests. */
+  async parts(states: States) {
+    let parts = 0;
+    const counted: States = (state) => (sql, params) => {
+      if (sql === queries.listed.github) parts++;
+      return states(state)(sql, params);
+    };
+    const writer = pullsWriter(counted, undefined, fillSizes);
+    try {
+      await writer.publish({ state: "history", cut: historyCut, history: false });
+      const before = {
+        completeFrom: writer.kept()?.completeFrom ?? null,
+        loaded: loadedOf(writer),
+      };
+      await writer.wait(longWaitMs);
+      return {
+        parts,
+        loads: writer.loads(),
+        before,
+        after: { completeFrom: writer.kept()?.completeFrom ?? null, loaded: loadedOf(writer) },
+        tables: pullsTables(writer.db),
+      };
+    } finally {
+      await writer.close();
+    }
+  },
+  /** One part in a wait the reads fill, then a refresh that finds newer unloaded receipts. */
+  async keeps(states: States) {
+    const writer = pullsWriter(states, undefined, fillSizes);
+    try {
+      await writer.publish({ state: "history", cut: historyCut, history: false, readSeconds: 20 });
+      await writer.wait(30_000);
+      const part = { completeFrom: writer.kept()?.completeFrom ?? null, loaded: loadedOf(writer) };
+      await writer.publish({
+        state: "fifteen new credits",
+        cut: { ...historyCut, to: at(125) },
+        history: false,
+      });
+      const refreshed = writer.kept()?.completeFrom ?? null;
+      await writer.wait(longWaitMs);
+      return {
+        part,
+        refreshed,
+        after: writer.kept()?.completeFrom ?? null,
+        tables: pullsTables(writer.db),
+      };
+    } finally {
+      await writer.close();
+    }
+  },
+  /** A list read before and after the wait completes the fill, in one generation. */
+  async reread(states: States) {
+    const writer = pullsWriter(states, routes, fillSizes);
+    try {
+      await writer.publish({ state: "history", cut: historyCut, history: false });
+      const records = async () =>
+        pullsListSchema.parse((await listPage(writer)).body).rows.map(({ record }) => record);
+      const before = await records();
+      await writer.wait(longWaitMs);
+      return { before, after: await records() };
+    } finally {
+      await writer.close();
+    }
+  },
+  /** A list's next page asked for after a history part moved the checkpoint. */
+  async cursor(states: States) {
+    const writer = pullsWriter(states, routes, fillSizes);
+    try {
+      const generation = await writer.publish({
+        state: "sixty pull requests",
+        cut: historyCut,
+        history: false,
+        readSeconds: 20,
+      });
+      const first = pullsListSchema.parse((await listPage(writer)).body);
+      await writer.wait(30_000);
+      const next =
+        first.next === null
+          ? null
+          : await listPage(writer, {
+              cursor: first.next,
+              generation: generation.id,
+            });
+      return { next: next?.status ?? null, body: next?.body ?? null };
+    } finally {
+      await writer.close();
+    }
+  },
+  /**
+   * A refresh that can read again only part of the changed pull requests, then the wait after it,
+   * and one fill at that refresh's cut.
+   */
+  async behind(states: States) {
+    const [filled, partial] = storageSequences["more changes than one budget"];
+    assert(filled && partial);
+    const writer = pullsWriter(states, undefined, { pullsPerRead: fillPullsPerRead });
+    try {
+      const rowsOf = (number: number) =>
+        writer.db
+          .query("SELECT * FROM pulls_event WHERE repo = ? AND number = ? ORDER BY id, visible")
+          .all(repo, number);
+      const reviewed = (number: number) =>
+        writer.db
+          .query("SELECT 1 FROM pulls_event WHERE repo = ? AND number = ? AND id = ?")
+          .get(repo, number, `review:${8000 + number}`) !== null;
+      const behindRows = () =>
+        writer.db
+          .query<{ number: number; changedAt: number }, []>(
+            "SELECT number, changed_at AS changedAt FROM pulls_behind ORDER BY number"
+          )
+          .all();
+      await writer.publish(filled);
+      const credited = loadedOf(writer);
+      const before = new Map(credited.map((number) => [number, rowsOf(number)]));
+      await writer.publish(partial);
+      const unread = credited.filter((number) => !reviewed(number));
+      const halfway = {
+        loaded: loadedOf(writer),
+        reread: credited.filter(reviewed),
+        behind: behindRows(),
+        unchanged: unread.every(
+          (number) => JSON.stringify(rowsOf(number)) === JSON.stringify(before.get(number))
+        ),
+        unread,
+      };
+      await writer.wait(longWaitMs);
+      const after = {
+        behind: behindRows(),
+        reread: credited.filter(reviewed),
+        completeFrom: writer.kept()?.completeFrom ?? null,
+        tables: pullsTables(writer.db),
+      };
+      const fresh = await publishSteps(
+        states,
+        [{ state: partial.state, cut: partial.cut }],
+        (other) => pullsTables(other.db)
+      );
+      return { credited, changedAt: filled.cut.to, halfway, after, fresh };
+    } finally {
+      await writer.close();
+    }
+  },
+  /**
+   * One part that loads every pull request with a receipt in the window, so its checkpoint falls
+   * before the window start, then a refresh, then the wait that loads the rest.
+   */
+  async pastWindow(states: States) {
+    const writer = pullsWriter(states, undefined, {
+      pullsPerRead: 14,
+      historyPulls: 14,
+      historyUnits: 100_000,
+    });
+    try {
+      await writer.publish({ state: "history", cut: historyCut, history: false, readSeconds: 20 });
+      await writer.wait(30_000);
+      const part = { completeFrom: writer.kept()?.completeFrom ?? null, loaded: loadedOf(writer) };
+      await writer.publish({
+        state: "history",
+        cut: { ...historyCut, to: at(121) },
+        history: false,
+      });
+      const refreshed = {
+        completeFrom: writer.kept()?.completeFrom ?? null,
+        loaded: loadedOf(writer),
+      };
+      await writer.wait(longWaitMs);
+      return {
+        part,
+        refreshed,
+        after: { completeFrom: writer.kept()?.completeFrom ?? null, loaded: loadedOf(writer) },
+      };
+    } finally {
+      await writer.close();
+    }
+  },
+  /** A wait whose reads the store refuses, then a wait it answers. */
+  async refused(states: States) {
+    let refusing = false;
+    const refusals: States = (state) => (sql, params) => {
+      if (refusing && sql === queries.listed.checks) throw new StoreRefusal("241");
+      return states(state)(sql, params);
+    };
+    const writer = pullsWriter(refusals, undefined, fillSizes);
+    try {
+      await writer.publish({ state: "history", cut: historyCut, history: false });
+      const before = { kept: writer.kept(), tables: pullsTables(writer.db) };
+      refusing = true;
+      await writer.wait(longWaitMs);
+      const failed = { kept: writer.kept(), tables: pullsTables(writer.db) };
+      refusing = false;
+      await writer.wait(longWaitMs);
+      return {
+        before,
+        failed,
+        after: writer.kept()?.completeFrom ?? null,
+        tables: pullsTables(writer.db),
+      };
+    } finally {
+      await writer.close();
+    }
+  },
+};
+
 async function readClickHouse(tq: string, sql: string) {
   const child = Bun.spawn([tq, "sql", "--format", "JSONEachRow", "-"], {
     stdin: new Blob([`${sql}\nSETTINGS max_execution_time = 30, max_memory_usage = 1500000000`]),
@@ -517,16 +768,13 @@ if (import.meta.main) {
   const tasks = [
     () => runPullsSqlFixture(live(fixtureState), checkRefresh),
     ...sequences.map((steps) => () => publishSteps(live, steps, () => undefined)),
-    () =>
-      publishSteps(live, storageSequences["a fill over two refreshes"], () => undefined, {
-        pullsPerRead: fillPullsPerRead,
-      }),
     ...(["more changes than one budget", "new credits beyond one budget"] as const).map(
       (name) => () =>
         publishSteps(live, storageSequences[name], () => undefined, {
           pullsPerRead: fillPullsPerRead,
         })
     ),
+    ...Object.values(historyFills).map((fill) => () => fill(live)),
   ];
   await Promise.all(
     Array.from({ length: 8 }, async () => {

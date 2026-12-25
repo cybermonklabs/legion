@@ -42,7 +42,7 @@ test("every credited pull request is listed while a fill has not loaded it, with
       [...census].sort((a, b) => a - b)
     );
     for (const row of list.rows.filter(({ number }) => waiting.includes(number)))
-      expect([row.counts, row.failedJobs, row.changesRequested, row.record]).toEqual([
+      expect([row.counts, row.failedJobs, row.changesRequested, row.record, row.behind]).toEqual([
         {
           reviews: null,
           decisions: null,
@@ -54,6 +54,7 @@ test("every credited pull request is listed while a fill has not loaded it, with
         null,
         null,
         "not_loaded",
+        false,
       ]);
     expect(
       list.rows.filter(({ number }) => !waiting.includes(number)).map(({ record }) => record)

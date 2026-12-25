@@ -9,6 +9,22 @@ import {
 
 export const activityResolutionMs = 60_000;
 
+const countFormat = new Intl.NumberFormat();
+
+export function countLabel(value: number, singular: string) {
+  return `${countFormat.format(value)} ${singular}${value === 1 ? "" : "s"}`;
+}
+
+/** How many sessions may miss work in the window. The import's lag is not part of it. */
+export function workCoverageLabel(partial: number, sessions?: number) {
+  if (partial === 0) return null;
+  const affected =
+    sessions !== undefined && partial < sessions
+      ? `${countFormat.format(partial)} of ${countLabel(sessions, "session")}`
+      : countLabel(partial, "session");
+  return `${affected} with incomplete work coverage`;
+}
+
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
 const timePartsSchema = z.strictObject({
@@ -21,6 +37,22 @@ const timePartsSchema = z.strictObject({
   unknown: count,
 });
 export type TimeParts = z.infer<typeof timePartsSchema>;
+
+const decimalHours = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+export function hours(ms: number) {
+  return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimalHours.format(ms / 3_600_000)} h`;
+}
+
+export function timeIsUnknown(parts: TimeParts | null, partialWorkSessions: number, value: number) {
+  return parts === null || (value === 0 && (partialWorkSessions > 0 || parts.unknown > 0));
+}
+
+export function unknownTimeLabel(parts: TimeParts | null) {
+  return parts !== null && parts.unknown > 0
+    ? `${hours(parts.unknown)} with unknown classification`
+    : null;
+}
 
 export interface WorkStateDuration {
   state: string;

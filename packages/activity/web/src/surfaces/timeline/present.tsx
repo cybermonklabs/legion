@@ -4,9 +4,16 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../../../../shared/contract";
-import type { Summary, TimeParts } from "../../../../shared/timeline";
+import {
+  type Summary,
+  type TimeParts,
+  timeIsUnknown,
+  unknownTimeLabel,
+  workCoverageLabel,
+} from "../../../../shared/timeline";
 import { cellHours, hours } from "../../format-hours";
 
+export { countLabel, unknownTimeLabel, workCoverageLabel } from "../../../../shared/timeline";
 export { cellHours, hours } from "../../format-hours";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
@@ -16,15 +23,10 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-const count = new Intl.NumberFormat();
 const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 export function stamp(value: string | number) {
   return utc.format(typeof value === "string" ? Date.parse(value) : value);
-}
-
-export function countLabel(value: number, singular: string) {
-  return `${count.format(value)} ${singular}${value === 1 ? "" : "s"}`;
 }
 
 export function words(value: string) {
@@ -60,17 +62,16 @@ export function measured(timeByState: Record<string, number> | null) {
 }
 
 export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
-  if (parts === null) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
-  if (incomplete && parts.work === 0) return "Unknown";
-  return incomplete ? `${hours(parts.work)} recorded` : hours(parts.work);
+  const work = parts?.work ?? 0;
+  if (timeIsUnknown(parts, partialWorkSessions, work)) return "Unknown";
+  const incomplete = partialWorkSessions > 0 || (parts?.unknown ?? 0) > 0;
+  return incomplete ? `${hours(work)} recorded` : hours(work);
 }
 
 /** The hours alone, for a table cell whose own coverage line already says the time is partial. */
 export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
-  if (parts === null) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
-  return incomplete && parts.work === 0 ? "Unknown" : cellHours(parts.work);
+  const work = parts?.work ?? 0;
+  return timeIsUnknown(parts, partialWorkSessions, work) ? "Unknown" : cellHours(work);
 }
 
 /**
@@ -79,27 +80,10 @@ export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: num
  * which makes a host's receipt partial, marks no waiting time.
  */
 export function classifiedWaitingLabel({ timeByPart, partialWorkSessions }: Summary["totals"]) {
-  if (timeByPart === null) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || timeByPart.unknown > 0;
-  const { waiting } = timeByPart;
-  if (incomplete && waiting === 0) return "Unknown";
+  const waiting = timeByPart?.waiting ?? 0;
+  if (timeIsUnknown(timeByPart, partialWorkSessions, waiting)) return "Unknown";
+  const incomplete = partialWorkSessions > 0 || (timeByPart?.unknown ?? 0) > 0;
   return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
-}
-
-export function unknownTimeLabel(parts: TimeParts | null) {
-  return parts !== null && parts.unknown > 0
-    ? `${hours(parts.unknown)} with unknown classification`
-    : null;
-}
-
-/** How many sessions may miss work in the window. The import's lag is not part of it. */
-export function workCoverageLabel(partial: number, sessions?: number) {
-  if (partial === 0) return null;
-  const affected =
-    sessions !== undefined && partial < sessions
-      ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
-      : countLabel(partial, "session");
-  return `${affected} with incomplete work coverage`;
 }
 
 /**

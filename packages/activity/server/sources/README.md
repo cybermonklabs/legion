@@ -58,6 +58,9 @@ Reset and invalidation records also identify sessions whose previously stored ro
 On a rolling event window, the new tail can require reads even without a new import.
 The writer replaces affected session rows rather than adding counts to the prior generation.
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
+Every member's revisions are read in parts of 32,768 consecutive member keys, each part named by the first and last `(host, session_id)` of its run, and the same key range filters every table the read scans.
+A part the store stops at its time or memory limit is cut in half down to 2,048 members, which is then tried again, and the sessions of a part that still fails are named in `UnreadSessionsError`.
+A read of given sessions, such as the experiment members, names them in lists of 2,048.
 When a new certificate is pending, the writer keeps the work measured under the earlier certificate through its own frontier.
 It uses saved sums when the earlier intervals are unavailable in the store.
 To find earlier work that a new input may change, it reads non-usage resets, invalidations, and newly loaded calls that started before the frontier.

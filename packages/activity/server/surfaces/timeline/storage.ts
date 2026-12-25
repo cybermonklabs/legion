@@ -1,6 +1,19 @@
-import type { Migration, RefreshStep } from "../../model";
+import type {
+  Migration,
+  PartialWrite,
+  RefreshStep,
+  SurfaceStepContext,
+  WriteGeneration,
+} from "../../model";
+import type { ReadCut } from "../../sources/types";
 import { preparedDensityMigrationSql, publishIssueDensity } from "./prepared-density";
-import { publishTargetRanks, publishTargetWork } from "./target-work";
+import {
+  prepareTargetPart,
+  publishTargetRanks,
+  stampTargets,
+  type TargetPart,
+  writeTargetPart,
+} from "./target-work";
 
 export const migrations: readonly Migration[] = [
   {
@@ -113,37 +126,133 @@ export const migrations: readonly Migration[] = [
       DROP TABLE IF EXISTS issue_time_active_parts;
     `,
   },
+  {
+    // Nothing has read the issue ranks since Timeline rows are ordered by effort. The work stamp
+    // says from when the prepared rows cover the window (NULL: all of it), and the cost of the
+    // last newest part plans the next refresh's part.
+    id: "timeline.007",
+    sql: `
+      DROP TABLE issue_ranks;
+      ALTER TABLE timeline_work_generation ADD COLUMN complete_from INTEGER;
+      CREATE TABLE timeline_write_cost (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        population_ms REAL NOT NULL, ms_per_hour REAL NOT NULL
+      ) STRICT;
+    `,
+  },
 ];
 
 /** The Timeline step's surface name. A read uses the step's prepared periods, sums, rankings and
- * bucket counts only when they belong to the receipt's generation, and otherwise computes from
- * the current core tables. */
+ * bucket counts only when they belong to the receipt's generation and cover its window, and
+ * otherwise computes from the current core tables. */
 export const timelineSurface = "timeline";
 
-/** Each issue's rank by activity, then by sessions, from the generation's core tables. */
-export const issueRanksSql = `WITH events AS (
-    SELECT host, session_id, sum(count) AS total FROM activity GROUP BY host, session_id
-  ), scored AS (
-    SELECT issue_key, -sum(coalesce(total, 0)) AS activity_rank, -count(*) AS session_rank
-    FROM memberships LEFT JOIN events USING (host, session_id) GROUP BY issue_key
-  )
-  SELECT issue_key, coalesce(activity_rank, 0) AS activity_rank,
-    coalesce(session_rank, 0) AS session_rank
-  FROM issues LEFT JOIN scored USING (issue_key)`;
+const hourMs = 3_600_000;
+const dayMs = 86_400_000;
+/** The part of the time left that a plan gives the write, so a write up to twice as slow as the
+ * last one still fits. */
+const planShare = 0.5;
+/** Time kept free after the write for the core's own state. */
+const marginMs = 5_000;
+
+/**
+ * Where the newest part of this refresh's Timeline write starts (a whole hour), or null for the
+ * whole window. The write's cost is the last newest part's: a read of every membership and work
+ * frontier, plus a cost per hour of the part. After a refresh that did not keep the Timeline,
+ * the part is the newest UTC day. With no cost yet, it is the whole window. The history step
+ * fills the rest between refreshes.
+ */
+export function planTimelinePart(
+  cut: Pick<ReadCut, "from" | "to">,
+  context: Pick<SurfaceStepContext, "db" | "last" | "budgetEndsAt">,
+  now = Date.now()
+): number | null {
+  // The start of the hour the cut ends in, so the smallest part is still one whole hour.
+  const lastHour = Math.ceil(cut.to / hourMs) * hourMs - hourMs;
+  const part = (from: number) => (from <= cut.from ? null : Math.min(from, lastHour));
+  // The start of the day the cut ends in: a cut that ends at midnight takes the day before it.
+  if (context.last?.failedAt != null) return part(Math.ceil(cut.to / dayMs) * dayMs - dayMs);
+  const cost = context.db
+    .query<{ populationMs: number; msPerHour: number }, []>(
+      "SELECT population_ms AS populationMs, ms_per_hour AS msPerHour FROM timeline_write_cost"
+    )
+    .get();
+  if (!cost) return null;
+  const room = (context.budgetEndsAt - now - marginMs) * planShare - cost.populationMs;
+  if (room <= 0) return part(lastHour);
+  if (cost.msPerHour <= 0) return null;
+  const hours = Math.floor(room / cost.msPerHour);
+  return part(Math.ceil((cut.to - hours * hourMs) / hourMs) * hourMs);
+}
+
+/** Writes a prepared part and stamps how far the rows now cover, then the rolling windows that
+ * this part completes. */
+function writePart(
+  db: Parameters<WriteGeneration>[0],
+  generation: string,
+  cut: Pick<ReadCut, "from" | "to">,
+  part: TargetPart
+) {
+  writeTargetPart(db, generation, part);
+  stampTargets(db, generation, part.from);
+  publishTargetRanks(db, generation, cut.from, cut.to);
+  publishIssueDensity(db, generation, cut.from, cut.to);
+}
 
 export function refresh(): readonly RefreshStep[] {
   return [
     {
       surface: timelineSurface,
-      async prepare({ from, to }) {
-        return (db, generation) => {
-          db.run("DELETE FROM issue_ranks");
-          db.run(`INSERT INTO issue_ranks ${issueRanksSql}`);
-          publishTargetWork(db, generation);
-          publishTargetRanks(db, generation, from, to);
-          publishIssueDensity(db, generation, from, to);
+      async prepare(cut, _signal, context): Promise<PartialWrite> {
+        const checkpoint = planTimelinePart(cut, context);
+        const write: WriteGeneration = (db, generation) => {
+          const started = performance.now();
+          for (const table of [
+            "timeline_ties",
+            "timeline_target_hours",
+            "timeline_target_ranks",
+            "timeline_rank_windows",
+            "timeline_issue_density",
+            "timeline_density_windows",
+          ])
+            db.run(`DELETE FROM ${table}`);
+          // The core's new tables are visible only here, in the publish, so the part reads here.
+          const part = prepareTargetPart(db, generation, checkpoint, null);
+          writePart(db, generation, cut, part);
+          const hours = Math.max(1, (cut.to - (checkpoint ?? cut.from)) / hourMs);
+          const variableMs = Math.max(0, performance.now() - started - part.populationMs);
+          db.run(
+            `INSERT INTO timeline_write_cost VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE
+            SET population_ms = excluded.population_ms, ms_per_hour = excluded.ms_per_hour`,
+            [part.populationMs, variableMs / hours]
+          );
           return undefined;
         };
+        // The write replaces every part of the last generation, so its checkpoint replaces the
+        // stored one; a checkpoint at the window's start is a complete fill.
+        return { write, completeFrom: checkpoint ?? cut.from, invalidates: true };
+      },
+      // One UTC day before the checkpoint, read from the published generation; the write joins
+      // it to the rows already there.
+      async prepareHistory(cut, signal, { db, last }) {
+        const stamp = db
+          .query<{ generation: string; completeFrom: number | null }, []>(
+            "SELECT generation_id AS generation, complete_from AS completeFrom FROM timeline_work_generation"
+          )
+          .get();
+        const to = last?.completeFrom ?? null;
+        if (to === null || stamp?.generation !== last?.generation || stamp?.completeFrom !== to)
+          return null;
+        const from = Math.floor((to - 1) / dayMs) * dayMs;
+        const oldest = from <= cut.from;
+        signal.throwIfAborted();
+        const part = prepareTargetPart(db, stamp.generation, oldest ? null : from, to);
+        signal.throwIfAborted();
+        const write: WriteGeneration = (writer, generation) => {
+          writePart(writer, generation, cut, part);
+          return undefined;
+        };
+        return oldest ? write : { write, completeFrom: from };
       },
     },
   ];

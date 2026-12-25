@@ -16,6 +16,10 @@ const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
 const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
+// A run of consecutive member keys, named by its first and last key. A part of any size is then a
+// short request, and the store skips by its sort key in every table that has this filter.
+const memberRange = `(host, session_id) >= ({lowHost:String}, {lowSession:String})
+      AND (host, session_id) <= ({highHost:String}, {highSession:String})`;
 const snapshotType = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
 const countedInterval = `tupleElement(x, 'clock') = 'whole' AND tupleElement(x, 'counted') = 1
   AND tupleElement(x, 'ended_at') > tupleElement(x, 'started_at')`;
@@ -68,12 +72,12 @@ function compactions(selected: string) {
 
 // The classifier's cuts select candidates, not the live input rows it reads. A
 // later or unproven write means the retained result cannot certify this observation.
-function intervalRevisions(selected: string) {
+function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
     member_batches AS (
       SELECT host, batch, session_id FROM events.session_batches
-      WHERE (host, session_id) IN ${selected}
+      WHERE ${scanned}(host, session_id) IN ${selected}
     ), committed AS (
       SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
       FROM transcripts.loads
@@ -87,12 +91,12 @@ function intervalRevisions(selected: string) {
     ), latest_invalidation AS (
       SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block,
         countIf(at >= ${observed}) AS future_invalidations
-      FROM events.session_invalidations WHERE (host, session_id) IN ${selected}
+      FROM events.session_invalidations WHERE ${scanned}(host, session_id) IN ${selected}
       GROUP BY host, session_id
     ), latest_state AS (
       SELECT host, session_id, max(version) AS latest_version,
         argMax(tuple(toString(outcome), cut_loads, cut_inval, epoch), version) AS proof
-      FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${selected}
+      FROM events.session_state_sets FINAL WHERE ${scanned}(host, session_id) IN ${selected}
       GROUP BY host, session_id
     )
     SELECT toString(s.host) AS host, s.session_id AS sessionId, toString(s.latest_version) AS revision,
@@ -362,6 +366,10 @@ export const queries = {
   ORDER BY host, sessionId, at`,
 
   selectedIntervalRevisions: intervalRevisions(pairs),
+  memberRangeIntervalRevisions: intervalRevisions(
+    `(SELECT host, session_id ${memberRows} AND ${memberRange})`,
+    `${memberRange} AND `
+  ),
   intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, sum(intervals.size0) AS intervals
   FROM events.session_state_sets
   PREWHERE (host, session_id) IN ${pairs}

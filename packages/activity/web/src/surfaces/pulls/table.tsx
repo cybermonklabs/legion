@@ -7,6 +7,7 @@ import { type UnitSource, unitSource } from "./coverage";
 import { pullKey } from "./page";
 import {
   Attention,
+  BehindNote,
   edgeTone,
   PullDecision,
   PullState,
@@ -109,6 +110,7 @@ export function PullTable({
               <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
                 {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
                 <RecordNote record={pull.record} />
+                <BehindNote behind={pull.behind} />
                 {recorded && (pull.decision || !absent.has("reviews")) && (
                   <PullDecision pull={pull} />
                 )}
