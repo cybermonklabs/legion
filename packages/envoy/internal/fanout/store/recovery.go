@@ -280,6 +280,14 @@ func (w *CopyWriter) Restored(ctx context.Context) (bool, error) {
 	return w.restored, nil
 }
 
+// HoldMarks are conn's marks of a writer hold, which the copy writer reads its recovery records
+// again after (Restored): how often conn reconnected, and the last permissions violation the server
+// reported on it, nil for none. An owner that reads the bucket's epoch after each writer hold
+// compares them with the marks of its last read.
+func HoldMarks(conn *nats.Conn) (uint64, error) {
+	return holdMarksOf(conn)
+}
+
 // RecoverInPlace is the live owner's recovery from a restore it read after a writer hold
 // (Restored), under its own term: it reads both fences at their streams' leaders, and the owner key
 // at envoy_fanout's, first and stops the owner (ErrRestored) unless each still holds the owner's

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -169,6 +171,55 @@ func TestABucketRestoreReadsEveryHeadKeyBeforeACopy(t *testing.T) {
 	w.requireCopies(t, "while B waits for the head written after the restore", sid, ctxN(1), d0)
 	w.pauseHeadsSource(t, 2, false)
 	w.awaitCopies(t, "once the head written after the restore landed", sid, ctxN(1), d0, d1)
+}
+
+// After a writer hold that comes with a restore of envoy_context_records alone, a live owner reads
+// every head key of its partition before its next copy and copies nothing until each value it read
+// has landed. Replica A, whose connection reconnects as a deployed replica's does, owns partition 1
+// and copies d0 to context 1. The bucket is restored under epoch 2, whose source is paused, and
+// context 1's head is written again, a value above the restore's restored_through that the stream
+// does not hold; then A's connection is cut and let back, as a writer hold leaves it. A serves its
+// wait on envoy_fanout_landing_wait_seconds{wait="start"} and copies nothing, a direct message d1
+// included, until the source resumes; then it copies d1 and its wait reads 0.
+func TestABucketRestoreUnderAWriterHoldStopsALiveOwnersCopiesUntilItsHeadsLand(t *testing.T) {
+	t.Parallel()
+	const partition = 1
+	const alpha = "notifications.team.alpha"
+	w := startWorld(t, 2, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_live_bucket", partition)
+	first := w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, ctxN(1))...)
+	first.Register(alpha)
+	aWait := metrics.New()
+	a := w.startArm(t, 0, w.withLandingWait(w.config("replica-a"), aWait),
+		func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
+	w.awaitOwned(t, a.Arm, "replica A to own both partitions")
+	w.awaitMarker(t, sid, ctxN(1))
+	d0 := w.directMail(t, sid)
+	w.awaitCopies(t, "before the bucket's restore", sid, ctxN(1), d0)
+
+	w.recordBucketRestore(t, w.bucketLastSequence(t), 2)
+	w.heads.AttachNextEpochAfterBucket()
+	w.pauseHeadsSource(t, 2, true)
+	w.writeUnlanded(t, first, followOf(t, first.Head(), alpha))
+	reconnects := a.conn.Stats().Reconnects
+	a.proxy.Cut()
+	testwait.Until(t, "replica A's connection to drop", func() (bool, bool) { return a.conn.IsConnected(), !a.conn.IsConnected() })
+	a.proxy.Restore()
+	testwait.Until(t, "replica A's connection to come back", func() (uint64, bool) {
+		return a.conn.Stats().Reconnects, a.conn.IsConnected() && a.conn.Stats().Reconnects > reconnects
+	})
+	testwait.Until(t, "replica A's wait for the head written after the bucket's restore", func() (float64, bool) {
+		wait := startWait(t, aWait)
+		return wait, wait > 0
+	})
+	d1 := w.directMail(t, sid)
+	w.requireCopies(t, "while A waits for the head written after the restore", sid, ctxN(1), d0)
+	w.pauseHeadsSource(t, 2, false)
+	w.awaitCopies(t, "once the head written after the restore landed", sid, ctxN(1), d0, d1)
+	testwait.Until(t, "replica A's wait to end", func() (float64, bool) {
+		wait := startWait(t, aWait)
+		return wait, wait == 0
+	})
 }
 
 func (w *world) pauseHeadsSource(t *testing.T, epoch uint64, paused bool) {

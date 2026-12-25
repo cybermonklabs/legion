@@ -35,7 +35,9 @@ body: |-
   (`protocol.RetainedState`, `unknown_until` in the context's stored state), which then puts the
   head in force. Every source an unknown state keeps from a context, of a loss mark, an unknown
   resolution or such a start, is counted `context_lost` where the core steps it, as at an earlier
-  position.
+  position. A live owner reads the bucket's epoch again after each writer hold and, after a restore
+  of `envoy_context_records` alone, copies nothing until each head value of its partition has
+  landed.
   `listenerwire.CheckMoveBackSender` is a stand-in of the move-back endpoint's sender rule.
 time: 2026-12-24T13:55:50Z
 custom:

@@ -42,8 +42,11 @@ type Partition struct {
 	client *bus.Client
 	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
 	// readHeads read last.
-	heads         *store.HeadRecords
-	bucketRestore uint64
+	heads            *store.HeadRecords
+	bucketRestore    uint64
+	bucketReconnects uint64
+	bucketViolation  error
+	bucketHeld       bool
 
 	owner     *store.Owner
 	cw        *store.CopyWriter
@@ -705,7 +708,13 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 // 0's authority writer begins a new term of its chains (store.AuthorityWriter.Forget); and the
 // rebuild starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It
 // reports whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no
-// source until it has ended.
+// source until it has ended. Where the chains hold no restore since, the owner reads the epoch of
+// the bucket's source again after each writer hold (store.HoldMarks); where the bucket's latest
+// restore is newer than the one it last read, writers resumed after a restore of the bucket, and it
+// reads every head key of its partition (store.Owner.ReadStartHeads) and copies nothing until each
+// value it read has landed, envoy_fanout_landing_wait_seconds{wait="start"} counting from the
+// wait's start, before it takes its next source; it keeps its own state, whose later head records
+// each take effect at their own position.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
@@ -734,13 +743,45 @@ func (p *Partition) readAfterHold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	restored, err := p.cw.Restored(ctx)
-	if err != nil || !restored {
+	if err != nil {
 		return false, err
+	}
+	if !restored {
+		return false, p.readBucketAfterHold(ctx)
 	}
 	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (p *Partition) readBucketAfterHold(ctx context.Context) error {
+	if reconnects, violation := store.HoldMarks(p.client.Conn); !p.bucketHeld && reconnects == p.bucketReconnects && violation == p.bucketViolation {
+		return nil
+	}
+	restore := p.bucketRestore
+	if err := p.readHeads(ctx); err != nil {
+		return err
+	}
+	p.bucketHeld = p.bucketHeld || p.bucketRestore > restore
+	if !p.bucketHeld {
+		return nil
+	}
+	var heads *store.StartHeads
+	for {
+		var err error
+		if heads, err = p.owner.ReadStartHeads(ctx, p.cfg.Partitions); err == nil {
+			break
+		}
+		if err = p.undecided(ctx, "the read of every head key after a restore of "+store.ContextRecordsStream, err); err != nil {
+			return err
+		}
+	}
+	if err := p.awaitStartLanding(ctx, nil, heads); err != nil {
+		return err
+	}
+	p.bucketHeld = false
+	return nil
 }
 
 // recoverInPlace is RecoverAfterHold's recovery in place from the restore its reads found
@@ -800,10 +841,12 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now, and
-// keeps the epoch the bucket's latest restore began, 0 with none (store.ReadHeadEpochs): at its
-// activation and at each recovery in place, since the restore it recovers from may have attached
-// the next epoch's consumer.
+// keeps the epoch the bucket's latest restore began, 0 with none (store.ReadHeadEpochs), and the
+// storage connection's marks of a writer hold before the read (store.HoldMarks): at its
+// activation, at each recovery in place, since the restore it recovers from may have attached the
+// next epoch's consumer, and after each writer hold.
 func (p *Partition) readHeads(ctx context.Context) error {
+	reconnects, violation := store.HoldMarks(p.client.Conn)
 	epochs, err := store.ReadHeadEpochs(ctx, p.client)
 	if err != nil {
 		return err
@@ -812,6 +855,7 @@ func (p *Partition) readHeads(ctx context.Context) error {
 	if epochs.Restored {
 		p.bucketRestore = epochs.First
 	}
+	p.bucketReconnects, p.bucketViolation = reconnects, violation
 	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log, Unreadable: p.cfg.Unreadable}, epochs.Last)
 	return nil
 }
