@@ -73,9 +73,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 }
 
-// confirms no root architect's held task, however the machine came by it: a restored claim's task
-// that nothing published has no card the agent could take, and only the take of the task's own
-// card confirms it.
 func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()

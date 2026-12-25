@@ -1,9 +1,5 @@
 //go:build e2e
 
-// registration, readiness, grants, completions and backward moves; each task the daemon publishes
-// to a role's Envoy topic, which the harness's listener hands the role's session; and the daemon's
-// worker stream for each role's turns and its take of each task (the task's card), which this
-// driver speaks as `legion worker-shim` does (shimwire frames).
 package daemon
 
 import (

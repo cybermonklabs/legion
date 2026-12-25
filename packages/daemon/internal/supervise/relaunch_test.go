@@ -46,7 +46,6 @@ func wantSaysNot(t *testing.T, prompt string, statements ...string) {
 	}
 }
 
-// before it repeats it. The card's take tells the record, and the next task carries nothing.
 func TestARelaunchSentenceGoesInFrontOfAPendingTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -139,8 +138,6 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 	}
 }
 
-// carries the abandoned session's sentence and not the record's. The card's take tells the
-// abandonment and leaves the record as the forget left it.
 func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -212,12 +209,6 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 	})
 }
 
-// its own, which no task of the daemon's began, so nothing has told it the abandonment yet, and
-// its process dies in that turn: the death writes a record of the fresh process, the next message
-// carries the abandoned session's sentence and then that record's, and the card's take tells
-// both. A claim holding nothing is sent the daemon's own delivery of the record (queueRelaunch),
-// which holds no task, so neither sentence tells the agent to continue one (abandonedTask,
-// relaunchSentence); one holding a task sends the task behind both sentences.
 func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -591,9 +582,6 @@ func TestARelaunchSentenceToldByASettledTaskIsNotJoinedIntoTheNextLetGo(t *testi
 	}
 }
 
-// publication of it stands, and carries the sentence in front of itself. Once a publication of that
-// delivery stands, its card is on the holder's subject for the session to take, and the newer task
-// is refused as behind any untaken task, to go once the turn that takes it is over.
 func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 	t.Parallel()
 	relaunchedHoldingNothing := func(t *testing.T) *harness {

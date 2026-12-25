@@ -902,17 +902,6 @@ func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task stri
 	return h, p.Task, release, compacted
 }
 
-// task's turn was cut off, whatever the claim's state. The claim is working for a compaction of
-// its session with its task confirmed by a card taken under it and no turn running, and its report
-// names a subagent or says nothing runs (takenUnderACompaction). A death and a displacement each
-// drop the compaction with the process and take that task back (interrupted), and each records its
-// own cause, the task's turn and no running turn, with what the report named (EndedWork.TaskTurn
-// without Turn: recordEnd, recordGoneEnd). Where the report says nothing runs, that take-back is the
-// whole of what the record holds, and the record is written all the same. The relaunched process
-// is then sent the task behind that record's sentence: its turn on the task was interrupted, why,
-// and the subagent where the report named one. It is never told that the daemon has no report of
-// that turn, nor that no cause was recorded, which is what a task taken back with no record of its
-// own let-go is told (interruptedTask under an older record's cause, or none).
 func TestARelaunchRecordsTheTaskTakenBackFromACardTakenUnderACompaction(t *testing.T) {
 	t.Parallel()
 	for _, report := range []struct {

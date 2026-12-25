@@ -319,11 +319,6 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 	}
 }
 
-// was in, and the mark of that take-back names the task under the id it keeps; the process ran
-// on, so that task, sent again and taken by its card in the next turn, is in no turn the death
-// cut off. A suspension held for that turn runs at its end (suspendHeldAtEnd), whose let-go cuts
-// off nothing: the turn is over and the activity report says nothing runs. So the suspension
-// records nothing, the death's record stays told, and the resumed role is told nothing.
 func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) {
 	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -463,7 +458,6 @@ func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 	})
 }
 
-// before it: a role holding its task, which reached the agent in a turn of its own, is sent that
 func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeath(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"
@@ -539,10 +533,6 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeat
 	}
 }
 
-// empty), and nothing tells it: no message to that process, no relaunch task and no architect's
-// reads the record from the store; its card's take confirms it and the end of its turn settles
-// it, so the next task, of another id, is its text alone. Each row checks the whole text of each
-// message the process gets after the read.
 func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
@@ -596,8 +586,6 @@ func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
 	}
 }
 
-// interrupted by a pod that ran out of memory; the relaunch's turn took its card, so that end's
-// record is told. A death died judged then records the task's turn as
 func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -634,7 +622,6 @@ func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *test
 	}
 }
 
-// again, and the next turn takes its card, marks and all. A second death, judged afresh, records the
 func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -679,36 +666,6 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 	}
 }
 
-// and a false death that a read found running names no end there: every message after the read is
-// task sent again where the death's take-back landed, and the provider error of the turn that
-// the task interrupted and out of memory. The turn of relaunch G takes the task's card, which
-// tells G-1's record, and the daemon restarts before that turn ends. A death of G then comes, its
-// it stood (reportedProcess). G's turn then ends on the provider's failure: the answer that
-// stopped on "error" reaches the daemon before the read or after it, and the turn's end after it.
-// Where the store refuses the death's take-back, the task is still confirmed at the turn's end,
-// which takes the task back with its marks and takes back what the task's confirmation told
-// (taskErrored, takeBackPending, untellBy), G-1's record among them where the death keeps it, so
-// G-1's record tells again; the task goes again, behind that record's sentence, once the retry's
-// wait has passed. Every message the two claims were sent after the restart is compared whole: the
-// one retry, behind G-1's interruption under G-1's cause, its subagent and the out-of-memory note
-// G-1's death gives, and the note of the provider error.
-// Where the take-back lands, it takes the confirmation back from the turn G was running, so that
-// turn's end keeps no provider error for a task it no longer holds, and no retry's wait comes of
-// it. The take-back clears the confirmation that told G-1's record, so it stores that record
-// untold (interrupted). The read puts it back untold and puts G-1's marks back on the task
-// (EndedWork.TookBackEarlierTask), and the turn's end sends the task again to G behind G-1's end,
-// told in its record's words with its out-of-memory note (Tells), and then the sentence of a task
-// sent again (Delivery.message). That one message, with the sentence of a task sent again
-// (sentAgainTask) taken out, is compared whole with the retry of the run with no false death, less
-// the provider-error note that retry carries (Delivery.ProviderErrorNote, read off that run's
-// task); and that sentence stands right in front of the task. Each row runs with G-1's memory
-// limit recorded and without it, its run with no false death first, on a harness of its own.
-// leaves it outlived, under the false death's cause and told by no delivery, and the retry names
-// no G-1 end; and where the take-back landed, the read taking G-1's marks off the task fails the
-// row at its check of the task after the read. untellBy leaving the telling of the record a death
-// keeps as it stood fails the refused rows: the retry names no subagent and says the daemon has no
-// report of that turn. The take-back leaving G-1's record told by the confirmation it clears fails
-// every landed row at its check of the record after the read, the record put back told.
 func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T) {
 	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
@@ -1089,36 +1046,6 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 	}
 }
 
-// recorded memory limit. The relaunch G is published the task behind that record's sentence.
-// Before the telling is certain, G is wrongly judged dead with a turn cut off, so that death's
-// record joins the earlier one (joined), which it keeps whole (EndedWork.Earlier), in the claim, in
-// the store and in a copy of the claim handed out of the machine (copyClaim). Either its relaunch
-// is refused and a read finds G running, or its relaunch still waits for its turn in the wake
-// pacing and the sweep's report finds G running, which drops that relaunch (judge,
-// dropOutlivedRelaunch); each on the daemon that judged the death or after a restart, whose boot's
-// replay parks the waiting relaunch again. The read or the report puts the earlier record back,
-// untold, and the death goes with all it added (reportedProcess).
-// In the first row the turn is the agent's own, in which it has not taken the task's card, so the
-// death took nothing back and the ready's publication stands: nothing publishes the task again,
-// and that message tells G-1's end in its own words as the end that interrupted the task's turn,
-// with the note of the pod's memory, the marks G-1's take-back left on the task. The false death's
-// record cleared what this daemon knew that message carried (recordEnd, Machine.carried), so its
-// take tells nothing, and the next task tells G-1's end again: told twice, never not at all. In the
-// other rows the turn is the task's own, whose take of the message that carried the sentence the
-// death takes back with the task (interrupted), naming the id it gives the task
-// (EndedWork.TookBack). The read restores the task's earlier interruption and memory marks, so the
-// task published again reads as the first row's message, with the sent-again sentence after the
-// memory guidance: published at the sweep's report, which finds G in its turn, or at that turn's
-// end after a read. The take of that message tells the record, and the next task goes as its text
-// alone.
-//
-// Marking the joined record told whole fails every row: no message carries G-1's record. Reading a
-// joined record's take-back by its turn and the task's marks fails the first row: a task the false
-// death never took back gets the sent-again sentence. Skipping the restoration of the earlier marks
-// fails the task-turn rows: the message loses its task-specific interruption and memory guidance.
-// Restoring the memory mark from the death kind instead of the task fails the rows with no
-// recorded memory limit. judge leaving the waiting relaunch as it stood fails every row whose
-// relaunch waits: the claim still holds it.
 func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 	t.Parallel()
 	const next = "the next task"

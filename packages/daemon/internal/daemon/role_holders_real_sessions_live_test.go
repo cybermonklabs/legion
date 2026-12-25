@@ -1,12 +1,5 @@
 //go:build e2e
 
-// own. The plugin registers the session, reports ready and reports each turn over the daemon's own
-// routes, and takes each task the daemon publishes to its role as an Envoy card from a real
-// listener built from this checkout (paneEnvoy, live_agent_proof_test.go), whose take Oh My Pi
-// writes on the worker stream. A suspension, a stop or a fresh-session
-// What stands in, and nothing else: each pane's model endpoint (rhrPane, one per claim), the
-// listener the daemon's own notices go to (noticeListener), GitHub's REST API, and, in the fault
-// modes, a proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
 package daemon
 
 import (

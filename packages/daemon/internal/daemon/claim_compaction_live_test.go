@@ -1,7 +1,5 @@
 //go:build e2e
 
-// the run's own database, the two plugins packed from this checkout, and the real Envoy listener
-// the panes take each task from as a card (paneEnvoy). The local runtime that
 package daemon
 
 import (

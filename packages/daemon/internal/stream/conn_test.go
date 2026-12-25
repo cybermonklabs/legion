@@ -1182,8 +1182,6 @@ func TestWorkspaceReadRejectsALegacyCleanAnswer(t *testing.T) {
 	}
 }
 
-// never a workspace with no work, and never a refused adoption. The connection keeps the answer:
-// a second read returns the same error
 func TestAnOlderShimsRefusalOfTheReadIsKnownByItsFrameAndAskedOnce(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)

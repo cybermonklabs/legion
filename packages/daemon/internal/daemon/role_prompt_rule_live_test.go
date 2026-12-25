@@ -1,8 +1,5 @@
 //go:build e2e
 
-// `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own, which takes each task the daemon
-// publishes to its role as an Envoy card from a real listener (paneEnvoy,
-// live_agent_proof_test.go). What stands in is the model
 package daemon
 
 import (

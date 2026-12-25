@@ -1,10 +1,5 @@
 //go:build e2e
 
-// are workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
-// noticeListener; each pane registers with a real listener built from this checkout and takes each
-// task the daemon publishes to its role there as an Envoy card, whose take it writes on the worker
-// stream (paneEnvoy, live_agent_proof_test.go; the two-tree run's front serves its tmux panes
-// too, sharedPaneEnvoy).
 package daemon
 
 import (

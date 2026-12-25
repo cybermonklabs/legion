@@ -207,7 +207,6 @@ func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState
 	return !d.NewsOnly && d.Generation == generation && d.Phase == p && (d.ConfirmedAt.IsZero() || state == StateWorking)
 }
 
-// it, and the daemon's own delivery of a relaunch's record while no publication of it stands.
 func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
 	if d.Generation == 0 || d.Entry <= 0 {
 		return false
@@ -847,13 +846,8 @@ func (m *Machine) dropPending(ctx context.Context) error {
 	return m.retirePending(ctx)
 }
 
-// (Machine.send): the task is already being published, so the retirement waits for the send to
-// settle and is asked again, when the task is either published or back as unsent, and either way
-// retired then.
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
-// never retires it. The abandoned session's sentence opens the next message the claim is sent, as
-// it opens every message while it tells (Delivery.message).
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -876,8 +870,6 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	return true, m.relaunchAfterDrop(ctx)
 }
 
-// settle at its turn's end, and otherwise retires the task, answers the
-// restart's question and gives a claim left holding nothing its relaunch record.
 func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()

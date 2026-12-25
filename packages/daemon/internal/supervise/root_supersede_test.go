@@ -81,10 +81,6 @@ func pendingPublicationStands(h *harness) bool {
 	return p != nil && h.m.publicationStands(p)
 }
 
-// entry's handshake as any delivery is, the older one is retired, and the first task the agent
-// is published once it comes up is the newer task. Refusing it instead sent a re-admitted
-// architect the generation-1 task that told it the tree was open at generation 1 and that no
-// message was coming, while the tree's children ran.
 func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
@@ -273,8 +269,6 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	}
 }
 
-// delivered and is the next task published after the wake's. Retired in the wake's place instead,
-// the wake's sentence was never taken by a turn.
 func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {

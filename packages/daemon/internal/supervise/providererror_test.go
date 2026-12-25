@@ -93,10 +93,6 @@ func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 	return sent[sentSoFar].Message
 }
 
-// and never further apart than that, for as many turns as the provider keeps failing. Each step
-// publishes the task under the key its take-back gave it, named by the message the failed turn
-// took: that message is written into the session already, so a repeat of its key would reach
-// nobody.
 func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -274,9 +270,6 @@ func TestAStatusThatClearsChargesNoBudgetHoweverOftenItHappens(t *testing.T) {
 	}
 }
 
-// again: the plugin has already moved the session down its model chain, so the next send goes to
-// another model. Nothing is waited for first — the turn's end is the whole of what the task's
-// decision reads — so the ladder's first step is armed in the same step the turn ends.
 func TestAStatuslessRefusalIsSentAgainOnTheLadder(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -372,9 +365,6 @@ const (
 	noRouteReport = "Oh My Pi ended this run with no reply and sent no provider request for it"
 )
 
-// so the controller's notice says that no model may serve the session. It fails nothing: a usage
-// limit or reserve that held the models back clears with time, so the task climbs the ladder, sent
-// again behind the sentence of a task a provider error took back and none of the report's words.
 func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 	t.Parallel()
 	const want = "no model this session may use can serve its turn (no_route)"

@@ -1,9 +1,5 @@
 //go:build e2e
 
-// role's agent, as the registered session it is over HTTP and the holder of its role on Envoy
-// (liveSession), and as the turns a step plays on the shim, taking each task from its card
-// (liveClaimant); GitHub's REST API for the pull request at the head the driver
-// GitHub's synchronize, and a push onto the base. firstLine, the cut of a task a note prints, is
 package daemon
 
 import (

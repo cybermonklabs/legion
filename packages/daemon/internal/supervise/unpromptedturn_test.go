@@ -50,8 +50,6 @@ func wantNotices(t *testing.T, turn, told, want int) {
 	}
 }
 
-// and 429, cannot clear: it fails the claim at once with cause provider_error, as a refused task
-// turn's 400 does, which holds the issue for its architect and ends the plugin's reminders.
 func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -445,11 +443,6 @@ func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {
 	}
 }
 
-// for a clean report, a refused report its producer did not mark unprompted, and one that can
-// clear. The answer is this report's even when another event's decision fails the claim the
-// moment this report's decision lets its lock go (Machine.turnOutcomeDecided): the next turn's
-// refused report of a 400 there leaves the clean report answering that it failed nothing, where a
-// read of the claim made after the decision returned would find it failed and answer true.
 func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)

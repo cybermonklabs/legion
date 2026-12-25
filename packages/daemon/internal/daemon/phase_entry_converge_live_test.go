@@ -1,19 +1,5 @@
 //go:build e2e
 
-// role's registration, readiness, grants, completions and backward moves; the daemon's worker
-// frames); and each role's take of a task, the card of the Envoy message the daemon published to
-// the role, which the agent writes on its worker stream. Each check prints `== <name>`, what it
-// observed and `ok <name>`; the first that fails ends the run non-zero, naming it.
-// implementer takes and confirms the initial implementing task the ready repair publishes to its
-// role, by the card it writes on the worker stream. It keeps that task's turn open. The
-// test listener refuses the next tester and implementer publications so the stale-entry
-// check can examine an untaken task whose publication never stood.
-// lock. Entry 2's task reaches the same tester session, never with the obsolete delivery ID,
-// workflowRuntime.tickEntrySweep) publishes the entry's own task to the implementer's live session.
-// the handoff record each completion names and takes the reason each backward move posts. Envoy's
-// listener is the package's noticeListener, which stores each task the daemon publishes to a role
-// for the session that took the role's tasks and hands it to that session. The two Apps' tokens
-// are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by
 package daemon
 
 import (

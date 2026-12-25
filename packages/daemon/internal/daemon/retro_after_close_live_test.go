@@ -1,18 +1,5 @@
 //go:build e2e
 
-// GET /legion/v1/state, the operator's claim listing, the tasks each claim's process took,
-// request of each branch the driver opens and merges; Envoy's listener for the daemon's notices and
-// tasks is the package's noticeListener, which hands each task the daemon publishes to a claim's
-// role to the process the driver plays for that claim; and no agent runs: each claim is launched by
-// the package's fake runtime, and the driver plays each claim over the daemon's own worker stream
-// and HTTP routes, as a pane's shim and its agent do, taking each task by writing its card on the
-// worker stream (retroAgent). The one real Envoy is the listener of
-// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the tasks the agents took
-// and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// row still queued (queuedRetroStarts). It takes each task from the package's Envoy stand-in
-// (noticeListener.takeTasks), so it builds and runs beside a daemon that publishes its tasks over
-// Envoy, with that stand-in, linger_end_test.go (endLinger) and the Dispatch stand-in
-// (dispatch_board_test.go) (scripts/e2e/docs/retro-after-close.md).
 package daemon
 
 import (

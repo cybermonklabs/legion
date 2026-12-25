@@ -570,9 +570,6 @@ func (h *harness) wantPublicationStands(conn *orderedConn) {
 	}
 }
 
-// launched again at the probe interval. A take refused over a published task leaves its
-// publication standing: the rebuilt claim asks the agent nothing and publishes the task no more,
-// and the card that names the publication takes it.
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	t.Parallel()
 	failed := queuedClaim()
@@ -1064,12 +1061,6 @@ func TestARebuiltClaimPublishesItsStandingTaskNoMore(t *testing.T) {
 	h.wantPublicationStands(conn)
 }
 
-// once the store refuses it nothing more of the decision is made. Here the listener stores the
-// task's publish for another session than the claim's, and the store does not take the write of
-// that failed send's record on the delivery, so the task is left unsaved under its id (refused);
-// an observation of the live process, whose row would publish that task again, then meets the
-// refusal of the settle's write. Nothing is asked of the agent or published to it, no other claim
-// write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())

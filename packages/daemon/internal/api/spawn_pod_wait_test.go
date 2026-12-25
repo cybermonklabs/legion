@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launches the claim, and its agent, at its ready, is published the task the spawn carried. The
-// control is the route as it stood: it answered the wait 500, as a launch that failed, and
-// returned before the task, so the claim waited with no task and its agent was published nothing.
 func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	const (

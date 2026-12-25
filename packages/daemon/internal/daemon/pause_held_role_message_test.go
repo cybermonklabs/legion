@@ -128,9 +128,6 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	}
 }
 
-// says it is ready before its plugin claims the role's Envoy topic, which it does as soon as the
-// ready is answered (supervise.SaidReady), and until then the listener answers a publish to the
-// role as it answers the stopped session: 404 holder_lapsed gone
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyAndItsRoleClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

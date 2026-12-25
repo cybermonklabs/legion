@@ -1,15 +1,3 @@
-//   - a task reaches Claude Code as an Envoy delivery over the inbox (below), never as a frame:
-//     between turns a delivery starts one (`agent_start`), during a turn it waits for the next
-//     step, and the card Oh My Pi writes for an Envoy card it takes is written when Claude Code
-//     takes the delivery, inside the turn that took it;
-//   - every other request that names an id, `prompt` and `abort` among them, is answered with a
-//     refusal naming the frame type the bridge does not support;
-//     no Envoy delivery waits or a stop is pending;
-//   - every turn the bridge ends is reported to the daemon, refused where the provider failed it
-//     and clean otherwise (turnoutcome.go), and that report is what the daemon judges the turn by.
-//
-// A resumed session starts with a transcript-neutral `initialize`; both starts hold deliveries
-// until ready.
 package claudebridge
 
 import (

@@ -140,9 +140,6 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	}
 }
 
-// end would have decided it: the turn that ended under the hold retires its task, and nothing is
-// sent again. A release that names another replacement releases nothing, and a hold is put only on
-// the process, the pod and the round's opening the last word read.
 func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

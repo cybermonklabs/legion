@@ -214,7 +214,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	}
 }
 
-// phase, no run and no entry, and is published it at once. Its catch-up opens with the same sentence.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -467,8 +466,6 @@ func (r *readyWorkerRig) dueNow() {
 	}
 }
 
-// phase's task, and the resumed process's first task is that task behind the sentence naming
-// the stop and the subagent. The stop retired the task its take confirmed, so the phase's task
 func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)

@@ -1,9 +1,5 @@
 //go:build e2e
 
-// every message of an issue; the read of a role's connection and of its Envoy tasks that must
-// stay silent; the pull request's record of its conflict and its merge forward; and what GitHub
-// answers of the base branch for a head it answers conflicting. What one proof alone drives stays
-// in its driver.
 package daemon
 
 import (

@@ -1,5 +1,3 @@
-// left, not the one it replaced. The one thing a decision never waits on is a publish: a send
-// runs on its own goroutine and posts its outcome back, so a slow listener cannot hold the claim.
 package supervise
 
 import (
@@ -612,11 +610,8 @@ var ErrHeldByController = wait.New("the suspension holds until the controller or
 
 var ErrOperatorHolds = errors.New("the operator's suspension holds the agent, and only the operator's resume lifts it")
 
-// (Store.RetireDelivery) or the mark of a turn's clean end (Store.MarkDeliveryRan) — where
-// turn's end came, and writes nothing then: the retirement that follows reads the refusal
 var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 
-// the mark of a turn's clean end (Store.MarkDeliveryRan) — whose claim row holds a delivery
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 
 var ErrEvicted = errors.New("the retired claim machine was evicted")
@@ -758,9 +753,6 @@ type armed struct {
 	due        time.Time
 }
 
-// daemon read back at boot (build). A new claim holds no confirmed delivery, so its build finds
-// none. ctx bounds
-// the machine's own work — its timers and its sends.
 func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if err := deps.check(); err != nil {
 		return nil, err
@@ -829,16 +821,11 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 	return m.handle(ctx, ev, nil, nil, nil, nil)
 }
 
-// this report failed the claim, which only a refused turn's report does, refused with a status that
-// cannot clear (unpromptedTurnEnded, classifyProviderError). One with the class of OpenAI's
-// cyber-policy refusal
 type TurnOutcomeAnswer struct {
 	RefusedRun int
 	Failed     bool
 }
 
-// death that spends the launch budget, say — cannot make a clean report answer that it failed the
-// claim, as a read of the claim after Handle returned could.
 func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (TurnOutcomeAnswer, error) {
 	var answer TurnOutcomeAnswer
 	var waiting *taskRefusal
@@ -1308,10 +1295,6 @@ func (c Claim) ServingEntry(role claim.Role) int64 {
 	return serving(c.pendingOf(role), deliveredEntry, served, served != 0, c.openRoundHoldsTask())
 }
 
-// (ServingGeneration 0) and holds a task its agent neither took nor was published is working that
-// held task, or waiting for it: that is exactly the state a publish the listener did not store, a
-// failed adoption or a send that failed before any publish leaves behind,
-// task whose send came to nothing (Delivery.Prompted) or that an open update round holds back
 func (c Claim) ServingAt(generation uint64, at phase.Phase, role claim.Role) (run uint64, entry int64) {
 	if p := c.Pending; c.ServingGeneration == 0 && (p == nil || (p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero())) {
 		if !HoldsTaskOf(p, generation, at) {
@@ -2862,7 +2845,6 @@ func deathAccount(observation runtime.Observation) string {
 	return storetext.FarSideText(fmt.Sprintf("%s: %s", observation.Kind, observation.Detail))
 }
 
-// rather than a sentence invented for the task.
 type AbandonedSession struct {
 	Session     string       `json:"session"`
 	SessionFile string       `json:"sessionFile,omitempty"`
@@ -2875,7 +2857,6 @@ type AbandonedSession struct {
 	ReadyNamed  bool         `json:"readyNamed,omitempty"`
 }
 
-// Tells is whether a message to this claim's agent must still name the session the claim
 func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
 
 func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {

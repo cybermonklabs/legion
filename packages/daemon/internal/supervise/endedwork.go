@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// it in a message: the sentence RelaunchSentence composes from it, in front of the task the claim
-// queueRelaunch), and marked told at the agent's take of the message that carried it
-// since that message can be a relaunch, a wake and a daemon restart away.
-//
-//	(leaveRecord). The record is told already, by no delivery, so no message carries it and the
 type EndedWork struct {
 	At                         time.Time              `json:"at"`
 	Cause                      string                 `json:"cause"`

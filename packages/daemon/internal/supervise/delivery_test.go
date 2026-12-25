@@ -275,13 +275,6 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	})
 }
 
-// and a todo that takes the issue into a new run ends that retro and stops no claim. So the send
-// asks whether the retro the task names is still open (Deps.RetroAfterCloseHolds), of that task
-// alone, and drops a task whose retro is not: nothing is published, and the delivery is retired,
-// in memory and in the store, leaving the claim free for its next task. A task that reaches a
-// claim whose process is launching waits unsent for its ready; one that reaches a claim in the
-// running turn of another task is decided at once, since no turn holds a task back. A task whose
-// retro is still open is published as before.
 func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 	t.Parallel()
 	const retroTask, retroID = "Continue Closed. Issue: LEGION-209. Phase: retro.", "outbox:31"
@@ -395,9 +388,6 @@ func TestATaskGivenBeforeReadyWaitsForReady(t *testing.T) {
 	}
 }
 
-// state: no agent has taken that task, so accepting over it would lose a task. The refusal is
-// ErrDeliveryPending, and it says so rather than naming the state. A task a turn has taken holds
-// nothing back (TestANewerTaskTakesThePlaceOfOneATurnHasTaken).
 func TestASecondDeliveryWhileOneIsPendingIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -418,11 +408,6 @@ func TestASecondDeliveryWhileOneIsPendingIsRefused(t *testing.T) {
 	}
 }
 
-// start, which the daemon queues while that turn runs — and it is published at once, into the
-// running turn, since the agent reads its cards at its next step. So the newer task names the task
-// it replaces (Delivery.Replaces), in its text and in its message's payload, and the agent drops
-// that task rather than finish it first. Refused instead, the newer task would leave the phase
-// waiting on a worker that has finished.
 func TestANewerTaskTakesThePlaceOfOneATurnHasTaken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -786,10 +771,6 @@ func TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask(t *testi
 	}
 }
 
-// claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over is
-// ended — the claim does not wait in working for an agent_end it already missed. The task the agent
-// took in that turn is settled at that end, as at the turn's own end: its card was its take, and
-// nothing of it is published again.
 func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -844,9 +825,6 @@ func TestRepeatOutboxDeliveryDoesNotQueueTheTaskTwice(t *testing.T) {
 	}
 }
 
-// as "not streaming", it would end a turn still running and set the claim idle. Once the agent
-// answers that the turn is over, it ends, and the task the agent took in it is settled at that end,
-// as at the turn's own end.
 func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateWorking)
@@ -956,7 +934,6 @@ func TestAConfirmationDoesNotSurviveHalfWritten(t *testing.T) {
 	}
 }
 
-// names are told when the agent takes it. It stays pending, uncharged, and the next deliver
 func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

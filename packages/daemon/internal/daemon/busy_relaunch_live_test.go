@@ -1,32 +1,5 @@
 //go:build e2e
 
-// The live proof of the daemon's Envoy task carrier: a task
-// given to a worker in a turn reaches it once, the turn that takes a task settles it, a newer task
-// takes the place of one a turn took, and a relaunched process reads, in the first task it takes,
-// what the relaunch ended of its subagents, its background jobs and its turn.
-// nats-server and the PostgreSQL it runs against; with `--control` it applies the planted patches
-// of scripts/e2e/controls/busy-relaunch-delivery/ to a copy of the tree and runs the same driver
-// there, which is the proof's negative control.
-//
-// The daemon publishes each task to the role the claim holds over Envoy, and holds none while the
-// agent is in a turn: Envoy hands the session the task as a card, at once to an idle session and
-// at the next step of a running one, and the card's message_end on the worker stream is the
-// agent's take of it (supervise's envoy_task.go). So a task given during a turn is read in that
-// turn's run, at its next step.
-// checkout, the real Envoy listener the panes take their tasks from (paneEnvoy), paneStandin
-// (claim_compaction_live_test.go), which answers every turn alike and tells the plugin's side
-// question and a compaction's summary apart, and the local runtime that starts a pane where there
-// is no tmux (localruntime_live_test.go). The scripted answer in front of paneStandin is this
-// file's (scriptedStandin): a `tool_use` answer, which the live proofs' shared
-// streamAnthropicToolUse writes (live_agent_proof_test.go) as the plugins' own pane harness
-// scripts one (packages/pi-shared/test/omp-harness.ts, messageStream), so a turn starts a `task`
-// subagent or an `async` bash job, and a held answer, so a turn — the late turn, a turn of the
-// agent's own, a subagent's own request — stays open until the step lets it go or the process that
-// asked dies.
-// What a step reads of the relaunch it reads as the agent and the store hold it: the words of the
-// sentence as literals (relaunchDiedWords and its siblings), so a sentence whose words change fails
-// here naming the words it looked for, and the claim row's `ended_work` through SQL
-// (readEndedWork), as the store keeps it.
 package daemon
 
 import (

@@ -81,8 +81,6 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 	}
 }
 
-// the response a model wrote is an answer. The result's error message_end names the model that
-// wrote it, the last to answer the turn, so the daemon reads that the provider failed the turn.
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)

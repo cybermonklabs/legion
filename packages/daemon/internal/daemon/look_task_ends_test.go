@@ -311,11 +311,6 @@ func assertOldTaskGone(t *testing.T, place string, machine *supervise.Machine, o
 	}
 }
 
-// look's task can go out or stay. Each row sends a look's task that no card takes, ends the look
-// that way, and passes only when that task's text is never published after the end and the
-// claim's pending task is not that task once the rows have run. The boot's re-issue of the same
-// look also passes only when the new task of that look, which gives the look id the boot made, is
-// published (R6).
 func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 	t.Parallel()
 

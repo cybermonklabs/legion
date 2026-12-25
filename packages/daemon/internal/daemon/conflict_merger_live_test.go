@@ -1,14 +1,5 @@
 //go:build e2e
 
-// readiness, grants, the architect's sign-off and the implementer's completion of retro; each task
-// the daemon publishes to a role's Envoy topic, which the listener stand-in hands the role's
-// session; and the daemon's worker stream for each role's turns and its take of each task (the
-// task's card), which this driver speaks as `legion worker-shim` does (shimwire frames). Every
-// assertion is a read of GET /legion/v1/state, of the operator's claim listing, of what the daemon
-// published to the Envoy listener stand-in, of what it sent — or did not send — to a role's own
-// connection, of the launch the fake runtime recorded, of the writes it made to the Dispatch
-// stand-in, or of the lines the daemon logged for its decisions (recordingLog). The store is read
-// only for what no route shows: the pull request's record of the conflict and of the merge forward.
 package daemon
 
 import (

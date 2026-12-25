@@ -441,8 +441,6 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 	})
 }
 
-// store first. The restart leaves the working claim's task taken, so the turn's end finishes it and
-// runs the pause's held stop.
 func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
 	t.Parallel()
 	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {

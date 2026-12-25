@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// task is its next check: the task that says its wait's time came, which the supervisor's send
 func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing.T) {
 	t.Parallel()
 	const session = "ses-implementer-ci"

@@ -1,13 +1,5 @@
 //go:build e2e
 
-// this checkout's claude-envoy build. Each pane takes its tasks as the cards of a real Envoy
-// listener built from this checkout, which the daemon publishes them through (usePaneEnvoy). Each
-// architect is the test's own session on the worker stream, which takes its tasks from the proof's
-// noticeListener. Its grant gives each issue its plan and stops task a, and no check reads its
-// record. Each pane talks to a stand-in of the test's own, which waits three seconds before every
-// answer. The stand-in keeps a list of each response it served, the oracle the record's counts are
-// held to. The comparator then judges the records against the transcripts. The run also captures
-// what a real Claude Code session writes when the model that answers is not the one it asked for.
 package daemon
 
 import (

@@ -189,7 +189,6 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 	h.wantPrompts(0)
 }
 
-// again (PodUpdateOpen.Restate), so they carry the marker of a drift that
 func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
@@ -281,7 +280,6 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 	}
 }
 
-// round ends at its bound whether or not the role answers.
 func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByOperator} {
@@ -440,7 +438,6 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 	})
 }
 
-// waiting would hold that lane behind a relaunch for minutes.
 func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
@@ -542,8 +539,6 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 	})
 }
 
-// never sent: no update task is sent for a round. That daemon queued
-// m.claim.LeftPodRound(round))`): the end of the turn then sends the ask, and a publish carries it.
 func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const next = "review the pull request"
@@ -591,10 +586,6 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 	}
 }
 
-// claim is still in. The role gets the round's Envoy ask instead, which
-// the sweep publishes and this machine does not. The one task the resume publishes is the daemon's
-// own delivery of what the operator's suspension ended: the drop leaves
-// m.claim.LeftPodRound(round))`): the resume then sends the ask, and a publish carries it.
 func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
@@ -637,7 +628,6 @@ func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t 
 	}
 }
 
-// process (answeredOpenRound). The round's end releases it.
 func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
@@ -957,7 +947,6 @@ func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) 
 	h.wantPrompts(0)
 }
 
-// changes nothing of that: the answer stands through the turn, so
 func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
@@ -1102,7 +1091,6 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
-// is released (internal/daemon's endPluginRounds). Nothing of this
 func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.T) {
 	t.Parallel()
 	const next = "review the pull request"
@@ -1244,9 +1232,6 @@ func TestPodUpdateAnAnswerForTheClaimsOwnRoundIsRecorded(t *testing.T) {
 	}
 }
 
-// restored holding an older daemon's ask: the turn that daemon's prompt started, which that daemon
-// recorded as taking the ask (takenAsk); and a turn the daemon sent nothing for, an Envoy notice
-// or a person's steer. With the id carried, the daemon has to know nothing about either.
 func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	t.Parallel()
 	first := PodRound(testOtherPod)
@@ -1305,11 +1290,6 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	}
 }
 
-// prompt started the turn, that daemon recorded the ask taken by it (takenAsk), and the claim's
-// process dies in that turn. The relaunch comes up in the round's own pod, so the claim is still
-// in the round, and its ready drops the ask rather than send it. The one task the ready publishes
-// is the daemon's own delivery of what the death ended: the drop leaves the claim holding nothing
-// while that record tells (relaunchAfterDrop).
 func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
@@ -1351,10 +1331,6 @@ func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	}
 }
 
-// holds none of its work. The older daemon's ask here was taken by no card of this daemon's, so
-// the turn the worker answers in leaves it pending, and the round's end drops it, as it drops
-// every older daemon's ask of the round (dropUpdateTask), so nothing is queued and nothing is
-// sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)

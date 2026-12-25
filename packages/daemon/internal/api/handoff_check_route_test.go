@@ -182,11 +182,6 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 	theCheckIsUntouched(t, h, facts)
 }
 
-// leaves the claim serving run 1 and entry 1; look 1's task is then published to the tester's role,
-// and the agent takes no card of it within the daemon's wait (the wait and its publish again are
-// driven in internal/supervise, where the clock moves). An Envoy notice — a CI answer — then
-// starts a turn of the tester's own, which takes nothing, and the tester reports the testing
-// verdict it still owes in it.
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)

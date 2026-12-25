@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// every write of the claim alone, survives a restart. The end of the turn that took the task, its
-// last answer stopped on the provider's failure, clears the task's confirmation in memory, the
-// store owes that write (WriteOwed), and the turn's end then writes the claim. That write carries
-// the take-back (carryPending), so it fails with it, and the store keeps the claim and the task as
-// they stood before the take-back. After the restart the Uncertain report retires nothing and the
-// claim's deaths are what the store held.
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	if got := writeFailureOf(errBoom); got != WriteOwed {
@@ -96,9 +90,6 @@ func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 }
 
-// owed, and the next restart reads the task as taken back: untaken, published again at the sweep's
-// Alive report as a message of its own, not retired, the deaths unchanged.
-// the task as confirmed beside a turn that is over and retire it instead of publishing it.
 func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)

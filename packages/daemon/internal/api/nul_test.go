@@ -235,10 +235,6 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	}
 }
 
-// so the operator's listing and the message published to the agent before any restart read it
-// too; the deliver route answers a body holding a NUL with its decoder's 400, so the same delivery
-// is handed to the claim's machine below the API. A claim that keeps the request's own text hands
-// the agent, and the operator's listing, a NUL the store never shows.
 func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

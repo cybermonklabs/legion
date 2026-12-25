@@ -241,9 +241,6 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 	}
 }
 
-// claim keeps its session and its launch generation, and the task queued while that turn ran is
-// published once, to the same session, in that turn, and not again at its end. A daemon before
-// this one failed the claim under cause cyber_policy here.
 func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{0, http.StatusBadRequest, http.StatusServiceUnavailable} {

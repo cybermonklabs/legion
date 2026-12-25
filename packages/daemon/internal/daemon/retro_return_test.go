@@ -1,5 +1,3 @@
-// A merger's move back leaves the retro open. Publishing an implementing card in that turn
-// must not move the claim off the retro before the worker takes the card.
 package daemon
 
 import (

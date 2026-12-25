@@ -1,13 +1,5 @@
 //go:build e2e
 
-// stream as its pane's shim drives it, taking each task the daemon publishes to its role from
-// Envoy's listener stand-in as its agent takes the card (handoffClaimant). GitHub's REST API is
-// reviewRangeGitHub, which answers each pull request at the head the step last set, on a base tip
-// of its own.
-// generation is the pane the driver brings up with that launch's boot token: its shim dials the
-// worker stream with it, and its session takes the claim's role from the listener stand-in once it
-// registers, which closes the queue of the pane before it, so a task that reaches a pane reached
-// that launch's process and no other. shared_review_live_test.go and
 package daemon
 
 import (

@@ -1,16 +1,5 @@
 //go:build e2e
 
-// (shimwire frames), takes each task the daemon publishes to its role as the card Envoy hands its
-// session, which it writes on the worker stream as Oh My Pi does, and calls the daemon's HTTP
-// routes as the plugin does: registration, readiness, turn-end activity
-// (`POST /legion/v1/claims/activity`), grants, register_gate, handoff_complete and
-// request_backward_move.
-// Envoy's listener is the package's noticeListener, which stores each task the daemon publishes to
-// a claim's role for the session that holds the role and hands it to that session, the two
-// before that record, is seeded and checked nothing there. The script's negative control runs
-// this driver on this checkout with one fault planted in the daemon
-// (scripts/e2e/controls/approved-version-news/no-changed-sections.patch), and A2 must fail at the
-// check that fault breaks.
 package daemon
 
 import (

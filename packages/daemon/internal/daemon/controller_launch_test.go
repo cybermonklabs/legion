@@ -56,7 +56,6 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	return sh, registration
 }
 
-// the daemon publishes it the start message, so every launch runs the skill's start procedure. The
 func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

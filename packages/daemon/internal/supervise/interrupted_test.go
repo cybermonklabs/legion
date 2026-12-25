@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// continue an interrupted turn on resume. So the task goes back to waiting: untaken, under its id,
-// and published again when the relaunched agent is ready, under a key of its own named by the
-// message the dead turn took (renewPublishKey), since the resumed session holds that message
-// already; behind the one sentence that says its turn was interrupted — once, however often that
-// retired and its run is not marked served until a turn that took it ends.
 func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -138,7 +133,6 @@ func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	}
 }
 
-// the re-send is taken would retire it as served: the stranded phase this exists to stop.
 func TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

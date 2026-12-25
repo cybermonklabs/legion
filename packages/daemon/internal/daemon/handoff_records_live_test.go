@@ -1,10 +1,5 @@
 //go:build e2e
 
-// in its own pod, is driven over the daemon's worker stream as its pane's shim drives it, and
-// takes each task the daemon publishes to its role from that listener as its agent takes the
-// card (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the
-// boot relaunches are seeded through the store, as every daemon test seeds its fixture; every
-// Dispatch's own routes, or of the task the daemon published to a started worker's role.
 package daemon
 
 import (

@@ -299,11 +299,6 @@ func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.T
 	return errOutcomeUnknown
 }
 
-// the 44 cells of the product of its six dimensions that can happen, named by the table's row
-// failed. It holds D1's store to the row before the next event, and then runs the row's events,
-// at D1 or across a restart.
-// read neither way over a record with no decision goes to died (rows 18, 20, 22, 24, 26, 28, 38,
-// 42 and 46 charge a death); endedFromOutside deciding again at every report, so D2's
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
 	t.Parallel()
 	for _, o := range append(possibleOrders(t), besideTheProduct()...) {

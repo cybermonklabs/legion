@@ -1,23 +1,5 @@
 //go:build e2e
 
-// its own assignment began, nothing at all, and its role no task. The tester then completes at the
-// head it tested, in that same turn: the completion is taken and moves the issue to reviewing, and
-// the move asks for no merge forward and tells nobody of the conflict again. The conflict stays on
-// the record for a later step that needs a head that merges. This proof drives neither the ask a
-// review may need nor the merger's ask in merging, which conflict_merger_live_test.go drives.
-// stream for the push onto the base; the daemon's own HTTP routes for each role's registration,
-// readiness, grants and completions; each task the daemon publishes to a role's Envoy topic, which
-// the listener stand-in hands the role's session; and the daemon's worker stream for each role's
-// turns and its take of each task (the task's card), which this driver speaks as `legion
-// worker-shim` does (shimwire frames). Every assertion is a read of GET /legion/v1/state, of the
-// operator's claim listing, of what the daemon published to the Envoy listener stand-in, of what it
-// sent — or did not send — to a role's own connection, of what the fake runtime was asked to launch
-// or suspend, or of the lines the daemon logged for its decisions (recordingLog). The store is read
-// only for what no route shows: the outbox rows of the second read and of the merge forward, and
-// the pull request's record of its conflict and its merge forward.
-// sent nothing at all, and its role no task, while the daemon reads the conflict and acts on it,
-// and that the tester's claim stays `working` on the delivery it confirmed throughout — rather
-// than the absence of one frame type.
 package daemon
 
 import (

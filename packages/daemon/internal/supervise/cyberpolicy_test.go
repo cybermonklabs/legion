@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// in no fixed order. A task delivered while a refused plugin turn runs is published at once, and
-// the agent takes its card in the next run. OpenAI refuses that run for cyber policy too: the
-// stream's end of it keeps the task and arms the ladder's first step, its report counts in the
-// run, and the plugin turn's report that arrives after both counts in the run and changes nothing
-// of that ladder: the task goes again 30 s after the refusal, behind none of the provider's own
-// words.
 func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTaskAsItIs(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)

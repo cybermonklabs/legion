@@ -331,9 +331,6 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	}
 }
 
-// is the work under way, and a second task for it would be a second turn of the same work. The
-// one it holds is published again on the same delivery, which is the relaunch's own resend, not a
-// task of its own.
 func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {

@@ -255,8 +255,6 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
 }
 
-// that keep a turn from ending should ever fail a claim. A notice's turn that runs while the
-// interrupted task waits for its take leaves that task still waiting, and its end clears the
 func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

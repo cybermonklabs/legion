@@ -43,8 +43,6 @@ func stepStart() RequestDeliver {
 		PlanTask: "a"}
 }
 
-// step holds the start task it was queued with. The task is published as Deps.TaskText answers it
-// at the send, under the same id, and written to the store before the publish goes, so a restart
 func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 	t.Parallel()
 	answer := &taskTextAnswer{task: textTwoTask}
@@ -317,9 +315,6 @@ func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 	}
 }
 
-// a later text of its task's block reaches the published message through that news: Deps.TaskText
-// answers the news rewritten, and the render's task and news are written together, under the same
-// id. A render that fails writes nothing, so the stored task keeps the news its text names.
 func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 	t.Parallel()
 	const later = `{"task":"the start's own text with a later task text"}`

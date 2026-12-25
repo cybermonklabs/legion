@@ -854,12 +854,6 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 }
 
-// claim working, so its turn finishes, and the retro's start, which the outbox runs during the
-// running turn, queues the retro's task on the claim, published into that turn, rather than
-// stopping or replacing the turn. Once the turn ends the retro's task is the next one taken. The
-// issue is recorded mid-run, in planning, with its run's start on record, and the planner's
-// completion moves it to implementing, so the close reads that run as one that started and had
-// no retro.
 func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -979,11 +973,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 }
 
-// claim of the child. The task waits for the ready of the process the retro's start resumed. When
-// that wait ends the task is dropped rather than sent (workflowRuntime.retroAfterCloseHolds): its
-// text says the issue is closed and the retro moves it nowhere, which the todo made false, and the
-// report it asks for would be refused. No task is published to the agent, and the claim, in
-// memory and in the store, holds no task, free for the new run's.
 func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -1500,10 +1489,6 @@ func (w *retroWindow) deliver() {
 	testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 }
 
-// booting after the resume, the task published into a turn of the agent's own that has not taken
-// it, and a turn that took it before the close and ended in a provider error after it, which takes
-// the task back to be sent again. Each window ends with the task sent and taken, and its completion
-// is the retro's report, answered 200 with the rating.
 func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

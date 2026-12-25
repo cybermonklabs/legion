@@ -21,7 +21,6 @@ func Path(name string) string {
 const StateFixturesRewrite = "go test ./internal/daemon/ -run '^TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds$' -update, " +
 	"then go test ./internal/api/ -run Golden -update"
 
-// api.DaemonAPIVersion() in the caller.
 func WithoutContractMarks(t testing.TB, body []byte, names ...string) (json.RawMessage, map[string]int) {
 	t.Helper()
 	var state jsonObject

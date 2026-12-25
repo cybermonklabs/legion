@@ -389,10 +389,6 @@ func TestABootEnablesStreamPasses(t *testing.T) {
 	}
 }
 
-// planner's shim reads 4096 bytes of a handoff request just under a frame's limit and then reads
-// nothing. The daemon's write of that request stays unfinished, and the completion's read waits
-// behind it. Once the walk fires the read's bound on the held clock, the completion answers and
-// planning ends with no counts.
 func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {

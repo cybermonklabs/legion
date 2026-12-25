@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// background result and starts a turn the daemon never asked for. That turn's agent_start names no
-// task, and neither does its agent_end, so both look exactly like the turn the daemon's task is
-// waiting for. Only the Envoy card the agent writes when it takes the task says which turn read it
-// (StreamCardTaken), and a turn that wrote none read no task.
-// The two orders the daemon can see this in are the two cases here. Before the publish, the turn
-// is simply the claim working, and its end publishes the task. After the publish, the background
-// result's turn starts and ends with no card of the task in it, so the task stays untaken and its
-// publication stands; the task's own turn is the one that takes the card. Either way the role is
-// handed the task exactly once, works it in a turn that serves its run and its entry, and the task
-// is retired only at the end of the turn that took it.
 func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

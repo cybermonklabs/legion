@@ -1,26 +1,5 @@
 //go:build e2e
 
-// This live proof follows what provider errors do to worker tasks and how the operator retries
-// the affected claims. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e`,
-// starts nats-server and accepts a loopback PostgreSQL from the caller.
-// real `omp --mode rpc` under the real `legion worker-shim`, started as a child process group by
-// localruntime_live_test.go, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`
-// installed into an Oh My Pi profile of the run's own. The agents register
-// and report ready over the daemon's own routes, as they do in production, and take each task the
-// daemon publishes to their role as an Envoy card from the real listener every pane registers with
-// (paneEnvoy, live_agent_proof_test.go), whose take Oh My Pi writes on the worker stream.
-// What stands in is the model endpoint, and, as for every whole-daemon driver, the listener the
-// daemon's own notices go to (noticeListener). Three HTTP stand-ins of the test's own answer the
-// panes' provider requests, over the live-proof base this proof shares with the compaction proof —
-// the stand-in, the answers it writes, the overlay writers, liveAgentProof's own reads and the
-// recording log (live_agent_proof_test.go):
-//
-//	fallback is left, and an error that carries no status is one the daemon publishes the task
-//
-// fifth out would add twelve minutes and measure the same ladder twice.
-// claims are seeded with a warm-up task their stand-in answers, so each is idle and live before
-// the proof delivers the task that will fail. For the tester, the seed also records the step's
-// entry so the workflow can count its loss and send that entry's stored task on retry.
 package daemon
 
 import (

@@ -1,45 +1,5 @@
 //go:build e2e
 
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against; with `--control
-// no-look-id` it builds this driver from a copy of the checkout whose look task gives no look id
-// (scripts/e2e/controls/production-check-look-id/no-look-id.patch), which is the proof's negative
-// control.
-//
-//	whose card the agent leaves untaken while it works a turn of its own, which reports with the
-//	look's id (part 1); a look-2 task the daemon published before a restart, whose card the
-//	agent takes from the restarted daemon (part 2); an implementer's check, seeded as a check
-//	opened before the rule that the tester checks production (part 3).
-//	first look's task waits untaken is no report of that look, whatever it names, and the
-//	agent takes the look's card after that turn.
-//	meets (part 3), or the next change a todo on the merged child starts, which closes its check, whose next
-//	merge opens a check of its own (part 5) — and the next look's task takes its place, also
-//	where the agent takes the ended look's card late (part 6). Parts 7 to 10 set the checked
-//	issue, whose work merged, back to todo while the turn beside look 1's task runs: a root
-//	inside its tree's linger (parts 7 and 9, and the second half of part 10) and a child under
-//	its live tree (part 8 and the first half of part 10). That todo is a
-//	report of look 1 from the session whose turn ran beside its task is refused CHECK_NOT_OPEN
-//	and records nothing (parts 7 and 8, and in part 8 again from the new run's testing turn), the
-//	holds that the ready after a fresh session publishes nothing of a look that ended.
-//	back. Parts 1 to 9 hold that the daemon publishes no text that release left; parts 1 to 4
-//	a role reads and in the daemon's whole log. Every step feeds it: each task Envoy hands a
-//	role's session goes through lookIDAgent, which records the look id of each task it reads
-//
-// the implementing task the daemon publishes to it and completes over HTTP in that task's turn,
-// and its tester takes the testing task's card — and closes merged as that fixture closes
-// The daemon publishes each task to the role of the claim over Envoy, whose listener is the
-// package's noticeListener, and learns the agent took it from the card's message_end on the worker
-// stream (envoyCard). The checking role's agent is a raw shim (lookIDAgent over liveClaimant): it
-// reads every frame the daemon sends on a goroutine of its own, answers the protocol negotiation
-// and the state probe (get_state) as the real shim and Oh My Pi do, and hands the step each task
-// Envoy hands its session (liveSession.tasks). The step takes its card, leaves it untaken while
-// the agent works a turn of its own, or never takes it. A turn the agent began itself while a
-// look's card waits untaken is the turn beside that look's task: the daemon takes it for no task's,
-// so the turn match fails for that look (turnBeside), as it does where a long step of a running
-// turn holds a card back. The implementer that walks the child to testing is liveClaimant, which
-// takes the implementing task the daemon publishes to it at its ready (takeTask), and the step
-// lookIDAgent, so every task that reaches a session is recorded. What the daemon published to a
-// role, repeats and refusals included, is read from the listener's ledger (noticeListener.sentTo).
-// A look's bound and a look's
 package daemon
 
 import (

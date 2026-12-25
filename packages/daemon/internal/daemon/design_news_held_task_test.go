@@ -35,17 +35,6 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 	return news
 }
 
-// was published.
-// carried the opening alone. Its phase task's turn is over when the reconcile records the change
-// list and queues its news-only start, which publishes a task that carries the change list and no
-// opening. A person then requests changes to version 4, which closes the gate, and the reviewer is
-// told it closed. The person approves version 4 again before the reviewer takes the task: the
-// reviewer is owed news, so it is sent no opened message, and its row records the opening as owed;
-// the reconcile queues no news-only start beside the task it has not taken. The take raises the
-// version that task told and leaves the opening owed. Once the reviewer holds no task, the sweep's
-// reconcile queues the one delivery of the opening, which leads with the opened sentence once, and
-// its take clears it. A later version that Dispatch carries approved, which changes ask blocks
-// alone, then sends nothing: the reconcile raises what the reviewer took.
 func TestAnOpeningOwedAfterAHoldersTaskWasPublishedIsToldOnceByTheNextTask(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -201,8 +190,6 @@ func (r *newsPathRig) signOffAndMerge(architectToken claim.Token) {
 	}
 }
 
-// A holder item an architect's task carries is told only while that architect holds the member's
-// phase, which it does while the member stands in accepting (Design 6: the merger reads what
 // changed before it merges), and a send renders the task's news against the record as it stands
 // then (the daemon's designNews).
 //
@@ -311,9 +298,6 @@ func TestAnArchitectsLateTakeOfATaskPublishedWhileItHeldTheMemberCreditsWhatItCa
 	wantRows("after the architect's turn made the credit final")
 }
 
-// task's place: the task is still the turn's, and a turn whose last answer stops on the provider's
-// failure keeps it and publishes it again. The start waits on its backoff, also while the task is
-// owed again on the provider error's ladder, and its news goes once the claim holds no task.
 func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})

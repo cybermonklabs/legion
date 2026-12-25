@@ -319,14 +319,6 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 	}
 }
 
-// of the let-go that took it back, and no message names the older cause or says none was recorded.
-//   - A stall backstop in no turn: the table ignores the backstop outside StateWorking
-//     (fillTable's onStallBackstop rows).
-//
-// The stop records under its own cause (endStopped) in every state, and settle retires any task a
-// take confirmed, and the retry that follows lets nothing go (revive's noEnd), so the retried
-// process, holding no task, is sent the stop's record alone: of a turn cut off, the turn it was in
-// and never the task's.
 func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	t.Parallel()
 	subagent := []string{"subagent"}

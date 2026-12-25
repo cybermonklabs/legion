@@ -58,7 +58,6 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 	})
 }
 
-// publishes the stale process nothing — it is being replaced in the same decision.
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)

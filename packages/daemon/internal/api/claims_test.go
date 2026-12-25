@@ -449,8 +449,6 @@ func TestAReadyWithACapabilityReportQueuesNothing(t *testing.T) {
 	}
 }
 
-// takes it: the claim stays registered and the task it holds is not published, so no worker starts
-// after the store takes the queue is taken and publishes the task.
 func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -82,9 +82,6 @@ func wantNamesExactly(t *testing.T, when, message string, news []byte) {
 	}
 }
 
-// the tree before its send, is published narrowed with its news: the message names that news and
-// not the released decision, the take credits exactly the news the message named, and the publish
-// after a provider error took the task back renders from the narrowed text again.
 func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

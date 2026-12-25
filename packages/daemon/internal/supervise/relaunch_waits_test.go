@@ -22,13 +22,6 @@ func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	}
 }
 
-// tells the death. Where the death took the task back, the working claim is published the task
-// again at the report, behind the one sentence of a task sent again, or once the pause has ended
-// where the pause holds every task back; no relaunch starts once the turn the dropped place would
-// have taken has passed, or once the pause has ended, and the turn that takes the task's card and
-// ends settles it, so the next task is its text alone: on the daemon that judged the death, after
-// a restart whose boot's replay parked the relaunch again, and over a relaunch the pause's gate
-// held. Those rows check the whole text of each message the process gets after the report. A
 func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
@@ -299,21 +292,6 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	})
 }
 
-// sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until it
-// retires at the end of the turn that took it, the process is let go or a newer task replaces it
-// task back (taskErrored), so the ladder's send carries the sentence, then the provider's, and a
-// send that rewrites the task for news of the approved design the record no longer reads as it
-// did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
-// second false death before the task is taken keeps the mark: in the turn the process was in, on
-// the record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
-// first death it types (retype), the message published after the first read still standing; and
-// through the read that ends it, which took nothing back (reportedProcess). Each row checks the
-// whole text of each message the process gets after the first read, and that the end of the turn
-// that takes the task retires it and ends the mark, in the claim and in the store, so the next
-// task is its text alone. A newer task that takes the place of the task sent again while the
-// provider error's ladder holds it retires that task, and the retirement ends the mark.
-// took back fails both rows of a second false death; and retirePending leaving the mark fails every
-// row at its next task.
 func TestATaskSentAgainKeepsItsSentenceUntilItRetires(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"

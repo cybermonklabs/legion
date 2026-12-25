@@ -54,12 +54,6 @@ func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t 
 	}
 }
 
-// task queued for it waits, through the sweeps of the open round, and is not published to its
-// claim. The round ends with the pod's replacement once the other claim answers. The replacement
-// podReplacementHolds), so nothing is published for that process, and the task the round held is
-// published once the implementer is relaunched in the pod that replaced it.
-// The negative controls: with the answered round's hold dropped, the task is published to the
-// published for the process in the replaced pod once the round ends and the second fails.
 func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"

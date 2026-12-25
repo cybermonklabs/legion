@@ -41,10 +41,6 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 	}
 }
 
-// daemon did between them, so each path that puts a claim in working writes the start, under the
-// one message, and the turn's end writes the close. The line goes before the write that records
-// the turn, never after it: the decision these lines exist for is a turn start whose claim write
-// failed, and a line written after the write would leave exactly that decision silent.
 func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Parallel()
 	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {

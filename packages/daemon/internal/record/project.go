@@ -77,10 +77,6 @@ func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
 
-// nothing there. While such a merge stands, the phase worker's task names the branch on which
-// the role starts its own working copy. The first step takes no plan of an earlier generation
-// (workflow's planFirstStep). The closed-tree adoption rule also refuses a next change
-// (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }

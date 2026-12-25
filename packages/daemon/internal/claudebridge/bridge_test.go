@@ -1117,9 +1117,6 @@ const (
 	backgroundDuringPrompt = "replay background-during-prompt.jsonl"
 )
 
-// its result does, and in between only what Claude Code's own lines carry. The task's turn ends
-// on its own result first, so the daemon sees two turns, not one long one; only the first holds the
-// card of the delivery it took (TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt).
 func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
@@ -1392,7 +1389,6 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 	r.logged("ignoring the success result of the command Claude Code is running")
 }
 
-// is sent then, taken, and the turn ends.
 func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)

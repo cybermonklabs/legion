@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// incarnation, a hello its generation, a send's outcome its generation and delivery id, a card its
-// event id, a timer its arming, an agent's own request its generation and session.
 type RuntimeObservation struct{ Observation runtime.Observation }
 
 type StreamHello struct {
@@ -77,7 +75,6 @@ type RoleGranted struct {
 	Epoch   uint64
 }
 
-// (runtime.Conn.Sequence). A frame that arrived on a connection
 type StreamToolStep struct {
 	Claim        claim.Token
 	Tool         string

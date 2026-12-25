@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the commit a later review round is told: the task the daemon gives
-// the reviewer in its second review round holds ` Last reviewed commit: <sha>.`, the head the
-// stream as its pane's shim drives it, taking each task the daemon publishes to its role from
-// Envoy's listener stand-in as its agent takes the card (handoffClaimant). The reviewer submits
-// its review through the daemon's review submission route with
 package daemon
 
 import (

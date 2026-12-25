@@ -34,10 +34,6 @@ const UnpushedReadTimeout = 5 * time.Minute
 
 const CompactTimeout = 10 * time.Minute
 
-// the agent's side to do something, and nothing more. A task reaches the agent over Envoy, never
-// over this connection (supervise's Deps.Tasks), so nothing here hands the agent work. The facts
-// that come back — the agent taking a task's card, a run starting and ending, the connection
-// closing — are events on the stream, never return values here.
 type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	Shutdown(ctx context.Context) error

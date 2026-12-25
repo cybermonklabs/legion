@@ -65,12 +65,6 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 	return h, limit
 }
 
-// here ends as an Oh My Pi worker's turn ends when its provider is overloaded: its last answer
-// stops on the error, and the producer reports it refused with a 529, an error that can clear.
-// Twenty-five such turns in a row, far past the launch failure limit at which the run used to
-// fail the claim, leave the claim working in the session it had: the task goes to that session
-// again after every turn, on the ladder's waits and with no attempt limit, and the run is handed
-// on once (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
 func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -114,7 +108,6 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// refusal in a row: the claim's failure names the status the turn's report gave, not a run of
 func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
 	h, limit := refusedUntilA400(t)
@@ -155,8 +148,6 @@ func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
 	}
 }
 
-// its process and its session. These are reports their producer did not mark unprompted, which
-// turnOutcome records and does not judge.
 func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -218,7 +209,6 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 	}
 }
 
-// launch budget runs out. A claim a refused turn's 400 failed resumes too, and so do claims that
 func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	t.Parallel()
 	const run = 20

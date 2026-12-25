@@ -2607,7 +2607,6 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 }
 
-// whichever of the start and the close's queued suspend runs first: one task, not two.
 func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

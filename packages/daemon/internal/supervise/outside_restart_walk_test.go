@@ -26,40 +26,6 @@ const (
 	faultRelaunchRefused = "the relaunch refused by the lifecycle recheck"
 )
 
-// the claim in a turn of its confirmed task, ready holding its task published and not taken, in
-// five relaunched over an earlier launch's death still untold, in a turn of its agent's own with
-// the task published and not taken or, as often, in the task's own turn, which took its card
-// (standEarlier), or, in about one seed of four, ready holding nothing, with no task and no turn,
-// parks the relaunch behind another claim's wake, maybe sets a fault for the next writes, and
-// sends the end: in about one seed of three a report read neither way, which died judges a death
-// (diedFirst); in about one of the rest in four the daemon's own replacement of the pod, which
-// displaced judges first (displacedFirst), its relaunch refused by the lifecycle recheck; a second
-// after either; and otherwise a Gone report read as an end from outside the pod.
-// running verdict ends a death died judged once in a walk at most; the steps of a process a
-// running verdict found running (live): the end of its turn with an activity report that says
-// nothing runs, the turn start of the task sent again with the take of its card, a suspension
-// held for that turn, and an end of the process; and, once in a walk, an operator's suspension,
-// held for the turn where the claim is in one over a process the daemon does not hold gone
-// (holdSuspension), and landing where it arrives otherwise. An event the machine answers with an
-// error is allowed.
-// prompt to that process tells that end in its own words, until the agent takes one that
-//
-// invariant 1 where the claim stood holding nothing or holding its task published and not taken;
-// recordEnd recording every end as one that cut off the
-// task's turn, or recording the turn a claim idle after a normal turn end ran as cut off
-// (EndedWork.Turn of an idle state, seed 2 among others), fails invariant 7; and markFromOutside
-// letting a later report read as outside give every standing record of the launch its own cause
-// fails invariant 8 (seed 7 among others).
-// REWRITE: the seed counts in the two paragraphs above were measured before the task went to the
-// agent as an Envoy card; measure each control again on this carrier and correct its seeds.
-// running read, a report read neither way over displaced's record, an idle turn end, a turn start
-// of the task sent again after a running verdict, a suspension held for a turn, an operator's
-// suspension that lands where it arrives, after a running verdict, a displacement, a death and an
-// end from outside the pod, a running verdict over the earlier launch's death still untold, the
-// task sent again behind that death's words, and the sweep's report of the process running, and
-// unless some sweep report lands while a death's relaunch waits in the pacing, while any launch
-// waits, ready or idle, in a turn and after a restart; it logs how many seeds walk each, and how
-// many sweep reports land at each of those points.
 func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 	t.Parallel()
 	var reads, displacedReports, turnEnds, turnStarts, held, suspended, earlierReads, earlierSentAgain, sweeps int

@@ -56,7 +56,6 @@ var newsHoldings = []newsHolding{
 	}},
 }
 
-// is retired unsent, and the one task the agent is published once it comes up is the entry's task.
 func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 	t.Parallel()
 	for _, role := range newsRoles {
@@ -134,7 +133,6 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 	}
 }
 
-// the worker took, and the sweep still reads the claim as owed the
 func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 	t.Parallel()
 	queued := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
@@ -164,12 +162,6 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 	}
 }
 
-// of it was retired unconfirmed, which puts the given entry back (retirePending): here the agent
-// takes the entry's task, the turn ends in a provider error, which takes the task back
-// publish of that id. The listener's store of it records the news that publication carried as the
-// copy its take credits (Delivery.Carried, taskPublished), never the first task's, and the agent's
-// take of it confirms that copy. No delivery is published twice under one key, so the listener
-// answers none as a repeat of an earlier message: each reaches the agent as a card of its own.
 func TestAResentEntryTaskRecordsTheNewsItsOwnPublicationCarried(t *testing.T) {
 	t.Parallel()
 	const (

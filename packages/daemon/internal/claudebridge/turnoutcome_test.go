@@ -126,8 +126,6 @@ func (r *rig) untilTurnEnds() {
 	}
 }
 
-// api_error_status. No turn of the bridge's ran a prompt of the daemon's, so each report is marked
-// unprompted: the daemon judges each from its report.
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
@@ -185,8 +183,6 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	}
 }
 
-// the refused run the daemon counts (bridge.go's result). Neither turn ran a prompt of the
-// daemon's, so both reports are marked unprompted, which is what has the daemon judge them.
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)

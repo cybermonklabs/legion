@@ -483,10 +483,6 @@ type keptRun struct {
 	spentLines                       keptSpentLines
 }
 
-//   - no decision is told twice (a start task's publish or a published catch-up naming it again),
-//
-// claim, the death of the process running a task's turn, which takes the task back for the
-// relaunch (deathInTheTasksTurn),
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)

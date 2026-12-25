@@ -1,8 +1,5 @@
 //go:build e2e
 
-// each claim a step needs over the daemon's own worker stream and HTTP routes, taking each task the
-// daemon publishes to the claim's role from the listener stand-in (subArchitectSession), as a
-// pane's shim and its agent do. The daemon's clock is hourClock and no
 package daemon
 
 import (

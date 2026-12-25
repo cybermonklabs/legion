@@ -1,9 +1,5 @@
 //go:build e2e
 
-// noticeListener, and its tasks to the listener the panes register with, through a front of the
-// driver's own (paneEnvoyOn, live_agent_proof_test.go): so what a session hears of the daemon is
-// the tasks published to its role, each an Envoy card, and every other Envoy message it reads is
-// another session's. The runtime launches only the claims
 package daemon
 
 import (

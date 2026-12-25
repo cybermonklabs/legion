@@ -1020,7 +1020,6 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 	return row
 }
 
-// a second task for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1091,7 +1090,6 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 	}
 }
 
-// task for the kept work, so the retry relaunches the claim and delivers the start's own task,
 func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

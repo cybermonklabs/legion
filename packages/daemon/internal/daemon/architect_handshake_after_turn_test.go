@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// it, the agent comes up and is published the task, and the turn its take opens runs and ends.
 func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

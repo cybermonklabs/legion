@@ -652,8 +652,6 @@ func workerFacts(h *harness) func() []workerevent.Event {
 	}
 }
 
-// queueClaimWorker reads Claim.SessionRun.WorkerModel); its task's intent names the plan role and
-// a reason, as every intent does, and the take of its card confirms that send under that role.
 func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
 	const planned claim.Role = "code-checker"
 	h := newBareHarness(t)

@@ -115,10 +115,6 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	})
 }
 
-// outbox's start resumes the claim in the session it kept. The publish repeats under the same
-// key, so Envoy stores no second card. The resumed session takes the first card, and the report
-// its turn makes is taken as that retro's, rated. A retro that ended before the boot leaves the
-// closed issue nothing to run: the boot starts nothing of it, and the agent stays stopped.
 func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *testing.T) {
 	t.Parallel()
 	const deliveryID = "outbox:77"

@@ -416,9 +416,6 @@ func toldInPlacePath(r *mainPathRig) string {
 	return fmt.Sprintf("A person answered or replied in the thread of ask %s on %s", "ask-a", r.key)
 }
 
-// reaches its architect exactly once, the answer was asked for it and said yes, and the count of
-// publishes is the same as main's own, which sends everything (Deps.RootHears nil).
-// there the answer says no, and the task is held rather than published to an architect no run of
 func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 	t.Parallel()
 	for _, path := range mainPaths {

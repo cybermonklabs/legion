@@ -15,7 +15,6 @@ var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer", "c": "implementer input-check"}}
 
-// copy ahead of each phase task's send, a call to the runtime that the rig's startChange and this
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

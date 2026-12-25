@@ -213,8 +213,6 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 }
 
-// that met the refusal, because a turn's end settles twice: once in its own row (turnEnded), which
-// is where the refusal is met, and once at the end of Handle, which is where the mark is read. The
 func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	t.Parallel()
 	h, counted := newCountedHarness(t)

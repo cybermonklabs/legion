@@ -54,8 +54,6 @@ const (
 	movedDirectory = "/workspace/zeta/tools/LEGION-209"
 )
 
-// the one place a task goes out, writes the task's working copy line from the answer first
-// that send: the first send of a task composed for another directory. The task it writes is persisted
 func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {

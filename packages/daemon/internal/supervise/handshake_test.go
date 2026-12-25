@@ -24,13 +24,6 @@ func sameHandshake(a, b EntryHandshake) bool {
 		a.QueuedAt.Equal(b.QueuedAt) && a.ConfirmedAt.Equal(b.ConfirmedAt)
 }
 
-// entry, its run, when its task was first queued and when the agent first took it. A turn's start
-// takes nothing: the take is the agent's card of the task's message (cardTaken). The task itself
-// is retired when the turn that took it ends, and the handshake outlasts it: through that end,
-// through a daemon restart that reads the claim back from the store, and through a task of no
-// entry, which is no part of it. A later entry's task replaces it at that task's queued time, a
-// retirement of that task untaken leaves it, and the sweep's second task of the same entry keeps
-// the moment the first was queued.
 func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -92,7 +85,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.wantHandshake("after the sweep sent entry 2's task again,", later)
 }
 
-// the task the claim holds: its queued moment and the moment the agent took it.
 func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateWorking)

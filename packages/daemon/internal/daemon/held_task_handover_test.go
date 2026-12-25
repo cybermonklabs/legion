@@ -244,7 +244,6 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	}
 }
 
-// claim (supervise.Claim.DeliveredRows) so no retry gives it again, and a publish would tell this
 func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)

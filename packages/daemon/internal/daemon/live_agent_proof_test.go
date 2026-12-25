@@ -1,8 +1,5 @@
 //go:build e2e
 
-// pane and of the daemon's own log, the `legion` binary and the plugins a run builds before the
-// daemon boots, the real Envoy listener its panes take their tasks from (paneEnvoy), the model
-// stand-in each pane talks to, the
 package daemon
 
 import (

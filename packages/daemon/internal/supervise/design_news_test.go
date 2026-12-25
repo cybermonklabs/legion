@@ -48,9 +48,6 @@ func newsStart(id string, row int64) RequestDeliver {
 		News: []byte(queuedNews)}
 }
 
-// it read when the start was queued: the gate it names can have closed since, and the message must
-// answer to the store under the same id before the publish, and publishes that text, so a restart
-// reads the task this send carried and the take of it raises what it named.
 func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	t.Parallel()
 	closed := "Review the change. Issue: LEGION-209. Phase: reviewing.\n\n" +
@@ -76,9 +73,6 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	}
 }
 
-// it — goes from the delivery as well as from the text. The agent's take of the delivery is what
-// raises each item its message carried as taken (Delivery.Carried), so a dropped item left on it
-// would be recorded as told by a message that never named it.
 func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *testing.T) {
 	t.Parallel()
 	narrowed := `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
@@ -106,7 +100,6 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 	}
 }
 
-// than sent: a message saying nothing costs a model turn, and its take would raise nothing.
 func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{}
@@ -404,13 +397,6 @@ func TestARestartCreditsTheNewsOfATaskPublishedIntoATurnOfTheAgentsOwn(t *testin
 	}
 }
 
-// relaunch ended (queueRelaunch), and a task carrying news that arrives while no publication of
-// that delivery stands takes its place (replaceable), as any newer task does. The relaunch neither
-// drops the news nor tells it twice, and the record's sentence is neither lost nor duplicated:
-//   - a task whose news still stands is published at once, with the record's sentence in front of
-//     the text its news renders to then, and the one take of it confirms both: the delivery
-//     carrying the news, and the record told by that delivery;
-//     (relaunchAfterDrop), which is published at once, the sentence alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {

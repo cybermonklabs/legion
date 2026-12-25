@@ -1145,14 +1145,6 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 	}
 }
 
-// included. The claim here is in the turn that took its task, as above, and the launch's turn
-// takes that task back (interrupted); the store refuses the write, so the task stays confirmed
-// under the id the store holds, and the process the turn did not replace keeps working it.
-// Memory takes a take-back only once the store has (takeBackInterrupted): one taken in memory
-// alone would leave the claim holding the task unconfirmed while the store holds it confirmed.
-// The negative control is that ordering reverted (takeBackInterrupted's `*p = next` moved above
-// its write): the task is then unconfirmed in memory after the refusal, which this test reads
-// where it asks the claim for it.
 func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"

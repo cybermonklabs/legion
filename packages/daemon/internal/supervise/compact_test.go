@@ -551,8 +551,6 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 }
 
-// working rather than given back idle. The clears of the dropped compaction at a turn's start and
-// end change nothing here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
 	t.Parallel()
 	verdicts := []struct {
@@ -1213,8 +1211,6 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	}
 }
 
-// pending and unconfirmed under the id it was published as, so the agent's take of its card once
-// the handoff is over confirms it.
 func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
@@ -1230,11 +1226,6 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 	}
 }
 
-// restored claim stays working with the question armed, and the hello publishes the owed task all
-// the same. Then a turn starts and ends with no card of the task taken in it. The task stays
-// pending and unconfirmed through the turn, and its publication stands, so the turn's end
-// publishes nothing again: a turn's start is no take, and a turn that took nothing settles
-// nothing.
 func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatTakesNoCardOfIt(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)

@@ -1,8 +1,5 @@
 //go:build e2e
 
-// implementer's completion; each task the daemon publishes to the implementer's Envoy topic, which
-// the listener stand-in hands its session; and the daemon's worker stream for the implementer's
-// turns and its take of each task (the task's card).
 package daemon
 
 import (

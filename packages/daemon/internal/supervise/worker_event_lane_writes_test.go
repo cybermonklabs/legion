@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent).
-// The stop comes while the lane records the task's send intent, before publication.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

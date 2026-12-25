@@ -519,7 +519,6 @@ func (c *heldClock) run(due func(*heldTimer) bool) int {
 	return len(ran)
 }
 
-// says it is ready, and it is published the task the claim held.
 func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

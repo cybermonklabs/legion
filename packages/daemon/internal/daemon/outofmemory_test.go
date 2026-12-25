@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// message carries the note and the pointer to the reference that says what an issue pod does not
-// end: this test posts the end to one daemon and reads the task the next one publishes.
 func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const task = "Continue Workflow. Issue: LEGION-484. Phase: implementing."

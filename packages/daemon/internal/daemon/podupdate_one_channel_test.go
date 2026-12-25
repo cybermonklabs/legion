@@ -55,8 +55,6 @@ func (r *podUpdateRig) tasksPublished() map[claim.Role]int {
 	return sent
 }
 
-// with no publish mark. No claim is published a task for the round: the machine queues no task.
-// task published to a role's claim. A publish at every sweep is ten rows a role, not one.
 func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
