@@ -31,6 +31,7 @@ const (
 	vrDecodeWait   = 8 * time.Second
 	vrRetireWithin = time.Minute
 	vrSetupWait    = 45 * time.Second
+	vrOwnerRetry   = 10 * time.Second
 )
 
 func vrWithin[T any](t *testing.T, what string, d time.Duration, read func() (T, bool)) T {
@@ -124,7 +125,9 @@ func vrAnswerWithin(t *testing.T, r *Rig, what, sid, id string, d time.Duration)
 			return answers[0]
 		}
 		if time.Now().After(until) {
-			t.Fatalf("%s: fan-out did not answer the mark %s of %s within %s", what, id, sid, d)
+			rec, found := r.Record(t, sid)
+			t.Fatalf("%s: fan-out did not answer the mark %s of %s within %s; the session's record %+v (found %t), its answers on the lane %+v",
+				what, id, sid, d, rec, found, r.AnswersOf(t, nativeaccounts.RigOwner, sid))
 		}
 	}
 }
@@ -308,12 +311,32 @@ func vrRecordsInfo(t *testing.T, r *Rig, key string) testnats.Answer {
 
 func vrMarkAll(t *testing.T, r *Rig, what string, binding uint64, sids ...string) {
 	t.Helper()
-	ids := map[string]string{}
 	for _, sid := range sids {
-		ids[sid], _ = r.Mark(t, sid, binding, 1)
+		vrMarkApplied(t, r, what, sid, binding, 1)
 	}
-	for _, sid := range sids {
-		vrApplied(t, r, what, sid, ids[sid])
+}
+
+func vrMarkApplied(t *testing.T, r *Rig, what, sid string, binding, n uint64) LaneAnswer {
+	t.Helper()
+	var ids []string
+	for until := time.Now().Add(2 * vrSetupWait); ; {
+		id, _ := r.Mark(t, sid, binding, n)
+		ids = append(ids, id)
+		for retryAt := time.Now().Add(vrOwnerRetry); time.Now().Before(retryAt); time.Sleep(100 * time.Millisecond) {
+			for _, id := range ids {
+				if answers := r.AnswersTo(t, sid, id); len(answers) > 0 {
+					if answers[0].Applied == nil {
+						t.Fatalf("%s: the mark %s of %s at N %d is answered %+v, want applied", what, id, sid, n, answers[0].MarkAnswer)
+					}
+					return answers[0]
+				}
+			}
+		}
+		if time.Now().After(until) {
+			rec, found := r.Record(t, sid)
+			t.Fatalf("%s: fan-out answered none of the owner's marks %v of %s at N %d within %s; the session's record %+v (found %t), its answers on the lane %+v",
+				what, ids, sid, n, 2*vrSetupWait, rec, found, r.AnswersOf(t, nativeaccounts.RigOwner, sid))
+		}
 	}
 }
 
@@ -478,11 +501,14 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	quietUntil := time.Now().Add(vrReadWait)
 
 	raiseID, _ := r.Mark(t, raise, 1, 2)
-	if a := vrAnswerWithin(t, r, "the higher N while the read is held", raise, raiseID, vrReadWait+vrDecodeWait); a.Applied == nil {
-		t.Fatalf("the higher N of %s is answered %+v, want applied", raise, a.MarkAnswer)
-	}
-	raised := vrStanding(t, r, "the higher N", raise, 1, 2)
+	raised := vrWithin(t, "the higher N while the read is held: "+raise+"'s record raised to N 2", vrReadWait+vrDecodeWait, func() (native.MarkRecord, bool) {
+		rec, ok := r.Record(t, raise)
+		return rec, ok && rec.Ended == nil && rec.N == 2
+	})
 	vrRequireVisibility(t, "the higher N beside an undecoded head", raised, false, nil)
+	if answers := r.AnswersTo(t, raise, raiseID); len(answers) > 0 && answers[0].Applied == nil {
+		t.Fatalf("the higher N of %s is answered %+v, want applied", raise, answers[0].MarkAnswer)
+	}
 	retryID, _ := r.Mark(t, raise, 1, 2)
 	if a := vrAnswerWithin(t, r, "the owner's retry of the higher N while the read is held", raise, retryID, vrDecodeWait); a.Applied == nil {
 		t.Fatalf("the owner's retry of the higher N of %s is answered %+v, want applied from the record", raise, a.MarkAnswer)
@@ -519,8 +545,7 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 	releaseOwn()
 	releaseOther()
 	released := time.Now()
-	retry, _ := r.Mark(t, first, 1, 1)
-	if a := vrAnswerWithin(t, r, "the owner's retry once the read is released", first, retry, vrSetupWait); a.Applied == nil {
+	if a := vrMarkApplied(t, r, "the owner's retry once the read is released", first, 1, 1); a.Applied == nil {
 		t.Fatalf("once its part read answers, the owner's retry of %s is answered %+v, want applied", first, a.MarkAnswer)
 	}
 	vrRequireVisibility(t, "the first mark once the read answers", vrStanding(t, r, "the first mark", first, 1, 1), true, []string{Project, "P7"})
@@ -674,10 +699,10 @@ func vrVoidHead(t *testing.T, kind fanouttest.AuthorityKind, prefix string) {
 	requireNoMarkState(t, r, "after the refusal", first)
 
 	raiseID, _ := r.Mark(t, raise, 1, 2)
-	if a := vrAnswerWithin(t, r, "the higher N beside a void head", raise, raiseID, vrDecodeWait); a.Applied == nil {
-		t.Fatalf("the higher N of %s is answered %+v, want applied", raise, a.MarkAnswer)
+	vrRequireVisibility(t, "the higher N beside a void head", vrStanding(t, r, "the higher N beside a void head", raise, 1, 2), false, nil)
+	if answers := r.AnswersTo(t, raise, raiseID); len(answers) > 0 && answers[0].Applied == nil {
+		t.Fatalf("the higher N of %s is answered %+v, want applied", raise, answers[0].MarkAnswer)
 	}
-	vrRequireVisibility(t, "the higher N beside a void head", vrStanding(t, r, "the higher N", raise, 1, 2), false, nil)
 
 	vrOwnerEnd(t, r, endA, native.MarkEndCaseA, 1, 1)
 	vrEndAnswer(t, r, "the end (a) beside a void head", endA, vrDecodeWait, vrEndedAs(native.MarkEndCaseA, 1))

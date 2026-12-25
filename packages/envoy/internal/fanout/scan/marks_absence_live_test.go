@@ -522,10 +522,22 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhoseEndKey
 	a := startAbsenceWith(t, "ses_key_later", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
 		return w.standingOf(2, w.endB(1, now))
 	}, keptEndKeys(), 1)
-	a.putOwnerEnd(t, a.sid, native.MarkEndCaseA, 1, 1)
-	a.advanceWithin(t, "fan-out's answer to the later end on the same key", time.Minute, 120, func() bool {
-		return len(a.endAnswersTo(t, a.sid, ownerEndKey(t, a.sid))) >= 2
-	})
+	later := a.putOwnerEnd(t, a.sid, native.MarkEndCaseA, 1, 1)
+	var answers []laneMessage
+	for step := 0; ; step++ {
+		answers = a.endAnswersTo(t, a.sid, ownerEndKey(t, a.sid))
+		if slices.ContainsFunc(answers, func(m laneMessage) bool { return m.msg.EndAnswer.Echo.Case == native.MarkEndCaseA }) {
+			break
+		}
+		if step == 120 {
+			var echoes []native.EndEcho
+			for _, m := range answers {
+				echoes = append(echoes, m.msg.EndAnswer.Echo)
+			}
+			t.Fatalf("no answer to the later end (a) at %d within 120 minutes of the owner's clock; the key's answers echo %+v", later, echoes)
+		}
+		a.advance(time.Minute, time.Minute)
+	}
 	if rec, _, _ := a.record(t, a.sid); len(rec.PriorEnds) != 1 || rec.PriorEnds[0].Case != native.MarkEndCaseB {
 		t.Fatalf("the record is %+v, want it unwritten by the later end, still keeping the end (b)'s entry", rec)
 	}
