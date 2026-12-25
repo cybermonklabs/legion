@@ -883,6 +883,12 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         : fate.via;
   };
 
+  const unowned = (session: string, token: string, moment: Moment): boolean => {
+    const subject = subjectOf(token);
+    if (OWN_TOPIC.test(subject) && owns(moment.tool(session, subject))) return false;
+    if (moment.child(session).has(subject)) return false;
+    return !(subject === "T" || subject === "V") || !entitled(session, subject, moment);
+  };
   const judgeTokens = (
     session: string,
     mine: readonly string[],
@@ -896,10 +902,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     const outcomes: string[] = [];
     for (const token of base) {
       if (mine.includes(token) || foreign(session, token, moment)) continue;
-      if (
-        !entitled(session, subjectOf(token), moment) &&
-        before.some((then) => foreign(session, token, then))
-      ) {
+      if (unowned(session, token, moment) && before.some((then) => foreign(session, token, then))) {
         continue;
       }
       if (earlier.has(subjectOf(token))) continue;
@@ -975,12 +978,6 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       }
     }
     return row;
-  };
-  const unowned = (session: string, token: string, moment: Moment): boolean => {
-    const subject = subjectOf(token);
-    if (OWN_TOPIC.test(subject) && owns(moment.tool(session, subject))) return false;
-    if (moment.child(session).has(subject)) return false;
-    return !(subject === "T" || subject === "V") || !entitled(session, subject, moment);
   };
   const earlierCarry = (session: string, at: number, moment: Moment): ReadonlySet<string> => {
     const carried = new Set<string>();

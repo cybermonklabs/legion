@@ -1645,31 +1645,42 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
       ).toBe(true);
     })());
 
-  test("another session's tool ownership cannot excuse a child's registered topic loss", () =>
-    inRow(async () => {
-      const scenario: Scenario = {
-        start: "plain",
-        bRole: false,
-        events: [
-          { kind: "subscribe", topic: "T" },
-          { kind: "switch", reason: "new", to: "B" },
-          { kind: "child", topic: "T" },
-          { kind: "heartbeat" },
-        ],
-      };
-      const main = await seen("main", scenario);
-      expect(main[3]?.answered.find(({ tool }) => tool === "child")?.text).toBe("refused []");
-      expect(main[4]?.listener).toContain("register B: T agent(B)");
-      const lost = changed(main, (steps) => {
-        const step = steps[4];
-        if (step !== undefined) step.listener = step.listener.map(without("T"));
-      });
-      expect(
-        compare(scenario, lost, main).unexplained.some(
-          ({ at, field }) => at === 4 && field === "requests"
-        )
-      ).toBe(true);
-    })());
+  test.each([
+    { label: "initial registration and answer", step: 3 },
+    { label: "later heartbeat", step: 4 },
+  ] as const)(
+    "another session's tool ownership cannot excuse a child's registered topic loss: %p",
+    ({ step: corruptAt }) =>
+      inRow(async () => {
+        const scenario: Scenario = {
+          start: "plain",
+          bRole: false,
+          events: [
+            { kind: "subscribe", topic: "T" },
+            { kind: "switch", reason: "new", to: "B" },
+            { kind: "child", topic: "T" },
+            { kind: "heartbeat" },
+          ],
+        };
+        const main = await seen("main", scenario);
+        const child = main[3]?.answered.find(({ tool }) => tool === "child");
+        expect(child?.session).toBe("B");
+        expect(child?.error).toBeUndefined();
+        expect(child?.details).toEqual({ added: ["T"], already: [], refused: [] });
+        expect(main[3]?.listener).toContain("register B: T agent(B)");
+        expect(main[3]?.listener).toContain("answer B: T agent(B) = 200");
+        expect(main[4]?.listener).toContain("register B: T agent(B)");
+        const lost = changed(main, (steps) => {
+          const step = steps[corruptAt];
+          if (step !== undefined) step.listener = step.listener.map(without("T"));
+        });
+        expect(
+          compare(scenario, lost, main).unexplained.some(
+            ({ at, field }) => at === corruptAt && field === "requests"
+          )
+        ).toBe(true);
+      })()
+  );
 
   test("a formerly foreign topic's frame is compared after the session acquires it", () =>
     inRow(async () => {
