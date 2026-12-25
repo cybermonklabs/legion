@@ -2,10 +2,13 @@ package mergewindow
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -58,3 +61,19 @@ func (limits RunningHolderLimits) Apply(s Snapshot, now time.Time) Snapshot {
 	}
 	return s
 }
+
+// RunningHolderChecks is checks, the required checks that R12's running-holder rule reads, and the
+// Apps the rules take them from, with ci of GitHub Actions' App added once the rules show the
+// cutover's write (INFRA-7964's R16): they take merge-bot from the bot's App and require no ci.
+// The pull request's own ci still decides then whether it is ready. A head's first
+// required-check start counts a read of that ci too, so the write starts no new limit.
+func RunningHolderChecks(rules, checks []string, apps map[string][]int64) ([]string, map[string][]int64) {
+	if slices.Contains(rules, contracts.CIJob) || !slices.Contains(rules, checknames.MergeBotCheck) || !slices.Contains(apps[checknames.MergeBotCheck], MergeBotApp) {
+		return checks, apps
+	}
+	apps = maps.Clone(apps)
+	apps[contracts.CIJob] = []int64{githubActionsApp}
+	return append(slices.Clone(checks), contracts.CIJob), apps
+}
+
+const githubActionsApp int64 = 15368
