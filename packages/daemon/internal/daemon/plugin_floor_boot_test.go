@@ -123,6 +123,9 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
 	seedOwedPhase(t, r, issue, old)
+	if _, err := r.st.PutClaimActivity(r.ctx, old.Token, old.Generation, claim.SessionActivity{At: r.clock.Now().UTC()}); err != nil {
+		t.Fatalf("record %s's last activity report, with no background work: %v", old.Token, err)
+	}
 	r.boot()
 
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
