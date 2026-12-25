@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { pressHeld } from "../../__tests__/held-press";
-import { api } from "../../api/client";
+import { api, NetworkError } from "../../api/client";
 import * as push from "./browser-push";
 import { PhoneNotifications } from "./PhoneNotifications";
 
@@ -138,3 +138,30 @@ test.each(turns)(
     }
   }
 );
+
+test("Notify me on this device, whose change fails, makes one call, says why in its status line and is free again with the focus", async () => {
+  const user = userEvent.setup();
+  const { answer, change, draw, restore } = heldChange(false);
+  const failure = new NetworkError(
+    "/api/v2/me/push-subscriptions",
+    new TypeError("Failed to fetch")
+  );
+  try {
+    draw();
+    const box = await screen.findByRole("checkbox", { name: NAME });
+    await user.tab();
+    await user.keyboard(" ");
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(box).toHaveAccessibleDescription("Turning on…");
+    await act(async () => answer.reject(failure));
+    await waitFor(() =>
+      expect(box, "the failed change releases the box").not.toHaveAttribute("aria-disabled")
+    );
+    expect(box).toHaveAccessibleDescription(failure.message);
+    expect(box).not.toBeChecked();
+    expect(box).toHaveFocus();
+    expect(change, "a failed change is not tried again").toHaveBeenCalledTimes(1);
+  } finally {
+    restore();
+  }
+});

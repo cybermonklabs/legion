@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { ApiError, apiErrorMessage } from "../../api/client";
@@ -6,8 +6,6 @@ import { whoAmIQuery } from "../../api/queries";
 import { heldChoice } from "../../components/held-press";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, isLive, ofKind, useWriteSelection } from "../writes/write-store";
 import {
   disablePush,
   enablePush,
@@ -20,11 +18,6 @@ import {
 
 type PushTurn = "on" | "off";
 
-const pushTurnWrite = defineWriteKind<PushTurn>({
-  kept: (value): value is PushTurn => value === "on" || value === "off",
-  name: "push-device",
-});
-
 interface PushTurnPress {
   readonly turn: PushTurn;
   readonly key: string;
@@ -32,8 +25,8 @@ interface PushTurnPress {
   readonly current: PushDevice;
 }
 
-function pushSubject(login: string): string {
-  return `push-device:${login}`;
+function pushTurnKey(login: string) {
+  return ["push-device", login] as const;
 }
 
 export function PhoneNotifications(): ReactNode {
@@ -42,25 +35,15 @@ export function PhoneNotifications(): ReactNode {
   const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
-  const subject = pushSubject(login ?? "");
-  const running = useWriteSelection(subject, [{ subject }], (rows) => {
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const row = rows[i];
-      const turn = row?.subject === subject && isLive(row) ? ofKind(row, pushTurnWrite) : undefined;
-      if (turn !== undefined) return turn.detail;
-    }
-    return undefined;
-  });
-  const turnWrite = useKeyedWrite({
-    detail: (press: PushTurnPress) => press.turn,
-    inline: true,
-    keyed: false,
-    kind: pushTurnWrite,
-    label: (press) =>
-      press.turn === "on" ? "Phone notifications turned on" : "Phone notifications turned off",
-    method: (press) => (press.turn === "on" ? "POST" : "DELETE"),
-    subject: (press) => pushSubject(press.login),
-    write: ({ current, key, login: pressedBy, turn }) =>
+  const mutationKey = pushTurnKey(login ?? "");
+  const running = useMutationState({
+    filters: { mutationKey, exact: true, status: "pending" },
+    select: (mutation) => (mutation.state.variables as PushTurnPress | undefined)?.turn,
+  }).at(-1);
+  const turnChange = useMutation({
+    mutationKey,
+    retry: false,
+    mutationFn: ({ current, key, login: pressedBy, turn }: PushTurnPress) =>
       turn === "off" && current.subscription && current.registration
         ? disablePush(current.registration, current.subscription, pressedBy)
         : enablePush(key, pressedBy),
@@ -68,7 +51,7 @@ export function PhoneNotifications(): ReactNode {
       queries.setQueryData(pushDeviceQuery(press.login).queryKey, { ...press.current, error });
     },
     onSuccess: (next, press) => {
-      if (next !== null) queries.setQueryData(pushDeviceQuery(press.login).queryKey, next);
+      queries.setQueryData(pushDeviceQuery(press.login).queryKey, next);
     },
   });
   const failure = device.data?.error;
@@ -116,7 +99,7 @@ export function PhoneNotifications(): ReactNode {
           {...heldChoice(held, () => {
             if (!key || !current) return;
             const turn = on && current.subscription && current.registration ? "off" : "on";
-            turnWrite.mutate({ current, key, login, turn });
+            turnChange.mutate({ current, key, login, turn });
           })}
           type="checkbox"
         />
