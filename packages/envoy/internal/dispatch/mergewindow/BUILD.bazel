@@ -107,6 +107,7 @@ go_test(
         "stack_lending_test.go",
         "tail_test.go",
         "title_patch_test.go",
+        "verdict_approval_test.go",
         "verdict_label_test.go",
         "verdict_test.go",
         "verdict_time_test.go",
