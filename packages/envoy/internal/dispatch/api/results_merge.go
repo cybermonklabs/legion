@@ -185,16 +185,6 @@ func mergeRepoKey(repo string, linked bool) string {
 }
 
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
-	set := c.creditedMergesIn(ctx, issueKey, repo, linked)
-	unproven := c.unprovenMerges(set.pulls)
-	if len(unproven) == 0 {
-		return set
-	}
-	c.metUnproven(unproven)
-	return mergeSet{}
-}
-
-func (c *comparisonReader) creditedMergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
 		c.met(set.causes...)
@@ -240,6 +230,19 @@ func (c *comparisonReader) metUnproven(pulls []delivery.MergedPullRequest) {
 	}
 }
 
+func provenMerges(pulls []delivery.MergedPullRequest) []delivery.MergedPullRequest {
+	return slices.DeleteFunc(slices.Clone(pulls), func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
+}
+
+func (c *comparisonReader) mergedNotKnown(set mergeSet, linkedRepos []string) bool {
+	unproven := c.unprovenMerges(set.pulls)
+	if len(linkedRepos) > 0 || len(unproven) == 0 || len(unproven) < len(set.pulls) {
+		return false
+	}
+	c.metUnproven(unproven)
+	return true
+}
+
 type afterMergeSelection struct {
 	branch      string
 	merge       mergeAnswer
@@ -262,26 +265,24 @@ func (c *comparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 }
 
 func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
-	unread := afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
-	set := c.creditedMergesIn(ctx, issueKey, repo, linked)
+	unknown := mergeAnswer{state: mergeUnknown}
+	set := c.mergesIn(ctx, issueKey, repo, linked)
 	if !set.read {
-		return unread
+		return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed, storeFailed: true}
 	}
-	absent := mergeAnswer{state: mergeAbsent}
 	if len(set.pulls) == 0 {
-		return afterMergeSelection{merge: absent}
+		return afterMergeSelection{merge: mergeAnswer{state: mergeAbsent}}
 	}
+	unproven := c.unprovenMerges(set.pulls)
 	branch, read := c.defaultBranchIn(ctx, repo)
 	if branch == noDefaultBranchNamed {
-		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
+		c.metUnproven(unproven)
+		return afterMergeSelection{merge: unknown, unread: branchReadReason(read)}
 	}
 	merge := c.newestAfterMerge(ctx, repo, branch, set.pulls)
-	if unproven := c.unprovenMerges(set.pulls); len(unproven) > 0 {
-		proven := slices.DeleteFunc(slices.Clone(set.pulls), func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
-		if c.newestAfterMerge(ctx, repo, branch, proven) != merge {
-			c.metUnproven(unproven)
-			return unread
-		}
+	if len(unproven) > 0 && c.newestAfterMerge(ctx, repo, branch, provenMerges(set.pulls)) != merge {
+		c.metUnproven(unproven)
+		return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed}
 	}
 	return afterMergeSelection{branch: branch, merge: merge}
 }
@@ -419,14 +420,28 @@ func (c *comparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 }
 
 func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
+	unknown := mergeAnswer{state: mergeUnknown}
 	set := c.mergesIn(ctx, issueKey, repo, linked)
+	if !set.read {
+		return unknown
+	}
+	merge := c.newestMergeOn(ctx, repo, branch, set.pulls)
+	unproven := c.unprovenMerges(set.pulls)
+	if len(unproven) > 0 && c.newestMergeOn(ctx, repo, branch, provenMerges(set.pulls)) != merge {
+		c.metUnproven(unproven)
+		return unknown
+	}
+	return merge
+}
+
+func (c *comparisonReader) newestMergeOn(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
 	switch {
-	case !set.read || !c.inMergeOrder(ctx, set.pulls):
+	case !c.inMergeOrder(ctx, pulls):
 		return mergeAnswer{state: mergeUnknown}
-	case len(set.pulls) == 0:
+	case len(pulls) == 0:
 		return mergeAnswer{state: mergeAbsent}
 	}
-	pull, state := c.followMerge(ctx, repo, branch, set.pulls[0])
+	pull, state := c.followMerge(ctx, repo, branch, pulls[0])
 	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
 }
 

@@ -12,18 +12,23 @@ body: |-
 
   A results read that names no commit no longer trusts a credit a commit history could change
   unless a whole read proved it: it can read such a pull request again, and where it does not
-  prove the credit, what that credit could change reads not known; an after-merge check reads not
-  known for an unproven merge only where it could be the newest merge or land later beside it, so
-  a newer proven merge stands. A read that names a commit (`?at=`, the merge bot gate's read at a
-  head) takes the stored credit as before. A parent's pull request stored under the parent and read
-  through a fork counts at the fork's commits as the fork's own pull requests do. For a check whose
-  pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass
-  reads `unknown` for `read_failed` or has its CI `unread`, a results read at the present time
-  writes one Info line for each cause it met reading that check,
-  `dispatch: a results read could not learn a fact its answer rests on`, a failed read of
-  Dispatch's CI record or of a repository's CI checks map among them, and a read of a head's check
-  runs that GitHub refused (404, 410) or whose repair gave up; a pull request's line names its own
-  repository, the parent for a parent's pull request.
+  prove the credit, what that credit could change reads not known. A check that compares with an
+  issue's merge, after-merge and default-branch checks and the comparison with a linked repository
+  alike, reads not known for an unproven merge only where that merge could be the one it compares
+  with, so a newer proven merge and its pass stand, and where the issue's own merge is not known a
+  pass at a linked repository's proven merge still stands. A fork's proven pull request stands
+  beside an unproven pull request of its parent with the same number and head commit. A read that
+  names a commit (`?at=`, the merge bot gate's read at a head) takes the stored credit as before. A
+  parent's pull request stored under the parent and read through a fork counts at the fork's
+  commits as the fork's own pull requests do. For a check whose pass or a result's commit reads
+  `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed`
+  or has its CI `unread`, a results read at the present time writes one Info line for each cause
+  it met reading that check, `dispatch: a results read could not learn a fact its answer rests on`,
+  a failed read of Dispatch's CI record or of a repository's CI checks map among them, and a read
+  of a head's check runs that GitHub refused (404, 410) or whose repair gave up, each failed read
+  at a head its own line with its own error and the checks it left unread; a pull request's line
+  names its own repository, the parent for a parent's pull request, and a read that cannot name
+  the default branch still names each unproven merge behind its answer.
 
   A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
@@ -47,8 +52,9 @@ body: |-
   cut, waits for that read's answer instead of asking GitHub again: it takes a whole answer as its
   own, answers not known naming the other read where that read failed for any cause but its
   deadline, and, while its own request lasts, starts over where the other read's deadline cut it,
-  waiting on a read another one has started since or else asking for itself. A read with a
-  read-only token can wait on another read but never leads one.
+  waiting on a read another one has started since or else asking for itself, and it names the
+  other read's failed history read even where that read's answer also carried an error. A read
+  with a read-only token can wait on another read but never leads one.
 
   The check states read each check that applies to a pull request whose credit to the issue is
   unproven as `unknown` for `read_failed`, as the results route reads such a head. A check whose
@@ -67,21 +73,34 @@ body: |-
 
   Migration `20261224055602` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
-  change, none of which holds it yet. While a release rolls, an older build's write that changes
-  such a row's head, base branch, issue, source, completeness or title takes the mark away, and
-  one that stores such a row complete with no mark is stored incomplete. The delivery reconcile
-  retries these rows after transient failures, including merged parent pull requests through their
-  forks, and reads the parent rows whose reads keep failing after the others, so they never hold
-  back the rest. A refusal of the history, pull request or repository can end that retry without
-  proving the credit. A previous-release write at rule 18 is not selected again solely by that
-  release's rule arm. Neither the migrations `20261224055601` to `20261224055604` nor a trigger
-  their writes fire sets a row's `checked_at` or `read_via`, so a build's recovery of unread rows
-  and its hourly read of open parent pull requests still find their rows during a rolling deploy or
-  an image rollback. On a lasting rollback the down files leave each unproven row to the earlier
-  release's reconcile, an unproven merged parent pull request among them, and a later boot that
-  applies the migrations again reads the rows this build had proved once more. Migration
-  `20261224055604` records the read that left an incomplete row or last stamped it, with that
-  read's error and time. An older build's write can clear that record.
+  change, none of which holds it yet. While a release rolls, any write of an older build that
+  carries a pull request's facts takes the mark away, an edit of the body alone included, since the
+  row stores no body; that release's stamps, and this build's stamps and unread marks, keep it. An
+  older build's write that stores such a row complete with no mark is stored incomplete. A credit
+  from a branch, an external link or a GitHub issue citation proves the pull request only where the
+  write that stored it completed, and the one-time update raises no incomplete row of such a source
+  to rule 20. The delivery reconcile retries these rows after transient failures,
+  including merged parent pull requests through their forks. Migration `20261224055605` stores on
+  each head row when the reconcile's last read of it failed, or left it unread because GitHub did
+  not answer its history, written only on the row as the pass listed it or as that read left it,
+  and the parent pull requests step and both terms of the head pass list such rows after every row
+  whose last read did not fail, oldest failure first, so whichever process takes the reconcile's
+  lease and however many rows keep failing, those rows no longer hold back the rest, and failing
+  unread rows no longer take the turn of the rows a raised rule offers. This build's next write that
+  starts the row's reads anew clears the failure (an upsert that lays a later read time or another
+  head, a stamp, or a mark that leaves the row unread); a write that lays no new read time keeps
+  it, a stamp of the release before ends it through the read time it writes, and a rate limit
+  writes none. A refusal of the history, pull request or repository can end that retry without
+  proving the credit. A previous-release write at rule 18 is not selected again solely by
+  that release's rule arm. Neither the up files of the migrations `20261224055601` to
+  `20261224055605` nor a
+  trigger their writes fire sets a row's `checked_at` or `read_via`, so a build's recovery of
+  unread rows and its hourly read of open parent pull requests still find their rows during a
+  rolling deploy or an image rollback. On a lasting rollback the down files leave each unproven
+  row to the earlier release's reconcile, an unproven merged parent pull request among them, and a
+  later boot that applies the migrations again reads the rows this build had proved once more.
+  Migration `20261224055604` records the read that left an incomplete row or last stamped it, with
+  that read's error and time. An older build's write can clear that record.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645

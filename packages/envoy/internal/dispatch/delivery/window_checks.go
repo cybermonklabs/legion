@@ -170,6 +170,14 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 	return s.CheckRuns
 }
 
+func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
+	var s cistore.Summary
+	if err := json.Unmarshal(settlement, &s); err != nil {
+		return nil, err
+	}
+	return windowAppRuns(s), nil
+}
+
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
 	type run struct {
 		name string

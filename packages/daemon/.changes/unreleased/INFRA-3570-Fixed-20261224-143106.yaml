@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When the daemon cannot read a plan version from Dispatch, `register_plan` includes the read
+  error in its `502 DISPATCH_FAILED` response. The daemon logs the artifact, version and error.
+time: 2026-12-24T14:31:06Z
+custom:
+  Issue: INFRA-3570

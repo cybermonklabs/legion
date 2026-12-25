@@ -25,6 +25,8 @@ const (
 
 const mergedUpsertStatements = 15
 
+const discoveryWriteStatements = 3
+
 const (
 	upsertStatement     = "insert into pull_request_heads as stored"
 	sweepStatement      = "from commit_pull_reads where not_before <= $1 for update skip locked"
@@ -169,14 +171,16 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 		}
 	}
 	const readItself, githubCalls, eventsRead = 12, 1 + repeatsCommits, 1
-	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + 1 + repeatsPulls + 1 +
-		repeatsCommits + repeatsCommits + repeatsPulls + eventsRead
+	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + discoveryWriteStatements + repeatsPulls + 1 +
+		repeatsCommits + repeatsCommits*discoveryWriteStatements + repeatsPulls + eventsRead
 	if len(statements) != want {
 		t.Errorf("the cold read sent %d statements, want %d: %d of the read itself, %d reads of the rate limit, "+
-			"%d upsert transactions of %d statements, 1 sweep, %d candidates statements, 1 planning read, %d walk reads, "+
-			"%d records, %d reads of the stored histories and %d read of whether pull_request deliveries arrive:\n\t%s",
-			len(statements), want, readItself, githubCalls, repeatsPulls, mergedUpsertStatements, repeatsPulls,
-			repeatsCommits, repeatsCommits, repeatsPulls, eventsRead, strings.Join(statementHeads(statements), "\n\t"))
+			"%d upsert transactions of %d statements, 1 sweep transaction of %d statements, %d candidates statements, "+
+			"1 planning read, %d walk reads, %d record transactions of %d statements, %d reads of the stored histories "+
+			"and %d read of whether pull_request deliveries arrive:\n\t%s",
+			len(statements), want, readItself, githubCalls, repeatsPulls, mergedUpsertStatements, discoveryWriteStatements,
+			repeatsPulls, repeatsCommits, repeatsCommits, discoveryWriteStatements, repeatsPulls, eventsRead,
+			strings.Join(statementHeads(statements), "\n\t"))
 	}
 	settled := rig.clock.Now().Add(delivery.CommitPullSettledFor)
 	rows, err := rig.database.Pool.Query(t.Context(), `select sha, not_before from commit_pull_reads where repo = $1`, parityRepo)

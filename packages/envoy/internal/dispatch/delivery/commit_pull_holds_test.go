@@ -198,11 +198,14 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
+		keyed := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+			return fmt.Errorf("discovery transaction ran the request's commit hook")
+		})
+		if err := RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
 			done <- err
 			return
 		}
-		done <- SweepCommitPullReads(ctx, pool, now)
+		done <- SweepCommitPullReads(keyed, pool, now)
 	}()
 	type outcome struct {
 		answered bool

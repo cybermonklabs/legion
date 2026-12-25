@@ -269,7 +269,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 }
 
 func (c *comparisonReader) metCIHead(check, dependency string, head delivery.NewestHead, err error) {
-	c.ciCauses[check] = append(c.ciCauses[check], readCause{key: causeKey{dependency: dependency, repo: head.Repo, commit: head.HeadSHA}, err: err})
+	at := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	c.ciCauses[check] = append(c.ciCauses[check], readCause{key: causeKey{dependency: dependency, repo: at.headRepo, commit: at.commit, failure: err.Error()}, err: err})
 }
 
 func (*ciGate) skips(at string, head delivery.NewestHead) bool {

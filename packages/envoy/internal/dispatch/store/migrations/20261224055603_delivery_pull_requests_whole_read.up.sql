@@ -25,8 +25,8 @@
 --
 -- An image rollback leaves the column, the trigger and the index: the release before names no
 -- marker, so its write of other inputs clears it. The .down.sql restores the schema before this
--- migration; an operator runs it on a lasting rollback, after the down file of 20261224055604
--- and before those of 20261224055602 and 20261224055601.
+-- migration; an operator runs it on a lasting rollback, after the down files of 20261224055605 and
+-- 20261224055604 and before those of 20261224055602 and 20261224055601.
 alter table delivery_pull_requests add column attribution_whole_read_at timestamptz;
 
 create function delivery_pull_requests_whole_read() returns trigger language plpgsql as $$

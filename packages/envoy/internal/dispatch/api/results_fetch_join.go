@@ -161,15 +161,14 @@ func (c *comparisonReader) joinFlight(fetchCtx context.Context, read *commitPull
 	read.pulls = flight.pulls
 	read.pulls.Heads = slices.Clone(flight.pulls.Heads)
 	read.fetched, read.whole, read.leader = true, fetchCtx.Err() == nil, delivery.EarlierRead{By: flight.by, At: flight.at}
-	if flight.err != nil {
-		read.err = earlierReadErr(flight.err, flight.earlier(flight.err))
-		return false
-	}
 	if len(flight.histories) > 0 {
 		read.earlier = make(map[pullHistoryKey]delivery.EarlierRead, len(flight.histories))
 		for key, err := range flight.histories {
 			read.earlier[key] = flight.earlier(err)
 		}
+	}
+	if flight.err != nil {
+		read.err = earlierReadErr(flight.err, flight.earlier(flight.err))
 	}
 	return false
 }

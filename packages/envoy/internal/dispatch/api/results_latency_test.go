@@ -132,7 +132,6 @@ func TestACancelledResultsPrefetchKeepsOnlyTheCommitAnswersItHadInFlight(t *test
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
 		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
-			t.Parallel()
 			held, arrived, free := heldFetches(t)
 			var handler http.Handler
 			var database *store.Store

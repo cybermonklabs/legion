@@ -529,35 +529,33 @@ func sideBySidePass(index int) string {
 	return fmt.Sprintf("k1's pass at side-by-side commit %d", index)
 }
 
+var sideBySideNumbers = []int{71, 72, 73}
+
+func newSideBySideRig(t *testing.T, project string, commits []string, configure func(*testServerOptions)) *historyRig {
+	t.Helper()
+	rig := newHistoryRig(t, fixtureAppPEM(t), project, configure)
+	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+	for index, commit := range commits {
+		rig.record(t, sideBySidePass(index), "k1", "pass", commit)
+	}
+	for _, number := range sideBySideNumbers {
+		rig.histories.add(longHistory(number, fmt.Sprintf("e%03x%036x", number, 1), 300, quietStep))
+	}
+	for _, commit := range commits {
+		rig.histories.name(commit, sideBySideNumbers...)
+	}
+	rig.histories.holdComparisons(sideBySideNumbers...)
+	return rig
+}
+
 // TestAResultsReadReadsLongHistoriesSideBySide: three pull requests of 300 commits each, past the
 // 250 GitHub lists, at one result commit, whose sources name no issue, so each one's
 // attribution reads its whole history. Their comparisons are held at GitHub as they arrive: the
 // second and third histories arrive while the first is held, so the read reads them side by side,
 // and the calls in flight at once never pass the computation's cap (resultsReadCallCap), also where
-// eight result commits each list the three, whose histories the read then reads once each. The
-// control is a computation of a cap of one call: one call is in flight at once, the first
-// comparison holds it, and the histories stop at the results read's GitHub deadline, each writing
-// its line with the deadline's cause, so the read answers not known.
+// eight result commits each list the three, whose histories the read then reads once each.
 func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	numbers := []int{71, 72, 73}
-	newRow := func(t *testing.T, project string, commits []string, configure func(*testServerOptions)) *historyRig {
-		t.Helper()
-		rig := newHistoryRig(t, appKey, project, configure)
-		storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-		for index, commit := range commits {
-			rig.record(t, sideBySidePass(index), "k1", "pass", commit)
-		}
-		for _, number := range numbers {
-			rig.histories.add(longHistory(number, fmt.Sprintf("e%03x%036x", number, 1), 300, quietStep))
-		}
-		for _, commit := range commits {
-			rig.histories.name(commit, numbers...)
-		}
-		rig.histories.holdComparisons(numbers...)
-		return rig
-	}
 	for _, row := range []struct {
 		name    string
 		commits []string
@@ -572,40 +570,45 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 		}()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRow(t, "SBS", row.commits, nil)
+			rig := newSideBySideRig(t, "SBS", row.commits, nil)
 			response := rig.start(t, t.Context(), discoveryWriter)
-			rig.histories.awaitHeld(t, len(numbers))
+			rig.histories.awaitHeld(t, len(sideBySideNumbers))
 			rig.histories.letGo()
 			read := rig.finish(t, testwait.Receive(t, "the read", response), discoveryWriter, "the read")
 			for index := range row.commits {
 				rig.wantStands(t, read, "k1", sideBySidePass(index), model.CommitOtherCommit)
 			}
-			rig.histories.wantPeak(t, len(numbers), resultsReadCallCap)
+			rig.histories.wantPeak(t, len(sideBySideNumbers), resultsReadCallCap)
 			made := rig.histories.snapshot()
-			for _, number := range numbers {
+			for _, number := range sideBySideNumbers {
 				if got := made[historyRoute(parityCompare, number)]; got != 2 {
 					t.Errorf("the read asked GitHub for %d pages of #%d's comparison, want its 2 once", got, number)
 				}
 			}
 		})
 	}
-	t.Run("one call slot", func(t *testing.T) {
-		t.Parallel()
-		clock := clocktest.New(historyClockStart)
-		rig := newRow(t, "SBO", []string{unheadedCommit}, onTheClock(clock, 1))
-		response := rig.start(t, t.Context(), discoveryWriter)
-		rig.histories.awaitHeld(t, 1)
-		if testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.histories.mostInFlight() > 1 }) {
-			t.Errorf("another call of the read reached GitHub while the one call slot was held")
-		}
-		awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
-		clock.Advance(testHistoryDeadline)
-		read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read")
-		rig.wantStands(t, read, "k1", sideBySidePass(0), notKnownResult)
-		rig.histories.wantPeak(t, 1, 1)
-		wantHistoryStops(t, rig.logged, len(numbers))
-	})
+}
+
+// TestAResultsReadWithOneCallSlotReadsOneCallAtATime: three pull requests of 300 commits each, past
+// the 250 GitHub lists, at one result commit, whose sources name no issue, so each one's
+// attribution reads its whole history, in a computation of a cap of one call: one call is in
+// flight at once, the first comparison holds it, and the histories stop at the results read's
+// GitHub deadline, each writing its line with the deadline's cause, so the read answers not known.
+func TestAResultsReadWithOneCallSlotReadsOneCallAtATime(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(historyClockStart)
+	rig := newSideBySideRig(t, "SBO", []string{unheadedCommit}, onTheClock(clock, 1))
+	response := rig.start(t, t.Context(), discoveryWriter)
+	rig.histories.awaitHeld(t, 1)
+	if testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.histories.mostInFlight() > 1 }) {
+		t.Errorf("another call of the read reached GitHub while the one call slot was held")
+	}
+	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+	clock.Advance(testHistoryDeadline)
+	read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read")
+	rig.wantStands(t, read, "k1", sideBySidePass(0), notKnownResult)
+	rig.histories.wantPeak(t, 1, 1)
+	wantHistoryStops(t, rig.logged, len(sideBySideNumbers))
 }
 
 var sizedPageBytes = []int{1_347_317,
@@ -895,52 +898,54 @@ func newStandInRow(t *testing.T, project string, row provenHistory, title, body 
 	return rig, other
 }
 
+func provenByItsHistory() provenHistory {
+	return provenHistory{
+		head: pastHeadCommit, base: "main", source: "commit_message", rule: delivery.AttributionRuleVersion,
+		keysHead: pastHeadCommit, trailers: []string{""}, mentions: []string{""}, decided: true,
+	}
+}
+
 // TestAProvenRowStandsInForTheHistory: pull request 62's row, proven by a whole history read at
 // its head and base under this build's rule, with that history's keys, which trailer the issue,
 // answers a read as that read would, with no call of the history, for the writer and the read-only
 // caller; the writer's row stays complete and read, decided by its history, owes the merge window
-// no link read, and keeps its keys, so a second read makes no history call either. A row whose
-// body mention decides through the stand-in, its history naming no issue, makes no history call,
-// and stores that its history decided; one whose title names the issue alone, which outranks the
-// trailers, makes no history call and stores that its history did not decide. A row at another
-// head, whose keys were read there, on another base, or of an older rule reads the history.
+// no link read, and keeps its keys, so a second read makes no history call either.
 func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 	t.Parallel()
-	proven := func() provenHistory {
-		return provenHistory{
-			head: pastHeadCommit, base: "main", source: "commit_message", rule: delivery.AttributionRuleVersion,
-			keysHead: pastHeadCommit, trailers: []string{""}, mentions: []string{""}, decided: true,
-		}
-	}
-	t.Run("at its head and base", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, _ := newStandInRow(t, "PRS", proven(), "Tidy the build", "", true)
-			database := rig.stack.rig.database
-			before := rig.histories.snapshot()
-			read, _ := rig.read(t, caller, "the read")
-			wantComparedWith(t, read, "k1", pastHeadBasis)
-			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
-			if caller == discoveryWriter {
-				row := readStoredHistoryRow(t, database, 62)
-				if !row.complete || !row.marked || !row.checked || !row.historyDecided() || !row.keysAt(pastHeadCommit) || row.issue != rig.issue {
-					t.Errorf("the writer stored #62 %s, want it credited to %s, complete, read and decided by its history, with its keys", row, rig.issue)
-				}
-				if owed := owedLinkReads(t, database, 62); owed != 0 {
-					t.Errorf("the writer's read owes the merge window %d reads of #62, want none", owed)
-				}
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, _ := newStandInRow(t, "PRS", provenByItsHistory(), "Tidy the build", "", true)
+		database := rig.stack.rig.database
+		before := rig.histories.snapshot()
+		read, _ := rig.read(t, caller, "the read")
+		wantComparedWith(t, read, "k1", pastHeadBasis)
+		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+		if caller == discoveryWriter {
+			row := readStoredHistoryRow(t, database, 62)
+			if !row.complete || !row.marked || !row.checked || !row.historyDecided() || !row.keysAt(pastHeadCommit) || row.issue != rig.issue {
+				t.Errorf("the writer stored #62 %s, want it credited to %s, complete, read and decided by its history, with its keys", row, rig.issue)
 			}
-			rig.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
-			rig.histories.name(secondUnheadedCommit, 62)
-			before = rig.histories.snapshot()
-			read, _ = rig.read(t, caller, "a second read")
-			wantComparedWith(t, read, "k1", pastHeadBasis)
-			wantStoodIn(t, rig.histories.since(before), secondUnheadedCommit)
-		})
+			if owed := owedLinkReads(t, database, 62); owed != 0 {
+				t.Errorf("the writer's read owes the merge window %d reads of #62, want none", owed)
+			}
+		}
+		rig.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
+		rig.histories.name(secondUnheadedCommit, 62)
+		before = rig.histories.snapshot()
+		read, _ = rig.read(t, caller, "a second read")
+		wantComparedWith(t, read, "k1", pastHeadBasis)
+		wantStoodIn(t, rig.histories.since(before), secondUnheadedCommit)
 	})
+}
+
+// TestAProvenRowWhoseTitleOrBodyNamesTheIssueMakesNoHistoryCall: pull request 62's row, proven at
+// its head and base under this build's rule. A row whose body mention decides through the stand-in,
+// its history naming no issue, makes no history call, and stores that its history decided; one
+// whose title names the issue alone, which outranks the trailers, makes no history call and stores
+// that its history did not decide.
+func TestAProvenRowWhoseTitleOrBodyNamesTheIssueMakesNoHistoryCall(t *testing.T) {
+	t.Parallel()
 	t.Run("a body mention it decides through", func(t *testing.T) {
-		t.Parallel()
-		row := proven()
+		row := provenByItsHistory()
 		row.source, row.trailers, row.mentions = "title_body", []string{}, []string{}
 		rig, _ := newStandInRow(t, "PRT", row, "", "", false)
 		rig.histories.change(62, func(pull *historyPull) { pull.body = "Follows " + rig.issue + "." })
@@ -954,8 +959,7 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 		}
 	})
 	t.Run("a title naming the issue alone decides with no history read", func(t *testing.T) {
-		t.Parallel()
-		row := proven()
+		row := provenByItsHistory()
 		row.source, row.trailers, row.mentions = "title_body", []string{}, []string{}
 		rig, _ := newStandInRow(t, "PRN", row, "", "", false)
 		rig.histories.change(62, func(pull *historyPull) { pull.title = rig.issue + " the work" })
@@ -968,25 +972,43 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 			t.Errorf("the writer stored #62 %s, want it credited by its title, complete and not decided by its history", stored)
 		}
 	})
+}
+
+func wantProvenRowReadsTheHistory(t *testing.T, change func(row *provenHistory)) {
+	t.Helper()
+	seeded := provenByItsHistory()
+	change(&seeded)
+	rig, _ := newStandInRow(t, "PRR", seeded, "Tidy the build", "", true)
+	before := rig.histories.snapshot()
+	read, _ := rig.read(t, discoveryWriter, "the read")
+	wantComparedWith(t, read, "k1", pastHeadBasis)
+	if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
+		t.Errorf("the read asked GitHub %v, want #62's history read whole", made)
+	}
+}
+
+// TestAProvenRowAtAMovedHeadReadsTheHistory: pull request 62's row, proven by a whole history read
+// with that history's keys, which trailer the issue, but at another head, whose keys were read
+// there, reads the history.
+func TestAProvenRowAtAMovedHeadReadsTheHistory(t *testing.T) {
+	t.Parallel()
+	wantProvenRowReadsTheHistory(t, func(row *provenHistory) { row.head, row.keysHead = movedFromHead, movedFromHead })
+}
+
+// TestAProvenRowOnAnotherBaseOrOfAnOlderRuleReadsTheHistory: pull request 62's row, proven by a
+// whole history read with that history's keys, which trailer the issue, but on another base, or of
+// an older rule, reads the history.
+func TestAProvenRowOnAnotherBaseOrOfAnOlderRuleReadsTheHistory(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		change func(row *provenHistory)
 	}{
-		{"a moved head, whose keys were read at another head", func(row *provenHistory) { row.head, row.keysHead = movedFromHead, movedFromHead }},
 		{"another base", func(row *provenHistory) { row.base = "release" }},
 		{"an older rule", func(row *provenHistory) { row.rule = delivery.AttributionRuleVersion - 1 }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			seeded := proven()
-			row.change(&seeded)
-			rig, _ := newStandInRow(t, "PRR", seeded, "Tidy the build", "", true)
-			before := rig.histories.snapshot()
-			read, _ := rig.read(t, discoveryWriter, "the read")
-			wantComparedWith(t, read, "k1", pastHeadBasis)
-			if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
-				t.Errorf("the read asked GitHub %v, want #62's history read whole", made)
-			}
+			wantProvenRowReadsTheHistory(t, row.change)
 		})
 	}
 }
@@ -994,62 +1016,61 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 // TestABodyEditAtTheSameHeadReattributesWithNoHistoryCall: pull request 62's row, proven by a whole
 // history read at its head and base whose commit trailer credits the issue. A body edit at the same
 // head trailers the other issue: the read credits the other issue and makes no history call, and the
-// writer stores that its history did not decide the credit, its keys kept; so does a title edit that
-// names the other issue alone, which outranks the stored commit trailer. A body mention of the other
-// issue added at the same head is outranked by the stored commit trailer: the read credits the issue
-// still, with no call.
+// writer stores that its history did not decide the credit, its keys kept.
 func TestABodyEditAtTheSameHeadReattributesWithNoHistoryCall(t *testing.T) {
 	t.Parallel()
-	row := func() provenHistory {
-		return provenHistory{
-			head: pastHeadCommit, base: "main", source: "commit_message", rule: delivery.AttributionRuleVersion,
-			keysHead: pastHeadCommit, trailers: []string{""}, mentions: []string{""}, decided: true,
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, other := newStandInRow(t, "BEB", provenByItsHistory(), "Tidy the build", "", true)
+		rig.histories.change(62, func(pull *historyPull) { pull.body = "Dispatch: " + other })
+		before := rig.histories.snapshot()
+		read, _ := rig.read(t, caller, "the read after the edit")
+		wantComparedWith(t, read, "k1")
+		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+		if caller == discoveryWriter {
+			stored := readStoredHistoryRow(t, rig.stack.rig.database, 62)
+			if stored.issue != other || !stored.complete || stored.historyDecided() || !stored.keysAt(pastHeadCommit) {
+				t.Errorf("the writer stored #62 %s, want it credited to %s, complete, not decided by its history, its keys kept", stored, other)
+			}
 		}
-	}
-	t.Run("a body trailer naming the other issue", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, other := newStandInRow(t, "BEB", row(), "Tidy the build", "", true)
-			rig.histories.change(62, func(pull *historyPull) { pull.body = "Dispatch: " + other })
-			before := rig.histories.snapshot()
-			read, _ := rig.read(t, caller, "the read after the edit")
-			wantComparedWith(t, read, "k1")
-			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
-			if caller == discoveryWriter {
-				stored := readStoredHistoryRow(t, rig.stack.rig.database, 62)
-				if stored.issue != other || !stored.complete || stored.historyDecided() || !stored.keysAt(pastHeadCommit) {
-					t.Errorf("the writer stored #62 %s, want it credited to %s, complete, not decided by its history, its keys kept", stored, other)
-				}
-			}
-		})
 	})
-	t.Run("a body mention of the other issue", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, other := newStandInRow(t, "BET", row(), "", "", true)
-			rig.histories.change(62, func(pull *historyPull) { pull.body = "Follows " + other + "." })
-			before := rig.histories.snapshot()
-			read, _ := rig.read(t, caller, "the read after the edit")
-			wantComparedWith(t, read, "k1", pastHeadBasis)
-			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
-		})
-	})
-	t.Run("a title naming the other issue alone", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, other := newStandInRow(t, "BEN", row(), "", "", true)
-			rig.histories.change(62, func(pull *historyPull) { pull.title = other + " the work" })
-			before := rig.histories.snapshot()
-			read, _ := rig.read(t, caller, "the read after the edit")
-			wantComparedWith(t, read, "k1")
-			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
-			if caller == discoveryWriter {
-				stored := readStoredHistoryRow(t, rig.stack.rig.database, 62)
-				if stored.issue != other || !stored.complete || stored.historyDecided() || !stored.keysAt(pastHeadCommit) {
-					t.Errorf("the writer stored #62 %s, want it credited to %s, complete, not decided by its history, its keys kept", stored, other)
-				}
+}
+
+// TestATitleEditAtTheSameHeadReattributesWithNoHistoryCall: pull request 62's row, proven by a
+// whole history read at its head and base whose commit trailer credits the issue. A title edit at
+// the same head that names the other issue alone outranks the stored commit trailer: the read
+// credits the other issue and makes no history call, and the writer stores that its history did not
+// decide the credit, its keys kept.
+func TestATitleEditAtTheSameHeadReattributesWithNoHistoryCall(t *testing.T) {
+	t.Parallel()
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, other := newStandInRow(t, "BEN", provenByItsHistory(), "", "", true)
+		rig.histories.change(62, func(pull *historyPull) { pull.title = other + " the work" })
+		before := rig.histories.snapshot()
+		read, _ := rig.read(t, caller, "the read after the edit")
+		wantComparedWith(t, read, "k1")
+		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+		if caller == discoveryWriter {
+			stored := readStoredHistoryRow(t, rig.stack.rig.database, 62)
+			if stored.issue != other || !stored.complete || stored.historyDecided() || !stored.keysAt(pastHeadCommit) {
+				t.Errorf("the writer stored #62 %s, want it credited to %s, complete, not decided by its history, its keys kept", stored, other)
 			}
-		})
+		}
+	})
+}
+
+// TestABodyMentionAddedAtTheSameHeadIsOutrankedByTheStoredTrailer: pull request 62's row, proven by
+// a whole history read at its head and base whose commit trailer credits the issue. A body mention
+// of the other issue added at the same head is outranked by the stored commit trailer: the read
+// credits the issue still, with no call.
+func TestABodyMentionAddedAtTheSameHeadIsOutrankedByTheStoredTrailer(t *testing.T) {
+	t.Parallel()
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, other := newStandInRow(t, "BET", provenByItsHistory(), "", "", true)
+		rig.histories.change(62, func(pull *historyPull) { pull.body = "Follows " + other + "." })
+		before := rig.histories.snapshot()
+		read, _ := rig.read(t, caller, "the read after the edit")
+		wantComparedWith(t, read, "k1", pastHeadBasis)
+		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
 	})
 }
 
@@ -1084,14 +1105,11 @@ func TestARemovedStrongerSourceFallsToTheStoredKeys(t *testing.T) {
 // TestARowProvenWithoutAHistoryReadsItOnceItsSourceGoes: pull request 62's row credits the other
 // issue, proven by an external link, or by a body trailer, with no keys: once the link or the
 // trailer is gone at the same head, while the history trailers the issue, the writer's read reads
-// the history and credits the issue. After a push the writer stores from a body trailer, the keys of
-// the head before it are not used: once that trailer is gone too, the read reads the history at the
-// new head.
+// the history and credits the issue.
 func TestARowProvenWithoutAHistoryReadsItOnceItsSourceGoes(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"external_link", "title_body"} {
 		t.Run("proven by "+source, func(t *testing.T) {
-			t.Parallel()
 			rig, _ := newStandInRow(t, "RPW", provenHistory{
 				head: pastHeadCommit, base: "main", issue: "other", source: source, rule: delivery.AttributionRuleVersion,
 			}, "Tidy the build", "", true)
@@ -1103,34 +1121,39 @@ func TestARowProvenWithoutAHistoryReadsItOnceItsSourceGoes(t *testing.T) {
 			}
 		})
 	}
-	t.Run("after a push decided by a body trailer", func(t *testing.T) {
-		t.Parallel()
-		rig, other := newStandInRow(t, "RPP", provenHistory{
-			head: movedFromHead, base: "main", issue: "other", source: "commit_message", rule: delivery.AttributionRuleVersion,
-			keysHead: movedFromHead, decided: true,
-		}, "Tidy the build", "", true)
-		database := rig.stack.rig.database
-		if _, err := database.Pool.Exec(context.Background(), `
-			update pull_request_heads set attribution_commit_trailer_keys = array[$2], attribution_commit_keys = array[$2]
-			where repo = $1 and number = 62`, parityRepo, other); err != nil {
-			t.Fatalf("store the old head's keys naming %s: %v", other, err)
-		}
-		rig.histories.change(62, func(pull *historyPull) { pull.body = "Dispatch: " + other })
-		read, _ := rig.read(t, discoveryWriter, "the read of the push")
-		wantComparedWith(t, read, "k1")
-		if stored := readStoredHistoryRow(t, database, 62); stored.head != pastHeadCommit || stored.issue != other || stored.keysHead != nil {
-			t.Fatalf("the push's write stored #62 %s, want it at %.7s credited to %s by its body, with no keys", stored, pastHeadCommit, other)
-		}
-		rig.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
-		rig.histories.change(62, func(pull *historyPull) { pull.body = "" })
-		rig.histories.name(secondUnheadedCommit, 62)
-		before := rig.histories.snapshot()
-		read, _ = rig.read(t, discoveryWriter, "the read once the body trailer is gone")
-		wantComparedWith(t, read, "k1", pastHeadBasis)
-		if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
-			t.Errorf("the read asked GitHub %v, want #62's history at its new head read whole", made)
-		}
-	})
+}
+
+// TestTheKeysOfAHeadBeforeAPushAreNotUsed: pull request 62's row credits the other issue, decided
+// at the head before a push by that head's keys, which name the other issue. After the push the
+// writer stores from a body trailer, the keys of the head before it are not used: once that trailer
+// is gone too, the read reads the history at the new head.
+func TestTheKeysOfAHeadBeforeAPushAreNotUsed(t *testing.T) {
+	t.Parallel()
+	rig, other := newStandInRow(t, "RPP", provenHistory{
+		head: movedFromHead, base: "main", issue: "other", source: "commit_message", rule: delivery.AttributionRuleVersion,
+		keysHead: movedFromHead, decided: true,
+	}, "Tidy the build", "", true)
+	database := rig.stack.rig.database
+	if _, err := database.Pool.Exec(context.Background(), `
+		update pull_request_heads set attribution_commit_trailer_keys = array[$2], attribution_commit_keys = array[$2]
+		where repo = $1 and number = 62`, parityRepo, other); err != nil {
+		t.Fatalf("store the old head's keys naming %s: %v", other, err)
+	}
+	rig.histories.change(62, func(pull *historyPull) { pull.body = "Dispatch: " + other })
+	read, _ := rig.read(t, discoveryWriter, "the read of the push")
+	wantComparedWith(t, read, "k1")
+	if stored := readStoredHistoryRow(t, database, 62); stored.head != pastHeadCommit || stored.issue != other || stored.keysHead != nil {
+		t.Fatalf("the push's write stored #62 %s, want it at %.7s credited to %s by its body, with no keys", stored, pastHeadCommit, other)
+	}
+	rig.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
+	rig.histories.change(62, func(pull *historyPull) { pull.body = "" })
+	rig.histories.name(secondUnheadedCommit, 62)
+	before := rig.histories.snapshot()
+	read, _ = rig.read(t, discoveryWriter, "the read once the body trailer is gone")
+	wantComparedWith(t, read, "k1", pastHeadBasis)
+	if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
+		t.Errorf("the read asked GitHub %v, want #62's history at its new head read whole", made)
+	}
 }
 
 // TestTwoServersConvergeAfterOneReconcile: two Dispatch servers on one database. Pull request 62's

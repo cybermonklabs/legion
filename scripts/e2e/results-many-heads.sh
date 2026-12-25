@@ -186,13 +186,31 @@ mkdir -p "$evidence_root/cells" "$work/bin" "$work/clients" "$work/downloads"
 if [ -z "$cache" ]; then
   cache=$work/cache
 fi
-[ ! -L "$cache" ] || fail "the cache directory $cache is a symbolic link; name the directory itself"
-(umask 077 && mkdir -p "$cache") || fail "could not make the cache directory $cache"
-cache_stat=$(stat -c '%u %a' "$cache") || fail "could not read the owner and mode of the cache directory $cache"
+named_cache=$(realpath -sm -- "$cache") || fail "could not read the cache directory's name $cache"
+[ ! -L "$named_cache" ] || fail "the cache directory $cache is a symbolic link; name the directory itself"
+(umask 077 && mkdir -p "$named_cache") || fail "could not make the cache directory $cache"
+cache=$(realpath -e -- "$named_cache") || fail "could not resolve the cache directory $named_cache"
+cache_stat=$(stat -c '%u %a' -- "$cache") || fail "could not read the owner and mode of the cache directory $cache"
 read -r cache_owner cache_mode <<<"$cache_stat"
 if [ "$cache_owner" != "$(id -u)" ] || ((8#$cache_mode & 8#022)); then
   fail "the cache directory $cache is owner $cache_owner, mode $cache_mode: the run starts binaries it finds there, so it must be this user's and writable by no other"
 fi
+uid_mapped() {
+  [ -r /proc/self/uid_map ] || return 0
+  awk -v id="$1" '$1 <= id && id < $1 + $3 { found = 1 } END { exit !found }' /proc/self/uid_map
+}
+ancestor=$cache
+while [ "$ancestor" != / ]; do
+  ancestor=$(dirname -- "$ancestor")
+  ancestor_stat=$(stat -c '%u %g %a' -- "$ancestor") || fail "could not read the owner and mode of $ancestor"
+  read -r ancestor_owner ancestor_group ancestor_mode <<<"$ancestor_stat"
+  sticky=$((8#$ancestor_mode & 8#1000))
+  if { ((8#$ancestor_mode & 8#002)) && ((!sticky)); } ||
+    { ((8#$ancestor_mode & 8#020)) && ((!sticky)) && [ "$ancestor_group" != "$(id -g)" ]; } ||
+    { [ "$ancestor_owner" != 0 ] && [ "$ancestor_owner" != "$(id -u)" ] && uid_mapped "$ancestor_owner"; }; then
+    fail "the cache directory $cache is inside $ancestor (owner $ancestor_owner, group $ancestor_group, mode $ancestor_mode), which another user can write, so they could put another directory in its place"
+  fi
+done
 note "work directory $work; evidence directory $evidence_root; cache $cache"
 head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)

@@ -129,6 +129,9 @@ func basisKeyOf(repo string, basis model.CheckBasis) (basisKey, bool) {
 	if basis.PullRequest == nil {
 		return basisKey{}, false
 	}
+	if basis.HeadRepo != "" {
+		repo = basis.Repo
+	}
 	return basisKey{repo: strings.ToLower(repo), commit: basis.Commit, number: *basis.PullRequest}, true
 }
 

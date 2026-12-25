@@ -1695,18 +1695,19 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
 
-Rolling Dispatch back to a release before migrations `20261224055601` to `20261224055604`, which
-mark the rows a whole commit-history read wrote and record the read that left a head row
-incomplete, takes one of two forms.
+Rolling Dispatch back to a release before migrations `20261224055601` to `20261224055605`, which
+mark the rows a whole commit-history read wrote, record the read that left a head row incomplete
+and record when the delivery reconcile's last read of a head row failed, takes one of two forms.
 An image rollback, which runs the release before over the schema these migrations left, runs
 nothing by hand: the release before names none of their columns, and their triggers judge its
 writes.
 A lasting rollback runs their down files by hand, with no process of the release that carries
 them serving, the last first:
-`20261224055604`'s, then `20261224055603`'s, `20261224055602`'s and `20261224055601`'s, each with
+`20261224055605`'s, then `20261224055604`'s, `20261224055603`'s, `20261224055602`'s and
+`20261224055601`'s, each with
 `psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
 statements in order and rolls back whole at its first error.
-`20261224055604`'s comes first because that migration replaces the trigger function
+`20261224055604`'s comes before `20261224055602`'s because that migration replaces the trigger function
 `pull_request_heads_whole_read`, which `20261224055602`'s down file drops: it puts the function
 back as `20261224055602` made it and drops the stamp's trigger, its function and its three
 columns. Each down file deletes its version row last, so the next boot of a release that carries

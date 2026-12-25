@@ -1431,7 +1431,6 @@ func forEachCaller(t *testing.T, row func(t *testing.T, caller discoveryCaller))
 	t.Helper()
 	for _, caller := range discoveryCallers {
 		t.Run(caller.who, func(t *testing.T) {
-			t.Parallel()
 			row(t, caller)
 		})
 	}
@@ -2016,7 +2015,6 @@ func TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase(t *testing.T
 			want: causeWant{dependencyCommitPulls, commit, "rate-limited"}, line: discoveryGitHubMessage, not: discoveryDatabaseMessage},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 				failing := &failingStatement{marker: storedKeysRead}
 				var configure func(*testServerOptions)

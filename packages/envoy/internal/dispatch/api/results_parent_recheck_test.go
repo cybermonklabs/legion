@@ -55,7 +55,7 @@ func TestAParentPullRequestsFailedHistoryBesideAPassingHeadLeavesTheCheckNotKnow
 		}
 		wantPass(t, read, "k1", notKnownPass, head+": yes")
 		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		wantCause(t, lines, logID, causeWant{dependencyHistory, map[string]any{"repo": parityParentRepo, "number": float64(22415)}, ""})
+		wantCause(t, lines, logID, causeWant{dependencyHistory, map[string]any{"repo": parityParentRepo, "number": float64(22415)}, "500"})
 	})
 }
 
