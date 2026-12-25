@@ -189,6 +189,95 @@ func TestAStopReachesADescendantThatRunsAsATreeOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestAParentsClosePreservesDescendantsStoppedBy(t *testing.T) {
+	t.Parallel()
+	for _, close := range []string{"issue.closed", "issue.updated", "close_root"} {
+		t.Run(close, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+				issues[ownerChild].HandedOver = true
+				issues[ownerSibling].HandedOver = true
+				if close == "close_root" {
+					issues[ownerRoot].Phase = phase.Admitted
+				}
+			})
+			rig.mirrored = true
+			rig.personMove(ownerChild, "in_progress", false)
+			rig.personMove(ownerSibling, "in_progress", false)
+			stopped := issue(t, rig.pool, ownerNephew)
+			if stopped.StoppedBy != ownerSibling || stopped.Phase != phase.Done {
+				t.Fatalf("premise: %s after its parent's label removal has stopped_by %q and phase %s, want %q and done",
+					stopped.Key, stopped.StoppedBy, stopped.Phase, ownerSibling)
+			}
+			rig.personMove(ownerNephew, "todo", false)
+			resumed := issue(t, rig.pool, ownerNephew)
+			if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.Phase == phase.Done {
+				t.Fatalf("premise: %s after its own todo has stopped_by %q, generation %d and phase %s, want empty provenance and a new run",
+					resumed.Key, resumed.StoppedBy, resumed.Generation, resumed.Phase)
+			}
+			if close == "close_root" {
+				for _, key := range []string{ownerNephew, ownerChild, ownerSibling} {
+					rig.moveBy(key, record.DoneStatus, false, "person")
+				}
+			}
+			want := []struct{ key, stoppedBy string }{
+				{ownerChild, ""}, {ownerGrandchild, ownerChild}, {ownerSibling, ""}, {ownerNephew, ""}, {stopOutside, ownerChild},
+			}
+			checkStoppedBy := func(stage string) {
+				t.Helper()
+				for _, descendant := range want {
+					got := issue(t, rig.pool, descendant.key)
+					if got.StoppedBy != descendant.stoppedBy {
+						t.Errorf("%s: descendant %s stopped_by = %q, want %q", stage, got.Key, got.StoppedBy, descendant.stoppedBy)
+					}
+				}
+			}
+			checkStoppedBy("before the parent's close")
+			if t.Failed() {
+				return
+			}
+
+			root := issue(t, rig.pool, ownerRoot)
+			if close == "close_root" {
+				result, err := applyRankedFact(t, t.Context(), rig.pool, "api", close, intake.CloseRoot{Issue: root.Key, Reason: "moot"},
+					rig.engine, rig.admission)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("close_root of %s: refusal %+v, error %v", root.Key, result.Refusal, err)
+				}
+			} else {
+				event := fmt.Sprintf(`{"id":2,"seq":%d,"issue_key":%q,"notify":true,"actor":{"kind":"user","id":"smoke"},
+					"type":%q,"payload":{"key":%q,"status":"done","title":%q,"rank":%q,"labels":["legion"],"resolved_repo":%q,"changed":["status"]}}`,
+					root.LastDispatchSeq+1, root.Key, close, root.Key, root.Title, root.Rank, root.Repo)
+				fact, _, err := intake.DecodeDispatchEvent(testProject, root.Key, []byte(event))
+				done, ok := fact.(intake.DispatchIssue)
+				if err != nil || !ok || !done.StatusChanged {
+					t.Fatalf("decode %s as a status change: fact %+v, error %v", close, fact, err)
+				}
+				rig.applyEvent(close, done)
+			}
+			closed := issue(t, rig.pool, root.Key)
+			if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() {
+				t.Fatalf("%s after %s has phase %s, status %s and linger %v, want done with a linger",
+					root.Key, close, closed.Phase, closed.Status, closed.LingerUntil)
+			}
+			checkStoppedBy("after the parent's close")
+
+			result, err := applyRankedFact(t, t.Context(), rig.pool, "outbox", "linger-expired",
+				intake.LingerExpired{Issue: closed.Key, Generation: closed.Generation}, rig.engine, rig.admission)
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("expire the linger of %s: refusal %+v, error %v", closed.Key, result.Refusal, err)
+			}
+			if !slices.ContainsFunc(effects(t, rig.pool), func(row effect) bool {
+				remove, ok := row.payload.(record.WorkspaceRemove)
+				return ok && row.issue == ownerGrandchild && remove.Linger == closed.Generation
+			}) {
+				t.Fatalf("the close timer did not queue workspace cleanup of %s", ownerGrandchild)
+			}
+			checkStoppedBy("after the parent's linger expired")
+		})
+	}
+}
+
 func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)
