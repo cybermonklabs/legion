@@ -31,6 +31,7 @@ const (
 	claimsGoogleAudience     = "https://broker.example/machines"
 	claimsGoogleAccount      = "example-fleet@example-project.iam.gserviceaccount.com"
 	claimsGoogleService      = "example-fleet"
+	claimsGoogleUniqueID     = "100000000000000000001"
 	claimsDeviceAudience     = "https://broker.example/signin"
 	claimsSignInDomain       = "example.com"
 	claimsGitHubIssuer       = "https://token.actions.example"
@@ -67,7 +68,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	}
 	machines, err := google.New(google.Config{
 		Issuer: claimsGoogleIssuer, Keys: unread, Audience: claimsGoogleAudience, PersonAudience: claimsDeviceAudience,
-		SignInDomain: claimsSignInDomain, Machines: []google.GoogleEntry{{Account: claimsGoogleAccount, Service: claimsGoogleService}},
+		SignInDomain: claimsSignInDomain, Machines: []google.GoogleEntry{{Account: claimsGoogleAccount, UniqueID: claimsGoogleUniqueID, Service: claimsGoogleService}},
 	})
 	if err != nil {
 		t.Fatalf("google.New: %v", err)
@@ -149,6 +150,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 		tokenType: oauthwire.SubjectTokenTypeGoogle,
 		token: map[string]any{
 			"aud":            claimsGoogleAudience,
+			"sub":            claimsGoogleUniqueID,
 			"email_verified": true,
 			"email":          claimsGoogleAccount,
 		},
@@ -163,6 +165,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 		},
 		actor: map[string]any{
 			"aud":            claimsGoogleAudience,
+			"sub":            claimsGoogleUniqueID,
 			"email":          claimsGoogleAccount,
 			"email_verified": true,
 		},

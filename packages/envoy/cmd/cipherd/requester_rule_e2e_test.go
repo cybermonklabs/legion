@@ -127,6 +127,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		"BROKER_SERVICES=" + requesterDaemonService + "=" + requesterDaemonAccount,
 		"BROKER_SERVICE_LOGINS=" + requesterDaemonService + "=" + requesterDaemonLoginAccount,
 		"BROKER_VM_SERVICES=" + requesterBoxService + "=" + requesterBoxAccount,
+		"BROKER_VM_UNIQUE_IDS=" + requesterBoxAccount + "=" + requesterBoxUniqueID,
 		"BROKER_SERVICE_ACCOUNT_SECRETS=" + requesterDevAditya + "=" + requesterServiceAccount +
 			" " + requesterGCPAdmin + "=" + requesterGCPAdminAccount,
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount + " " + reviewCaller + "=" + reviewAccount,

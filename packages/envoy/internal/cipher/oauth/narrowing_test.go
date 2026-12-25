@@ -598,7 +598,7 @@ func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 			return narrowingTrade{form: exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, narrowedRunSession), key: newKey(t)}
 		}},
 		{"a machine's Google identity token", func(t *testing.T, at time.Time) narrowingTrade {
-			subject := googleToken(t, signInMachine, machineAudience, "110"+signInMachine, at, nil)
+			subject := googleToken(t, signInMachine, machineAudience, fixtureMachineUniqueID, at, nil)
 			return narrowingTrade{form: exchangeForm(subject, oauthwire.SubjectTokenTypeGoogle, narrowedFleetSession), key: newKey(t)}
 		}},
 		{"a person's Google identity token", func(t *testing.T, at time.Time) narrowingTrade {

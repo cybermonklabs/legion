@@ -1484,7 +1484,7 @@ func validVMEnv() map[string]string {
 	e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "example-broker"
 	e["BROKER_VM_SERVICES"] = "example-service=" + exampleVMServiceAccount
 	e["BROKER_VM_PROJECTS"] = exampleVMServiceAccount + "=example-project"
-	e["BROKER_VM_INSTANCES"] = exampleVMServiceAccount + "=example-vm-*"
+	e["BROKER_VM_INSTANCES"] = exampleVMServiceAccount + "=1234567890"
 	return e
 }
 
@@ -1559,8 +1559,8 @@ func TestVMServicesNeedTheGoogleAudience(t *testing.T) {
 		for setting, value := range map[string]string{
 			"BROKER_VM_SERVICES":            "example-service=" + exampleVMServiceAccount,
 			"BROKER_VM_PROJECTS":            exampleVMServiceAccount + "=example-project",
-			"BROKER_VM_INSTANCES":           exampleVMServiceAccount + "=example-vm-*",
-			"BROKER_VM_EXCHANGE_ACCOUNTS":   exampleVMServiceAccount + "=EXAMPLE=ada@example.com",
+			"BROKER_VM_UNIQUE_IDS":          exampleVMServiceAccount + "=100000000000000000001",
+			"BROKER_VM_INSTANCES":           exampleVMServiceAccount + "=1234567890",
 			"BROKER_SIGNIN_DEVICE_AUDIENCE": "not-a-secret-device-client",
 		} {
 			e := validEnv()
@@ -1638,7 +1638,8 @@ func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 func TestVMCallerSettingsNeedVMServices(t *testing.T) {
 	for setting, value := range map[string]string{
 		"BROKER_VM_PROJECTS":            exampleVMServiceAccount + "=example-project",
-		"BROKER_VM_INSTANCES":           exampleVMServiceAccount + "=example-vm-*",
+		"BROKER_VM_INSTANCES":           exampleVMServiceAccount + "=1234567890",
+		"BROKER_VM_UNIQUE_IDS":          exampleVMServiceAccount + "=100000000000000000001",
 		"BROKER_VM_EXCHANGE_ACCOUNTS":   exampleVMServiceAccount + "=EXAMPLE=ada@example.com",
 		"BROKER_SIGNIN_DEVICE_AUDIENCE": "not-a-secret-device-client",
 	} {
@@ -1676,7 +1677,7 @@ func TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount(t *testing.T
 	e["BROKER_SERVICES"] = "example-service=" + subject
 	e["BROKER_VM_SERVICES"] = "example-service=" + subject
 	e["BROKER_VM_PROJECTS"] = subject + "=example-project"
-	e["BROKER_VM_INSTANCES"] = subject + "=example-vm-*"
+	e["BROKER_VM_INSTANCES"] = subject + "=1234567890"
 	_, err = Load(env(e))
 	if want := `BROKER_VM_SERVICES must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got "example-service=` + subject + `"`; err == nil || err.Error() != want {
 		t.Fatalf("Load with a Kubernetes subject in BROKER_VM_SERVICES = %v, want %q", err, want)
@@ -3381,7 +3382,7 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 				return []google.GoogleEntry{
 					{
 						Account: exampleVMServiceAccount, Service: "example-service",
-						CloudProject: "example-project", Instance: "example-vm-*",
+						CloudProject: "example-project", InstanceID: "1234567890",
 						Job: jobList(t, "EXAMPLE"), Session: "example-fleet-job",
 					},
 					{Account: secondFleet, Service: "example-other", Job: jobList(t, "public,PRIVA")},

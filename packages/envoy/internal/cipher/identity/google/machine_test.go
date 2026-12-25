@@ -20,7 +20,10 @@ const (
 	fixedAccount    = "example-fixed@example-project.iam.gserviceaccount.com"
 	strangerAccount = "example-stranger@example-project.iam.gserviceaccount.com"
 	cloudProject    = "example-project"
-	instanceGlob    = "example-vm-*"
+	instanceID      = "1234567890"
+	pinnedUniqueID  = "100000000000000000010"
+	poolUniqueID    = "100000000000000000011"
+	fixedUniqueID   = "100000000000000000012"
 	instanceName    = "example-vm-7"
 	pinnedService   = "example-fleet"
 	poolService     = "example-pool"
@@ -37,9 +40,9 @@ const (
 )
 
 var machines = []google.GoogleEntry{
-	{Account: pinnedAccount, Service: pinnedService, CloudProject: cloudProject, Instance: instanceGlob, Project: project, Person: person},
-	{Account: poolAccount, Service: poolService},
-	{Account: fixedAccount, Service: poolService, Session: machineSession},
+	{Account: pinnedAccount, UniqueID: pinnedUniqueID, Service: pinnedService, CloudProject: cloudProject, InstanceID: instanceID, Project: project, Person: person},
+	{Account: poolAccount, UniqueID: poolUniqueID, Service: poolService},
+	{Account: fixedAccount, UniqueID: fixedUniqueID, Service: poolService, Session: machineSession},
 }
 
 func listed(t *testing.T) *google.Provider {
@@ -69,12 +72,20 @@ func signIn(p *google.Provider, token, actor map[string]any, session string, pro
 
 func googleToken(account string, verified any, cloud, instance string) map[string]any {
 	token := map[string]any{"email": account, "email_verified": verified}
+	switch account {
+	case pinnedAccount:
+		token["sub"] = pinnedUniqueID
+	case poolAccount:
+		token["sub"] = poolUniqueID
+	case fixedAccount:
+		token["sub"] = fixedUniqueID
+	}
 	if instance != "" {
 		token["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id":    cloud,
 			"zone":          "example-zone-a",
 			"instance_name": instance,
-			"instance_id":   "1234567890",
+			"instance_id":   instanceID,
 		}}
 	}
 	return token
@@ -86,6 +97,143 @@ func personToken(login string, verified any, domain string) map[string]any {
 		token["hd"] = domain
 	}
 	return token
+}
+
+func TestGoogleRefusesAnotherSubjectForAListedEmail(t *testing.T) {
+	const expected, actual = "100000000000000000001", "100000000000000000002"
+	cfg, err := google.LoadConfig(getenv(map[string]string{
+		"BROKER_GOOGLE_OIDC_AUDIENCE": "https://broker.example.com",
+		"BROKER_VM_SERVICES":          poolService + "=" + poolAccount,
+		"BROKER_VM_UNIQUE_IDS":        poolAccount + "=" + expected,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := google.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := googleToken(poolAccount, true, "", "")
+	token["sub"] = expected
+	if _, err := machine(p, token, "example-pool-1", nil); err != nil {
+		t.Fatalf("listed subject refused: %v", err)
+	}
+	token["sub"] = actual
+	claims, err := machine(p, token, "example-pool-1", nil)
+	if err == nil || !strings.Contains(err.Error(), actual) || !strings.Contains(err.Error(), expected) {
+		t.Fatalf("changed subject: got %+v, %v; want refusal naming %s and %s", claims, err, actual, expected)
+	}
+}
+
+func TestGoogleRefusesAnotherInstanceIDWithTheSameName(t *testing.T) {
+	const expected, actual = "18446744073709551614", "18446744073709551615"
+	const subject = "100000000000000000001"
+	cfg, err := google.LoadConfig(getenv(map[string]string{
+		"BROKER_GOOGLE_OIDC_AUDIENCE": "https://broker.example.com",
+		"BROKER_VM_SERVICES":          pinnedService + "=" + pinnedAccount,
+		"BROKER_VM_UNIQUE_IDS":        pinnedAccount + "=" + subject,
+		"BROKER_VM_PROJECTS":          pinnedAccount + "=" + cloudProject,
+		"BROKER_VM_INSTANCES":         pinnedAccount + "=" + expected,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := google.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the pin as the synthetic name, so comparing names cannot distinguish the two tokens.
+	token := googleToken(pinnedAccount, true, cloudProject, expected)
+	token["sub"] = subject
+	compute := token["google"].(map[string]any)["compute_engine"].(map[string]any)
+	compute["instance_id"] = expected
+	if _, err := machine(p, token, "example-machine", nil); err != nil {
+		t.Fatalf("listed instance refused: %v", err)
+	}
+	compute["instance_id"] = actual
+	claims, err := machine(p, token, "example-machine", nil)
+	if !errors.Is(err, exchange.ErrMachineNotAllowed) || !strings.Contains(err.Error(), actual) || !strings.Contains(err.Error(), expected) {
+		t.Fatalf("changed instance ID: got %+v, %v; want refusal naming %s and %s", claims, err, actual, expected)
+	}
+}
+
+func TestGoogleRefusesAListedMachineWithoutAConfiguredSubject(t *testing.T) {
+	p, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: poolAccount, Service: poolService}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := googleToken(poolAccount, true, "", "")
+	token["sub"] = "100000000000000000001"
+	if claims, err := machine(p, token, "example-pool-1", nil); err == nil || !strings.Contains(err.Error(), poolAccount) {
+		t.Fatalf("unbound account: got %+v, %v; want refusal naming %s", claims, err, poolAccount)
+	}
+}
+
+func TestGoogleRefusesAnotherSubjectForTheDeviceSignInActor(t *testing.T) {
+	const subject = "100000000000000000001"
+	cfg, err := google.LoadConfig(getenv(map[string]string{
+		"BROKER_GOOGLE_OIDC_AUDIENCE": "https://broker.example.com",
+		"BROKER_VM_SERVICES":          poolService + "=" + poolAccount,
+		"BROKER_VM_UNIQUE_IDS":        poolAccount + "=" + subject,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SignInDomain = signInDomain
+	p, err := google.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := googleToken(poolAccount, true, "", "")
+	actor["sub"] = subject
+	token := personToken(person, true, signInDomain)
+	if _, err := signIn(p, token, actor, "example-box", nil); err != nil {
+		t.Fatalf("listed actor refused: %v", err)
+	}
+	actor["sub"] = "100000000000000000002"
+	if claims, err := signIn(p, token, actor, "example-box", nil); err == nil {
+		t.Fatalf("changed actor subject admitted: %+v", claims)
+	}
+}
+
+func TestGoogleRefusesDeviceSignInWithoutAnActorID(t *testing.T) {
+	const subject = "100000000000000000001"
+	for _, tc := range []struct {
+		name, ids, sub, refusal string
+	}{
+		{"matching ID", poolAccount + "=" + subject, subject, ""},
+		{"no configured ID", "", subject, "has no Google service account unique ID"},
+		{"no token subject", poolAccount + "=" + subject, "", `presented token sub ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := google.LoadConfig(getenv(map[string]string{
+				"BROKER_GOOGLE_OIDC_AUDIENCE":   "https://broker.example.com",
+				"BROKER_SIGNIN_DEVICE_AUDIENCE": "example-device-client",
+				"BROKER_VM_SERVICES":            poolService + "=" + poolAccount,
+				"BROKER_VM_UNIQUE_IDS":          tc.ids,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.SignInDomain = signInDomain
+			p, err := google.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := map[string]any{"email": poolAccount, "email_verified": true}
+			if tc.sub != "" {
+				actor["sub"] = tc.sub
+			}
+			claims, err := signIn(p, personToken(person, true, signInDomain), actor, "example-box", nil)
+			if tc.refusal == "" {
+				if err != nil || claims.Person != person || claims.Actor != poolAccount {
+					t.Fatalf("matching actor ID: got %+v, %v; want sign-in for %s on %s", claims, err, person, poolAccount)
+				}
+			} else if !errors.Is(err, exchange.ErrMachineNotAllowed) || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("got %+v, %v; want refusal naming %q", claims, err, tc.refusal)
+			}
+		})
+	}
 }
 
 func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
@@ -107,13 +255,13 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			names:    "google entry 1"},
 		{name: "a Google account with no service",
 			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.Service = " " })}, names: pinnedAccount},
-		{name: "a machine pinned to a project and no instance pattern",
+		{name: "a machine pinned to a project and no instance ID",
 			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.CloudProject = cloudProject })}, names: pinnedAccount},
-		{name: "a machine pinned to an instance pattern and no project",
-			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.Instance = instanceGlob })}, names: pinnedAccount},
-		{name: "a machine whose instance pattern is not a pattern",
-			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.CloudProject, e.Instance = cloudProject, "example-[vm" })},
-			names:    "example-[vm"},
+		{name: "a machine pinned to an instance ID and no project",
+			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.InstanceID = instanceID })}, names: pinnedAccount},
+		{name: "a machine pinned by name instead of by ID",
+			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.CloudProject, e.InstanceID = cloudProject, "example-vm-*" })},
+			names:    "example-vm-*"},
 		{name: "a machine named a person and no project",
 			machines: []google.GoogleEntry{withMachine(func(e *google.GoogleEntry) { e.Person = person })}, names: pinnedAccount},
 		{name: "a machine named a project and no person",
@@ -148,10 +296,10 @@ func TestGoogleAnswersTheListedMachine(t *testing.T) {
 		session string
 		want    exchange.Claims
 	}{
-		{name: "a pinned machine of the project and a name the pattern matches",
+		{name: "a pinned machine of the project with the listed instance ID",
 			token: googleToken(pinnedAccount, true, cloudProject, instanceName), session: "example-machine",
 			want: exchange.Claims{Session: "example-machine", Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, Principal: pinnedPrincipal, Fleet: pinnedService}},
-		{name: "another machine of that account is the same principal",
+		{name: "the same instance ID does not depend on the token's instance name",
 			token: googleToken(pinnedAccount, true, cloudProject, "example-vm-8"), session: "example-other",
 			want: exchange.Claims{Session: "example-other", Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, Principal: pinnedPrincipal, Fleet: pinnedService}},
 		{name: "email_verified as the string Google writes on some of its tokens",
@@ -176,6 +324,12 @@ func TestGoogleAnswersTheListedMachine(t *testing.T) {
 	}
 }
 
+func replacementInstance() map[string]any {
+	token := googleToken(pinnedAccount, true, cloudProject, instanceName)
+	token["google"].(map[string]any)["compute_engine"].(map[string]any)["instance_id"] = "1234567891"
+	return token
+}
+
 func TestGoogleRefusesWhatItCannotDecide(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -198,12 +352,12 @@ func TestGoogleRefusesWhatItCannotDecide(t *testing.T) {
 		{name: "a token with no Compute Engine claims against a pinned entry", token: googleToken(pinnedAccount, true, "", ""), session: "example-machine",
 			want: exchange.ErrNoComputeEngine, names: pinnedAccount},
 		{name: "a token with half a Compute Engine identity against a pinned entry",
-			token:   map[string]any{"email": pinnedAccount, "email_verified": true, "google": map[string]any{"compute_engine": map[string]any{"project_id": cloudProject}}},
+			token:   map[string]any{"email": pinnedAccount, "sub": pinnedUniqueID, "email_verified": true, "google": map[string]any{"compute_engine": map[string]any{"project_id": cloudProject}}},
 			session: "example-machine", want: exchange.ErrNoComputeEngine, names: pinnedAccount},
 		{name: "a machine of another project", token: googleToken(pinnedAccount, true, "other-project", instanceName), session: "example-machine",
 			want: exchange.ErrMachineNotAllowed, names: "other-project"},
-		{name: "an instance name the pattern does not match", token: googleToken(pinnedAccount, true, cloudProject, "example-other-1"), session: "example-machine",
-			want: exchange.ErrMachineNotAllowed, names: "example-other-1"},
+		{name: "a replacement instance using the same name", token: replacementInstance(), session: "example-machine",
+			want: exchange.ErrMachineNotAllowed, names: "1234567891"},
 		{name: "no session where the entry fixes none", token: googleToken(pinnedAccount, true, cloudProject, instanceName), session: "",
 			want: exchange.ErrSessionRequired, names: pinnedAccount},
 		{name: "a session the entry does not fix", token: googleToken(fixedAccount, true, "", ""), session: "example-other",
@@ -300,7 +454,7 @@ func TestPersonRefusesWhatItCannotDecide(t *testing.T) {
 }
 
 func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
-	set, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: poolAccount, Service: poolService}}})
+	set, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: poolAccount, UniqueID: poolUniqueID, Service: poolService}}})
 	if err != nil {
 		t.Fatalf("NewSet: %v", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,7 +45,11 @@ var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + google
 
 var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@developer|` + googleIDPart + `@appspot)\.gserviceaccount\.com$`)
 
-var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
+var numericIDPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// BROKER_VM_UNIQUE_IDS: whitespace-separated <service account email>=<unique id> entries for
+// accounts listed in BROKER_VM_SERVICES. Use the numeric uniqueId reported by Google Cloud IAM.
+// The exchange refuses a VM token if its account has no configured ID or its sub differs.
 
 // BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
 // whitespace-separated <service account email>=<project id> entries, at most one per account
@@ -57,13 +60,9 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // carries no Compute Engine claims at all, which is what a token minted through a workload
 // identity pool and a token from a Kubernetes pod's metadata server both carry.
 
-// BROKER_VM_INSTANCES: the names each pinned account's machines may have,
-// whitespace-separated <service account email>=<instance-name glob> entries, at most one per
-// account BROKER_VM_SERVICES lists and none for any other account. The glob is Go's path.Match
-// syntax (*, ?, and [...] classes, negated with ^) over the characters of an instance name, such
-// as example-vm-*. An account named here is named in BROKER_VM_PROJECTS too, or the boot is
-// refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
-// account is pinned.
+// BROKER_VM_INSTANCES: whitespace-separated <service account email>=<numeric instance id>
+// entries. The broker compares each ID to the token's instance_id claim. An account named
+// here must also appear in BROKER_VM_PROJECTS. Unset, no account has an instance pin.
 
 func LoadConfig(getenv func(string) string) (Config, error) {
 	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
@@ -80,7 +79,7 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 		return Config{}, err
 	}
 	if c.Audience == "" {
-		for _, setting := range []string{"BROKER_VM_SERVICES", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_SIGNIN_DEVICE_AUDIENCE"} {
+		for _, setting := range []string{"BROKER_VM_SERVICES", "BROKER_VM_UNIQUE_IDS", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_SIGNIN_DEVICE_AUDIENCE"} {
 			if strings.TrimSpace(getenv(setting)) != "" {
 				return Config{}, fmt.Errorf("%s needs BROKER_GOOGLE_OIDC_AUDIENCE, whose Google identity tokens it configures", setting)
 			}
@@ -100,11 +99,20 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 		}
 		c.ServicesByAccount[entry.account] = entry.service
 	}
+	const uniqueIDSetting = "BROKER_VM_UNIQUE_IDS"
+	ids, err := parseAccountValues(uniqueIDSetting, getenv(uniqueIDSetting), "numeric service account unique id", numericIDPattern.MatchString)
+	if err != nil {
+		return Config{}, err
+	}
+	uniqueIDs, err := accountMap(uniqueIDSetting, ids, c.ServicesByAccount)
+	if err != nil {
+		return Config{}, err
+	}
 	projects, err := parseAccountValues("BROKER_VM_PROJECTS", getenv("BROKER_VM_PROJECTS"), "project id", projectIDPattern.MatchString)
 	if err != nil {
 		return Config{}, err
 	}
-	instances, err := parseAccountValues("BROKER_VM_INSTANCES", getenv("BROKER_VM_INSTANCES"), "instance-name glob", validInstancePattern)
+	instances, err := parseAccountValues("BROKER_VM_INSTANCES", getenv("BROKER_VM_INSTANCES"), "numeric instance id", numericIDPattern.MatchString)
 	if err != nil {
 		return Config{}, err
 	}
@@ -149,9 +157,9 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 			if pinnedInstance {
 				named, missing = missing, named
 			}
-			return Config{}, fmt.Errorf("%s names %s but %s does not, got %q: an account is pinned to a Compute Engine project and an instance-name pattern together, or to neither, so that which machines it takes is clear", named, entry.account, missing, entry.text)
+			return Config{}, fmt.Errorf("%s names %s but %s does not, got %q: an account is pinned to a Compute Engine project and an instance ID together, or to neither", named, entry.account, missing, entry.text)
 		}
-		machine := GoogleEntry{Account: entry.account, Service: entry.service, CloudProject: project, Instance: instance}
+		machine := GoogleEntry{Account: entry.account, UniqueID: uniqueIDs[entry.account], Service: entry.service, CloudProject: project, InstanceID: instance}
 		if grant, found := granted[entry.account]; found {
 			machine.Project, machine.Person, machine.Session = grant.project, grant.person, grant.session
 		}
@@ -276,16 +284,11 @@ func parseAccountValues(setting, value, kind string, valid func(string) bool) ([
 	return entries, nil
 }
 
-func validInstancePattern(pattern string) bool {
-	_, err := path.Match(pattern, "")
-	return instancePatternChars.MatchString(pattern) && strings.Count(pattern, "^") == strings.Count(pattern, "[^") && err == nil
-}
-
 func accountMap(setting string, entries []accountValue, services map[string]string) (map[string]string, error) {
 	var values map[string]string
 	for _, entry := range entries {
 		if _, listed := services[entry.account]; !listed {
-			return nil, fmt.Errorf("%s names %s, got %q, but BROKER_VM_SERVICES does not list it; a project or instance entry must name a listed VM account", setting, entry.account, entry.text)
+			return nil, fmt.Errorf("%s names %s, got %q, but BROKER_VM_SERVICES does not list it", setting, entry.account, entry.text)
 		}
 		if values == nil {
 			values = map[string]string{}

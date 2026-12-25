@@ -2,7 +2,6 @@ package google
 
 import (
 	"fmt"
-	"path"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -43,20 +42,28 @@ func (p *Provider) machine(token map[string]any, session string, projects []stri
 }
 
 func allowedMachine(entry GoogleEntry, identity Identity) error {
-	if entry.CloudProject == "" && entry.Instance == "" {
+	if entry.UniqueID == "" {
+		return fmt.Errorf("%w: the entry for %s has no Google service account unique ID (BROKER_VM_UNIQUE_IDS)",
+			exchange.ErrMachineNotAllowed, identity.Account)
+	}
+	if identity.Subject != entry.UniqueID {
+		return fmt.Errorf("%w: %s presented token sub %q, but its entry requires Google service account unique ID %q",
+			exchange.ErrMachineNotAllowed, identity.Account, identity.Subject, entry.UniqueID)
+	}
+	if entry.CloudProject == "" && entry.InstanceID == "" {
 		return nil
 	}
 	if !identity.Compute.Whole() {
-		return fmt.Errorf("%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s",
-			exchange.ErrNoComputeEngine, identity.Account, entry.CloudProject, entry.Instance)
+		return fmt.Errorf("%w: %s presented a token carrying no Compute Engine identity, and its entry requires project %s and instance ID %s",
+			exchange.ErrNoComputeEngine, identity.Account, entry.CloudProject, entry.InstanceID)
 	}
 	if identity.Compute.Project != entry.CloudProject {
 		return fmt.Errorf("%w: %s presented a token minted in the project %s, and its entry takes machines of %s",
 			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Project, entry.CloudProject)
 	}
-	if matched, _ := path.Match(entry.Instance, identity.Compute.Instance); !matched {
-		return fmt.Errorf("%w: %s presented a token minted on the instance %s, and its entry takes the names %s",
-			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Instance, entry.Instance)
+	if identity.Compute.InstanceID != entry.InstanceID {
+		return fmt.Errorf("%w: %s presented a token minted on instance ID %s, but its entry requires %s",
+			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.InstanceID, entry.InstanceID)
 	}
 	return nil
 }

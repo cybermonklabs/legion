@@ -164,7 +164,7 @@ func (f *signInFixture) machineToken(t *testing.T, account, audience string, ver
 	now := time.Now()
 	return f.googleIssuer.Mint(t, f.googleKey, map[string]any{
 		"iss":            f.issuer,
-		"sub":            "110" + account,
+		"sub":            fixtureMachineUniqueID,
 		"aud":            audience,
 		"iat":            now.Add(-time.Minute).Unix(),
 		"exp":            now.Add(30 * time.Minute).Unix(),

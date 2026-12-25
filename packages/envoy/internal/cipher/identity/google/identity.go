@@ -17,6 +17,7 @@ func (c ComputeEngine) Empty() bool {
 
 type Identity struct {
 	Account       string
+	Subject       string
 	EmailVerified bool
 	Compute       ComputeEngine
 }
@@ -24,6 +25,7 @@ type Identity struct {
 func ReadIdentity(token map[string]any) Identity {
 	identity := Identity{EmailVerified: isVerified(token["email_verified"])}
 	identity.Account, _ = token["email"].(string)
+	identity.Subject, _ = token["sub"].(string)
 	google, _ := token["google"].(map[string]any)
 	compute, _ := google["compute_engine"].(map[string]any)
 	identity.Compute.Project, _ = compute["project_id"].(string)

@@ -75,7 +75,11 @@ const (
 	pinnedFleetService     = "example-fleet"
 	poolFleetService       = "example-pool"
 	fleetCloudProject      = "example-project"
-	fleetInstanceGlob      = "example-vm-*"
+	fleetInstanceID        = "1234567890"
+	otherFleetInstanceID   = "1234567891"
+	pinnedFleetUniqueID    = "100000000000000000001"
+	poolFleetUniqueID      = "100000000000000000002"
+	requesterBoxUniqueID   = "100000000000000000003"
 	fleetInstanceName      = "example-vm-7"
 	fleetProject           = "FLEET"
 	fleetPerson            = "grace@example.com"
@@ -982,7 +986,7 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		status, body := poolLive.exchange(t, machineForm(subject, "example-pool-1"))
 		token, _ := body["access_token"].(string)
 		if status != http.StatusOK || token == "" {
-			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: an entry that pins neither a project nor an instance name takes a token carrying no Compute Engine claims", poolFleetAccount, status, body)
+			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: an entry that pins neither a project nor an instance ID takes a token carrying no Compute Engine claims", poolFleetAccount, status, body)
 		}
 		poolCredential, _ = body[oauthwire.ExtraCredentialID].(string)
 		if poolCredential == "" {
@@ -1177,7 +1181,7 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, "", ""), "example-unpinned"),
 			status: http.StatusBadRequest, code: "invalid_request",
 			says:   "carrying no Compute Engine identity",
-			proves: "an entry that pins a project and an instance name refuses a token that says nothing at all about where it was minted",
+			proves: "an entry that pins a project and an instance ID refuses a token that says nothing about where it was minted",
 		},
 		{
 			name:   "a machine of another Compute Engine project mints nothing",
@@ -1187,11 +1191,11 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 			proves: "the entry's project pin is compared with the token's own google.compute_engine claims",
 		},
 		{
-			name:   "a machine whose instance name the pattern does not match mints nothing",
-			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, "example-other-1"), "example-other-name"),
+			name:   "another instance with the same name mints nothing",
+			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName, otherFleetInstanceID), "example-other-id"),
 			status: http.StatusBadRequest, code: "invalid_request",
-			says:   "minted on the instance example-other-1",
-			proves: "the entry's instance-name pattern is compared with the token's own instance name",
+			says:   "minted on instance ID " + otherFleetInstanceID,
+			proves: "the broker compares the instance ID, not the instance name",
 		},
 		{
 			name:   "a token minted for another audience mints nothing",
@@ -1595,24 +1599,37 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 		"BROKER_GOOGLE_OIDC_ISSUER="+google.URL(),
 		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
 		"BROKER_VM_SERVICES="+pinnedFleetService+"="+pinnedFleetAccount+" "+poolFleetService+"="+poolFleetAccount,
+		"BROKER_VM_UNIQUE_IDS="+pinnedFleetAccount+"="+pinnedFleetUniqueID+" "+poolFleetAccount+"="+poolFleetUniqueID,
 		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
-		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceID,
 		"BROKER_VM_EXCHANGE_ACCOUNTS="+pinnedFleetAccount+"="+fleetProject+"="+fleetPerson,
 		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience,
 	)
 }
 
-func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string) string {
+func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string, instanceIDs ...string) string {
 	t.Helper()
 	claims := google.Claims(account, audience)
+	switch account {
+	case pinnedFleetAccount:
+		claims["sub"] = pinnedFleetUniqueID
+	case poolFleetAccount:
+		claims["sub"] = poolFleetUniqueID
+	case requesterBoxAccount:
+		claims["sub"] = requesterBoxUniqueID
+	}
 	claims["email"] = account
 	claims["email_verified"] = verified
 	if instance != "" {
+		id := fleetInstanceID
+		if len(instanceIDs) != 0 {
+			id = instanceIDs[0]
+		}
 		claims["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id":    cloudProject,
 			"zone":          "example-zone-a",
 			"instance_name": instance,
-			"instance_id":   "1234567890",
+			"instance_id":   id,
 		}}
 	}
 	return google.Mint(t, key, claims)
