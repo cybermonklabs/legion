@@ -1,5 +1,5 @@
 kind: Fixed
-body: CI store fixtures, record writers and settler readers use the test's give-up for record waits instead of failing after four seconds on a loaded machine. Production keeps its existing bounds.
+body: CI store fixtures, record writers and settler readers use the test's give-up for record waits instead of failing after four seconds on a loaded machine. The legacy polling fixture also ends its pass at the test's give-up while keeping its three-second interval. Production keeps its existing bounds.
 time: 2026-12-25T17:10:01Z
 custom:
   Issue: INFRA-8088

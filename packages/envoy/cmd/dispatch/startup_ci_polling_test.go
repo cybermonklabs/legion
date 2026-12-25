@@ -35,9 +35,10 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
-			CIReconcileAtStart: true,
-			GitHubAPIBase:      github.URL,
-			VerdictAppID:       ciReconcileVerdictApp,
+			CIReconcileAtStart:      true,
+			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+			GitHubAPIBase:           github.URL,
+			VerdictAppID:            ciReconcileVerdictApp,
 		}
 		s := &startupState{
 			database:            database,
