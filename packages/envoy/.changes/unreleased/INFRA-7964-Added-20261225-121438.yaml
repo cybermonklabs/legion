@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `merge-bot-check build-shadow --since --until --baseline` checks the build-service shadow before
+  the cutover. It reads the census of the train's own records, the bot's full run of each counted
+  group, the shadow's report and the merge-bot session's judgment, and compares the shadow's 90th
+  percentile from push to result with the old CI's from the `--baseline` runs. The train's records,
+  the bot's outbound record of GitHub calls, the report and the judgment come from the files that
+  `--train-records`, `--outbound`, `--report` and `--judgment` name; a file not named gives UNKNOWN.
+  `--from-file` replays a recorded shadow, and each negative control of `c-build-shadow` has a
+  recorded case that fails.
+time: 2026-12-25T12:14:38Z
+custom:
+  Issue: INFRA-7964

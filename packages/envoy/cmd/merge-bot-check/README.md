@@ -9,6 +9,7 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check build-shadow --since <the shadow's start> --until <the read's time> --baseline old-ci-runs.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -613,6 +614,68 @@ compared, including attempts whose records differed. The `goal` audit reads
 only those attempts, applies the comparison again, and judges the remaining
 failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
 of using a newer attempt.
+
+## Check the build-service shadow
+
+```sh
+STORAGE_BUCKET=<bucket> STORAGE_TOKEN="$(gcloud auth print-access-token)" go run ./cmd/merge-bot-check build-shadow \
+  --since <the shadow's start> --until <the read's time> --baseline old-ci-runs.json \
+  --train-records train.json --outbound outbound.json --report report.json --judgment judgment.json \
+  --record build-shadow.json
+```
+
+`build-shadow` checks the shadow before the cutover (R17, `c-build-shadow`): the bot runs the
+build-service full run on each merge-train group and compares the results with the train's. Its
+first output line says that the census counts only the train groups that the train's own records
+show (`d-train-stop-limit`).
+
+- The census holds the train attempts whose start record falls from `--since` (the shadow's start,
+  as the merge-bot session recorded it) to `--until`. A group is its tree, and its newest attempt
+  counts. An attempt is counted with a receipt of `GROUP PASS` or `GROUP FAIL` and at least one
+  part line, and open with a start record and no end. An attempt that cannot be read gives
+  UNKNOWN. The output lists each open attempt and each first-Job folder that no start record names.
+- The bot's test of a counted group is the newest ended shadow staging whose members, at their
+  heads, are the receipt's. The group agrees when the staging's tree is the receipt's `tree=`, its
+  base is the receipt's `main=`, the full run gives the train's final result for each test that the
+  train ran, and R5 (the staging's `left` with reason `own_failure`) names the receipt's members.
+  The final result is the `matched` rerun's where it ran the test, otherwise the first run's. The
+  previous-release shard passed only with exit 0, `PASSED`, `PASS` and both checks. The output
+  lists a failed test that the train did not run, and the group can still agree.
+- The report holds each compared group once, whether it agreed, each difference with its cause,
+  and each open attempt. A difference that the bot's tester caused needs `closed_by`: a later
+  compared group that agrees. The judgment is recorded (`comment`), names exactly the report's
+  groups, counts no open attempt and calls no differing group agreeing. With no comparison that
+  ended, the check gives UNKNOWN, also where a judgment is recorded.
+- The bot's outbound record holds no `PUT .../merge` or `.../merge-async` of a shadow staging,
+  whatever GitHub answered. GitHub shows no `merge-bot` check run of App 5341240 on a shadow head:
+  a shadow staging's commit, or a commit that GitHub's activity shows at a shadow ref. Each planted
+  pull request that the report names is closed and not merged. No commit of `main` from `--since`
+  to `--until` adds every added line of a planted change to its file, also where a later commit
+  reverted it. A changed file with no patch gives UNKNOWN.
+- The old CI's time is the 90th percentile (nearest rank) of the `--baseline` runs, each from
+  `created_at` to `updated_at`. `--baseline` holds one or more of GitHub's Actions API list pages
+  (`{"workflow_runs": [...]}`), as `gh api --paginate` writes them. Each run must be a
+  `pull_request` run of `.github/workflows/ci.yaml`, attempt 1, concluded `success` or `failure`,
+  created from 2026-12-17T19:11Z to 2026-12-24T19:11Z (`d-old-ci-baseline`). The report names the
+  baseline by its file name and gives its 90th percentile to 0.1 minute, so a time measured from a
+  job's or a run's start fails. A baseline with no run gives UNKNOWN.
+- The shadow's time is the 90th percentile of its launches in the interval, each from GitHub's
+  first push of its first ref to its staging's end, restarts included. A launch with no result at
+  the read, or with no push in GitHub's activity, counts as longer than every run that ended, as
+  does a shadow ref push that no launch record holds. The report's `sample` lists each launch's
+  first ref. One full run passed every test, and the shadow's time is below the old CI's.
+
+Sources: the staging route (`GET /api/v2/merge-bot/staging` for each UTC day; a shadow staging's
+first push is under `automation/merge-bot-shadow/`). For each ended staging, the `bep.json` of
+each part of its final push, read from `gs://<STORAGE_BUCKET>/out/legion/<job>/` at the recorded
+generation and checked against the recorded SHA-256, through `STORAGE_API` (default
+`https://storage.googleapis.com/storage/v1`) with the token in `STORAGE_TOKEN`. `STORAGE_BUCKET`
+names the build service's bucket; left unset, the live read gives UNKNOWN. GitHub's
+repository activity, check runs, pull requests and their files, and `main`'s commits in the
+interval. The formats of the train's records, the bot's outbound record of GitHub calls, the
+report and the judgment are not published yet. The command reads each from the JSON file its flag
+names, and a flag left out gives UNKNOWN. A judgment with an empty `comment` is no recorded
+judgment, which fails.
 
 ## Record and replay
 

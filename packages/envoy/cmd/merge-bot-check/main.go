@@ -32,6 +32,8 @@ type options struct {
 	jobMinutesFile                                                       string
 	mainRef                                                              string
 	sourceManifest                                                       string
+	shadowSince, shadowUntil, baseline                                   string
+	trainRecords, outbound, shadowReport, judgment                       string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -110,6 +112,8 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		collectUntouched, checkUntouched),
 	newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: an independent source manifest for the full UTC day; the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then; Dispatch's event log, plan and acceptance writes, design-gate changes, stagings by start and by end day, and all pull requests credited to the issues named by those sources.",
 		collectVerdictTime, checkVerdictTime),
+	newSubcommand("build-shadow", "Checks the build-service shadow against the merge train before the cutover (R17): the census of the train's own records over --since to --until, the bot's full run of each counted group, the shadow's report and the merge-bot session's judgment on INFRA-7964.\nA group agrees where the trees and bases are equal, the full run gives the train's final result for each test the train ran, and R5 names the receipt's members. The report lists each compared group once, whether it agreed, each difference with its cause and each open attempt; a difference the bot's tester caused needs a later agreeing test. The judgment is recorded, names exactly the report's groups, counts no open attempt and calls no differing group agreeing. The bot's outbound record holds no merge call for a shadow staging, GitHub shows no merge-bot of App 5341240 on a shadow head, each planted pull request is closed and not merged, and no commit of main in the interval holds a planted change. One full run passed every test, and the shadow's 90th percentile from push to result, where a run with no result or a launch lost before its push counts as longer than every run that ended, is below the old CI's 90th percentile from creation to result over the --baseline runs (d-old-ci-baseline). No comparison that ended gives UNKNOWN.\nEvidence: the staging route's shadow stagings, each final push's bep.json in Cloud Storage, GitHub's activity, check runs, planted pull requests and main's commits, and the files that --baseline, --train-records, --outbound, --report and --judgment name; a file not named is UNKNOWN.",
+		collectBuildShadow, checkBuildShadow),
 }
 
 func main() {
@@ -193,6 +197,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
 		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
 		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging push, whose verdict is ci-ok")
+	case "build-shadow":
+		fs.StringVar(&o.shadowSince, "since", "", "the shadow's start, as the merge-bot session recorded it on INFRA-7964, RFC 3339")
+		fs.StringVar(&o.shadowUntil, "until", "", "the read's time, RFC 3339")
+		fs.StringVar(&o.baseline, "baseline", "", "the old CI's recorded runs that d-old-ci-baseline names: one or more of GitHub's Actions API list pages of workflow runs")
+		fs.StringVar(&o.trainRecords, "train-records", "", "the train's start, first-Job and end records of the interval, JSON; without it the census is UNKNOWN")
+		fs.StringVar(&o.outbound, "outbound", "", "the bot's outbound record of GitHub calls, a JSON list; without it UNKNOWN")
+		fs.StringVar(&o.shadowReport, "report", "", "the shadow's report, JSON; without it UNKNOWN")
+		fs.StringVar(&o.judgment, "judgment", "", "the merge-bot session's judgment on INFRA-7964, JSON; without it UNKNOWN")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -267,6 +279,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if fs.Lookup("main-ref") != nil && (o.mainRef == "" || strings.HasPrefix(o.mainRef, "-")) {
 			_, _ = fmt.Fprintln(stderr, "--main-ref must name a git ref")
 			return 2
+		}
+		if command.name == "build-shadow" {
+			since, sinceErr := time.Parse(time.RFC3339, o.shadowSince)
+			until, untilErr := time.Parse(time.RFC3339, o.shadowUntil)
+			switch {
+			case o.shadowSince == "" || o.shadowUntil == "" || o.baseline == "":
+				_, _ = fmt.Fprintln(stderr, "build-shadow requires --since, --until and --baseline")
+				return 2
+			case sinceErr != nil || untilErr != nil:
+				_, _ = fmt.Fprintln(stderr, "--since and --until must be RFC 3339 (2026-12-25T13:00:00Z)")
+				return 2
+			case !until.After(since):
+				_, _ = fmt.Fprintln(stderr, "--until must be after --since")
+				return 2
+			}
 		}
 	}
 	data := command.newRecord()

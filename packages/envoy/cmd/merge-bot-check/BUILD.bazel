@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "merge-bot-check_lib",
     srcs = [
+        "build_shadow.go",
+        "build_shadow_collect.go",
         "cause.go",
         "cause_base.go",
         "dispatch.go",
@@ -61,6 +63,8 @@ go_test(
     name = "merge-bot-check_test",
     size = "small",
     srcs = [
+        "build_shadow_live_test.go",
+        "build_shadow_test.go",
         "cause_test.go",
         "dispatch_test.go",
         "evidence_test.go",
