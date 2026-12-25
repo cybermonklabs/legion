@@ -120,7 +120,7 @@ export function readOverviewSources(
   markSurfaceAge(read.receipt, preparation, read.from);
   const sessions: SourceState = spansCurrent(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
-    : { state: "missing", reason: "the read model has no session periods for this generation" };
+    : { state: "missing", reason: "the read model has no session periods for the data it shows" };
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
@@ -202,7 +202,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const noSessions =
     sessions.state === "current"
       ? null
-      : "The read model has no session periods for this generation.";
+      : "The read model has no session periods for the data it shows.";
   const lagging = hosts.flatMap(({ source, host, through: read, state, detail }) =>
     source !== "transcripts" || host === null || state === "complete"
       ? []
@@ -267,7 +267,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
   return {
     issues: figure("Dispatch issues", [], null, [
-      workData && `${workData} The count may include issues created after the cut.`,
+      workData && `${workData} The count may include issues created after ${time(to)}.`,
     ]),
     sessions: figure("session periods", [sessions], noSessions, [
       lagging.length > 0

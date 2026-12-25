@@ -9,6 +9,7 @@ import {
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
 import type { Coverage, Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { formatUtc } from "./present";
 
 const hour = 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
@@ -42,6 +43,7 @@ const pages = await (async () => {
   try {
     return {
       ready: await read(),
+      lastComment: await read({}, null),
       staleSessions: await flipped(f.flip.staleSessions),
       overviewBehind: await flipped(() => f.flip.overviewBehind(fixtureCut.to - hour / 2)),
       overviewMissing: await flipped(f.flip.overviewMissing),
@@ -393,7 +395,7 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
     },
   ];
   const container = show({ ...page, checkin: { ...checkin, notMerged: { total: 1, groups } } });
-  expect(container.querySelector("[data-hold-age]")?.textContent).toBe("15 min before the cutoff");
+  expect(container.querySelector("[data-hold-age]")?.textContent).toBe("for 15 min");
 });
 
 test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
@@ -434,17 +436,22 @@ test("a host whose agent records stop between the checkpoint and the window star
   expect(container.querySelector("[data-older-hosts]")).toBeNull();
 });
 
-test("credited pull requests whose state at the cutoff is unknown are counted in one sentence by the open pull requests, and none gives no sentence", () => {
-  const ready = show(pages.ready);
+test("the pull requests whose state at the cutoff is not known are counted once, in the coverage panel, and none gives no sentence", () => {
+  const notices = (container: HTMLElement) =>
+    [...container.querySelectorAll(".coverage-notices li")].map((node) => node.textContent ?? "");
   expect(pages.ready.checkin.pullCounts?.unknown).toBe(0);
-  expect(ready.querySelector("[data-unknown-pulls]")).toBeNull();
+  expect(notices(show(pages.ready))).toEqual([]);
   const counts = pages.ready.checkin.pullCounts ?? expect.unreachable();
   const page = {
     ...pages.ready,
     checkin: { ...pages.ready.checkin, pullCounts: { ...counts, unknown: 2 } },
   };
-  const sentence = show(page).querySelector('[data-unknown-pulls="2"]') ?? expect.unreachable();
-  expect(sentence.textContent).toContain("is not known for 2 more credited pull requests");
+  const container = show(page);
+  const [notice, ...more] = notices(container);
+  expect(more).toEqual([]);
+  expect(notice?.match(/\d+/)?.[0]).toBe("2");
+  expect(notice).toContain(formatUtc(page.checkin.pullsObservedAt));
+  expect(container.querySelector("#not-merged")?.textContent).not.toContain(notice ?? "");
 });
 
 test("the hosts whose agent records end before the cutoff are folded under one sentence that counts them", () => {
@@ -576,4 +583,60 @@ test("the changes and open-work readers pass on the claim each later page's resp
   } finally {
     globalThis.fetch = fetch;
   }
+});
+
+test("the page outside the coverage panel uses none of the internal words, and no link reads record or evidence", () => {
+  // Text of adjacent elements runs together in `textContent`, so only the start of a word is anchored.
+  const banned =
+    /\b(generation|observation|completeness|watermark|membership rows|retained snapshot|credited|at the cut|ended range)/i;
+  const { overview } = pages.ready;
+  const validation = {
+    method: "Earlier finishes of the same project and type",
+    outcome: "First close to done",
+    testFrom: overview.work.asOf,
+    testTo: overview.work.asOf,
+    training: 40,
+    targetCoverage: 0.8,
+    minimumCoverage: 0.7,
+    minimumSample: 20,
+    finished: 20,
+    overdue: 0,
+    sample: 20,
+    covered: 16,
+    coverage: 0.8,
+    abstained: 0,
+    censored: 0,
+  } as const;
+  const dated: Page = {
+    ...pages.ready,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        forecast: { status: "available", reason: null, validation, dated: 1 },
+      },
+    },
+  };
+  expect(pages.lastComment.checkin.checkpoint.kind).toBe("comment");
+  for (const [name, page] of [...Object.entries(pages), ["dated", dated] as const]) {
+    const container = show(page);
+    for (const panel of container.querySelectorAll(".coverage")) panel.remove();
+    const text = container.textContent ?? "";
+    expect([name, text.match(banned)?.[0] ?? null]).toEqual([name, null]);
+    expect([name, text.includes("does not show what you read")]).toEqual([name, false]);
+    const links = [...container.querySelectorAll("a")].map((link) => link.textContent?.trim());
+    for (const words of ["record", "Source record", "evidence", "Measure change effect"])
+      expect([name, words, links.includes(words)]).toEqual([name, words, false]);
+  }
+});
+
+test("an open issue names its assignee only when the assignee is not the reader", () => {
+  const { overview, checkin } = pages.ready;
+  const owners = overview.work.issues.rows.flatMap(({ owner }) => (owner ? [owner] : []));
+  expect(owners.length).toBeGreaterThan(0);
+  expect(owners.every((owner) => owner === checkin.reader)).toBe(true);
+  const card = (page: Page) => show(page).querySelector("#open-work")?.textContent ?? "";
+  expect(card(pages.ready)).not.toContain(checkin.reader);
+  const other = card({ ...pages.ready, checkin: { ...checkin, reader: "someone@example.com" } });
+  expect(other).toContain(checkin.reader);
 });

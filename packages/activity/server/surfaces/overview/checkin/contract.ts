@@ -165,6 +165,8 @@ export const checkinSchema = z.strictObject({
       .nullable(),
   }),
   asOf: timestampSchema,
+  /** The caller whose last comment sets the default checkpoint; the page names an assignee only when it is someone else. */
+  reader: z.string(),
   /** The receipt cutoff of the Dispatch check-in records. */
   observedAt: timestampSchema,
   /** The receipt cutoff at which the pull requests and their holds were read; a hold's age runs to it. */

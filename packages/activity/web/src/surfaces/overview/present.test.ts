@@ -75,7 +75,7 @@ test("a hold row takes its reason, source, time, age and link from one record, a
   expect(view.timeKind).toBe("recorded");
   expect(view.reason).toContain(check.label);
   expect(view.reason).toContain("failure");
-  expect(view.age).toMatch(/\b3\b.*\b7\b/);
+  expect(view.age).toBe("for 3 h");
 
   const unrecorded = holdView({ ...check, at: null }, new Date(cutoff).toISOString());
   expect(unrecorded).toMatchObject({ at: check.receivedAt, timeKind: "received" });

@@ -598,6 +598,7 @@ export function readCheckin(
   return {
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
+    reader: input.caller,
     observedAt: iso(read.observed),
     pullsObservedAt: iso(read.requested),
     claims: {

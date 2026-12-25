@@ -54,19 +54,20 @@ export const holdSources = {
   dependency: { source: "Dispatch issue", heading: "Open prerequisite" },
 } satisfies Record<PullHold["kind"], { source: string; heading: string }>;
 
-function formatAge(ms: number) {
+/** How long a hold has held at the cutoff, such as "for 2 min", "for 5 h" or "for 3 days". */
+export function holdAge(ms: number) {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
-  if (minutes < 1) return "under 1 min";
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 1) return "for under 1 min";
+  if (minutes < 60) return `for ${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h ${minutes % 60} min`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 48) return `for ${hours} h`;
+  return `for ${Math.floor(hours / 24)} days`;
 }
 
 /**
  * The one hold record as the Overview shows it. Every field comes from the same record, so a row
  * never shows one record's reason with another record's time or link. The age runs from the
- * record's own time, or from its receipt when the record has no time.
+ * record's own time, or from its receipt when the record has no time, to the cutoff.
  */
 export function holdView(hold: PullHold, cutoff: string) {
   const at = hold.at ?? hold.receivedAt;
@@ -76,7 +77,7 @@ export function holdView(hold: PullHold, cutoff: string) {
       hold.outcome === null ? hold.label : `${hold.label} (${hold.outcome.replaceAll("_", " ")})`,
     at,
     timeKind: hold.at === null ? ("received" as const) : ("recorded" as const),
-    age: `${formatAge(Date.parse(cutoff) - Date.parse(at))} before the cutoff`,
+    age: holdAge(Date.parse(cutoff) - Date.parse(at)),
     href: hold.href,
   };
 }

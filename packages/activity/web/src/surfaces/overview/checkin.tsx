@@ -45,7 +45,9 @@ function ChangeRow({ change, selection }: { change: CheckinChange; selection: Se
         {change.issueKey} · {changeLabel(change.kind)}
       </p>
       <p className="overview-meta">
-        <Timestamp at={change.at} />
+        <a className="text-link" href={change.href} data-source-link>
+          <Timestamp at={change.at} />
+        </a>
         {change.actor &&
           ` · ${sessionId.test(change.actor) ? `session …${change.actor.slice(-6)}` : change.actor}`}
       </p>
@@ -60,15 +62,16 @@ function ChangeRow({ change, selection }: { change: CheckinChange; selection: Se
           {change.text}
         </p>
       )}
-      <div className="overview-actions">
-        {long && (
-          <button type="button" className="text-link" onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Show less" : "Show all"}
-          </button>
-        )}
-        <a href={change.href}>Source record</a>
-        {marker && <a href={changeEffectHref(selection, marker)}>Measure change effect</a>}
-      </div>
+      {(long || marker) && (
+        <div className="overview-actions">
+          {long && (
+            <button type="button" className="text-link" onClick={() => setExpanded(!expanded)}>
+              {expanded ? "Show less" : "Show all"}
+            </button>
+          )}
+          {marker && <a href={changeEffectHref(selection, marker)}>Measure change effect</a>}
+        </div>
+      )}
     </li>
   );
 }
@@ -83,7 +86,7 @@ function PullTitle({ row }: { row: CheckinMerged | CheckinOpenPull }) {
   );
 }
 
-function MergedRow({ row, selection }: { row: CheckinMerged; selection: Selection }) {
+function MergedRow({ row }: { row: CheckinMerged }) {
   const moved = row.creditAtMerge !== null && !row.issueKeys.includes(row.creditAtMerge);
   return (
     <li className="overview-item" data-merged-pull={`${row.repository}#${row.number}`}>
@@ -92,30 +95,20 @@ function MergedRow({ row, selection }: { row: CheckinMerged; selection: Selectio
         {row.repository} #{row.number} · merged <Timestamp at={row.mergedAt} />
         {row.issueKeys.length > 0 && ` · ${row.issueKeys.join(", ")}`}
       </p>
-      {moved && <p className="overview-muted">Credited at merge to {row.creditAtMerge}</p>}
-      <div className="overview-actions">
-        <a
-          href={changeEffectHref(selection, {
-            repository: row.repository,
-            changeKind: "merge",
-            changeAt: row.mergedAt,
-            number: row.number,
-          })}
-        >
-          Measure change effect
-        </a>
-      </div>
+      {moved && <p className="overview-muted">Linked to {row.creditAtMerge} when it merged</p>}
     </li>
   );
 }
 
-function DoneIssueRow({ issue, selection }: { issue: CheckinDoneIssue; selection: Selection }) {
+function DoneIssueRow({ issue }: { issue: CheckinDoneIssue }) {
   return (
     <li className="overview-item" data-done-issue={issue.key}>
       <details>
         <summary>
           <span className="overview-item-title">
-            {issue.key}
+            <a className="text-link" href={issue.href}>
+              {issue.key}
+            </a>
             {issue.title && ` · ${issue.title}`}
           </span>{" "}
           <span className="overview-meta">
@@ -137,7 +130,7 @@ function DoneIssueRow({ issue, selection }: { issue: CheckinDoneIssue; selection
         </summary>
         <ul className="overview-list">
           {issue.pulls.map((pull) => (
-            <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} selection={selection} />
+            <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
           ))}
         </ul>
       </details>
@@ -157,16 +150,16 @@ function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) 
       </p>
       {row.hold && view && (
         <p className="overview-hold" data-hold={row.hold.kind}>
-          <strong>{view.heading}:</strong> <span data-hold-reason>{view.reason}</span>
+          <span data-hold-reason>{view.reason}</span>
           <br />
           <span className="overview-muted">
             <span data-hold-source>{view.source}</span>
             {" · "}
             {view.timeKind === "received" && "received "}
-            <Timestamp at={view.at} /> · <span data-hold-age>{view.age}</span> ·{" "}
             <a className="text-link" href={view.href} data-hold-link>
-              record
-            </a>
+              <Timestamp at={view.at} />
+            </a>{" "}
+            · <span data-hold-age>{view.age}</span>
           </span>
         </p>
       )}
@@ -386,25 +379,24 @@ function CheckpointLine({ checkin }: { checkin: Checkin }) {
   return (
     <p className="overview-section-note overview-muted">
       <Claimed figure="checkpoint" claim={checkin.claims.checkpoint} value={checkin.checkpoint}>
-        {(point) => (
-          <>
-            Since <Timestamp at={point.at} />
-            {point.kind === "comment" && point.comment ? (
-              <>
-                {" "}
-                ·{" "}
-                <a className="text-link" href={point.comment.href}>
-                  Your last comment in this scope
-                </a>
-                . A comment does not show what you read.
-              </>
-            ) : point.kind === "window_start" ? (
-              " · Start of the window. No checkpoint comment in the available history."
-            ) : (
-              " · Selected checkpoint."
-            )}
-          </>
-        )}
+        {(point) =>
+          point.kind === "comment" && point.comment ? (
+            <>
+              Since{" "}
+              <a className="text-link" href={point.comment.href}>
+                <Timestamp at={point.at} />
+              </a>
+              , your last comment in this scope.
+            </>
+          ) : (
+            <>
+              Since <Timestamp at={point.at} />
+              {point.kind === "window_start"
+                ? ", the start of the window. No checkpoint comment in the available history."
+                : ", the selected checkpoint."}
+            </>
+          )
+        }
       </Claimed>
     </p>
   );
@@ -421,12 +413,11 @@ export function CheckinColumns({
   checkin,
   error,
   receipt,
-  selection,
   since,
   observedAt,
   apply,
   reload,
-}: ColumnProps) {
+}: Omit<ColumnProps, "selection">) {
   if (!checkin)
     return (
       <Card id="done" title="Done">
@@ -486,25 +477,13 @@ export function CheckinColumns({
               {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
               empty="No merge or issue done recorded after this checkpoint"
               more={`Show all ${formatCount(done.total)} issues`}
-              render={(issue) => (
-                <DoneIssueRow key={issue.key} issue={issue} selection={selection} />
-              )}
+              render={(issue) => <DoneIssueRow key={issue.key} issue={issue} />}
             />
           )}
         </Claimed>
       </Card>
       <Card id="not-merged" title="Not merged">
         <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
-        {checkin.pullCounts !== null &&
-          checkin.pullCounts.unknown > 0 &&
-          claims.openPulls.state !== "unknown" && (
-            <p className="overview-muted" data-unknown-pulls={checkin.pullCounts.unknown}>
-              The state at <Timestamp at={checkin.pullsObservedAt} /> is not known for{" "}
-              {formatCount(checkin.pullCounts.unknown)} more credited pull request
-              {checkin.pullCounts.unknown === 1 ? "" : "s"}, so neither list shows{" "}
-              {checkin.pullCounts.unknown === 1 ? "it" : "them"}.
-            </p>
-          )}
         <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.notMerged}>
           {({ groups }) =>
             groups.length === 0 ? (
@@ -594,16 +573,16 @@ export function RecordsCard({
                 render={(row) => (
                   <li className="overview-item" key={row.id} data-comment-decision={row.id}>
                     <p className="overview-item-title">
-                      {row.issueKey} · <Timestamp at={row.at} />
+                      {row.issueKey} ·{" "}
+                      <a className="text-link" href={row.href} data-source-link>
+                        <Timestamp at={row.at} />
+                      </a>
                     </p>
                     <ul className="overview-source-text">
                       {row.requests.map((request) => (
                         <li key={request}>{request}</li>
                       ))}
                     </ul>
-                    <div className="overview-actions">
-                      <a href={row.href}>Read source comment</a>
-                    </div>
                   </li>
                 )}
               />
@@ -616,12 +595,12 @@ export function RecordsCard({
                   <li className="overview-item" key={row.id}>
                     <details>
                       <summary>
-                        {row.issueKey} · <Timestamp at={row.at} />
+                        {row.issueKey} ·{" "}
+                        <a className="text-link" href={row.href} data-source-link>
+                          <Timestamp at={row.at} />
+                        </a>
                       </summary>
                       <p className="overview-source-text">{row.text}</p>
-                      <div className="overview-actions">
-                        <a href={row.href}>Source comment</a>
-                      </div>
                     </details>
                   </li>
                 )}

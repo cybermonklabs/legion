@@ -12,25 +12,12 @@ const CompletionsPlot = lazy(() => import("./completions"));
 const percent = new Intl.NumberFormat("en-GB", { style: "percent", maximumFractionDigits: 1 });
 
 type Forecast = NonNullable<Work["forecast"]>;
-type Counts = NonNullable<Work["counts"]>;
 type Validation = NonNullable<Forecast["validation"]>;
 type WorkRow = Work["issues"]["rows"][number];
 
 function coverageText({ coverage, covered, sample }: Validation) {
-  return coverage === null
-    ? "No test range has ended"
-    : `${percent.format(coverage)} in range: ${formatCount(covered)} of ${formatCount(sample)} test issues with an ended range`;
-}
-
-/** The Forecast figure: its value, the open and blocked counts, and the test's coverage when dates show. */
-export function forecastSummary(forecast: Forecast, counts: Counts) {
-  const work = `${formatCount(counts.open)} open, ${formatCount(counts.blocked)} blocked`;
-  if (forecast.status === "unavailable") return { value: "No reliable date", work, coverage: null };
-  return {
-    value: `Dated ${formatCount(forecast.dated)} of ${formatCount(counts.open)} open`,
-    work,
-    coverage: coverageText(forecast.validation),
-  };
+  const share = coverage === null ? "" : `${percent.format(coverage)}: `;
+  return `${share}${formatCount(covered)} of ${formatCount(sample)} past test issues finished inside the predicted range`;
 }
 
 export function rangeText(range: NonNullable<WorkRow["range"]>) {
@@ -87,8 +74,8 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
             the first open record of its issue arrived.
           </p>
           <p>
-            The test counts an issue only when its range ended before the cutoff. The range decides
-            this, not the outcome.
+            The test counts an issue only when its predicted range is over before the cutoff. The
+            range decides this, not the outcome.
           </p>
           <p>
             {validation.covered} of {validation.sample} counted issues finished inside their ranges.
@@ -115,15 +102,23 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
   );
 }
 
+/** Whether a person is the reader, so the page leaves the name out. */
+const isReader = (person: string, reader: string | null) =>
+  reader !== null && person.toLowerCase() === reader.toLowerCase();
+
 function WorkIssue({
   issue,
   asOf,
   coverage,
+  reader,
 }: {
   issue: WorkRow;
   asOf: string;
   coverage: string | null;
+  reader: string | null;
 }) {
+  const owner = issue.owner && !isReader(issue.owner, reader) ? issue.owner : null;
+  const estimate = issue.ownerEstimate;
   return (
     <li className="overview-item" data-work-issue={issue.key}>
       <Row
@@ -132,21 +127,19 @@ function WorkIssue({
         mark={issue.status ? { domain: "issue", state: issue.status } : { bullet: true }}
       />
       <div className="overview-blockers overview-muted">
-        {[issue.status?.replaceAll("_", " "), issue.owner].filter(Boolean).join(" · ")}
-        {issue.ownerEstimate && (
-          <a
-            className="text-link"
-            href={issue.ownerEstimate.href}
-            title={formatUtcDate(issue.ownerEstimate.at)}
-          >
-            Estimate from {issue.ownerEstimate.owner}: {issue.ownerEstimate.text}
+        {[issue.status?.replaceAll("_", " "), owner].filter(Boolean).join(" · ")}
+        {estimate && (
+          <a className="text-link" href={estimate.href} title={formatUtcDate(estimate.at)}>
+            {isReader(estimate.owner, reader) ? "Your estimate" : `Estimate from ${estimate.owner}`}
+            : {estimate.text}
           </a>
         )}
       </div>
       {issue.range && coverage && (
         <div className="overview-blockers overview-muted">
           Forecast (UTC): {rangeText(issue.range)}
-          {Date.parse(issue.range.to) < Date.parse(asOf) && ", range ended, issue still open"}
+          {Date.parse(issue.range.to) < Date.parse(asOf) &&
+            ", past its predicted range and still open"}
           {` · ${coverage}`}
         </div>
       )}
@@ -166,13 +159,13 @@ function WorkIssue({
                   ? " (cleared)"
                   : null}
               {blocker.outsideScope && " (outside scope)"}
-              {" · "}
+              {" · since "}
               <a
                 className="text-link"
                 href={blocker.evidenceHref}
-                aria-label={`Evidence for ${issue.key} waiting on ${blocker.key}`}
+                aria-label={`The record of ${issue.key} waiting on ${blocker.key}`}
               >
-                evidence
+                <Timestamp at={blocker.recordedAt} />
               </a>
             </li>
           ))}
@@ -201,11 +194,14 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
 export function WorkCards({
   work,
   receipt,
+  reader,
   observedAt,
   reload,
 }: {
   work: Work;
   receipt: Receipt;
+  /** The page's reader; an issue names its assignee only when it is someone else. */
+  reader: string | null;
   observedAt: string | null;
   reload: () => void;
 }) {
@@ -250,7 +246,7 @@ export function WorkCards({
                   data-unknown-states={counts.unknown}
                 >
                   State unknown for {formatCount(counts.unknown)} issues. The list leaves out those
-                  with no Dispatch record at the cut.
+                  with no Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
               <PagedRows
@@ -270,7 +266,13 @@ export function WorkCards({
                 all
                 reload={reload}
                 render={(issue) => (
-                  <WorkIssue key={issue.key} issue={issue} asOf={work.asOf} coverage={coverage} />
+                  <WorkIssue
+                    key={issue.key}
+                    issue={issue}
+                    asOf={work.asOf}
+                    coverage={coverage}
+                    reader={reader}
+                  />
                 )}
                 read={async (cursor, signal) => {
                   const page = await readOverviewPage(

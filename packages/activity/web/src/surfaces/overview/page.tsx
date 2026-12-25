@@ -4,6 +4,7 @@ import type { Coverage, Selection } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { CheckinColumns, DoneFigure, NotMergedFigure, RecordsCard } from "./checkin";
 import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { formatUtc } from "./present";
 import { OpenWorkFigure, WorkCards } from "./work";
 
 /** The claims of the figures the page shows, in page order, so the page can state each gap once. */
@@ -22,6 +23,16 @@ function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | und
   shown.push(work.claims.workThrough, work.claims.forecast, work.claims.series);
   if (checkin) shown.push(checkin.claims.recordsThrough, checkin.claims.records);
   return shown;
+}
+
+/** The coverage panel's sentence about the pull requests whose state at the cutoff is not known. */
+function unknownPulls(checkin: Checkin | undefined) {
+  const unknown = checkin?.pullCounts?.unknown ?? 0;
+  if (!checkin || unknown === 0 || checkin.claims.openPulls.state === "unknown") return [];
+  const many = unknown !== 1;
+  return [
+    `The state of ${formatCount(unknown)} more pull request${many ? "s" : ""} linked to these issues is not known at ${formatUtc(checkin.pullsObservedAt)}, so neither Done nor Not merged counts ${many ? "them" : "it"}.`,
+  ];
 }
 
 /**
@@ -93,7 +104,7 @@ export function OverviewPage({
           </p>
         </div>
         <div>
-          <CoverageNotice receipt={receipt} />
+          <CoverageNotice receipt={receipt} notices={unknownPulls(checkin)} />
           {observedAt && (
             <p className="overview-muted">
               Receipts through <Timestamp at={overview.observedAt} />
@@ -109,7 +120,13 @@ export function OverviewPage({
       </dl>
       <Gaps claims={shownClaims(overview, checkin)} />
       <CheckinColumns {...lists} error={checkinError} apply={apply} />
-      <WorkCards work={work} receipt={receipt} observedAt={observedAt} reload={reload} />
+      <WorkCards
+        work={work}
+        receipt={receipt}
+        reader={checkin?.reader ?? null}
+        observedAt={observedAt}
+        reload={reload}
+      />
       <RecordsCard {...lists} />
     </main>
   );
