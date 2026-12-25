@@ -1368,15 +1368,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
-        path === `${issue}/comments?limit=100&order=activity` ||
+      (path === `${issue}/asks?order=conversation&limit=25&state=all&thread=1` ||
+        path === `${issue}/comments?order=conversation&limit=25` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
   expect(
     paths.filter((path) => !allowed(path)),
-    `${surface} sent reads absent on main`
+    `${surface} sent reads outside its allowed request set`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
