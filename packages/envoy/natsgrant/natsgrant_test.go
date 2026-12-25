@@ -1005,6 +1005,7 @@ func operatorPrepare() []string {
 	return append(operatorReleased(),
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 		"$JS.API.STREAM.INFO.KV_legion_agents",
+		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
 		"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 	)
@@ -1018,13 +1019,13 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.NAMES",
 		"$JS.API.CONSUMER.LIST.*",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
 		"$KV.envoy_session_consumers.>",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_consumers",
 		"$JS.API.STREAM.SNAPSHOT.KV_envoy_session_consumers",
 		"$JS.SNAPSHOT.ACK.KV_envoy_session_consumers.>",
 		"$JS.API.STREAM.RESTORE.KV_envoy_session_consumers",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_session_consumers.*",
+		"$JS.API.STREAM.PURGE.KV_envoy_session_consumers",
 	)
 	for _, b := range copiedBuckets {
 		publish = append(publish,
@@ -1035,25 +1036,54 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK.KV_"+b+".>",
 			"$JS.API.STREAM.RESTORE.KV_"+b,
 			"$JS.SNAPSHOT.RESTORE.KV_"+b+".*",
-			"$KV."+b+".hold.barrier.*",
+			"$KV."+b+".hold.barrier",
+			"$JS.API.STREAM.MSG.GET.KV_"+b,
+			"$JS.API.STREAM.PURGE.KV_"+b,
 		)
 	}
 	publish = append(publish,
 		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.CREATE.KV_legion_agents",
+		"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
 		"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
+		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		measureUpdate,
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
+		taskBucketUpdate,
+		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+		"$JS.API.STREAM.CREATE.ENVOY_INTAKE_DELIVERIES",
+		"$JS.API.STREAM.UPDATE.ENVOY_INTAKE_DELIVERIES",
+		"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+		"$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
+		"$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 		"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 	)
-	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
+	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_merge_state", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
 		publish = append(publish,
 			"$JS.API.STREAM.SNAPSHOT."+s,
 			"$JS.SNAPSHOT.ACK."+s+".>",
@@ -1064,9 +1094,21 @@ func operatorHeld() []string {
 	return publish
 }
 
+// measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to apply
+// the table's row. Held alone holds it: no grant outside a hold holds a stream update.
+const measureUpdate = "$JS.API.STREAM.UPDATE.ENVOY_MEASURE"
+
+// taskBucketUpdate is the update of the Legion task bucket, which envoy-infra streams update sends
+// to apply the table's row. Held alone holds it, as it holds ENVOY_MEASURE's.
+const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
+
 // If this test fails because it is brittle, delete it.
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, measureUpdate, "released holds ENVOY_MEASURE's update")
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, measureUpdate, "prepare holds ENVOY_MEASURE's update")
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, taskBucketUpdate, "released holds the Legion task bucket's update")
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, taskBucketUpdate, "prepare holds the Legion task bucket's update")
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
 		natsgrant.OperatorPhaseReleased: operatorReleased(),
 		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
@@ -1089,6 +1131,85 @@ func TestOperatorIsExactly(t *testing.T) {
 	}, natsgrant.HoldProbe())
 	require.Equal(t, "_INBOX_envoy._operator", natsgrant.OperatorInbox)
 	require.Equal(t, "ENVOY_HOLD_BARRIER", natsgrant.HoldBarrierStream)
+}
+
+var streamConfigurationCalls = []string{
+	"$JS.API.STREAM.CREATE.>",
+	"$JS.API.STREAM.UPDATE.>",
+	"$JS.API.STREAM.DELETE.>",
+	"$JS.API.STREAM.RESTORE.>",
+}
+
+func streamConfigurationEntries(publish []string) []string {
+	return streamWriters(natsgrant.Permissions{Publish: publish})
+}
+
+func streamWriters(p natsgrant.Permissions) []string {
+	var entries []string
+	for _, entry := range p.Publish {
+		if slices.ContainsFunc(streamConfigurationCalls, func(call string) bool {
+			return natsserver.SubjectsCollide(entry, call) && !slices.ContainsFunc(p.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(call, deny) })
+		}) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
+	var offenders []string
+	operator := 0
+	for name, grant := range grantTable(t) {
+		if strings.HasPrefix(name, "Operator(") {
+			operator++
+			continue
+		}
+		for _, entry := range streamWriters(natsgrant.ForCallout(grant)) {
+			offenders = append(offenders, name+": "+entry)
+		}
+	}
+	require.Equal(t, 3, operator, "the table holds no row for each of the operator's three phases")
+	slices.Sort(offenders)
+	require.Empty(t, offenders, "the auth service's answer may make, change or remove a stream")
+}
+
+func TestForCalloutKeepsEveryOtherCall(t *testing.T) {
+	for name, grant := range grantTable(t) {
+		answered := natsgrant.ForCallout(grant)
+		removed := streamConfigurationEntries(grant.Publish)
+		kept := slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return slices.Contains(removed, entry) })
+		require.Equal(t, kept, answered.Publish, "%s publish", name)
+		require.Equal(t, grant.Subscribe, answered.Subscribe, "%s subscribe", name)
+		require.Equal(t, grant.PublishDeny, answered.PublishDeny, "%s publish deny", name)
+		require.Equal(t, grant.SubscribeDeny, answered.SubscribeDeny, "%s subscribe deny", name)
+	}
+
+	require.Equal(t, []string{
+		"$JS.API.STREAM.INFO.KV_b",
+		"$JS.API.DIRECT.GET.KV_b.>",
+		"$JS.API.STREAM.MSG.GET.KV_b",
+		"$KV.b.>",
+		"$JS.API.CONSUMER.CREATE.KV_b.>",
+		"$JS.API.CONSUMER.DELETE.KV_b.>",
+		"$JS.FC.KV_b.>",
+	}, natsgrant.ForCallout(natsgrant.Permissions{Publish: natsgrant.KVWrite("b")}).Publish)
+
+	require.Equal(t, natsgrant.Measure(), natsgrant.ForCallout(natsgrant.Measure()), "the measurement job's grant holds a stream call to remove")
+
+	wide := natsgrant.Permissions{
+		Publish:     []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"},
+		Subscribe:   []string{"_INBOX.>"},
+		PublishDeny: []string{"$JS.API.STREAM.PURGE.X"},
+	}
+	answered := natsgrant.ForCallout(wide)
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">"}, answered.Publish)
+	require.Equal(t, []string{"$JS.API.STREAM.PURGE.X", "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}, answered.PublishDeny)
+	require.Empty(t, streamWriters(answered), "a wide entry still reaches a stream configuration call")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", ">"}, streamWriters(natsgrant.Permissions{Publish: answered.Publish}), "the control: without its deny list the wide entries reach the calls")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"}, wide.Publish, "ForCallout changed the grant it was given")
+	answered.Subscribe[0], answered.PublishDeny[0] = "changed", "changed"
+	require.Equal(t, "_INBOX.>", wide.Subscribe[0], "ForCallout's subscribe list is the grant's own")
+	require.Equal(t, "$JS.API.STREAM.PURGE.X", wide.PublishDeny[0], "ForCallout's deny list is the grant's own")
 }
 
 func TestNoGrantSubscribesAKeySubject(t *testing.T) {

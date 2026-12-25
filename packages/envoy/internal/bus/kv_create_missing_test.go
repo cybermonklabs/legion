@@ -53,24 +53,29 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 		return CreateCopiedBucket(ctx, conn, js, SessionBucket, 1)
 	})
 	const stamp = "envoy.test.stamp"
-	got, kv := streamOf(func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (KeyValue, error) {
-		return CreateMissingCopiedBucket(ctx, conn, js, sessionBucketConfig(1), map[string]string{stamp: "stamped"})
-	})
-	if got.Metadata[stamp] != "stamped" {
-		t.Fatalf("CreateMissingCopiedBucket made %s with the metadata %v, want %s=stamped among it", stream, got.Metadata, stamp)
-	}
-	if _, stamped := want.Metadata[stamp]; stamped {
-		t.Fatalf("CreateCopiedBucket made %s with %s, which only CreateMissingCopiedBucket's caller gives", stream, stamp)
-	}
-	delete(got.Metadata, stamp)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("CreateMissingCopiedBucket made %+v beside its metadata\nCreateCopiedBucket makes %+v", got, want)
-	}
-	if _, err := kv.Put("session-1", []byte("held")); err != nil {
-		t.Fatalf("write a key through the handle: %v", err)
-	}
-	if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
-		t.Fatalf("read the key back through the handle: %v, %v", entry, err)
+	for name, create := range map[string]func(context.Context, *nats.Conn, nats.JetStreamContext, nats.KeyValueConfig, map[string]string) (KeyValue, error){
+		"CreateMissingCopiedBucket": CreateMissingCopiedBucket,
+		"RecreateCopiedBucket":      RecreateCopiedBucket,
+	} {
+		got, kv := streamOf(func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (KeyValue, error) {
+			return create(ctx, conn, js, sessionBucketConfig(1), map[string]string{stamp: "stamped"})
+		})
+		if got.Metadata[stamp] != "stamped" {
+			t.Fatalf("%s made %s with the metadata %v, want %s=stamped among it", name, stream, got.Metadata, stamp)
+		}
+		if _, stamped := want.Metadata[stamp]; stamped {
+			t.Fatalf("CreateCopiedBucket made %s with %s, which only %s's caller gives", stream, stamp, name)
+		}
+		delete(got.Metadata, stamp)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s made %+v beside its metadata\nCreateCopiedBucket makes %+v", name, got, want)
+		}
+		if _, err := kv.Put("session-1", []byte("held")); err != nil {
+			t.Fatalf("write a key through the handle: %v", err)
+		}
+		if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
+			t.Fatalf("read the key back through the handle: %v, %v", entry, err)
+		}
 	}
 }
 
@@ -229,6 +234,35 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	}
 	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("creates sent = %d, want 2: the lost one and the one that made the bucket", sends)
+	}
+}
+
+func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
+	conn, js := relayedJetStream(t, relay, fake)
+	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
+
+	relay.Arm(1)
+	created := runCall(func() (KeyValue, error) {
+		return CreateMissingCopiedBucket(t.Context(), conn, js, sessionBucketConfig(1), nil)
+	})
+	awaitSent(t, relay, 1, "the create-only open's first lookup, which the relay drops")
+	moveTo(t, fake, start.Add(firstReadLimit), "the lost lookup's read limit, on the client's clock")
+	kv, err := created.await(t, "the create-only open to go on once the lost lookup's read limit passed")
+	if err != nil {
+		t.Fatalf("a create-only open whose first lookup drew no answer = %v, want the bucket created", err)
+	}
+	// Four reads ride the bucket's STREAM.INFO up to here: the lost lookup, the lookup that found
+	// no bucket, the lookup after the create, which found it, and the handle open. The stream read
+	// below is a fifth.
+	if sends := relay.Sent(); sends != 4 {
+		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lost lookup, the one that found no bucket, the one after the create, and the handle open", sends)
+	}
+	if _, err := kv.ReadStreamState(context.Background()); err != nil {
+		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
 }
 

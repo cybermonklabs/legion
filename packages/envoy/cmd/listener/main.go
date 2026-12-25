@@ -1180,7 +1180,7 @@ func main() {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
+			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(cistore.Retention),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
 				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithUnreadableSubjects(unreadableSubjects))
 		})
@@ -1188,7 +1188,7 @@ func main() {
 			log.Fatalf("open the CI store: %v", err)
 		}
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
+			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Conn.Close()
 				os.Exit(1)

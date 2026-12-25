@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -54,6 +55,9 @@ func (c interestCache) BeginRead(read kvwatch.Read) {
 }
 
 func (c interestCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	r := c.r
 	r.mu.Lock()
 	var malformed error

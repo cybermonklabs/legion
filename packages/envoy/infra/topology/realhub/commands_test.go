@@ -28,6 +28,18 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
+	for _, cut := range []struct {
+		name         string
+		operatorMade bool
+	}{
+		{"step_10_operator_made_topology_reads_but_cannot_update", true},
+		{"control_10_without_operator_made_topology_updates", false},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
+			t.Parallel()
+			stepOperatorMade(t, bin, cut.operatorMade)
+		})
+	}
 
 	t.Run("steps_01_to_07", func(t *testing.T) {
 		t.Parallel()
@@ -313,6 +325,30 @@ func stepDrift(t *testing.T, h *hub) {
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
 	h.topology(t, "check", service("topology")).wantBesideOwed(t, 0)
+}
+
+// stepOperatorMade is case (10) when operatorMade and its control otherwise: only calloutd's
+// -streams-operator-made differs, so a pass of both shows the cut is what refuses the update.
+func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
+	h := appliedHub(t, bin)
+	h.stopCallout(t)
+	var flags []string
+	if operatorMade {
+		flags = append(flags, "-streams-operator-made")
+	}
+	h.startCallout(t, false, flags...)
+	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 512 << 10 })
+	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
+	applied := h.topology(t, "apply", service("topology"))
+	reader := h.open(t, service("jsread"))
+	if operatorMade {
+		applied.want(t, 1)
+		require.Contains(t, applied.stderr, `Permissions Violation for Publish to "`+jsAPI+"STREAM.UPDATE."+topology.MeasureStream+`"`)
+		require.Equal(t, int64(512<<10), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	} else {
+		applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+		require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	}
 }
 
 func stepIsolation(t *testing.T, h *hub) {

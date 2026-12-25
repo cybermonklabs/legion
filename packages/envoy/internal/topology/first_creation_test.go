@@ -223,6 +223,41 @@ func TestApplyMakesNoReservedStreamAfterTheCut(t *testing.T) {
 	}
 }
 
+// Held provisioning makes a reserved row's absent stream once Admit passes its captures, and raises
+// one the hub holds to its row. The breaks it catches are held provisioning that leaves the stream
+// to a topology Job, one that skips Admit, and one that holds the stream it is there to change.
+func TestHeldProvisioningMakesAReservedRowsAbsentStreamAndRaisesOneThere(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, 1<<30)
+	refused := errors.New("the fixture refuses it")
+	asked := admissions{answer: func(string) error { return refused }}
+	options := reconcile.Options{Provision: true, Admit: asked.admit}
+	row := reservedRow()
+	row.Consumers = nil
+	if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, options); err == nil {
+		t.Fatalf("apply made %v past Admit's refusal", changes)
+	}
+	if _, there := s.streamConfig(t, "RESERVED"); there {
+		t.Fatal("apply made the reserved stream past Admit's refusal")
+	}
+	asked.answer = nil
+	if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, options); err != nil {
+		t.Fatalf("held provisioning of the absent stream: %v", err)
+	}
+	if config, there := s.streamConfig(t, "RESERVED"); !there || config.MaxBytes != row.Stream.MaxBytes {
+		t.Fatalf("held provisioning left RESERVED as %+v, there %t; want it made at its row", config, there)
+	}
+	stream := *row.Stream
+	stream.MaxBytes *= 2
+	row.Stream = &stream
+	if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, options); err != nil {
+		t.Fatalf("held provisioning of the raise: %v", err)
+	}
+	if config, _ := s.streamConfig(t, "RESERVED"); config.MaxBytes != stream.MaxBytes {
+		t.Fatalf("held provisioning left RESERVED's byte limit at %d, want %d", config.MaxBytes, stream.MaxBytes)
+	}
+}
+
 // Where Admit refuses the captures of a reserved row's first creation, or answers that its
 // admission waits, Apply makes nothing of that store: it returns the stream owed with Admit's
 // words, refused or waiting, and each of its declared consumers owed as one only the topology Job
@@ -377,6 +412,12 @@ func TestAddedCapturesNamesWhatApplyWouldCapture(t *testing.T) {
 		}},
 		{reconcile.Options{}, []reconcile.Capture{
 			{Stream: "PLAIN", Subjects: []string{"test.PLAIN.>"}},
+			{Stream: "BEHIND", Subjects: []string{"test.BEHIND.two.>"}},
+			{Stream: "HELD", Subjects: []string{"held.more.>"}},
+		}},
+		{reconcile.Options{Provision: true}, []reconcile.Capture{
+			{Stream: "PLAIN", Subjects: []string{"test.PLAIN.>"}},
+			{Stream: "RESERVED", Subjects: []string{"reserved.main.>"}},
 			{Stream: "BEHIND", Subjects: []string{"test.BEHIND.two.>"}},
 			{Stream: "HELD", Subjects: []string{"held.more.>"}},
 		}},

@@ -136,6 +136,12 @@ but a Go client built on an earlier nats.go still fails at about 2 s. So the
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 
+With a callout and `StreamsOperatorMade` (the field `gcp:ClusteredNatsHub` sets from its `streamsOperatorMade` input), every keyed user but the auth service's is rendered as the auth service answers a client (`natsgrant.ForCallout`): an allow entry a stream create, update, delete or restore contains is not written, and a wider entry that reaches one, such as `$JS.API.>`, stays beside a `deny` of each call it reaches.
+A user that would then publish nothing is refused by name, since nats-server reads an empty allow list as every subject.
+So no static user beside such a callout makes, changes or removes a stream, and every stream is the operator's to make ([`envoy-infra streams`](writer-hold.md#envoy-infra-streams)).
+Without a callout, or with `StreamsOperatorMade` false, every user is written exactly as it is given, byte for byte as before the narrowing existed.
+`envoy-infra render nats-start-script` never reads the field from its JSON input, and neither it, `aws:NatsService` nor `gcp:NatsHub` has such an input, so none of them narrows a user.
+
 With a callout, the text then ends with three top-level lines, after the authorization block and
 after `no_auth_user`, and beside `privateProjects` with two more after them (below). Without a
 callout, none of them is rendered.

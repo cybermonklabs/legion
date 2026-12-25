@@ -23,7 +23,7 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 
 ## Commands and runbooks
 
-- <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
+- <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore.
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
@@ -48,7 +48,6 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
   or <a name="moving-from-the-tailnet-address-to-a-load-balancers-address"></a>[move to a load balancer](docs/gcp-dispatch-operations.md#moving-from-the-tailnet-address-to-a-load-balancers-address).
 - <a name="the-session-listener"></a>[Clustered hub session listener](docs/clustered-nats-hub.md#the-session-listener) and <a name="the-protected-statefulset"></a>[growing its disk](docs/clustered-nats-hub.md#the-protected-statefulset).
 - <a name="making-a-seed"></a>[Making a NATS seed](docs/nats-seeds.md#making-a-seed), <a name="what-check-and-verify-print"></a>[checking a stored seed](docs/nats-seeds.md#what-check-and-verify-print), and <a name="what-a-mounted-seed-shows"></a>[checking a mounted seed](docs/nats-seeds.md#what-a-mounted-seed-shows).
-- <a name="until-the-cutover-create---break-glass"></a>[Creating a bucket with a listener credential](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](docs/nats-permissions.md#standalone-intake-receiver-permissions).
 
 ## Install

@@ -66,6 +66,7 @@ go_test(
         "permissions_test.go",
         "pyfmt_test.go",
         "seedinputs_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [

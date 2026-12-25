@@ -227,7 +227,7 @@ func kvBucket(bucket string) string { return "KV_" + bucket }
 var (
 	copiedBuckets       = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
 	sessionConsumers    = "envoy_session_consumers"
-	otherProtected      = []string{bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}
+	otherProtected      = []string{bus.LegionAgentBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}
 	retiredHoldBucketKV = "$KV.envoy_maintenance.hold"
 )
 
@@ -605,8 +605,11 @@ func startOperatorAdmission(t *testing.T, urls []string, withoutInterest func(st
 	t.Helper()
 	r := &operatorAdmission{urls: urls, url: strings.Join(urls, ","), decisions: newDecisionLog(), registry: metrics.New()}
 	metrics := NewMetrics(r.registry)
+	// The rig's broker reads the hold row and, as one whose hub's programs read their streams and
+	// make none (BROKER_NATS_STREAMS_OPERATOR_MADE on), answers every other client without a
+	// stream call.
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
-		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
+		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics), StreamsOperatorMade: true}
 	startReplica(t, urls, withoutInterest, keys, deps, r.decisions.wrap(Decide))
 	return r
 }

@@ -97,7 +97,9 @@ type denyRead struct {
 	layoutErr  error
 }
 
-func gatedBy(captures []string) []string {
+// GatedBy is the protected families that captures reach, each a family no run captures before its
+// deny has applied and been read back.
+func GatedBy(captures []string) []string {
 	var families []string
 	for _, family := range gatedFamilies {
 		if slices.ContainsFunc(captures, func(capture string) bool { return topology.SubjectsOverlap(capture, family) }) {
@@ -108,7 +110,7 @@ func gatedBy(captures []string) []string {
 }
 
 func (d *denyRead) judge(ctx context.Context, captures []string) judgment {
-	families := gatedBy(captures)
+	families := GatedBy(captures)
 	if len(families) == 0 {
 		return judgment{}
 	}

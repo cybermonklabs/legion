@@ -49,18 +49,31 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
-Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
+Before starting Dispatch on a new bus without operator-made mode, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
 Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+These startup and read rules apply in operator-made mode too.
 
 Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-It creates the bucket or raises its replica count when the sweep opens it.
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), it creates the bucket or raises its replica count when the first connected sweep opens it, not during boot.
 Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
+
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch opens the existing redelivery bucket without creating it or raising its replicas.
+Provision the notification stream and the redelivery bucket first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
+Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
+The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams`.
+
+A missing redelivery bucket does not end Dispatch's boot.
+It fails the sweep's open, and the next sweep tries again.
+The error names the bucket's stream and `envoy-infra streams update`; Dispatch creates nothing while it waits.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

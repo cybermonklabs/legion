@@ -252,7 +252,7 @@ func (h *hub) makeCopiedBuckets(t *testing.T) {
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
 
-func (h *hub) startCallout(t *testing.T, omitTopology bool) {
+func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	t.Helper()
 	var entries []string
 	for _, kind := range serviceKinds {
@@ -271,7 +271,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		entries = append(entries, kind+"/"+machine+"/*="+account(kind))
 	}
 	args := []string{"-keys", h.keys, "-nats", h.urls[0], "-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
-	cmd := exec.Command(h.bin.callout, args...)
+	cmd := exec.Command(h.bin.callout, append(args, flags...)...)
 	cmd.Env = cleanEnvironment()
 	t.Logf("$ %s", cmd.String())
 	h.callout = cmdtest.Start(t, "calloutd", cmd)
@@ -291,6 +291,14 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		}
 		return "", true
 	})
+}
+
+func (h *hub) stopCallout(t *testing.T) {
+	t.Helper()
+	h.callout.Terminate(t)
+	h.callout.WaitExit(t, "SIGTERM before its replacement")
+	t.Logf("stopped calloutd whole output:\n%s", h.callout.Output.String())
+	h.callout = nil
 }
 
 func (h *hub) monitor(i int, path string, into any) (err error) {

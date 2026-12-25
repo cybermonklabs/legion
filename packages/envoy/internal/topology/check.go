@@ -73,7 +73,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 		if !found {
 			owed, owing := "", Owing(0)
 			if store.Unresolved() {
-				owed, owing = unresolvedReason(store), OwedUnresolved
+				owed, owing = UnresolvedReason(store), OwedUnresolved
 			}
 			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
 			for _, consumer := range store.Consumers {
@@ -186,7 +186,9 @@ func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes,
 	return subjects, lanes, createOnly
 }
 
-func unresolvedReason(store topology.Store) string {
+// UnresolvedReason is why no apply makes the unresolved store (topology.Store.Unresolved): each limit
+// that waits and the issues that owe its inputs.
+func UnresolvedReason(store topology.Store) string {
 	var waits []string
 	if store.Config().MaxBytes <= 0 {
 		waits = append(waits, "its byte limit waits for "+owing(store.OwedBy(), "capacity bound"))

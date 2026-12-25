@@ -174,9 +174,9 @@ func TestDecisionsThroughOneDepsShareTheHoldFloor(t *testing.T) {
 		ServiceToken: serviceTokens(map[string]platformToken{"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)}}),
 		Hold:         NewHoldView(stub.read, signer.HoldKeys, nil, nil),
 	}
-	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")))
+	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhasePrepare, "hold-1")))
 	_, err := Decide(t.Context(), deps, holdServices, serviceRequest("listener-token"))
-	require.NoError(t, err, "the listener was refused under the operator's signed held")
+	require.NoError(t, err, "the listener was refused under the operator's signed prepare")
 	stub.set(rowOf(signer.reading(t, 2, natsgrant.OperatorPhaseReleased, "hold-1")))
 	decision, err := Decide(t.Context(), deps, holdServices, serviceRequest("listener-token"))
 	var refused *Refusal
@@ -343,7 +343,10 @@ func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
 	phase, known := running.Hold.State(t.Context())
 	require.True(t, known)
 	require.Equal(t, natsgrant.OperatorPhaseHeld, phase)
-	require.NoError(t, listener(running), "a listener was refused under the operator's signed held")
+	err := listener(running)
+	var refused *Refusal
+	require.True(t, errors.As(err, &refused), "a listener was admitted under the operator's signed held")
+	require.Equal(t, labelHeld, refused.Label)
 
 	table.admin(t, `update nats_hold set phase = 'released' where id = 1`)
 	requireUnknown("the admin's update of the phase to released", signedrecord.ErrBadSignature)

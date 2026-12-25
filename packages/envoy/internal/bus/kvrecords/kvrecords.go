@@ -45,9 +45,9 @@ const (
 var walkClock = clock.Real()
 
 const (
-	SentinelKey          = "envoy.bucket"
-	HoldBarrierKeyPrefix = "hold.barrier."
-	DurableKeyPrefix     = "durable."
+	SentinelKey      = "envoy.bucket"
+	HoldBarrierKey   = "hold.barrier"
+	DurableKeyPrefix = "durable."
 )
 
 func ForRestore(records []Record, skip []string) ([]Record, error) {
@@ -56,7 +56,7 @@ func ForRestore(records []Record, skip []string) ([]Record, error) {
 		switch {
 		case slices.Contains(skip, record.Key):
 			continue
-		case record.Key == SentinelKey || strings.HasPrefix(record.Key, HoldBarrierKeyPrefix):
+		case record.Key == SentinelKey || record.Key == HoldBarrierKey:
 			continue
 		case strings.HasPrefix(record.Key, DurableKeyPrefix) || !strings.Contains(record.Key, "."):
 			record.Headers = restorable(record.Headers)

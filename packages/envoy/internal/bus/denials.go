@@ -279,7 +279,7 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 	for {
 		select {
 		case got := <-answered:
-			if unanswered(got.err) {
+			if Unanswered(got.err) {
 				if denial := denied(sentAt); denial != nil {
 					owner.backOffBucketRefusal(denial)
 					return got.value, denial
@@ -380,7 +380,7 @@ func (w *refusalWatch) stop() (takenDenial, bool) {
 }
 
 func (c *Client) sentAnswer(subjects func() []string, sentAt time.Time, err error) error {
-	if unanswered(err) {
+	if Unanswered(err) {
 		if denial := c.deniedPublishOf(subjects(), sentAt); denial != nil {
 			return denial
 		}

@@ -25,7 +25,7 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	}
 }
 
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
+var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
@@ -46,14 +46,26 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, openOrCreate, nil)
+	return RecreateCopiedBucket(ctx, conn, js, config, nil)
+}
+
+// RecreateCopiedBucket makes a copied bucket of config whose stream carries metadata, and opens one
+// that is there. `envoy-infra buckets recreate` calls it right after its delete inside the writer
+// hold, where a bucket found there is the one an earlier send of its own create made.
+func RecreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, metadata map[string]string) (KeyValue, error) {
+	return openCopiedBucket(ctx, conn, js, config, openOrCreate, metadata)
 }
 
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, metadata map[string]string) (KeyValue, error) {
+	return openCopiedBucket(ctx, conn, js, config, createOnly, metadata)
+}
+
+func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, mode bucketOpen, metadata map[string]string) (KeyValue, error) {
 	if !slices.Contains(CopiedBuckets(), config.Bucket) {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", config.Bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, createOnly, metadata)
+	owner := clientOwning(conn)
+	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode, metadata)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {

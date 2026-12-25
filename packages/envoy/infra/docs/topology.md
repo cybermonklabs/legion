@@ -140,8 +140,8 @@ It updates one the hub holds as any other store, and names a missing one with it
 every other row and exits 1 under every hold value.
 `ENVOY_COPIED_BUCKET_REPAIR` selects the repair the line names: `create`, plain
 `envoy-infra buckets create`; `restore`, the held `envoy-infra buckets restore` from a backup; unset,
-the runbook's `buckets create` with `--break-glass`, as the listener names it; any other value is a
-usage error.
+the runbook's `buckets create` as a listener's NATS user, as the listener names it; any other value
+is a usage error.
 Under `create` or `restore`, a missing `envoy_roles` names the held
 `envoy-infra buckets recreate envoy_roles` instead.
 

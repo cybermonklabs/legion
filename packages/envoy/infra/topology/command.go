@@ -475,13 +475,9 @@ func requestError(ctx context.Context, err error) error {
 }
 
 func printErrors(w io.Writer, program string, err error) {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, child := range joined.Unwrap() {
-			printErrors(w, program, child)
-		}
-		return
+	for _, each := range reconcile.Errors(err) {
+		stderrf(w, "%s: %v\n", program, each)
 	}
-	stderrf(w, "%s: %v\n", program, err)
 }
 
 func printOutputError(stderr io.Writer, program, what string, err error) {

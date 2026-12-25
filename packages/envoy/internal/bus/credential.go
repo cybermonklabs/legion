@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"net/url"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -15,12 +17,47 @@ const (
 	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
 )
 
+var serviceVariables = []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar}
+
 func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 	option, keeper, err := natscred.FromEnvironment(lookup)
 	if err != nil || keeper == nil {
 		return option, err
 	}
 	return allOf(option, keepAlongside(keeper)), nil
+}
+
+// ServiceCredentialSources names what in a connection's settings would present a service's
+// credential, which the auth service (internal/cipher/natscallout) answers with the grant of the
+// account the token names: variables, each of the service variables lookup finds set (the list
+// credential presents a token from), and positions, the 1-based position in urls of each URL whose
+// user info names a service's user (natscred.IsServiceUser) with a password that is not empty.
+// nats.go sends such a URL's user and password in its CONNECT in place of every credential the
+// options give (connectProto, nats.go v1.55.0 nats.go:3133-3158), and the auth service reads them as
+// a service's user and its token. Each URL is read as nats.go reads one, trimmed and with nats://
+// added where it names no scheme; one that does not parse names no user, and Connect and Dial
+// refuse it before any dial (checkedNATSURLs). It answers names and positions alone, never a value,
+// a user, a password or any other part of a URL, so a caller refuses naming these.
+func ServiceCredentialSources(lookup func(string) (string, bool), urls []string) (variables []string, positions []int) {
+	for _, name := range serviceVariables {
+		if _, set := lookup(name); set {
+			variables = append(variables, name)
+		}
+	}
+	for index, raw := range urls {
+		server := strings.TrimSpace(raw)
+		if !strings.Contains(server, "://") {
+			server = "nats://" + server
+		}
+		parsed, err := url.Parse(server)
+		if err != nil || parsed.User == nil {
+			continue
+		}
+		if password, ok := parsed.User.Password(); ok && password != "" && natscred.IsServiceUser(parsed.User.Username()) {
+			positions = append(positions, index+1)
+		}
+	}
+	return variables, positions
 }
 
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {

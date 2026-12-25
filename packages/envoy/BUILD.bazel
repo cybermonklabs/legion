@@ -504,6 +504,20 @@ go_srcs(
     ],
 )
 
+# The writerhold and streams tests the writer hold's forced-order binaries build on the hooked
+# servers (//packages/envoy/scripts:forced_order_writer_hold_*_binaries). The sources, compiling
+# nothing.
+# keep
+go_srcs(
+    name = "writer_hold_proof_go_srcs",
+    testonly = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    deps = [
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
