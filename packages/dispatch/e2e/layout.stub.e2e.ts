@@ -19,22 +19,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "a comment deep link keeps the compact review-panel toggle hit-testable",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a comment deep link keeps the compact review-panel toggle hit-testable",
     request: "PUT /api/v1/me/issues/CORE-1/state",
   },
   {
     project: "stub",
     row: "tablet keeps the Conversation readable and exposes the review sheet",
     request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "tablet keeps the Conversation readable and exposes the review sheet",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   }
 );
 

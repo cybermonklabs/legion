@@ -9,23 +9,11 @@ import { createIssue, createIssueArtifact, createPlanReview, createProject } fro
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-    request: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-    request: "GET /api/v1/issues/PLN-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-    request: "GET /api/v1/me/replies?issue=PLN-1&state=unread",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
+  request: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const spec = `:::requirement{#r1}
 Every issue page shows a Plan tab.

@@ -11,33 +11,11 @@ import { needsYouCards } from "./editor";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "issue landing keeps Spec primary and puts open asks in Needs you",
-    request: "GET /api/v1/issues/SPEC-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "issue landing keeps Spec primary and puts open asks in Needs you",
-    request: "GET /api/v1/me/replies?issue=SPEC-1&state=unread",
-  },
-  {
-    project: "stub-phone",
-    row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
-    request: "GET /api/v1/issues/SPEC-1/asks?state=all",
-  },
-  {
-    project: "stub-phone",
-    row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
-    request: "GET /api/v1/issues/SPEC-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub-phone",
-    row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
-    request: "GET /api/v1/me/replies?issue=SPEC-1&state=unread",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub-phone",
+  row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
+  request: "GET /api/v1/issues/SPEC-1/asks?state=all",
+});
 
 const session = {
   actor: { id: "e2e-spec-primary", kind: "session" as const },

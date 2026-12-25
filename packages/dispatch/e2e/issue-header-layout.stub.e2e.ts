@@ -17,17 +17,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    request: "GET /api/v1/issues/CORE-1/asks?limit=25&order=conversation&state=all&thread=1",
-  },
-  {
-    project: "stub",
-    row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    request: "GET /api/v1/issues/CORE-1/comments?limit=25&order=conversation",
+    request: "GET /api/v1/asks/{uuid}",
   },
   {
     project: "stub",
@@ -38,11 +28,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
     request: "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
-  },
-  {
-    project: "stub",
-    row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    request: "PUT /api/v1/me/issues/CORE-1/state",
   }
 );
 

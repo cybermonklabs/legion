@@ -10,35 +10,9 @@
 import { expect } from "@playwright/test";
 
 import { attachShot, drawer, peekTrigger, seedAsk } from "./inbox-drawer";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "over an issue page the drawer opens from the header, keeps its page, and Escape returns focus to the button",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "over an issue page the drawer opens from the header, keeps its page, and Escape returns focus to the button",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub-phone",
-    row: "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub-phone",
-    row: "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  }
-);
-
 const test = stubbed(() => seedAsk("Which label for the drawer?"));
-
-test.use({ abortsUnanswered });
 
 const shortcutTest = stubbed(async () => ({
   ...(await seedAsk("Is the shortcut listed?")),

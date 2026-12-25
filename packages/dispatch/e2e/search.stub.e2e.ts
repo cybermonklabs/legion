@@ -47,16 +47,6 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub-phone",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
-  },
-  {
-    project: "stub-phone",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-    request: "GET /api/v1/search?q=astrolabe",
-  },
-  {
-    project: "stub-phone",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
     request: "POST /api/v1/search-records/{uuid}/opened-hits",
   }
 );

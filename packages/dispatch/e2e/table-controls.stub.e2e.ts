@@ -1,7 +1,7 @@
 /** @stack stub Opening a row keeps the Inbox reading pane alongside the list, and using
  *  the controls on each surface does not move the first row. */
 import { expect } from "@playwright/test";
-import { knownMisses } from "./stub/known-misses";
+
 import { stubbed } from "./stub/stub-test";
 import {
   expectNoGrowth,
@@ -12,62 +12,7 @@ import {
   widthsOf,
 } from "./table-controls";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/artifacts/{uuid}/text",
-  },
-  {
-    project: "stub",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/references?counts=only&versions=latest",
-  },
-  {
-    project: "stub",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub-phone",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/artifacts/{uuid}/text",
-  },
-  {
-    project: "stub-phone",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub-phone",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub-phone",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/issues/CORE-1/references?counts=only&versions=latest",
-  },
-  {
-    project: "stub-phone",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  }
-);
-
 const test = stubbed(seedSurfaces);
-
-test.use({ abortsUnanswered });
 
 const PANE_SHARE = 0.6;
 

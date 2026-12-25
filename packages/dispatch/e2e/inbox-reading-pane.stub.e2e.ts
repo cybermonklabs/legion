@@ -35,16 +35,6 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    row: "below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone",
-    request: "GET /api/v1/issues/PANE-3/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone",
-    request: "GET /api/v1/me/replies?issue=PANE-3&state=unread",
-  },
-  {
-    project: "stub",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
     request: "GET /api/v1/artifacts/{uuid}",
   },
@@ -52,16 +42,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
     request: "GET /api/v1/artifacts/{uuid}/versions/3",
-  },
-  {
-    project: "stub-phone",
-    row: "below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone",
-    request: "GET /api/v1/issues/PANE-4/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub-phone",
-    row: "below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone",
-    request: "GET /api/v1/me/replies?issue=PANE-4&state=unread",
   }
 );
 

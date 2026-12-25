@@ -25,16 +25,6 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    request: "GET /api/v1/issues/AGT-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    request: "GET /api/v1/me/replies?issue=AGT-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
     request:
       "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
   },
@@ -57,31 +47,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "a long agent name with no space never widens the Conversation tab",
     request: "GET /api/v1/issues/AGT-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "a long agent name with no space never widens the Conversation tab",
-    request: "GET /api/v1/issues/AGT-1/asks?limit=25&order=conversation&state=all&thread=1",
-  },
-  {
-    project: "stub",
-    row: "a long agent name with no space never widens the Conversation tab",
-    request: "GET /api/v1/issues/AGT-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a long agent name with no space never widens the Conversation tab",
-    request: "GET /api/v1/issues/AGT-1/comments?limit=25&order=conversation",
-  },
-  {
-    project: "stub",
-    row: "a long agent name with no space never widens the Conversation tab",
-    request: "GET /api/v1/me/replies?issue=AGT-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a long agent name with no space never widens the Conversation tab",
-    request: "PUT /api/v1/me/issues/AGT-1/state",
   },
   {
     project: "stub-phone",

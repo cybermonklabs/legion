@@ -15,7 +15,6 @@ import { expect } from "@playwright/test";
 
 import { inboxPane } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
   FOLD_ORDERS,
@@ -27,19 +26,11 @@ import {
   verticalOrder,
 } from "./threads-order";
 
-const abortsUnanswered = knownMisses({
-  project: "stub",
-  row: "an ask's thread folds and places its box by the chosen order",
-  request: "PUT /api/v1/me/threads/{uuid}/read",
-});
-
 const askTest = stubbed(async () => {
   const seeded = await seedThreads();
   await readAskThrough(seeded.askIssue, seeded.askId, 4);
   return seeded;
 });
-
-askTest.use({ abortsUnanswered });
 
 const unreadAskTest = stubbed(async () => {
   const seeded = await seedThreads();

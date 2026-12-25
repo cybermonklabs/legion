@@ -19,16 +19,6 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    row: "a closed issue greys the shortcuts its header disables, and keeps the ones it does not",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a closed issue greys the shortcuts its header disables, and keeps the ones it does not",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
   },
@@ -46,26 +36,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
-  },
-  {
-    project: "stub",
-    row: "the project List view roves with j/k and opens the focused row with Enter and o",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the project List view roves with j/k and opens the focused row with Enter and o",
-    request: "GET /api/v1/issues/CORE-2/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the project List view roves with j/k and opens the focused row with Enter and o",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "the project List view roves with j/k and opens the focused row with Enter and o",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
   }
 );
 

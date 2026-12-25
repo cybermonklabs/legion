@@ -17,7 +17,6 @@ import {
   NAVIGATION_DRAWER,
   PHONE_SIZE,
 } from "./page-column";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
   openIssuesTab,
@@ -28,32 +27,7 @@ import {
   topOf,
 } from "./table-controls";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768",
-    request: "GET /api/v1/issues/CORE-4/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768",
-    request: "GET /api/v1/me/replies?issue=CORE-4&state=unread",
-  },
-  {
-    project: "stub",
-    row: "the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  }
-);
-
 const test = stubbed<SurfaceScene>(seedSurfaces);
-
-test.use({ abortsUnanswered });
 const footerTest = stubbed(() => seedAsk("Ship the drawer behind a flag?"));
 
 test("selecting a row moves no row, and the bar that appears is fixed over the list", async ({

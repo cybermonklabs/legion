@@ -10,18 +10,11 @@ import { seedDecisionMessage } from "./decision-bodies";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark",
+  request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const agent = {
   actor: { id: "e2e-directive-agent", kind: "session" as const },

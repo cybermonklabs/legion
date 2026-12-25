@@ -25,37 +25,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    request: "GET /api/v1/issues/CORE-1/asks?limit=20&order=activity&thread=1",
-  },
-  {
-    project: "stub",
-    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    request: "GET /api/v1/issues/CORE-1/comments?limit=20&order=activity&person=in",
-  },
-  {
-    project: "stub",
-    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
     request: "GET /api/v1/issues/CORE-1/map",
   },
   {
     project: "stub",
     row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    request: "GET /api/v1/issues/CORE-1/messages?limit=20&order=activity&person=in",
-  },
-  {
-    project: "stub",
-    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
     request: "GET /api/v1/issues/CORE-999/asks?state=open",
-  },
-  {
-    project: "stub",
-    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   }
 );
 

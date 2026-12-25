@@ -26,11 +26,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
     request: "GET /api/v1/issues/CORE-1?artifacts=documents&versions=latest",
-  },
-  {
-    project: "stub",
-    row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   }
 );
 

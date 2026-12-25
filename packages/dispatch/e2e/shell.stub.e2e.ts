@@ -32,53 +32,11 @@ import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "a missing entry chunk after a page chunk spent the tab's reloads stays",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a page chunk that fails on every load reloads three times and then shows the failed download",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/issues/CORE-2/asks?state=all",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/issues/CORE-2/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/issues/CORE-3/asks?limit=25&order=conversation&state=all&thread=1",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/issues/CORE-3/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/issues/CORE-3/comments?limit=25&order=conversation",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-    request: "GET /api/v1/me/replies?issue=CORE-3&state=unread",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
+  request: "GET /api/v1/issues/CORE-2/asks?state=all",
+});
 
 declare global {
   interface Window {

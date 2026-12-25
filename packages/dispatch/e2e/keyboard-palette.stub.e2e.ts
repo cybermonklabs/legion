@@ -30,52 +30,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
-    request: "GET /api/v1/issues/CORE-6/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
-    request: "GET /api/v1/me/replies?issue=CORE-6&state=unread",
-  },
-  {
-    project: "stub",
-    row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
     request: "GET /api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
   },
   {
     project: "stub",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
     request: "GET /api/v1/search/results?number_project=CORE&q=operations",
-  },
-  {
-    project: "stub",
-    row: "Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload",
-    request: "GET /api/v1/issues/CORE-7/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload",
-    request: "GET /api/v1/me/replies?issue=CORE-7&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a board card's row runs on the card that opened the palette",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a board card's row runs on the card that opened the palette",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   },
   {
     project: "stub",
@@ -99,28 +59,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    row: "a failed palette search keeps its Retry action",
-    request: "GET /api/v1/issues/CORE-4/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a failed palette search keeps its Retry action",
-    request: "GET /api/v1/me/replies?issue=CORE-4&state=unread",
-  },
-  {
-    project: "stub",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
     request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
   },
   {
     project: "stub",
@@ -135,47 +75,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "a fresh open starts on an empty query, so it lists the new page's actions",
-    request: "GET /api/v1/issues/CORE-1/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
     request: "GET /api/v1/search/results?number_project=CORE&q=astrolabe",
-  },
-  {
-    project: "stub",
-    row: "a window that shrinks under an open palette keeps the highlighted row in view",
-    request: "GET /api/v1/issues/CORE-10/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "a window that shrinks under an open palette keeps the highlighted row in view",
-    request: "GET /api/v1/me/replies?issue=CORE-10&state=unread",
-  },
-  {
-    project: "stub",
-    row: "below xl the margin is the route's own sheet, so Shift+M and its row change nothing",
-    request: "GET /api/v1/issues/CORE-2/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "below xl the margin is the route's own sheet, so Shift+M and its row change nothing",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
-  },
-  {
-    project: "stub",
-    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-    request: "GET /api/v1/issues/CORE-3/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-    request: "GET /api/v1/me/replies?issue=CORE-3&state=unread",
   },
   {
     project: "stub",
@@ -186,36 +86,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
     request: "GET /api/v1/search/results?number_project=CORE&q=operations",
-  },
-  {
-    project: "stub",
-    row: "on a short window the palette fits the screen and each highlighted row shows whole",
-    request: "GET /api/v1/issues/CORE-9/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "on a short window the palette fits the screen and each highlighted row shows whole",
-    request: "GET /api/v1/me/replies?issue=CORE-9&state=unread",
-  },
-  {
-    project: "stub",
-    row: "the arrows keep the highlighted row in view when the list is longer than the palette",
-    request: "GET /api/v1/issues/CORE-5/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the arrows keep the highlighted row in view when the list is longer than the palette",
-    request: "GET /api/v1/me/replies?issue=CORE-5&state=unread",
-  },
-  {
-    project: "stub",
-    row: "the rail's Search control shows the same actions as the keyboard palette",
-    request: "GET /api/v1/issues/CORE-8/comments?artifact={uuid}&limit=100&order=activity",
-  },
-  {
-    project: "stub",
-    row: "the rail's Search control shows the same actions as the keyboard palette",
-    request: "GET /api/v1/me/replies?issue=CORE-8&state=unread",
   }
 );
 

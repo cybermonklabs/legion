@@ -26,18 +26,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    row: "a card survives a held-button drag that leaves its reference and comes back",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
-  },
-  {
-    project: "stub",
     row: "a card survives a held-button move from the card back onto its reference",
     request: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "a card survives a held-button move from the card back onto its reference",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
   },
   {
     project: "stub",
@@ -82,11 +72,6 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
-    request: "GET /api/v1/me/replies?issue=CORE-1&state=unread",
-  },
-  {
-    project: "stub",
-    row: "hovering a board card previews the issue and moving onto the card keeps it open",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
   },
   {
@@ -98,11 +83,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
     request: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
-    request: "GET /api/v1/me/replies?issue=CORE-2&state=unread",
   },
   {
     project: "stub",
