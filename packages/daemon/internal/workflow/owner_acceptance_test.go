@@ -391,6 +391,20 @@ func TestAFailedArchitectAwayFromItsAcceptanceStartsAgainOnlyAsTheRootOfARunning
 			seedAt(t, pool, root, phase.Planning)
 			return root
 		}},
+		{name: "the root waits on its matching open ask", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 5)
+			return root
+		}},
+		{name: "the root has an unrelated open ask", starts: 1, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-other", 6)
+			return root
+		}},
 		{name: "a child away from its acceptance in a running tree", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Implementing)
 			seedAt(t, pool, root, phase.Implementing)
