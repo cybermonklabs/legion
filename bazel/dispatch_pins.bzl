@@ -1,5 +1,12 @@
 """Read Dispatch release pins for the build graph and source repositories."""
 
+DISPATCH_RELEASE_RECIPE_FILES = {
+    "downloader": Label("//bazel/go:module-proxy.sh"),
+    "finalizer": Label("//bazel/bun:finalize-cyclic-bins.mjs"),
+    "install_tar": Label("//packages/envoy/scripts:release-install-tar.sh"),
+    "pinned": Label("//bazel/tools:go-module-pinned.sh"),
+}
+
 def parse_pins(text, path):
     """PINS of the pins file's text: each line NAME=value, but blank lines and `#` comments.
 
@@ -28,15 +35,14 @@ def read_dispatch_pins(ctx, path):
     return pins
 
 def _dispatch_build_pins_impl(rctx):
-    path = rctx.attr.pins
+    # This is a file read, not a target exported to other repositories.
+    # Bazel-diff propagates label attributes through repository mappings.
+    path = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
     pins = read_dispatch_pins(rctx, path)
     rctx.file("BUILD.bazel", "")
     rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
 
 dispatch_build_pins = repository_rule(
     implementation = _dispatch_build_pins_impl,
-    attrs = {
-        "pins": attr.label(allow_single_file = True, mandatory = True, doc = "The pins file: //packages/envoy/scripts:dispatch-build-pins.txt."),
-    },
     doc = "pins.bzl, with checked-in pins and a previous release override from TWO_BUILDS_PREVIOUS.",
 )
