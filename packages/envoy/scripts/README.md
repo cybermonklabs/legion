@@ -2286,9 +2286,10 @@ It starts `git`, each build and `go test` under `env -i`, with only the variable
 (`allowed`: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `PATH`, `TMPDIR`, the route's Go module and
 cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, and the route's caches
 `XDG_CACHE_HOME`, `BUN_INSTALL_CACHE_DIR` and `BUN_RUNTIME_TRANSPILER_CACHE_PATH`), `GOENV=off`, so go
-reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and
-`core.attributesFile=/dev/null` in the command's scope, so git reads neither the system's nor the
-caller's configuration or attributes, which `git archive` of `<commit>` would apply to its files.
+reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so git reads neither
+the system's nor the caller's configuration or attributes, which `git archive` of `<commit>` would
+apply to its files.
 No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
 `GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
 `go test`: the caller can neither skip the read-back's restore or a control nor put another build,
