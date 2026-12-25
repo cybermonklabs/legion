@@ -1,0 +1,40 @@
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_mark_protocol_" + invariant + "_" + leg,
+        size = "small",
+        timeout = "short",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "mark-protocol-" + invariant + "/" + leg,
+        ],
+        data = [
+            "//tests/models:mark_protocol_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 60,
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "MODELS_JOB_LIMIT": "2",
+        },
+        shard_count = 1,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "quint",
+            "source_tree",
+        ],
+    )
+    for invariant in ["i1", "i2", "i3", "i4", "i5"]
+    for leg in ["types", "checks", "scripts"]
+]
