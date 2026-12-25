@@ -23,8 +23,7 @@ const (
 	DefaultBuildInterval   = 30 * time.Second
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
-	BuildServiceWork = "build-service"
-	// buildTestContainer is the command's container in the route's Job.
+	BuildServiceWork   = "build-service"
 	buildTestContainer = "test"
 )
 
@@ -36,26 +35,19 @@ type WriterPin struct {
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
 // it; the deployment gives each value (plan task t-build-deploy).
 type BuildSettings struct {
-	// Namespace is the Jobs' namespace on the manager and on the worker.
-	Namespace string
-	// Worker is the one worker cluster whose pods Dispatch can read; a Job placed elsewhere is lost.
-	Worker string
-	// TokenLabel is the label key that carries each Job's run token.
-	TokenLabel string
-	// Bucket and Prefix locate a Job's objects: gs://Bucket/Prefix<job name>/.
-	Bucket, Prefix string
-	// NativeJob and ArmJob are the route's rendered Jobs: the native one-shot mode and the Arm mode.
+	Namespace         string
+	Worker            string
+	TokenLabel        string
+	Bucket, Prefix    string
 	NativeJob, ArmJob json.RawMessage
 	Parts             int
 	AdmitLimit        time.Duration
 	EndGrace          time.Duration
 	Deadline          time.Duration
 	Interval          time.Duration
-	// BazelOptions are the options of each Job's bazel calls, after --config=ci.
-	BazelOptions []string
-	// CacheKeyRef names the shared cache's key for the Jobs.
-	CacheKeyRef string
-	WriterPin   map[string]WriterPin
+	BazelOptions      []string
+	CacheKeyRef       string
+	WriterPin         map[string]WriterPin
 }
 
 // WithDefaults fills each unset limit with the spec's value.
@@ -113,13 +105,11 @@ var buildPlanScript string
 //go:embed build_command/part.sh
 var buildPartScript string
 
-// buildJobRequest is what one Job of a run needs.
 type buildJobRequest struct {
 	Name, Token, Role, Arch string
 	Part, Parts             int
 	Commit, Base            string
-	// PlanJob names the plan Job, whose objects a part reads.
-	PlanJob string
+	PlanJob                 string
 }
 
 func randomLower(n int) (string, error) {
@@ -142,7 +132,6 @@ func newBuildToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// buildJobStem names a run's Jobs: mbb-<staging>-<push>-<random>; the plan adds -plan, a part -p<i>.
 func buildJobStem(s Staging, push int) (string, error) {
 	r, err := randomLower(6)
 	if err != nil {
@@ -154,7 +143,6 @@ func buildJobStem(s Staging, push int) (string, error) {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// command is the Job's command text: its inputs as shell variables, then the script.
 func (s BuildSettings) command(req buildJobRequest) string {
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
@@ -178,10 +166,6 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	return b.String()
 }
 
-// renderJob fills the deployment's rendered Job with one Job of the run: its name, its run token
-// as a label, its deadline, and the commit, run name and command of its test container. Kubernetes
-// expands $(NAME) and reduces $$ to $ in a container's env values, so each $ is doubled, as the
-// route does.
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	template := s.NativeJob
 	if req.Arch == "arm64" {

@@ -18,13 +18,9 @@ const (
 // tryStagingTransition, which stays in place there. The build-service tester is BuildTester.
 type GroupTester interface {
 	Kind() string
-	// step reads the test of the staging's newest sent push and makes at most one transition.
 	step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error)
 }
 
-// newStagingTester is the tester of a staging that starts now: NewStagingTester where it names the
-// build-service tester and the bot has one, else the GitHub tester. A staging in flight keeps its
-// own tester whatever this says.
 func (b *Bot) newStagingTester() string {
 	if b.NewStagingTester == TesterBuild && b.BuildTester != nil {
 		return TesterBuild
@@ -32,9 +28,6 @@ func (b *Bot) newStagingTester() string {
 	return TesterGitHub
 }
 
-// testerOf is the tester that tests s when it is not the GitHub tester, whose code follows the
-// call in tryStagingTransition. A build staging whose tester the bot no longer has gets a tester
-// that reports that, so the staging stalls under its own tester instead of moving to GitHub's.
 func (b *Bot) testerOf(s Staging) GroupTester {
 	if s.Tester != TesterBuild {
 		return nil

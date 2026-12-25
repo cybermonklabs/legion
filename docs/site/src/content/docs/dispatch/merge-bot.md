@@ -753,6 +753,13 @@ derive infrastructure retry deadlines; the current staging API does not return t
 `GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
 recorded verdict used no base run.
 Roll back the reader before running the down migration that removes `base_runs`.
+Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
+and a restart tests the same commit under that tester. The build-service tester writes each run
+to `merge_bot_build_journal`, one insert-only row per event: each Job's name and run token before
+its create, the manager and worker UIDs, each pod Dispatch saw on the worker and its end, each
+loss, each delete it sent, each delete it refused because the Job was not its own, the evidence a
+result took and the result. `GET /api/v2/merge-bot/staging` returns each staging's `tester` and,
+for each push of a `build` staging, `build`: its Jobs and pods and its `result` with `recorded_at`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the

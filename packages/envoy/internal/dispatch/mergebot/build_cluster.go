@@ -16,10 +16,9 @@ var errBuildTesterMissing = errors.New("dispatch: merge bot: a build-service sta
 
 // BuildJob is a Job as the manager or a worker holds it.
 type BuildJob struct {
-	Name, UID string
-	Labels    map[string]string
-	CreatedAt time.Time
-	// Complete and Failed are the Job's terminal conditions; FailedReason is the Failed reason.
+	Name, UID        string
+	Labels           map[string]string
+	CreatedAt        time.Time
 	Complete, Failed bool
 	FailedReason     string
 }
@@ -28,22 +27,23 @@ type BuildJob struct {
 type BuildWorkload struct {
 	Admitted   bool
 	AdmittedAt time.Time
-	// Cluster is the worker that the Workload names in status.clusterName.
-	Cluster string
+	Cluster    string
 }
 
 // BuildContainerEnd is one container's terminated state.
 type BuildContainerEnd struct {
-	Name     string
-	ExitCode int
-	Message  string
+	Name     string `json:"name"`
+	ExitCode int    `json:"exit_code"`
+	Message  string `json:"message"`
 }
 
 // BuildPod is a pod of a worker Job as Dispatch read it.
 type BuildPod struct {
-	Name, UID, OwnerUID, Phase string
-	// Ended holds each container that has terminated.
-	Ended []BuildContainerEnd
+	Name     string              `json:"name"`
+	UID      string              `json:"uid"`
+	OwnerUID string              `json:"owner_uid"`
+	Phase    string              `json:"phase"`
+	Ended    []BuildContainerEnd `json:"ended"`
 }
 
 func (p BuildPod) end(container string) (BuildContainerEnd, bool) {
@@ -57,12 +57,9 @@ func (p BuildPod) end(container string) (BuildContainerEnd, bool) {
 
 // BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace.
 type BuildManager interface {
-	// CreateJob creates job and returns its UID from the create's answer. ErrBuildNoAnswer says
-	// that the outcome is unknown.
 	CreateJob(ctx context.Context, job json.RawMessage) (string, error)
 	GetJob(ctx context.Context, name string) (BuildJob, bool, error)
 	ListJobs(ctx context.Context, labelKey, labelValue string) ([]BuildJob, error)
-	// DeleteJob deletes the Job name with a precondition on its UID.
 	DeleteJob(ctx context.Context, name, uid string) error
 	Workload(ctx context.Context, jobUID string) (BuildWorkload, bool, error)
 }
@@ -77,8 +74,7 @@ type BuildWorker interface {
 type BuildObject struct {
 	Data       []byte
 	Generation int64
-	// Metadata is the object's custom metadata.
-	Metadata map[string]string
+	Metadata   map[string]string
 }
 
 // BuildBucket reads the run's objects. A generation of 0 reads the newest generation.

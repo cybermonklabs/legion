@@ -27,8 +27,6 @@ func (t *BuildTester) DeleteOwnJob(ctx context.Context, repo, name string) error
 	return nil
 }
 
-// deleteOwn cancels one of a run's Jobs through the same check; a refusal is recorded, not
-// returned, since the run is lost either way.
 func (t *BuildTester) deleteOwn(ctx context.Context, s Staging, push int, name string) (string, error) {
 	return t.deleteJob(ctx, s.Repo, name, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push})
 }

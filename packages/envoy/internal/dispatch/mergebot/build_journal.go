@@ -36,7 +36,17 @@ const (
 	BuildRefusal = "refusal"
 	// BuildResult is the run's result when it reaches one: passed, failed, or none with its reason.
 	BuildResult = "result"
+	// BuildEvidence is one Job's evidence that a result took: its manifest's digest, each object
+	// with its generation and digest, and a part's Bazel exit.
+	BuildEvidence = "evidence"
 )
+
+// BuildObjectRef is one object of a Job's manifest.
+type BuildObjectRef struct {
+	Name       string `json:"name"`
+	Generation int64  `json:"generation"`
+	SHA256     string `json:"sha256"`
+}
 
 // Roles of a build-service Job.
 const (
@@ -47,34 +57,35 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo    string
-	Staging uuid.UUID
-	Push    int
-	Kind    string
-	Job     string
-	Token   string            `json:",omitempty"`
-	Role    string            `json:",omitempty"`
-	Part    int               `json:",omitempty"`
-	Arch    string            `json:",omitempty"`
-	UID     string            `json:",omitempty"`
-	Worker  string            `json:",omitempty"`
-	Pod     *BuildPod         `json:",omitempty"`
-	Reason  string            `json:",omitempty"`
-	Result  string            `json:",omitempty"`
-	Labels  map[string]string `json:",omitempty"`
-	At      time.Time
+	Repo       string
+	Staging    uuid.UUID
+	Push       int
+	Kind       string
+	Job        string
+	Token      string            `json:",omitempty"`
+	Role       string            `json:",omitempty"`
+	Part       int               `json:",omitempty"`
+	Arch       string            `json:",omitempty"`
+	UID        string            `json:",omitempty"`
+	Worker     string            `json:",omitempty"`
+	Pod        *BuildPod         `json:",omitempty"`
+	Reason     string            `json:",omitempty"`
+	Result     string            `json:",omitempty"`
+	Labels     map[string]string `json:",omitempty"`
+	Digest     string            `json:",omitempty"`
+	Objects    []BuildObjectRef  `json:",omitempty"`
+	GroupExit  string            `json:",omitempty"`
+	At         time.Time
+	RecordedAt time.Time `json:"-"`
 }
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
-	// BuildEvents is every event of one run, in the order of their writes.
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
-	// BuildJobEvents is every event that names the Job name, in the order of their writes.
 	BuildJobEvents(ctx context.Context, repo, job string) ([]BuildEvent, error)
 }
 
-// buildJobState is one Job as the journal holds it.
 type buildJobState struct {
 	name, token, role, arch string
 	part                    int
@@ -86,19 +97,17 @@ type buildJobState struct {
 	admittedAt              time.Time
 	worker                  string
 	workerUID               string
-	pods                    map[string]BuildPod // by pod UID, the last state recorded
+	pods                    map[string]BuildPod
 	podOrder                []string
-	ended                   map[string]bool // pod UIDs whose end is recorded
+	ended                   map[string]bool
 	lost                    string
 	deleted                 bool
 }
 
-// buildRunState is one run as the journal holds it.
 type buildRunState struct {
 	jobs  map[string]*buildJobState
 	order []string
-	// lost is the run's first loss, in the order of the journal: the Job and why.
-	lost string
+	lost  string
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -123,7 +132,7 @@ func (r buildRunState) parts() []*buildJobState {
 func foldBuildEvents(events []BuildEvent) buildRunState {
 	r := buildRunState{jobs: map[string]*buildJobState{}}
 	for _, e := range events {
-		if e.Kind == BuildRefusal || e.Kind == BuildResult {
+		if e.Kind == BuildRefusal || e.Kind == BuildResult || e.Kind == BuildEvidence {
 			continue
 		}
 		j := r.jobs[e.Job]

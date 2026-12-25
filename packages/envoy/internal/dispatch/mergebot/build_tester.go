@@ -51,13 +51,11 @@ const (
 
 // BuildRead is a run's state after one step.
 type BuildRead struct {
-	State BuildReadState
-	// Moved says that the step wrote an event or sent a Job.
-	Moved bool
-	// Reason says why the run has no result.
-	Reason string
-	// Failures are the failed parts, for R5.
+	State    BuildReadState
+	Moved    bool
+	Reason   string
 	Failures RunFailures
+	Evidence []BuildEvent
 }
 
 func (t *BuildTester) append(ctx context.Context, s Staging, push int, e BuildEvent) error {
@@ -68,7 +66,6 @@ func (t *BuildTester) append(ctx context.Context, s Staging, push int, e BuildEv
 	return t.Journal.AppendBuildEvent(ctx, e)
 }
 
-// due says whether the run's Jobs are due a read: at most once each Interval.
 func (t *BuildTester) due(s Staging, push int, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -178,6 +175,14 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		tests[target.Label] = target.Test
 	}
 	var failures RunFailures
+	evidenceOf := func(j *buildJobState, trusted buildTrusted) BuildEvent {
+		exit := strings.TrimSpace(string(trusted.objects[BuildExitObject]))
+		return BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
+	}
+	recorded := []BuildEvent{evidenceOf(plan, planEvidence)}
+	for i, j := range parts {
+		recorded = append(recorded, evidenceOf(j, evidence[i]))
+	}
 	for i, j := range parts {
 		planPart := p.Parts[slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })]
 		if j.arch != planPart.Arch {
@@ -195,14 +200,11 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 	}
 	if len(failures.Jobs) > 0 {
-		return BuildRead{State: BuildFailed, Moved: moved, Failures: failures}, nil
+		return BuildRead{State: BuildFailed, Moved: moved, Failures: failures, Evidence: recorded}, nil
 	}
-	return BuildRead{State: BuildPassed, Moved: moved}, nil
+	return BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded}, nil
 }
 
-// launch writes a Job's name and run token in the journal, then creates the Job, then binds the
-// manager Job's UID from the create's answer. A create with no answer is recorded as unknown: a
-// Job of that name and token is then not Dispatch's.
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) error {
 	stem, err := buildJobStem(s, push)
 	if err != nil {
@@ -242,8 +244,6 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	}
 }
 
-// witness reads one Job on the manager and on its worker, records what Dispatch saw, and records
-// the Job lost where it is not the Job that Dispatch created, or where a limit passed.
 func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *buildJobState, now time.Time) (bool, error) {
 	if j.lost != "" {
 		return false, nil
@@ -252,8 +252,6 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason})
 	}
 	if j.unknown || !j.created {
-		// A create that never answered, also one that a restart cut off, is not a confirmed
-		// submission. Dispatch cannot prove who made a Job of that name and token.
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
@@ -386,8 +384,6 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	return moved, nil
 }
 
-// ended says whether a Job ended Complete on the manager. A Job that ended Failed is lost, and
-// witness records it.
 func (t *BuildTester) ended(ctx context.Context, j *buildJobState) (BuildJob, bool, error) {
 	job, found, err := t.Manager.GetJob(ctx, j.name)
 	if err != nil || !found {
@@ -403,8 +399,6 @@ func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*bui
 	return t.abandon(ctx, s, push, jobs, fmt.Sprintf("job %s is lost: %s", j.name, reason))
 }
 
-// abandon ends a run with no result. It cancels each of the run's Jobs that Dispatch created and
-// that has not ended, through the same check as any delete.
 func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*buildJobState, reason string) (BuildRead, error) {
 	for _, j := range jobs {
 		if !j.created || j.unknown || j.deleted {
@@ -424,15 +418,18 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, nil
 }
 
-// step moves a build staging from its run's state: a pass ends it passed, a failure goes to R5,
-// and a run with no result counts as a lost runner, so the same commit runs again under a new
-// push, and the third such end ends the staging (spec, "A run with no result").
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err
 	}
 	if result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]; result != "" {
+		for _, e := range read.Evidence {
+			e.At = dbNow
+			if err := t.append(ctx, s, push.N, e); err != nil {
+				return false, err
+			}
+		}
 		if err := t.append(ctx, s, push.N, BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow}); err != nil {
 			return false, err
 		}
@@ -449,7 +446,6 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	return read.Moved, nil
 }
 
-// endBuildFailure applies R5 to a build-service failure, from the failed parts' evidence.
 func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, failures RunFailures, dbNow time.Time, cache *causeCache) (bool, error) {
 	members := make([]QueueEntry, len(s.Members))
 	for i, m := range s.Members {

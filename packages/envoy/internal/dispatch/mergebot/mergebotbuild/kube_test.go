@@ -28,7 +28,6 @@ func testKube(t *testing.T, h http.HandlerFunc) *Kube {
 func TestBuildKubeCreateWithNoAnswerIsUnknown(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
-		// The connection ends with no answer after the manager took the request.
 		hj, _ := w.(http.Hijacker)
 		conn, _, _ := hj.Hijack()
 		_ = conn.Close()

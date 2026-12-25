@@ -30,7 +30,6 @@ var (
 	buildManifestLine = regexp.MustCompile(`^LEGION_REMOTE_TEST_MANIFEST_SHA256=([0-9a-f]{64})$`)
 )
 
-// buildManifest is run-manifest.json, which a Job's command writes last.
 type buildManifest struct {
 	Pod           string                `json:"pod"`
 	PodUID        string                `json:"pod_uid"`
@@ -40,13 +39,8 @@ type buildManifest struct {
 	Objects       []buildManifestObject `json:"objects"`
 }
 
-type buildManifestObject struct {
-	Name       string `json:"name"`
-	Generation int64  `json:"generation"`
-	SHA256     string `json:"sha256"`
-}
+type buildManifestObject = BuildObjectRef
 
-// buildPlan is the plan Job's plan.json: every target of //... at the commit and its split.
 type buildPlan struct {
 	Commit        string            `json:"commit"`
 	Base          string            `json:"base"`
@@ -68,7 +62,6 @@ type buildPlanPart struct {
 	Targets []string `json:"targets"`
 }
 
-// buildPart is a part Job's part.json: its own listing of //..., its share, its base.
 type buildPart struct {
 	Commit        string            `json:"commit"`
 	Base          string            `json:"base"`
@@ -85,17 +78,12 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// buildTrusted is a Job's objects that Dispatch took as its evidence, by name.
 type buildTrusted struct {
 	manifest buildManifest
 	digest   string
 	objects  map[string][]byte
 }
 
-// buildRunPod is the pod whose run of the command a Job's objects must tie to: for a native Job
-// the pod that its one-shot claim names, for an Arm part, which runs with no claim, the pod
-// whose recorded end is success. Each must be a pod that Dispatch saw on the worker, owned by the
-// worker copy of its own Job, with its end recorded before cleanup.
 func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildPod, string, error) {
 	owned := func(p BuildPod) bool { return j.workerUID != "" && p.OwnerUID == j.workerUID }
 	if j.arch == "arm64" {
@@ -145,11 +133,6 @@ func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildP
 	return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", fields[0]), nil
 }
 
-// trustJob reads a Complete Job's objects and accepts them only where they tie to the pod that
-// Dispatch witnessed: the command container's termination message gives the manifest's digest,
-// the manifest names that pod, the worker Job and the staging commit, and each object that the
-// run needs is in the manifest and read at its generation with its digest (spec, "What counts as
-// a result"). A reason says why the Job is lost.
 func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need, optional []string) (buildTrusted, string, error) {
 	pod, why, err := t.buildRunPod(ctx, j)
 	if err != nil || why != "" {
@@ -229,7 +212,6 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-// checkPlan is why a plan is inconsistent, or "".
 func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
@@ -268,14 +250,11 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 	return ""
 }
 
-// buildTargetResult is one target's result in a part's BEP.
 type buildTargetResult int
 
 const (
 	buildTargetPassed buildTargetResult = iota + 1
 	buildTargetFailed
-	// buildTargetBlocked is a target that a failure kept from building or running: its BEP shows it
-	// aborted, or not built for a failed dependency. It counts with that failure.
 	buildTargetBlocked
 )
 
@@ -302,8 +281,6 @@ type bepTargetEvent struct {
 	} `json:"aborted"`
 }
 
-// bepTargetResults reads each target's result from a BEP in JSON lines: the test summary of a
-// test, the completion of a target, and an aborted target as blocked.
 func bepTargetResults(data []byte) (map[string]buildTargetResult, error) {
 	results := map[string]buildTargetResult{}
 	set := func(label string, r buildTargetResult) {
@@ -347,14 +324,11 @@ func bepTargetResults(data []byte) (map[string]buildTargetResult, error) {
 	return results, sc.Err()
 }
 
-// buildPartOutcome is one consistent part's result.
 type buildPartOutcome struct {
 	failed   []string
 	evidence FailedTargetEvidence
 }
 
-// checkPart reads a trusted part against the plan and against itself. A reason says why it is
-// inconsistent, which leaves the run with no result (plan task t-build-tester, "Ends of a run").
 func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool, objects map[string][]byte) (buildPartOutcome, string) {
 	var own buildPart
 	if err := json.Unmarshal(objects[BuildPartObject], &own); err != nil {

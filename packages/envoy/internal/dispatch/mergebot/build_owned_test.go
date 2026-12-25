@@ -47,7 +47,6 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 		t.Parallel()
 		r, name := own(t)
 		uid := r.jobUID(name)
-		// A run that gives up cancels its Jobs that have not ended, by a delete.
 		r.now = r.now.Add(61 * r.tester.Settings.AdmitLimit / 60)
 		wantNoResult(t, r.read(), "not admitted")
 		if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != name+"/"+uid {

@@ -15,7 +15,7 @@ create table merge_bot_build_journal (
     push integer,
     kind text not null check (kind in (
         'job_intent', 'job_created', 'job_create_unknown', 'job_admitted', 'job_worker',
-        'pod_seen', 'pod_end', 'job_lost', 'job_deleted', 'refusal', 'result'
+        'pod_seen', 'pod_end', 'job_lost', 'job_deleted', 'refusal', 'result', 'evidence'
     )),
     job text not null,
     payload jsonb not null,

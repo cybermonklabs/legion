@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// maxObject bounds one read of a run's object.
 const maxObject = 256 << 20
 
 // Bucket reads a run's objects from one Cloud Storage bucket.

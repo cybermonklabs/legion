@@ -13,15 +13,13 @@ import (
 func TestMergeBotBuildServiceTrust(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T, r *buildRig) BuildRead
-		// passes says the run passes; else want names the reason of a run with no result.
+		name   string
+		run    func(t *testing.T, r *buildRig) BuildRead
 		passes bool
 		want   string
 	}{
 		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead { return r.partsRun(nil) }},
 		{name: "other_job", want: "names worker Job", run: func(t *testing.T, r *buildRig) BuildRead {
-			// The objects name another Job's pod and worker copy.
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.JobUID = "uid-worker-of-another-sender" }}})
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -32,20 +30,17 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			// Dispatch restarts: a new tester reads the same journal. Another sender replaced the Job.
 			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
 			r.mgr.edit(parts[1], func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
 			return r.read()
 		}},
 		{name: "replacement_pod", want: "recorded no end of pod first-pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			// The claim names the first pod; a replacement pod of the same Job published.
 			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{name: "first-pod"}, {publishes: true}}, claim: "first-pod"}})
 		}},
 		{name: "pod_owner_mismatch", want: "did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
 			workerUID := "uid-worker-" + parts[0]
-			// The pod that the worker lists under the Job is owned by another Job.
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil), pods: []runPod{{publishes: true, owner: "uid-another-job"}}})
 			r.wk.mu.Lock()
 			delete(r.wk.pods, workerUID)
@@ -97,8 +92,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "foreign_publication_matching_fields", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			// Another writer stored a coherent manifest first: it names the witnessed pod and worker
-			// Job and the staging commit, with the same objects, and one more field.
 			foreign := func(m buildManifest) []byte {
 				data := mustJSON(m)
 				return append(data[:len(data)-1], []byte(`,"by":"another writer"}`)...)
@@ -111,7 +104,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.run(plan, jobRun{objects: r.planObjects(), afterPublish: func(r *buildRig, job string, m buildManifest) {
-				// Another writer stored the plan output; the plan Job's manifest gives another digest.
 				foreign := r.plan()
 				foreign.Parts[0].Targets, foreign.Parts[1].Targets = foreign.Parts[1].Targets, foreign.Parts[0].Targets
 				data := mustJSON(foreign)
@@ -138,7 +130,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
 			own := r.jobUID(plan)
-			// Between Dispatch's read and its delete, another sender replaces the Job.
 			r.mgr.beforeDelete = func() { r.mgr.edit(plan, func(j *fakeBuildJob) { j.job.UID = "uid-replacement" }) }
 			err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan)
 			if err == nil {
@@ -150,7 +141,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != plan+"/"+own {
 				t.Fatalf("deletes %q, want one with the precondition on Dispatch's UID %s", r.mgr.deletes, own)
 			}
-			// A second try reads the replacement, refuses it and sends no call.
 			r.mgr.beforeDelete = nil
 			if err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan); !errors.Is(err, ErrBuildJobRefused) {
 				t.Fatalf("delete of the replacement: %v, want a refusal", err)

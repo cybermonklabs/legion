@@ -15,8 +15,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Stand-ins for the build service: a manager, a worker, a bucket and the journal.
-
 type fakeBuildJob struct {
 	job      BuildJob
 	workload BuildWorkload
@@ -24,15 +22,13 @@ type fakeBuildJob struct {
 }
 
 type fakeManager struct {
-	mu      sync.Mutex
-	jobs    map[string]*fakeBuildJob
-	uids    int
-	creates []string
-	deletes []string
-	// noAnswer makes a create send the Job and return ErrBuildNoAnswer; refuse refuses it.
+	mu               sync.Mutex
+	jobs             map[string]*fakeBuildJob
+	uids             int
+	creates          []string
+	deletes          []string
 	noAnswer, refuse bool
-	// beforeDelete runs before a delete reaches the stand-in, as a replacement could.
-	beforeDelete func()
+	beforeDelete     func()
 }
 
 func newFakeManager() *fakeManager { return &fakeManager{jobs: map[string]*fakeBuildJob{}} }
@@ -120,14 +116,12 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 	return BuildWorkload{}, false, nil
 }
 
-// put places a Job of another sender on the manager.
 func (m *fakeManager) put(job BuildJob) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jobs[job.Name] = &fakeBuildJob{job: job}
 }
 
-// edit changes the manager's Job name; a Job that Dispatch already deleted is left gone.
 func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -139,7 +133,7 @@ func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 type fakeWorker struct {
 	mu     sync.Mutex
 	copies map[string]BuildJob
-	pods   map[string][]BuildPod // by owner UID
+	pods   map[string][]BuildPod
 }
 
 func newFakeWorker() *fakeWorker {
@@ -167,7 +161,6 @@ type fakeBucket struct {
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
 
-// write stores data as a new generation of object and returns it.
 func (b *fakeBucket) write(object string, data []byte) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -179,7 +172,6 @@ func (b *fakeBucket) write(object string, data []byte) int64 {
 	return b.gen
 }
 
-// replace leaves only a new generation of object, as an overwrite without versioning does.
 func (b *fakeBucket) replace(object string, data []byte) int64 {
 	b.mu.Lock()
 	b.objects[object] = nil
@@ -267,7 +259,6 @@ const (
 var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"template","labels":{"legion-remote-test/run":"template"}},
 "spec":{"template":{"spec":{"containers":[{"name":"test","env":[{"name":"RT_REF","value":"x"},{"name":"RT_RUN","value":"x"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
-// buildRig drives one build-service run against the stand-ins.
 type buildRig struct {
 	t       *testing.T
 	tester  *BuildTester
@@ -359,34 +350,25 @@ func (r *buildRig) plan() buildPlan {
 	return p
 }
 
-// jobRun is how the stand-in cluster runs one Job.
 type jobRun struct {
-	objects map[string][]byte
-	// manifest edits the manifest before it is stored; foreign stores another manifest first.
-	manifest func(*buildManifest)
-	foreign  func(buildManifest) []byte
-	// pods: the pods of the run; each is witnessed while it runs unless hidden.
-	pods []runPod
-	// message gives the command container's termination message from the manifest's digest.
-	message func(digest string) string
-	// otherContainer adds a sidecar whose message carries the digest.
+	objects        map[string][]byte
+	manifest       func(*buildManifest)
+	foreign        func(buildManifest) []byte
+	pods           []runPod
+	message        func(digest string) string
 	otherContainer bool
-	// end is how the manager Job ends: "complete" by default, or "failed:<reason>".
-	end string
-	// afterPublish runs after the objects are stored, before Dispatch reads them.
-	afterPublish func(r *buildRig, job string, m buildManifest)
-	// workerToken overrides the token on the worker's copy.
-	workerToken string
-	// noClaim leaves no one-shot claim; claim names another pod.
-	claim string
+	end            string
+	afterPublish   func(r *buildRig, job string, m buildManifest)
+	workerToken    string
+	claim          string
 }
 
 type runPod struct {
 	name, owner string
-	hidden      bool // the worker never lists it while it runs
-	fails       bool // it ends Failed before publishing
-	endHidden   bool // Kueue deletes it before Dispatch reads its end
-	publishes   bool // its run of the command stores the objects
+	hidden      bool
+	fails       bool
+	endHidden   bool
+	publishes   bool
 }
 
 func (r *buildRig) admit(name string) (workerUID string) {
@@ -400,7 +382,6 @@ func (r *buildRig) admit(name string) (workerUID string) {
 	return workerUID
 }
 
-// run runs Job name on the stand-in cluster through Dispatch's reads, to its end.
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
 	workerUID := r.admit(name)
@@ -494,7 +475,6 @@ func (r *buildRig) run(name string, run jobRun) {
 			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
 		}
 	})
-	// Kueue deletes the worker's copy and its pods seconds after the end.
 	r.wk.mu.Lock()
 	delete(r.wk.pods, workerUID)
 	delete(r.wk.copies, rigWorker+"/"+name)
@@ -522,7 +502,6 @@ func (r *buildRig) planObjects() map[string][]byte {
 	return map[string][]byte{BuildPlanObject: data}
 }
 
-// bepLine is one target's BEP events: "passed", "failed", "build_failed" or "aborted".
 func bepLine(label, result string) string {
 	switch result {
 	case "failed":
@@ -536,8 +515,6 @@ func bepLine(label, result string) string {
 		`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`, label, label)
 }
 
-// partObjects are part i's objects: each target of its share with results[label] ("passed" by
-// default) and Bazel's exit.
 func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[string][]byte {
 	p := r.plan()
 	part := p.Parts[i-1]
@@ -556,7 +533,6 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(strings.Join(bep, "\n") + "\n"), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
 }
 
-// toParts runs the plan Job with plan and gives the part Jobs that the tester then created.
 func (r *buildRig) toParts(plan jobRun) []string {
 	r.t.Helper()
 	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePlan)) != 1 {
@@ -574,7 +550,6 @@ func (r *buildRig) toParts(plan jobRun) []string {
 	return parts
 }
 
-// passedRun runs the plan and each part to a pass, with run applied to the part Job named.
 func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 	r.t.Helper()
 	parts := r.toParts(jobRun{})

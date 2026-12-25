@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// stagingTester is the tester column of a staging: the GitHub tester's unless the bot named the
-// build-service tester.
 func stagingTester(tester string) string {
 	if tester == mergebot.TesterBuild {
 		return mergebot.TesterBuild
@@ -64,6 +62,7 @@ func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]m
 		if e.At.IsZero() {
 			e.At = at
 		}
+		e.RecordedAt = at
 		return e, nil
 	})
 }

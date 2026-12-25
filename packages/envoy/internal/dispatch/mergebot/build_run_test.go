@@ -10,8 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// buildStagings is a stand-in for the staging store's transitions that the build-service tester
-// makes; any other call panics on the nil interface.
 type buildStagings struct {
 	StagingStore
 	ended   []StagingVerdict
@@ -52,7 +50,6 @@ func (r *buildRig) bot() (*Bot, *buildStagings) {
 	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
 }
 
-// stepBot moves the staging through the bot's dispatch to its tester once.
 func (r *buildRig) stepBot(b *Bot) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
@@ -65,7 +62,6 @@ func (r *buildRig) stepBot(b *Bot) {
 	}
 }
 
-// lostRun runs the plan Job to the end that end gives, and reads the run once more.
 func (r *buildRig) lostRun(run jobRun) BuildRead {
 	r.t.Helper()
 	r.read()
@@ -92,11 +88,14 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) {
 			t.Fatalf("the staging ended %v, want passed so that the group lands", stagings.ended)
 		}
+		results, evidence := r.jr.kinds(BuildResult), r.jr.kinds(BuildEvidence)
+		if len(results) != 1 || results[0].Result != "passed" || len(evidence) != 3 || evidence[1].Digest == "" || len(evidence[1].Objects) != 3 || evidence[1].GroupExit != "0 0" {
+			t.Fatalf("results %+v, evidence %+v: want the pass and each Job's manifest recorded", results, evidence)
+		}
 	})
 	t.Run("failed_test_exit0", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		// The command stored a failed test (Bazel exit 3) and its container exited 0: Complete.
 		read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
 		if read.State != BuildFailed || len(read.Failures.Jobs) != 1 {
 			t.Fatalf("state %v (%s), %d failed parts; want a failure of one part", read.State, read.Reason, len(read.Failures.Jobs))
@@ -112,8 +111,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.targets = append(r.targets, buildTarget{Label: "//b:lib"}, buildTarget{Label: "//c:c_test", Test: true})
 		parts := r.toParts(jobRun{})
-		// Part 1 holds //a:a_test and //b:lib: the library failed to build, and the test that needs
-		// it was not built.
 		r.run(parts[0], jobRun{objects: r.partObjects(1, 1, map[string]string{"//b:lib": "build_failed", failedLabel: "aborted"})})
 		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
 		read := r.read()
@@ -199,8 +196,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			wantNoResult(t, read, tc.want)
 			b, stagings := r.bot()
 			r.stepBot(b)
-			// A run with no result keeps every member and runs the same commit again at once,
-			// well within 15 minutes, under a new push.
 			if len(stagings.ended) != 0 || len(stagings.unknown) != 0 || len(stagings.left) != 0 {
 				t.Fatalf("a run with no result ended the staging: %v %v", stagings.ended, stagings.unknown)
 			}
@@ -283,7 +278,6 @@ func TestMergeBotBuildServiceCreate(t *testing.T) {
 	r.mgr.noAnswer = true
 	r.read()
 	plan := r.jobsOf(BuildRolePlan)[0]
-	// Another sender's Job of that name, with the token Dispatch wrote.
 	r.mgr.put(BuildJob{Name: plan, UID: "uid-other-sender", Labels: map[string]string{rigLabel: r.token(plan)}})
 	wantNoResult(t, r.read(), "outcome is unknown")
 	b, stagings := r.bot()
