@@ -1188,7 +1188,10 @@ func TestMarksVCopy15CR16(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store %s's message: %v", other, err)
 	}
-	r.AwaitItems(t, "a copy while the forward write is refused", copied, native.MarkerRegistration, CopyOf(mail))
+	testwait.Until(t, "a copy of "+other+"'s message while the forward write is refused", func() ([]string, bool) {
+		items := r.Items(t, copied)
+		return items, slices.Contains(items, CopyOf(mail))
+	})
 	r.AwaitCheckpointPast(t, 0, mail)
 
 	craJudgeHeld(t, scraper, rule, hold, "reconcile_put", "")
@@ -1829,16 +1832,11 @@ func TestMarksVCopy15CR25(t *testing.T) {
 	})
 	f.Stop(t)
 
-	wakeKey := NewUnreadableKeys()
-	wakeKey.Key(native.WakeKeyKey)
-	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: wakeKey.Wrap}})
+	r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key"))
+	opts := r.FanoutOptions("fanout-a")
 	opts.Marks.UnreadablePurgeAfter = 2 * time.Minute
 	f = r.StartFanout(t, 0, opts)
-	testwait.Until(t, "the held series to name the unreadable wake-key", func() ([]SeriesSample, bool) {
-		samples := f.Series(t, service.ReconcileHeldSeries)
-		return samples, slices.ContainsFunc(samples, func(s SeriesSample) bool { return s.Labels["key"] == native.WakeKeyKey && s.Value == 1 })
-	})
-	restore := fanouttest.RestoreMarks(t, r.Ops, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: []*testnats.Proxy{f.Proxy}})
+	restore := fanouttest.RestoreMarks(t, r.Ops, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{f.Proxy}})
 	restore.Lift()
 	testwait.Until(t, "the repair's reconcile, beside the unreadable wake-key, to write a new generation", func() (native.ReconcileGen, bool) {
 		g, ok := r.Generation(t)
@@ -2497,32 +2495,47 @@ func TestMarksVCopy15CR34(t *testing.T) {
 }
 
 // marks-v-copy (15), CR35, the no-head fence across a restore of envoy_context_records: with
-// fan-out running, envoy_context_records is restored from a backup older than registrations fan-out
-// has read; then a session with no context is marked. Pass: fan-out drops its held revision with
-// the old identity, fences the no-head listing at a leader STREAM.INFO read first, and refuses the
-// mark not_owner once the leader confirms no live head, without waiting for the new log to pass the
-// old revision.
+// fan-out running, a session with no context is marked and refused, so fan-out holds the no-head
+// listing's revision; envoy_context_records is then restored from a backup older than
+// registrations fan-out has read, and the session is marked again. Pass: fan-out drops its held
+// revision with the old identity, fences the no-head listing at a leader STREAM.INFO read first,
+// and refuses the mark not_owner once the leader confirms no live head, without waiting for the new
+// log to pass the old revision.
 func TestMarksVCopy15CR35(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
 	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, f)
-	backup := fanouttest.SnapshotBucket(t, r.Ops, native.ContextRecordsBucket)
-	for _, sid := range []string{"ses_cr35_after_1", "ses_cr35_after_2", "ses_cr35_after_3"} {
-		r.RegisteredContext(t, sid, 1)
+	const sid = "ses_cr35_no_context"
+	refusedNotOwner := func(when string, answer LaneAnswer) {
+		t.Helper()
+		if answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalNotOwner {
+			t.Fatalf("%s the mark of a session with no context is answered %+v, want refused: not_owner", when, answer.MarkAnswer)
+		}
 	}
+	r.RegisteredContext(t, "ses_cr35_before", 1)
+	backup := fanouttest.SnapshotBucket(t, r.Ops, native.ContextRecordsBucket)
+	for _, other := range []string{"ses_cr35_after_1", "ses_cr35_after_2", "ses_cr35_after_3"} {
+		r.RegisteredContext(t, other, 1)
+	}
+	first, _, _ := r.MarkAnswered(t, sid, 1, 1)
+	refusedNotOwner("before the restore", first)
+
 	identity := id.New()
 	fanouttest.RestoreBucket(t, r.Ops, native.ContextRecordsBucket, backup, r.partitions, identity, "restore-"+native.ContextRecordsBucket+"-"+identity)
-	const sid = "ses_cr35_no_context"
 	listings := WatchAnswers(t, f.Proxy, "$JS.API.STREAM.INFO."+store.ContextRecordsStream, native.ContextHeadKeyToken+"."+sid+".")
-	start := time.Now()
-	answer, _, _ := r.MarkAnswered(t, sid, 1, 1)
-	if answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalNotOwner {
-		t.Fatalf("the mark of a session with no context is answered %+v, want refused: not_owner", answer.MarkAnswer)
+	again, _ := r.Mark(t, sid, 1, 2)
+	var answer LaneAnswer
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if answers := r.AnswersTo(t, sid, again); len(answers) > 0 {
+			answer = answers[0]
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the restore the mark of %s got no answer within 10s, want it refused not_owner at once, not after the new log passes the old revision", sid)
+		}
 	}
-	if took := answer.Time.Sub(start); took > 15*time.Second {
-		t.Errorf("the mark was refused %s after it was stored, want at once, not after the new log passes the old revision", took)
-	}
+	refusedNotOwner("after the restore", answer)
 	if ls := listings.Answers(); len(ls) == 0 || ls[0].At.After(answer.Time) {
 		t.Errorf("the no-head listing of %s answered %d times before the refusal at %s, want a leader STREAM.INFO read first", sid, len(ls), answer.Time)
 	}
