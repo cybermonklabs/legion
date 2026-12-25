@@ -1391,7 +1391,21 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
       thread.evaluate((viewport, at) => {
         const pane = viewport.closest("[data-pane=left]");
         const box = pane?.querySelector<HTMLTextAreaElement>("textarea[data-agent-message]");
-        if (!box) throw new Error("probe could not see the retained composer");
+        if (!pane || !box) throw new Error("probe could not see the retained composer");
+        const size = (node: Element) => {
+          const { top, height, width } = node.getBoundingClientRect();
+          return {
+            tag: node.tagName,
+            testId: node.getAttribute("data-testid"),
+            classes: node.getAttribute("class")?.split(" ").slice(0, 8),
+            top, height, width,
+          };
+        };
+        const layout = [];
+        for (let part = viewport.parentElement; part && pane.contains(part); part = part.parentElement) {
+          layout.push({ ...size(part), children: Array.from(part.children, size) });
+        }
+        const form = box.closest("form");
         return {
           at,
           scrollTop: viewport.scrollTop,
@@ -1402,9 +1416,11 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
           inlineMin: box.style.minHeight,
           computedMin: getComputedStyle(box).minHeight,
           viewport: [window.innerWidth, window.innerHeight],
+          layout,
+          composerChildren: form ? Array.from(form.children, size) : null,
         };
       }, stage);
-    console.info("WORKSPACE_GEOMETRY wrap", await readGeometry("before"));
+    console.info("WORKSPACE_GEOMETRY wrap", JSON.stringify(await readGeometry("before")));
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1421,7 +1437,7 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
       await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
     ).toBe(true);
     await expect(turns).toHaveCount(40);
-    console.info("WORKSPACE_GEOMETRY wrap", await readGeometry("after"));
+    console.info("WORKSPACE_GEOMETRY wrap", JSON.stringify(await readGeometry("after")));
     await expectStillOnBody(
       page,
       offsets,
