@@ -6,12 +6,12 @@ It must fail TestALiveOwnerRebuildsInPlaceThroughTheStreamsTailAfterARestore:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -294,7 +294,12 @@
+@@ -316,7 +316,12 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
  	if err != nil {
  		return nil, err
  	}
--	return w.recoverFrom(ctx, streams, tail, read)
-+	rec, err := w.recoverFrom(ctx, streams, tail, read)
+-	return w.recoverFrom(ctx, streams, tail, read, &reached)
++	rec, err := w.recoverFrom(ctx, streams, tail, read, &reached)
 +	// Control rebuild-complete-at-reached: the rebuild in place ends at the source the owner had reached, its committed checkpoint.
 +	if err == nil && rec.OpenRebuild() != nil && read.value != nil {
 +		rec.bound(read.value.SourceSeq)

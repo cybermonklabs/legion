@@ -5,9 +5,9 @@ It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwh
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -645,6 +645,10 @@
- 		if err := r.readBoundary(ctx); err != nil {
- 			return false, err
+@@ -686,6 +686,10 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+ 				go r.awaitBoundary(ctx)
+ 			}
  		}
 +		// Control holds-copies-on-landing: no source is handed while the boundary waits.
 +		if !r.rec.bounded() {

@@ -8,16 +8,14 @@ It must fail TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -394,10 +394,9 @@
+@@ -406,7 +406,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
  	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
  		return seq, err
  	}
+-	owning := max(mw.owning, w.rebuildOwning)
 +	// Control rebuild-settle-from-write-source: a rebuild's write's nonce key settles with the source
 +	// the write names, not past the rebuild's end.
- 	owning := mw.owning
--	if w.rebuildOwning != 0 {
--		owning = w.rebuildOwning
--	}
++	owning := mw.owning
  	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
  		return 0, err
  	}

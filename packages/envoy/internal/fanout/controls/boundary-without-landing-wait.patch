@@ -6,17 +6,17 @@ It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwh
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -684,12 +684,7 @@
- }
- 
- func (r *Rebuilding) readBoundary(ctx context.Context) error {
--	if r.landing != nil {
--		landed, err := r.landing.landed(ctx)
+@@ -774,12 +774,7 @@ func (r *Rebuilding) readBoundary(ctx context.Context, landing **HeadLanding) (u
+ 			*landing = l
+ 		}
+ 	}
+-	if *landing != nil {
+-		landed, err := (*landing).landed(ctx)
 -		if err != nil || !landed {
--			return err
+-			return 0, false, err
 -		}
 -	}
 +	// Control boundary-without-landing-wait: the boundary is read without the landing check.
  	status, err := r.w.owner.h.status(ctx, bus.Stream, "")
  	if err != nil {
- 		return err
+ 		return 0, false, err

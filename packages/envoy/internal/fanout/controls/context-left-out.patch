@@ -6,23 +6,23 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -541,6 +541,7 @@
- 	rec     *Recovery
- 	arm     RebuildArm
- 	landing *HeadLanding
+@@ -581,6 +581,7 @@ type Rebuilding struct {
+ 	arm      RebuildArm
+ 	boundary chan uint64
+ 	reading  atomic.Bool
 +	registered []string
- 	next    uint64
- 	done    bool
+ 	next     uint64
+ 	done     bool
  }
-@@ -576,6 +577,7 @@
+@@ -604,6 +605,7 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
  	if err != nil {
  		return nil, err
  	}
 +	r.registered = registered
+ 	w.setHeld(nil, rec.owning())
  	for i, m := range rec.Gaps {
  		mailboxes := registered
- 		if i+1 == rec.sourceGap {
-@@ -675,8 +677,11 @@
+@@ -721,8 +723,11 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
  			completes = append(completes, m)
  		}
  	}
@@ -34,5 +34,5 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
 +			return false, err
 +		}
  	}
- 	r.w.setHeld(nil)
+ 	r.w.setHeld(nil, 0)
  	r.done = true

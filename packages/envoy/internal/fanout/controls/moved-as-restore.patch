@@ -7,16 +7,7 @@ It must fail TestTheContainmentCutsMovesAreNoRestore in both arms:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -9,7 +9,8 @@
- 	"math"
- 	"slices"
- 	"strings"
- 	"sync"
-+	"time"
- 
- 	"github.com/nats-io/nats.go"
- 	"github.com/nats-io/nats.go/jetstream"
-@@ -43,9 +44,19 @@
+@@ -45,9 +45,19 @@ func (r streamRecords) Read(ctx context.Context, stream string) (listenerwire.Re
  	if err != nil {
  		return listenerwire.RecoveryChain{}, fmt.Errorf("store: read %s's recovery records: %w", stream, err)
  	}

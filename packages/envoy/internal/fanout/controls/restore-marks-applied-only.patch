@@ -8,20 +8,21 @@ It must fail TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -445,13 +445,10 @@
- 	if err != nil {
+@@ -605,14 +605,10 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
  		return nil, err
  	}
+ 	w.setHeld(nil, rec.owning())
 -	for i, m := range rec.Gaps {
 +	for _, m := range rec.Gaps {
  		mailboxes := registered
 -		if i+1 == rec.sourceGap {
 -			if mailboxes, err = w.headMailboxes(ctx, arm, registered); err != nil {
+-				w.setHeld(nil, 0)
 -				return nil, err
 -			}
 -		}
 +		// Control restore-marks-applied-only: the stream_replaced marker of a replaced identity
 +		// goes only into the contexts the partition applied as registered.
  		if err := w.storeIn(ctx, mailboxes, m); err != nil {
+ 			w.setHeld(nil, 0)
  			return nil, err
- 		}

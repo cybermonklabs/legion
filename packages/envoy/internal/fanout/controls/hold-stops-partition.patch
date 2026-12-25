@@ -5,7 +5,7 @@ It must fail each of these tests:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1491,7 +1491,10 @@
+@@ -1621,7 +1621,10 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
  				return stop
  			}
  			if ours {
@@ -16,4 +16,4 @@ It must fail each of these tests:
 +				return nil
  			}
  		case rec != nil:
- 			if p.confirms(cls, known, *rec, src.Seq) {
+ 			if ours {

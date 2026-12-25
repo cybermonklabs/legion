@@ -6,18 +6,15 @@ It must fail TestAHeadValueLandsOnlyByTheLandingRule:
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -703,11 +703,9 @@
- 				}
- 			}
- 		default:
--			l.a.o.log.Warn("the stream refused the owner's sync record; it is put again",
--				"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
--			if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
--				return err
--			}
-+			// Control sync-not-resent-after-refusal: a refused sync is never put again.
-+			<-ctx.Done()
-+			return ctx.Err()
- 		}
+@@ -1051,8 +1051,9 @@ func (l *HeadLanding) sync(ctx context.Context) error {
+ 		l.a.o.log.Warn("the owner's sync record had no answer and is not stored; the landing's next check puts it again",
+ 			"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
+ 	default:
+-		l.a.o.log.Warn("the stream refused the owner's sync record; the landing's next check puts it again",
+-			"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
++		// Control sync-not-resent-after-refusal: a refused sync is never put again.
++		<-ctx.Done()
++		return ctx.Err()
  	}
+ 	return nil
  }
