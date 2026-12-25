@@ -983,6 +983,115 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	}
 }
 
+func TestIssuesPlansKeepsMergeTasksWithTheirOwnWrites(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	write := PlanWrite{
+		ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString()},
+	}
+	build := &[]string{"build"}
+	empty := &[]string{}
+	for _, step := range []struct {
+		name        string
+		at          time.Time
+		version     int
+		task, block string
+		sent, want  *[]string
+		appends     bool
+	}{
+		{"old producer", minute(1), 1, "old", "", nil, nil, true},
+		{"later version unreported", minute(2), 2, "build", "", nil, nil, true},
+		{"stale enrichment", minute(3), 1, "old", "", &[]string{"old"}, nil, false},
+		{"id absent from held tasks", minute(4), 2, "other", "", &[]string{"other"}, nil, false},
+		{"same-version fill", minute(5), 2, "build", "", build, build, true},
+		{"retry", minute(6), 2, "build", "", build, build, false},
+		{"same-version change ignored", minute(7), 2, "build", "", empty, build, false},
+		{"task metadata only", minute(8), 2, "build", uuid.NewString(), nil, build, true},
+		{"newer write omits list", minute(9), 3, "docs", "", nil, nil, true},
+		{"same-time newer write reports no merges", minute(9), 4, "check", "", empty, empty, true},
+	} {
+		write.Document.Version = step.version
+		write.Tasks = []PlanTask{{ID: step.task, BlockID: step.block, Steps: []string{"implementer"}}}
+		write.MergingTasks = step.sent
+		before := len(planLog(t, pool, write.ID))
+		if got := putPlan(t, pool, write, step.at).MergingTasks; !reflect.DeepEqual(got, step.want) {
+			t.Fatalf("%s: merge tasks = %v, want %v", step.name, got, step.want)
+		}
+		if after := len(planLog(t, pool, write.ID)); (after > before) != step.appends {
+			t.Fatalf("%s: appended %d tuples, want any = %t", step.name, after-before, step.appends)
+		}
+	}
+
+	got, err := IssuesPlans(t.Context(), pool, []string{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := got[issue].Versions
+	want := []struct {
+		made    time.Time
+		version int
+		task    string
+		merging *[]string
+	}{
+		{minute(1), 1, "old", nil},
+		{minute(2), 2, "build", nil},
+		{minute(5), 2, "build", build},
+		{minute(8), 2, "build", build},
+		{minute(9), 3, "docs", nil},
+		{minute(9), 4, "check", empty},
+	}
+	if len(versions) != len(want) {
+		t.Fatalf("read %d versions, want %d: %+v", len(versions), len(want), versions)
+	}
+	for i, expected := range want {
+		actual := versions[i]
+		if !actual.Made.Equal(expected.made) || actual.Plan.Document == nil || actual.Plan.Document.Version != expected.version ||
+			len(actual.Plan.Tasks) != 1 || actual.Plan.Tasks[0].ID != expected.task ||
+			!reflect.DeepEqual(actual.Plan.MergingTasks, expected.merging) {
+			t.Errorf("history entry %d = %s made %s with merge tasks %v, want version %d made %s with task %s and merge tasks %v",
+				i, planText(actual.Plan), actual.Made, actual.Plan.MergingTasks, expected.version, expected.made, expected.task, expected.merging)
+		}
+	}
+}
+
+func TestPlanMergingTasksIgnoreAnOlderServersLeftoverAttribute(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := PlanWrite{
+		ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document:     PlanDocument{ArtifactID: uuid.NewString(), Version: 1},
+		Tasks:        []PlanTask{{ID: "a", Steps: []string{"implementer"}}},
+		MergingTasks: &[]string{"a"},
+	}
+	putPlan(t, pool, write, minute(1))
+
+	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (writtenNode, error) {
+		node, _, err := putNode(ctx, tx, nodeWrite{
+			kind: KindPlan, id: write.ID, issue: write.Issue, actor: daemon, at: minute(2),
+			stated: []attribute{
+				{AttributeVersion, 2, "2"},
+				{AttributeTasks, json.RawMessage(`[{"id":"b","steps":["implementer"]}]`), `[{"id":"b","steps":["implementer"]}]`},
+			},
+			replaces: func(map[string]json.RawMessage) ([]string, error) {
+				return []string{AttributeVersion, AttributeTasks}, nil
+			},
+		})
+		return node, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := heldPlan(t, pool, write.ID)
+	if held.Document == nil || held.Document.Version != 2 || held.MergingTasks != nil {
+		t.Fatalf("the old server advanced version 2 without reporting merging tasks, got %+v", held)
+	}
+	write.Document.Version = 2
+	write.Tasks = []PlanTask{{ID: "b", Steps: []string{"implementer"}}}
+	write.MergingTasks = &[]string{"b"}
+	if filled := putPlan(t, pool, write, minute(3)); !reflect.DeepEqual(filled.MergingTasks, &[]string{"b"}) {
+		t.Fatalf("the first report of version 2's merging task did not fill the list: %+v", filled)
+	}
+}
+
 // since and until bound the close: an issue closed at since is listed and one closed at until is
 // not.
 func TestProjectPlansFiltersOnClosedAt(t *testing.T) {

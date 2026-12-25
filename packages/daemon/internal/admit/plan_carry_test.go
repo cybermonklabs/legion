@@ -52,6 +52,7 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 		{name: "the owner's plan", owners: true, want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "owner",
 			PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: 2},
+			MergingTasks: &[]string{"a"},
 			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
