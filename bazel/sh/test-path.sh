@@ -10,9 +10,9 @@ case $1 in
   *) set -- "$PWD/${1#./}" "${@:2}" ;;
 esac
 action_deadline() {
-  local pid=$$ setup='' parent comm='' anchor stat argument started uptime='' now spent
+  local pid=$$ setup='' parent comm='' anchor stat argument started uptime='' now spent ticks_per_second=100
   local -a fields
-  ((BASH_VERSINFO[0] >= 5)) && [[ ${TEST_TIMEOUT:-} =~ ^[1-9][0-9]*$ ]] || return 0
+  [ -z "${LEGION_ACTION_DEADLINE_MS:-}" ] && ((BASH_VERSINFO[0] >= 5)) && [[ ${TEST_TIMEOUT:-} =~ ^[1-9][0-9]*$ ]] || return 0
   while [[ $pid =~ ^[1-9][0-9]*$ ]] && IFS= read -r stat 2>/dev/null <"/proc/$pid/stat"; do
     read -ra fields <<<"${stat##*)}"
     argument=''
@@ -34,10 +34,10 @@ action_deadline() {
   IFS= read -r stat 2>/dev/null <"/proc/$anchor/stat" || return 0
   read -ra fields <<<"${stat##*)}"
   started=${fields[19]:-}
-  read -r uptime _ 2>/dev/null </proc/uptime || return 0
   now=${EPOCHREALTIME/[.,]/}
+  read -r uptime _ 2>/dev/null </proc/uptime || return 0
   [[ $started =~ ^[0-9]+$ && $uptime =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 0
-  spent=$(((10#${uptime/./} - started) * 10))
+  spent=$((10#${uptime/./} * 10 - started * 1000 / ticks_per_second))
   ((spent >= 0 && spent <= TEST_TIMEOUT * 1000)) || return 0
   export LEGION_ACTION_DEADLINE_MS=$((now / 1000 - spent + TEST_TIMEOUT * 1000 - 1000))
 }

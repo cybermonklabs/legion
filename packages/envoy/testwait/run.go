@@ -12,8 +12,6 @@ import (
 
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
-const actionDeadlineVariable = "LEGION_ACTION_DEADLINE_MS"
-
 const watchdogDelay = 2 * time.Second
 
 func init() {
@@ -58,37 +56,30 @@ func ByOuterDeadline(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline, bounded
 }
 
+// Run runs m's tests with go test's alarm (-test.timeout) at the end of bazel/sh/deadline.sh's
+// budget (LEGION_DEADLINE_END) where that comes first. It sets -test.timeout again where that
+// budget does not shorten it: rules_go's test main (patches/rules_go-case-cap.patch) cuts each
+// value set to the flag to what is left until LEGION_ACTION_DEADLINE_MS, so setting it as the
+// tests start keeps the alarm at that stamp after what TestMain did first.
 func Run(m *testing.M) int {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	current := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
-	if span, shorter := runTimeout(current, time.Now()); shorter {
-		if err := flag.Set("test.timeout", span.String()); err != nil {
-			panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", span, err))
-		}
-		current = span
-	}
-	if current > 0 {
-		alarm = time.Now().Add(current)
-	}
+	setAlarm(flag.Lookup("test.timeout").Value)
 	return m.Run()
 }
 
-func runTimeout(current time.Duration, now time.Time) (time.Duration, bool) {
-	end, bounded := ByOuterDeadline(actionDeadline())
-	if !bounded {
-		return current, false
+func setAlarm(timeout flag.Value) {
+	current := timeout.(flag.Getter).Get().(time.Duration)
+	if end, bounded := OuterDeadline(); bounded {
+		current, _ = alarmSpan(current, time.Until(end))
 	}
-	return alarmSpan(current, end.Sub(now))
-}
-
-func actionDeadline() (time.Time, bool) {
-	milliseconds, err := strconv.ParseInt(os.Getenv(actionDeadlineVariable), 10, 64)
-	if err != nil || milliseconds <= 0 {
-		return time.Time{}, false
+	if err := timeout.Set(current.String()); err != nil {
+		panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", current, err))
 	}
-	return time.UnixMilli(milliseconds), true
+	if current = timeout.(flag.Getter).Get().(time.Duration); current > 0 {
+		alarm = time.Now().Add(current)
+	}
 }
 
 var alarm time.Time

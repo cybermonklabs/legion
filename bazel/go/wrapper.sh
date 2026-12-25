@@ -28,12 +28,15 @@
 # $(rootpath) arguments are found.
 #
 # Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
-# deadline's budget (deadline.sh's LEGION_DEADLINE_END, 5 s before its TERM) less one, after what
-# this script and the runner that ran it spent first (the builds dispatch-build-test.sh prepares):
-# rules_go sets the inner's -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come
-# no later than the budget's end, before deadline.sh's TERM; an inner whose TestMain spends more
-# runs its tests through testwait.Run, which shortens the alarm to the budget's end again. At least
-# 1 s, as 0 would turn the alarm off.
+# deadline's budget (deadline.sh's LEGION_DEADLINE_END, 5 s before its TERM or at
+# LEGION_ACTION_DEADLINE_MS where that comes first) less one, after what this script and the runner
+# that ran it spent first (the builds dispatch-build-test.sh prepares): rules_go sets the inner's
+# -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come about the budget's end,
+# before deadline.sh's TERM; an inner whose TestMain spends more runs its tests through
+# testwait.Run, which shortens the alarm to the budget's end again. At least 1 s, as 0 would turn
+# the alarm off. Without deadline.sh, TEST_TIMEOUT stays as Bazel set it: rules_go's test main
+# itself cuts the inner's alarm to LEGION_ACTION_DEADLINE_MS, to the millisecond, which whole
+# seconds counted here would put up to 2 s early.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -115,15 +118,8 @@ if [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-end=${LEGION_DEADLINE_END:-}
-case ${LEGION_ACTION_DEADLINE_MS:-} in
-  ''|0*|*[!0-9]*) ;;
-  *)
-    action_end=$((LEGION_ACTION_DEADLINE_MS / 1000))
-    if [ -z "$end" ] || [ "$action_end" -lt "$end" ]; then end=$action_end; fi ;;
-esac
-if [ -z "$native" ] && [ -n "$end" ]; then
-  left=$((end - $(date +%s) - 1))
+if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 

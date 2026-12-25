@@ -1,5 +1,5 @@
 diff --git a/go/tools/builders/generate_test_main.go b/go/tools/builders/generate_test_main.go
-index 0326b3b..a5ead1c 100644
+index 0326b3b..99aa253 100644
 --- a/go/tools/builders/generate_test_main.go
 +++ b/go/tools/builders/generate_test_main.go
 @@ -166,7 +166,7 @@ func main() {
@@ -11,27 +11,29 @@ index 0326b3b..a5ead1c 100644
  		exitCode := 0
  		if xerr, ok := err.(*exec.ExitError); ok {
  			exitCode = xerr.ExitCode()
-@@ -193,6 +193,7 @@ func main() {
+@@ -193,6 +193,8 @@ func main() {
  	{{end}}
  
  	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
 +	bzltestutil.ForceCaseFraming()
++	bzltestutil.CapTimeoutAtActionDeadline()
  
  	if filter := os.Getenv("TESTBRIDGE_TEST_ONLY"); filter != "" {
  		filters := strings.Split(filter, ",")
 diff --git a/go/tools/bzltestutil/BUILD.bazel b/go/tools/bzltestutil/BUILD.bazel
-index ae93800..4e71ac1 100644
+index ae93800..5e7698e 100644
 --- a/go/tools/bzltestutil/BUILD.bazel
 +++ b/go/tools/bzltestutil/BUILD.bazel
-@@ -3,6 +3,7 @@ load("//go:def.bzl", "go_test", "go_tool_library")
+@@ -3,6 +3,8 @@ load("//go:def.bzl", "go_test", "go_tool_library")
  go_tool_library(
      name = "bzltestutil",
      srcs = [
++        "actiondeadline.go",
 +        "casecap.go",
          "lcov.go",
          "test2json.go",
          "timeout.go",
-@@ -20,6 +21,7 @@ go_tool_library(
+@@ -20,6 +22,7 @@ go_tool_library(
  go_test(
      name = "bzltestutil_test",
      srcs = [
@@ -39,6 +41,63 @@ index ae93800..4e71ac1 100644
          "lcov_test.go",
          "test2json_test.go",
          "wrap_test.go",
+diff --git a/go/tools/bzltestutil/actiondeadline.go b/go/tools/bzltestutil/actiondeadline.go
+new file mode 100644
+index 0000000..57031df
+--- /dev/null
++++ b/go/tools/bzltestutil/actiondeadline.go
+@@ -0,0 +1,51 @@
++package bzltestutil
++
++import (
++	"flag"
++	"fmt"
++	"os"
++	"strconv"
++	"time"
++)
++
++const actionDeadlineVariable = "LEGION_ACTION_DEADLINE_MS"
++
++type actionDeadline struct {
++	flag.Value
++	end time.Time
++}
++
++func (d actionDeadline) Get() any { return d.Value.(flag.Getter).Get() }
++
++func (d actionDeadline) Set(value string) error {
++	if err := d.Value.Set(value); err != nil {
++		return err
++	}
++	left := max(time.Until(d.end).Truncate(time.Millisecond), time.Millisecond)
++	if timeout := d.Get().(time.Duration); timeout > 0 && timeout <= left {
++		return nil
++	}
++	return d.Value.Set(left.String())
++}
++
++// CapTimeoutAtActionDeadline ends go test's alarm no later than LEGION_ACTION_DEADLINE_MS, the
++// epoch milliseconds that Legion's bazel/sh/test-path.sh exports 1 s before Bazel's TERM. Call it
++// once the testing flags exist and before -test.timeout is set: it cuts the flag's value, and each
++// value set to it later (from TEST_TIMEOUT, the command line or a TestMain), to what is left until
++// then, to the millisecond, as it is set. An unset or empty variable sets no cap, and a value that
++// is not decimal digits with no sign and no leading zero panics before a test runs.
++func CapTimeoutAtActionDeadline() {
++	value := os.Getenv(actionDeadlineVariable)
++	if value == "" {
++		return
++	}
++	milliseconds, err := strconv.ParseInt(value, 10, 64)
++	if err != nil || value[0] < '1' || value[0] > '9' {
++		panic(fmt.Sprintf("bzltestutil: %s=%q is not epoch milliseconds: decimal digits with no sign and no leading zero", actionDeadlineVariable, value))
++	}
++	timeout := flag.Lookup("test.timeout")
++	timeout.Value = actionDeadline{timeout.Value, time.UnixMilli(milliseconds)}
++	if err := timeout.Value.Set(timeout.Value.String()); err != nil {
++		panic(err)
++	}
++}
 diff --git a/go/tools/bzltestutil/caprunner/BUILD.bazel b/go/tools/bzltestutil/caprunner/BUILD.bazel
 new file mode 100644
 index 0000000..287d0b2

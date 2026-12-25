@@ -13,12 +13,18 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 lead=5
-budget=$((seconds > lead ? seconds - lead : 1))
 now=$(date +%s)
-if [[ ${LEGION_ACTION_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] && ((LEGION_ACTION_DEADLINE_MS / 1000 - now < budget)); then
-  budget=$((LEGION_ACTION_DEADLINE_MS / 1000 - now))
-  budget=$((budget > 1 ? budget : 1))
+budget=$((seconds - lead))
+stamp=${LEGION_ACTION_DEADLINE_MS:-}
+if [ -n "$stamp" ]; then
+  if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
+    echo "deadline.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
+    exit 2
+  fi
+  left=$((stamp / 1000 - now))
+  budget=$((left < budget ? left : budget))
 fi
+budget=$((budget > 1 ? budget : 1))
 export TEST_TIMEOUT=$budget
 LEGION_DEADLINE_END=$((now + budget))
 export LEGION_DEADLINE_END

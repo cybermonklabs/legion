@@ -3,9 +3,12 @@ body: |-
   A Go test label with no `deadline` prints its timeout dump before Bazel's TERM, also when the
   time before its service runner started was long. `bazel/sh/test-path.sh` exports
   `LEGION_ACTION_DEADLINE_MS`, 1 s before Bazel's TERM, counted from the start of the runner that
-  started `test-setup.sh` (linux-sandbox or process-wrapper). `testwait.Run` puts the alarm at the
-  earlier of it and `LEGION_DEADLINE_END`, to the millisecond, and `bazel/go/wrapper.sh` and
-  `bazel/sh/deadline.sh` take the earlier of the two for `TEST_TIMEOUT`.
+  started `test-setup.sh` (linux-sandbox or process-wrapper), and keeps a value already set. Every
+  Go test binary that rules_go builds, with a TestMain or without one, takes go test's alarm there,
+  to the millisecond: its test main cuts `-test.timeout` to the time left, and `testwait.Run` sets
+  the flag again as its tests start. `bazel/sh/deadline.sh` ends its budget there where that comes
+  first. A stamp that is not decimal digits with no sign and no leading zero fails the test before
+  it runs.
 time: 2026-12-24T16:55:38Z
 custom:
   Issue: INFRA-8088

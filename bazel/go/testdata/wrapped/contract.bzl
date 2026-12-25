@@ -57,6 +57,8 @@ def wrapper_contract_tests():
     go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0)
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
     go_test(name = "no_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestToolWithoutDeadline"), check = ":check", env = _USER_ENV, target_compatible_with = _LINUX, tools = ["go"])
+    go_test(name = "action_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestAlarmAtTheActionDeadline"), target_compatible_with = _LINUX)
+    go_test_part(name = "action_deadline_form_test", of = "action_deadline_test", args = _run("TestActionDeadlineForm"))
 
     for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 45)]:
         go_test(

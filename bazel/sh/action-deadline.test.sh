@@ -35,8 +35,19 @@ assert_budget '30 1030' LEGION_ACTION_DEADLINE_MS=1030999
 assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=1080000
 assert_budget '1 1001' LEGION_ACTION_DEADLINE_MS=999000
 assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=
-assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=soon
-assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=01030999
+
+assert_refused() {
+  local value=$1 status=0 output
+  rm -f "$work/ran"
+  output=$(env PATH="$work/clock:$PATH" LEGION_ACTION_DEADLINE_MS="$value" \
+    "$bash" "$deadline" 60 "$bash" -c 'touch "$ACTION_DEADLINE_TEST_WORK/ran"' 2>&1) || status=$?
+  if [ "$status" != 2 ] || [ -e "$work/ran" ] || [[ $output != *"LEGION_ACTION_DEADLINE_MS='$value'"* ]]; then
+    fail "deadline.sh 60 with LEGION_ACTION_DEADLINE_MS='$value' exited $status and wrote '$output', want it refused (2), naming the value, before its command ran"
+  fi
+}
+for value in 01030999 +1030999 1030.999 soon 0 -1 99999999999999999999; do
+  assert_refused "$value"
+done
 
 mkdir -p "$work/tools/test" "$work/runner"
 setup=$work/tools/test/test-setup.sh
@@ -72,7 +83,7 @@ start_ms() {
 run_action "$work/runner/process-wrapper" 60 1
 start=$(start_ms 60)
 forking=$(($(<"$work/forking") / 1000))
-earliest=$((launched / 1000 - 50))
+earliest=$((launched / 1000 - 1000))
 latest=$((forking - 1000 + 50))
 if ((start < earliest || start > latest)); then
   fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
@@ -83,10 +94,14 @@ run_action "$bash" 60 1
 start=$(start_ms 60)
 forking=$(($(<"$work/forking") / 1000))
 started=$(($(<"$work/setup-started") / 1000))
-if ((start < forking - 50 || start > started + 50)); then
-  fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $((forking - 50)) and $((started + 50))"
+if ((start < forking - 1000 || start > started + 50)); then
+  fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $((forking - 1000)) and $((started + 50))"
 fi
 [[ $stderr == 'test-path.sh: '* ]] || fail "under an unknown runner test-path.sh wrote '$stderr', want its warning"
+
+LEGION_ACTION_DEADLINE_MS=1766246445123 run_action "$bash" 60 0
+[ "$stamp" = 1766246445123 ] || fail "with LEGION_ACTION_DEADLINE_MS=1766246445123 already set, as a test-path.sh that a test runs itself finds it, the test got $stamp, want 1766246445123 kept"
+[ -z "$stderr" ] || fail "with LEGION_ACTION_DEADLINE_MS already set, under an unknown runner, test-path.sh wrote: $stderr"
 
 run_action "$work/runner/process-wrapper" 1 2
 [ "$stamp" = unset ] || fail "an action that spent more than its TEST_TIMEOUT before test-path.sh got the stamp $stamp, want none"

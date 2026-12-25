@@ -112,22 +112,90 @@ func TestFullDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LEGION_DEADLINE_END: %v", err)
 	}
-	left := end - time.Now().Unix() - 1
+	now := time.Now().Unix()
+	left := end - now - 1
 	timeout, err := strconv.ParseInt(os.Getenv("TEST_TIMEOUT"), 10, 64)
 	if err != nil {
 		t.Fatalf("TEST_TIMEOUT: %v", err)
 	}
+	least, why := int64(40), "which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 39"
+	stamp, err := strconv.ParseInt(os.Getenv("LEGION_ACTION_DEADLINE_MS"), 10, 64)
+	stamped := err == nil
+	if byStamp := stamp/1000 - now - 1; stamped && byStamp < least {
+		least, why = byStamp, "the whole seconds left until LEGION_ACTION_DEADLINE_MS less one, which comes before the part's own deadline"
+	}
 	switch {
 	case timeout > 44:
 		t.Fatalf("TEST_TIMEOUT = %d, want at most 44, the 45 s budget of the part's 50 s deadline less one", timeout)
-	case timeout < 40:
-		t.Fatalf("TEST_TIMEOUT = %d, want 40 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 39", timeout)
+	case timeout < least:
+		t.Fatalf("TEST_TIMEOUT = %d, want %d or more, %s", timeout, least, why)
 	case timeout < left:
 		t.Fatalf("TEST_TIMEOUT = %d, want at least %d, the whole seconds left until LEGION_DEADLINE_END less one", timeout, left)
 	}
-	if got, want := flag.Lookup("test.timeout").Value.String(), (time.Duration(timeout) * time.Second).String(); got != want {
-		t.Fatalf("Go timeout = %q, want %q, from TEST_TIMEOUT", got, want)
+	got, want := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration), time.Duration(timeout)*time.Second
+	if got > want || got < want && !stamped {
+		t.Fatalf("Go timeout = %s, want %s, from TEST_TIMEOUT, or less where LEGION_ACTION_DEADLINE_MS comes first", got, want)
 	}
+}
+
+func TestAlarmAtTheActionDeadline(t *testing.T) {
+	stamp, err := strconv.ParseInt(os.Getenv("LEGION_ACTION_DEADLINE_MS"), 10, 64)
+	if err != nil {
+		t.Fatalf("LEGION_ACTION_DEADLINE_MS: %v", err)
+	}
+	end := time.UnixMilli(stamp)
+	deadline, bounded := t.Deadline()
+	switch {
+	case !bounded:
+		t.Fatalf("the test binary has no alarm; want it at LEGION_ACTION_DEADLINE_MS, %s", end.UTC().Format(time.RFC3339Nano))
+	case !deadline.After(end.Add(-time.Millisecond)):
+		t.Fatalf("the alarm comes at %s, %s before LEGION_ACTION_DEADLINE_MS; want it there, to the millisecond", deadline.UTC().Format(time.RFC3339Nano), end.Sub(deadline))
+	case !deadline.Before(end.Add(time.Second)):
+		t.Fatalf("the alarm comes at %s, %s past LEGION_ACTION_DEADLINE_MS; want it there", deadline.UTC().Format(time.RFC3339Nano), deadline.Sub(end))
+	}
+}
+
+func TestActionDeadlineForm(t *testing.T) {
+	for _, value := range []string{"01030999", "+1030999", "1030.999", "soon", "0", "-1", "99999999999999999999"} {
+		output, code := runWithActionDeadline(t, value, true, "-test.list=.")
+		if want := "LEGION_ACTION_DEADLINE_MS=" + strconv.Quote(value); code != 2 || !strings.Contains(output, want) {
+			t.Errorf("the test binary with LEGION_ACTION_DEADLINE_MS=%q exited %d: %s; want it refused (2), naming %s", value, code, output, want)
+		}
+	}
+	later := strconv.FormatInt(time.Now().Add(30*time.Second).UnixMilli(), 10)
+	for _, run := range []struct {
+		what, stamp string
+		timeout     bool
+		args        []string
+	}{
+		{"an empty stamp, which is none", "", true, []string{"-test.list=."}},
+		{"-test.timeout=1h", later, true, []string{"-test.run=^TestAlarmAtTheActionDeadline$", "-test.timeout=1h"}},
+		{"no TEST_TIMEOUT and no -test.timeout", later, false, []string{"-test.run=^TestAlarmAtTheActionDeadline$"}},
+	} {
+		if output, code := runWithActionDeadline(t, run.stamp, run.timeout, run.args...); code != 0 {
+			t.Errorf("the test binary with LEGION_ACTION_DEADLINE_MS=%q and %s exited %d: %s; want 0", run.stamp, run.what, code, output)
+		}
+	}
+}
+
+func runWithActionDeadline(t *testing.T, stamp string, timeout bool, args ...string) (string, int) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Env = []string{"LEGION_ACTION_DEADLINE_MS=" + stamp}
+	for _, variable := range os.Environ() {
+		if name, _, _ := strings.Cut(variable, "="); name != "LEGION_ACTION_DEADLINE_MS" && (timeout || name != "TEST_TIMEOUT") {
+			cmd.Env = append(cmd.Env, variable)
+		}
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return string(output), cmd.ProcessState.ExitCode()
 }
 
 func TestServicesTools(t *testing.T) {
