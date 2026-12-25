@@ -84,6 +84,10 @@ func heldBehindReceipt(gap cievents.Gap) bool {
 	return gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != ""
 }
 
+func heldBehindAnyReceipt(gap cievents.Gap) bool {
+	return gap.Reason == cievents.GapCICopyNotApplied
+}
+
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
@@ -116,7 +120,7 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, h backfillHead, answ
 		return 0, err
 	}
 	switch {
-	case !head.Known && answered == 0 && !failed && !slices.ContainsFunc(head.Missing, heldBehindReceipt):
+	case !head.Known && answered == 0 && !failed && !slices.ContainsFunc(head.Missing, heldBehindAnyReceipt):
 		return backfillNoCI, nil
 	case !head.Known:
 		return backfillNotWhole, nil
