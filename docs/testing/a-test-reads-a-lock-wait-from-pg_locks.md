@@ -21,4 +21,6 @@ The other `storetest` helpers that read a lock wait name their backends too:
 
 - `storetest.HoldsTransactionID` reports whether one backend holds a transaction id.
 
-- `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_waits_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.
+- `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_queue_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.
+  The runner holds the migration key, session-level, on the connection it applies a migration on, for as long as that migration waits for a lock, and no other session of a test's database holds it.
+  A second session that asks for a row the holder has locked waits on the first waiter's tuple lock, so `pg_blocking_pids` names the first waiter and not the holder; `waitingBehind` walks the queue past it.
