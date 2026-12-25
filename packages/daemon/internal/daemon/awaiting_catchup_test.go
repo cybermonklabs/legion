@@ -169,7 +169,7 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	if err := w.catchUpAwaiting(testwait.Context(t)); err != nil {
 		return err
 	}
-	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.engine, w.admission)
+	settleOwedPasses(t, w.pool, w.engine, w.admission)
 	return nil
 }
 

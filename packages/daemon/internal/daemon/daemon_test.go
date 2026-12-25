@@ -2350,7 +2350,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
 		return true
 	}
-	if serveFixtureRank(t, w, r, project, nil) {
+	if serveFixtureRankOrder(t, w, r, project, nil) {
 		return true
 	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&

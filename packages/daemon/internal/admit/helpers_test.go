@@ -458,6 +458,5 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	drainRank(t, pool, admission)
 	return refused
 }

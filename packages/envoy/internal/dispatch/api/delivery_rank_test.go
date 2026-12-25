@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -442,4 +443,76 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 	requirePublishedOrder(t, handler, database, "the start of "+c, "CORE", 1, a, b, c)
 	patchRankOrderIssue(t, handler, b, map[string]any{"status": "done"})
 	requirePublishedOrder(t, handler, database, "the close of "+b, "CORE", 2, a, c)
+}
+
+// A board move takes its project's board-rank lock before the issues' owner locks and the owner
+// lock of the project whose committed order it publishes, and a create takes the board-rank lock
+// before its project's owner lock. A create beside a move waiting for an issue's owner lock so
+// waits at the board-rank lock holding no lock the move needs, and both land, the move publishing
+// the new order.
+func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n")
+	anchor, moving := keys[0], keys[1]
+	seedExec(t, database, "both to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context())
+	if err := store.LockOwner(t.Context(), gate, store.IssueOwner(moving)); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+			"rank": map[string]string{"before": anchor},
+		}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 1)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
+		}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 2)
+	if err := gate.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK && response.Code != http.StatusCreated {
+			t.Errorf("a create beside a board move of its project: %d %s", response.Code, response.Body.String())
+		}
+	}
+	requirePublishedOrder(t, handler, database, "the board move of "+moving+" above "+anchor, "CORE", 1, moving, anchor)
+}
+
+// A project's Legion daemon reads its project's committed order on its own broker token, which
+// proves legion-daemon:<project>, names the project and holds legion-status, as it reads the
+// project's issues; the shared agent token reads it too.
+func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": brokerTestProject}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", brokerTestProject, created.Code, created.Body.String())
+	}
+	issue := createdIssue(t, "file an issue of the order", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "An issue that waits for a slot", "force": true,
+	})).Key
+	seedExec(t, rig.database, "the issue to do", `update issues set status = 'todo' where key = $1`, issue)
+	const daemonToken = "the-daemons-broker-token"
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(caller.jkt, brokerTestProject))
+	path := "/api/v2/projects/" + brokerTestProject + "/rank-order"
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the daemon's broker token": rig.serve(caller.presenting(t, http.MethodGet, path, daemonToken, nil)),
+		"the shared agent token":    bearerRequest(t, rig.handler, http.MethodGet, path, nil),
+	} {
+		requireTaken(t, name+"'s read of "+brokerTestProject+"'s committed order", response, http.StatusOK)
+		read := decodeBody[projectRankOrderAnswer](t, response)
+		if read.Project != brokerTestProject || !slices.Equal(read.Keys, []string{issue}) {
+			t.Errorf("%s read %+v, want project %s and keys [%s]", name, read, brokerTestProject, issue)
+		}
+	}
 }

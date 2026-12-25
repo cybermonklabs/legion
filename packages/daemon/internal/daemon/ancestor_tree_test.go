@@ -390,7 +390,7 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 	if _, err := intake.ApplyFact(context.Background(), l.pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, l.engine, l.admit); err != nil {
 		l.t.Fatalf("apply the event of %s: %v", event.Key, err)
 	}
-	drainFixtureRank(l.t, l.pool, l.admit, l.client, l.engine, l.admit)
+	settleOwedPasses(l.t, l.pool, l.engine, l.admit)
 	return prepared
 }
 

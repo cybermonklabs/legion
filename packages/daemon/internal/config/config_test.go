@@ -2110,6 +2110,11 @@ func TestLoadRefuses(t *testing.T) {
 			want: "unknown key prot",
 		},
 		{
+			name: "the removed blocker_merge_ends_wait",
+			body: minimalFile + "blocker_merge_ends_wait: true\n",
+			want: "unknown key blocker_merge_ends_wait",
+		},
+		{
 			name: "an unknown runtime name",
 			body: minimalFile + "runtime: docker\n",
 			want: "runtime must be 'tmux' or 'kubernetes'",

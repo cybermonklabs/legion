@@ -715,7 +715,7 @@ func (l *keptLog) mark() int {
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(waits)})
 	}); err != nil {
 		r.fatalf("mirror what Dispatch says of %s: %v", key, err)
 	}
@@ -1272,7 +1272,7 @@ func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	blocked := r.mirroredBlockers(member.key)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
+			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Unmet: blocked, UnmetKnown: true, HandedOver: true,
 			DaemonActor: true},
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
@@ -1380,7 +1380,7 @@ func (r *keptRun) adoptQueued() {
 	seq := r.queued.issue.LastDispatchSeq + 1
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
 		intake.DispatchIssue{Key: keptQueued, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Blockers: []string{keptBlocker},
+			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Unmet: []string{keptBlocker}, UnmetKnown: true,
 			HandedOver: true},
 		r.engine, r.admission); err != nil {
 		r.fatalf("apply the person's re-parenting of %s under %s: %v", keptQueued, target.key, err)

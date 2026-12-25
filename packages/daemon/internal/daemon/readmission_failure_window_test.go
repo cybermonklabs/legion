@@ -98,7 +98,7 @@ func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
 	r.moved(r.root.Key, "", "todo")
-	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 func (r *todoMoveRig) onTheStore() *todoMoveRig {

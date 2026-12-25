@@ -144,7 +144,7 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 					t.Fatalf("deleting the kept review cleared its hold = %t, error %v", cleared, err)
 				}
 			}
-			decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)
+			decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,7 +271,7 @@ func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	delivery := newDelivery(t, consumer, subject, data, 100, now).deliveredAgain(30)
 	metadata, _ := delivery.Metadata()
-	decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)
+	decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data)
 	if err != nil {
 		t.Fatal(err)
 	}

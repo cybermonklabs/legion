@@ -33,8 +33,7 @@ func TestAWaitingParentStandsInBlockedWithItsOpenChildrenAlone(t *testing.T) {
 	}{
 		{name: "its open children alone hold it", mirror: children},
 		{name: "a blocked_by link holds it as well", mirror: append(slices.Clone(children),
-			record.DispatchIssueRow{Key: parent, Project: "LEGION", Status: "in_progress", Blockers: []string{blocker}},
-			record.DispatchIssueRow{Key: blocker, Project: "LEGION", Status: "todo"})},
+			record.DispatchIssueRow{Key: parent, Project: "LEGION", Status: "in_progress", Unmet: []string{blocker}, UnmetKnown: true})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := projectionStore{

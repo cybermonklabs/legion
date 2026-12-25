@@ -2,7 +2,6 @@ package blockers
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -14,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
+func TestJudgeLineOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -37,37 +36,62 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: other, Index: 0, AdmittedAt: now.Add(-time.Hour)}); err != nil {
 			t.Fatalf("put the slot of %s: %v", other, err)
 		}
-		decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone, ReadAt: now.Add(-time.Minute),
-			Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{second, first}}}, Holders: []record.RankHolder{},
-			First: second, Waiting: []string{first, second}}
-		if err := records.PutRankState(ctx, tx, testProject, record.RankState{Decision: &decision}); err != nil {
-			t.Fatalf("put the rank state: %v", err)
+		for _, key := range []string{first, second} {
+			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject, Seq: 1,
+				Status: record.Carry("todo"), Unmet: record.Carry([]string{})}); err != nil {
+				t.Fatalf("mirror %s: %v", key, err)
+			}
 		}
 	})
+	judge := func(label string) []string {
+		t.Helper()
+		var keys []string
+		inTx(t, pool, func(tx pgx.Tx) {
+			issues, err := records.LiveIssues(ctx, tx, testProject)
+			if err != nil {
+				t.Fatalf("list the issues of %s: %v", testProject, err)
+			}
+			slots, err := records.Slots(ctx, tx)
+			if err != nil {
+				t.Fatalf("list the slots: %v", err)
+			}
+			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+			if err != nil {
+				t.Fatalf("read the line's facts: %v", err)
+			}
+			_, _, line, _, err := JudgeLine(ctx, tx, records, testProject, issues, record.OwnSlots(issues, slots), facts, nil, now)
+			if err != nil {
+				t.Fatalf("judge the line of %s: %v", testProject, err)
+			}
+			for i, entry := range line {
+				if entry.PartPlace != i+1 {
+					t.Errorf("%s: %s stands at place %d of its part, want %d", label, entry.Issue.Key, entry.PartPlace, i+1)
+				}
+				keys = append(keys, entry.Issue.Key)
+			}
+		})
+		return keys
+	}
+	if got, want := judge("no order"), []string{first, second}; !slices.Equal(got, want) {
+		t.Fatalf("the line with no committed order = %v, want %v by key", got, want)
+	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, nil, now)
-		if err != nil {
-			t.Fatalf("judge what %s waits on: %v", testProject, err)
-		}
-		if !facts.RankCurrent {
-			t.Errorf("the decision is not current (%q), want it current: %s's slot is no holder of %s", facts.RankReason, other, testProject)
-		}
-		waiting := make([]string, len(line))
-		for i, entry := range line {
-			waiting[i] = entry.Issue.Key
-		}
-		if want := []string{second, first}; !slices.Equal(waiting, want) {
-			t.Errorf("the line = %v, want %v in the decision's order", waiting, want)
+		if err := records.PutRankOrder(ctx, tx, testProject, 1, []string{second, first}); err != nil {
+			t.Fatalf("put the committed order: %v", err)
 		}
 	})
+	if got, want := judge("the committed order"), []string{second, first}; !slices.Equal(got, want) {
+		t.Errorf("the line = %v, want %v in Dispatch's committed order", got, want)
+	}
 }
 
-func TestWaitedOnRefreshesProvisionalLinksEvenWhileDone(t *testing.T) {
+func TestWaitedOnNamesOnlyTheOpenChildrenOfStartedParents(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), migratedPool(t)
 	now := time.Unix(100, 0).UTC()
-	records := record.NewStoreWithBlockerMerges(testProject, time.Minute, func() time.Time { return now })
-	const first, second, blocker, closed, final, open = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6"
+	records := record.NewStore()
+	const first, second, blocker, child, doneChild = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5"
+	var reads WaitReads
 	inTx(t, pool, func(tx pgx.Tx) {
 		check := func(err error) {
 			t.Helper()
@@ -82,39 +106,24 @@ func TestWaitedOnRefreshesProvisionalLinksEvenWhileDone(t *testing.T) {
 			check(err)
 			check(records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: i, AdmittedAt: now}))
 			check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject,
-				Seq: 1, Status: record.Carry(issue.Status), Blockers: record.Carry([]string{blocker, closed, final, open})}))
-			_, err = records.AcceptBlockerMerges(ctx, tx, key, 1, "done", []string{blocker})
-			check(err)
-			_, err = records.AcceptBlockerMerges(ctx, tx, key, 1, "merge", []string{final})
-			check(err)
+				Seq: 1, Status: record.Carry(issue.Status), Unmet: record.Carry([]string{blocker})}))
 		}
-		mirror := func(key string, seq int64, status string) {
-			t.Helper()
-			check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject,
-				Seq: seq, Status: record.Carry(status)}))
+		for _, reading := range []record.DispatchReading{
+			{Key: blocker, Project: testProject, Seq: 1, Status: record.Carry("in_progress"), Unmet: record.Carry([]string{})},
+			{Key: child, Project: testProject, Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(first), Unmet: record.Carry([]string{})},
+			{Key: doneChild, Project: testProject, Seq: 1, Status: record.Carry(record.DoneStatus), Parent: record.Carry(second),
+				Unmet: record.Carry([]string{})},
+		} {
+			check(records.PutDispatchIssue(ctx, tx, reading))
 		}
-		mirror(blocker, 1, record.DoneStatus)
-		mirror(closed, 1, record.DoneStatus)
-		mirror(final, 1, "in_progress")
-		mirror(open, 1, "in_progress")
-		want := map[string][]string{blocker: {first, second}, open: {first, second}}
-		assertReads := func(readMerges bool, label string) {
-			t.Helper()
-			reads, err := WaitedOn(ctx, tx, records, testProject, nil, now, readMerges)
-			check(err)
-			if !readMerges {
-				if len(reads.MergeReads) != 0 {
-					t.Errorf("%s: switch off requested %v", label, reads.MergeReads)
-				}
-				return
-			}
-			if !maps.EqualFunc(reads.MergeReads, want, slices.Equal[[]string]) {
-				t.Errorf("%s: merge reads = %v, want %v", label, reads.MergeReads, want)
-			}
-		}
-		assertReads(true, "done blocker")
-		mirror(blocker, 2, "in_progress")
-		assertReads(true, "reopened blocker")
-		assertReads(false, "switch off")
+		var err error
+		reads, err = WaitedOn(ctx, tx, records, testProject, nil, now)
+		check(err)
 	})
+	if want := []string{child}; !slices.Equal(reads.IssueKeys, want) {
+		t.Errorf("the tick reads issues %v, want %v: the open child of a started parent, and no blocker Dispatch already judges", reads.IssueKeys, want)
+	}
+	if want := []string{first, second}; !slices.Equal(reads.ParentKeys, want) {
+		t.Errorf("the tick reads the children of %v, want %v", reads.ParentKeys, want)
+	}
 }

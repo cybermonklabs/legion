@@ -332,9 +332,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	var wasDone bool
 	if dependencyWrite || input.Status != nil || input.Rank != nil {
-		if err := tx.QueryRow(ctx, `select project_key, status = 'done' from issues where key = $1`, key).Scan(&project, &wasDone); err != nil {
+		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
@@ -344,7 +343,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
-		case input.Status != nil:
+		case input.Status != nil || input.Rank != nil:
 			if err := shareDeploymentIssueDependencies(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -409,8 +408,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	movesDone := input.Status != nil && closes != wasDone
-	if movesDone {
+	// A status write can move the issue to or from done, which tells each issue it blocks
+	// (issue.eligibility_changed): their owners are taken here with the issue's own, in one lock
+	// order, and not after it, which would wait for a writer of one of them that waits for this
+	// issue (TestABlockerCloseDoesNotDeadlockWithABoardMoveOfItsDependentBesideIt). The shared
+	// dependency lock keeps the set as read here until the write commits.
+	if input.Status != nil {
 		blocked, err := readDependents(ctx, tx, []string{key}, false)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -419,7 +422,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, movesDone && !closes, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, input.Status != nil && !closes, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -690,6 +693,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	// The projects whose committed delivery-rank order the write can move take their owner locks
+	// here, after the issues' and before the project controller's row, which a create and a
+	// controller publication take after a project's owner (queueRankOrderChanges appends on them).
+	// The dependency lock keeps the links this reads as they stand until the write commits.
+	var rankProjects []string
+	if statusChanged || input.Rank != nil || waitsProvided || linksMoved || len(above.moves) > 0 {
+		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
+		for _, position := range rankPlaced.Rewritten {
+			seeds = append(seeds, position.Key)
+		}
+		if rankProjects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(rankProjects, actor)...); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
 		return issueWriteResult{}, err
@@ -807,17 +827,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	for index := range dependents {
 		addOwner(&dependents[index])
-	}
-	var rankProjects []string
-	if statusChanged || input.Rank != nil || waitsProvided || linksMoved || len(above.moves) > 0 {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, above.keys())
-		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
-		}
-		if rankProjects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
-			return issueWriteResult{}, err
-		}
-		owners = append(owners, rankOrderOwners(rankProjects, actor)...)
 	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {

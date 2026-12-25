@@ -38,15 +38,10 @@ type projectionStore struct {
 	heldLifecycles map[string]treelifecycle.Lifecycle
 	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
-	rank           record.RankState
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
 	runs           storedRunSet
-}
-
-func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
-	return s.rank, nil
 }
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
@@ -151,24 +146,21 @@ func (s projectionStore) OpenProductionChecks(context.Context, pgx.Tx) ([]record
 	return s.checks, nil
 }
 func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []string) ([]record.DispatchIssueRow, error) {
-	wanted := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		wanted[key] = true
-	}
-	for _, row := range s.mirror {
-		if wanted[row.Key] {
-			for _, blocker := range row.Blockers {
-				wanted[blocker] = true
-			}
-		}
-	}
 	var rows []record.DispatchIssueRow
 	for _, row := range s.mirror {
-		if wanted[row.Key] {
+		if slices.Contains(keys, row.Key) {
 			rows = append(rows, row)
 		}
 	}
 	return rows, nil
+}
+
+func orderRow(key string, place int) record.DispatchIssueRow {
+	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", UnmetKnown: true, Place: place, Placed: true}
+}
+
+func unmetRow(key string, unmet ...string) record.DispatchIssueRow {
+	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", Unmet: unmet, UnmetKnown: true}
 }
 
 func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
@@ -180,8 +172,6 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	}
 	return children, nil
 }
-
-func (projectionStore) BlockerMergesEnabled() bool { return false }
 
 func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []string) ([]record.Issue, error) {
 	var issues []record.Issue
@@ -260,13 +250,8 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 			{Key: "LEGION-213", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-213", Status: "todo", Rank: "00003", LastDispatchSeq: 10, Phase: phase.Implementing, HandedOver: true, HandedOverFrom: "LEGION-200"},
 			{Key: "LEGION-214", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-214", Phase: phase.Admitted, Status: "todo", Rank: "00002", HandedOver: true},
 		},
-		slots: []record.Slot{{Issue: "LEGION-214", Index: 0, AdmittedAt: now}},
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-213", "LEGION-212"}}},
-			First: "LEGION-213", Waiting: []string{"LEGION-212", "LEGION-213"},
-			Holders: []record.RankHolder{{Issue: "LEGION-214"}},
-		}},
+		slots:  []record.Slot{{Issue: "LEGION-214", Index: 0, AdmittedAt: now}},
+		mirror: []record.DispatchIssueRow{orderRow("LEGION-213", 0), orderRow("LEGION-212", 1)},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
 	if err != nil {
@@ -276,7 +261,7 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 		t.Fatalf("active = %#v, want the slotted issue", got.Admission.Active)
 	}
 	if !reflect.DeepEqual(got.Admission.Waiting, []string{"LEGION-213", "LEGION-212"}) {
-		t.Fatalf("waiting = %#v, want slotless todo issues in rank order", got.Admission.Waiting)
+		t.Fatalf("waiting = %#v, want slotless todo issues in Dispatch's committed order", got.Admission.Waiting)
 	}
 	if got.Issues["LEGION-213"].Phase != phase.Implementing {
 		t.Fatalf("projected phase = %q, want %q", got.Issues["LEGION-213"].Phase, phase.Implementing)
@@ -836,14 +821,14 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Status: "todo", Phase: phase.Admitted},
 			{Key: "LEGION-212", Project: "LEGION", Tree: "LEGION-212", Status: "todo", Phase: phase.Admitted, Rank: "00012", HandedOver: true},
 			{Key: "LEGION-211", Project: "LEGION", Tree: "LEGION-211", Status: "todo", Phase: phase.Testing, Rank: "00011", HandedOver: true, HandedOverFrom: "LEGION-200"},
+			{Key: "LEGION-213", Project: "LEGION", Tree: "LEGION-213", Status: "todo", Phase: phase.Admitted, Rank: "00013", HandedOver: true},
 		},
 		slots: []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: projectedAt}},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-300", "LEGION-301"}},
-			{Key: "LEGION-211", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-301"}},
-			{Key: "LEGION-212", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-302"}},
-			{Key: "LEGION-300", Project: "LEGION", Status: "done"},
-			{Key: "LEGION-301", Project: "LEGION", Status: "in_progress"},
+			unmetRow("LEGION-209", "LEGION-301"),
+			unmetRow("LEGION-211", "LEGION-301"),
+			unmetRow("LEGION-212", "LEGION-302"),
+			{Key: "LEGION-213", Project: "LEGION", Status: "todo"},
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
@@ -853,11 +838,12 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	want := []api.BlockedIssue{
 		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-301"}},
 		{Issue: "LEGION-212", BlockedBy: []string{"LEGION-302"}},
+		{Issue: "LEGION-213", BlockedBy: []string{}},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
-		t.Fatalf("blocked = %#v, want %#v", got.Admission.Blocked, want)
+		t.Fatalf("blocked = %#v, want %#v: Dispatch's unmet blockers, and a wait on blockers Dispatch has not reported", got.Admission.Blocked, want)
 	}
-	if !reflect.DeepEqual(got.Admission.Waiting, []string{"LEGION-211", "LEGION-212"}) {
+	if !reflect.DeepEqual(got.Admission.Waiting, []string{"LEGION-211", "LEGION-212", "LEGION-213"}) {
 		t.Fatalf("waiting = %#v, want the roots' waiting line unchanged", got.Admission.Waiting)
 	}
 
@@ -893,13 +879,8 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
 			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
 		},
-		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
-				Starting: []string{"LEGION-20", "LEGION-11", "LEGION-30"}}},
-			First: "LEGION-10", Waiting: []string{"LEGION-10", "LEGION-11", "LEGION-12", "LEGION-20", "LEGION-30"},
-		}},
+		owed:   []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
+		mirror: []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1), orderRow("LEGION-30", 2)},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
@@ -907,7 +888,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	}
 	want := []string{"LEGION-10", "LEGION-12", "LEGION-20", "LEGION-11", "LEGION-30"}
 	if !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting = %#v, want %#v: the approved root's own first phase and the returning child first, then the board's rank",
+		t.Fatalf("admission.waiting = %#v, want %#v: the approved root's own first phase and the returning child first, then Dispatch's committed order",
 			got.Admission.Waiting, want)
 	}
 
@@ -918,27 +899,11 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project with the gate opened last: %v", err)
 	}
-	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
-		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
-	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
 		t.Fatalf("admission.waiting with the gate opened last = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
-		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
-	}
-
-	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
-	store.rank.Decision.First = "LEGION-12"
-	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project with the decision read for the new order: %v", err)
-	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
-	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-12" {
-		t.Fatalf("admission.slots with the decision read for the new order = %+v, want LEGION-12 first waiting", slots)
+	if slots := got.Admission.Slots; slots == nil || !reflect.DeepEqual(slots.BelowFirstWaiting, &record.BelowFirstWaiting{First: "LEGION-12"}) {
+		t.Fatalf("admission.slots with the gate opened last = %+v, want LEGION-12 first waiting and no holder below it", slots)
 	}
 }
 
@@ -956,7 +921,7 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 			queuedElsewhere, answeredElsewhere,
 		},
 		mirror: []record.DispatchIssueRow{
-			{Key: "OTHER-30", Project: "OTHER", Status: "todo", Blockers: []string{"OTHER-31"}},
+			{Key: "OTHER-30", Project: "OTHER", Status: "todo", Unmet: []string{"OTHER-31"}, UnmetKnown: true},
 		},
 	}
 
@@ -1082,7 +1047,7 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 				},
 				slots: []record.Slot{{Issue: key(10), Index: 0, AdmittedAt: projectedAt}},
 				mirror: []record.DispatchIssueRow{
-					{Key: key(30), Project: project, Status: "todo", Blockers: []string{key(99)}},
+					{Key: key(30), Project: project, Status: "todo", Unmet: []string{key(99)}, UnmetKnown: true},
 				},
 			}
 

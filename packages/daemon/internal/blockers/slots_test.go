@@ -36,34 +36,46 @@ func (f *slotsLine) hold(issue record.Issue) {
 	f.facts.Lifecycles[issue.Tree] = treelifecycle.Lifecycle{Tree: issue.Tree, Authority: treelifecycle.AuthorityWorkflow}
 }
 
-func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
+func TestTheSlotsReadingCountsTheHoldersTheFirstWaitingIssueOutranksInDispatchsOrder(t *testing.T) {
+	placed := func(place int) Row { return Row{Status: "todo", Known: true, Place: place, Placed: true} }
+	unplaced := Row{Status: "todo", Known: true}
 	for _, tc := range []struct {
 		name    string
-		first   string
-		below   map[string]bool
-		current bool
+		rows    map[string]Row
+		blocked []record.BlockedIssue
 		want    *record.BelowFirstWaiting
 		said    string
 	}{
 		{
-			name:    "a current decision",
-			first:   "ACME-1",
-			below:   map[string]bool{"ACME-3": true},
-			current: true,
-			want:    &record.BelowFirstWaiting{Count: 1, First: "ACME-1"},
-			said:    "1 holder ranks below ACME-1, which waits for a slot.",
+			name: "placed above both holders",
+			rows: map[string]Row{"ACME-1": placed(0), "ACME-3": placed(1), "ACME-4": placed(2)},
+			want: &record.BelowFirstWaiting{Count: 2, First: "ACME-1"},
+			said: "2 holders rank below ACME-1, which waits for a slot.",
 		},
 		{
-			name:    "a current decision with no first",
-			current: true,
+			name: "placed between the holders",
+			rows: map[string]Row{"ACME-3": placed(0), "ACME-1": placed(1), "ACME-4": placed(2)},
+			want: &record.BelowFirstWaiting{Count: 1, First: "ACME-1"},
+			said: "1 holder ranks below ACME-1, which waits for a slot.",
+		},
+		{
+			name: "placed, over holders the order leaves out",
+			rows: map[string]Row{"ACME-1": placed(4), "ACME-3": unplaced, "ACME-4": unplaced},
+			want: &record.BelowFirstWaiting{Count: 2, First: "ACME-1"},
+			said: "2 holders rank below ACME-1, which waits for a slot.",
+		},
+		{
+			name: "left out of the order, under placed holders",
+			rows: map[string]Row{"ACME-1": unplaced, "ACME-3": placed(0), "ACME-4": placed(1)},
+			want: &record.BelowFirstWaiting{First: "ACME-1"},
+			said: "0 holders rank below ACME-1, which waits for a slot.",
+		},
+		{
+			name:    "no issue that waits for a slot alone",
+			rows:    map[string]Row{"ACME-1": placed(0), "ACME-3": placed(1), "ACME-4": placed(2)},
+			blocked: []record.BlockedIssue{{Issue: "ACME-1", BlockedBy: []string{"ACME-9"}}},
 			want:    &record.BelowFirstWaiting{},
 			said:    "No issue waits for a slot.",
-		},
-		{
-			name:  "a stored decision that is not current",
-			first: "ACME-1",
-			below: map[string]bool{"ACME-3": true, "ACME-4": true},
-			said:  "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,15 +86,10 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 			f.hold(slotsIssue("ACME-4", "in_progress", phase.Implementing))
 
 			line, _ := record.Waiting(f.issues, f.slots, f.facts)
-			d := &record.RankDecision{First: tc.first}
-			for _, slot := range f.slots {
-				d.Holders = append(d.Holders, record.RankHolder{Issue: slot.Issue, BelowFirst: tc.below[slot.Issue]})
-			}
-			f.facts.RankState.Decision, f.facts.RankCurrent = d, tc.current
-			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Facts: f.facts, Line: line})
+			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Rows: tc.rows, Facts: f.facts, Line: line,
+				Blocked: tc.blocked})
 			if !reflect.DeepEqual(reading.BelowFirstWaiting, tc.want) {
-				t.Errorf("belowFirstWaiting = %+v, want %+v (the decision's first %q and holders %+v)",
-					reading.BelowFirstWaiting, tc.want, d.First, d.Holders)
+				t.Errorf("belowFirstWaiting = %+v, want %+v (the order's places %+v)", reading.BelowFirstWaiting, tc.want, tc.rows)
 			}
 			if !strings.HasSuffix(reading.Line, ". "+tc.said) {
 				t.Errorf("the slots line is %q, want it to end %q", reading.Line, tc.said)

@@ -156,13 +156,13 @@ func (r *admissionIssuesLive) seedTrees() {
 	r.write("the Dispatch mirror of the board", func(tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: r.root, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)},
 			{Key: r.accepting, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("needs_review"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("needs_review"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)},
 			{Key: r.childOne, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Unmet: record.Carry[[]string](nil)},
 			{Key: r.childTwo, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Unmet: record.Carry[[]string](nil)},
 		} {
 			if err := r.records.PutDispatchIssue(ctx, tx, reading); err != nil {
 				return err

@@ -7,6 +7,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	const issue = "LEGION-1"
 	namesOne := map[string]Fact{
 		"DispatchIssue":             DispatchIssue{Key: issue},
+		"DispatchEligibility":       DispatchEligibility{Key: issue, Unmet: []string{"LEGION-2"}},
 		"DispatchArtifact":          DispatchArtifact{Key: issue},
 		"GateAboveDispatch":         GateAboveDispatch{Read: DispatchArtifact{Key: issue}},
 		"DispatchAskOpened":         DispatchAskOpened{Key: issue},
@@ -59,10 +60,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	namesNone := map[string]Fact{
 		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
 		"DispatchConsumerPosition":    DispatchConsumerPosition{},
-		"ProjectUpdated":              ProjectUpdated{Project: "LEGION"},
-		"ForeignIssue":                ForeignIssue{Key: "OTHER-1"},
-		"RankDecisionRead":            RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
-		"RankExpired":                 RankExpired{},
+		"RankOrder":                   RankOrder{Project: "LEGION", Revision: 3, Keys: []string{issue}},
 		"ControllerTick":              ControllerTick{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},

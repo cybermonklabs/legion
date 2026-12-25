@@ -899,43 +899,56 @@ func (r *idleWakeRig) dueBackstop(issue idleRigIssue) {
 	}
 }
 
-func (r *idleWakeRig) armedADayAgo(issue idleRigIssue) {
+func (r *idleWakeRig) backstopOf(issue idleRigIssue) (id int64, fired, found bool) {
 	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(),
-		fmt.Sprintf(`update pod_wake_backstops set armed_at = now() - interval '%d seconds' where project = $1 and issue = $2 and not fired`,
-			int((workflow.WaitSilenceBound+time.Hour).Seconds())),
-		r.project, issue.key); err != nil {
-		r.t.Fatalf("move the arm time of the backstop of %s a day back: %v", issue.key, err)
-	}
-}
-
-func (r *idleWakeRig) backstopOf(issue idleRigIssue) (armed time.Time, fired, found bool) {
-	r.t.Helper()
-	err := r.pool.QueryRow(context.Background(), `select armed_at, fired from pod_wake_backstops
-		where project = $1 and issue = $2 order by id desc limit 1`, r.project, issue.key).Scan(&armed, &fired)
+	err := r.pool.QueryRow(context.Background(), `select id, fired from pod_wake_backstops
+		where project = $1 and issue = $2 order by id desc limit 1`, r.project, issue.key).Scan(&id, &fired)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, false
+		return 0, false, false
 	}
 	if err != nil {
 		r.t.Fatalf("read the backstop of %s: %v", issue.key, err)
 	}
-	return armed.UTC(), fired, true
+	return id, fired, true
 }
 
-func (r *idleWakeRig) newestReleaseAt(issue idleRigIssue) time.Time {
+func (r *idleWakeRig) backstopFired(id int64) bool {
 	r.t.Helper()
-	var at time.Time
-	if err := r.pool.QueryRow(context.Background(), `select at from pod_releases
-		where project = $1 and issue = $2 order by id desc limit 1`, r.project, issue.key).Scan(&at); err != nil {
-		r.t.Fatalf("read the newest release of %s: %v", issue.key, err)
+	var fired bool
+	if err := r.pool.QueryRow(context.Background(), `select fired from pod_wake_backstops where id = $1`, id).Scan(&fired); err != nil {
+		r.t.Fatalf("read backstop %d: %v", id, err)
 	}
-	return at.UTC()
+	return fired
 }
 
-func (r *idleWakeRig) waitsOnAnother(issue idleRigIssue, blocker string) {
+func (r *idleWakeRig) slotWaits(issue idleRigIssue) bool {
 	r.t.Helper()
-	r.board.place(blocker, "in_progress", "", false)
-	recordWaitingOn(context.Background(), r.t, r.pool, r.cfg.Project, issue.key, blocker, time.Now().UTC())
+	var waits bool
+	if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from slot_waits where issue = $1)`,
+		issue.key).Scan(&waits); err != nil {
+		r.t.Fatalf("read whether the slot of %s waits: %v", issue.key, err)
+	}
+	return waits
+}
+
+func (r *idleWakeRig) reportUnmet(issue idleRigIssue, unmet ...string) {
+	r.t.Helper()
+	if unmet == nil {
+		unmet = []string{}
+	}
+	var seq int64
+	if err := r.pool.QueryRow(context.Background(), `select greatest(
+		(select last_dispatch_seq from issues where key = $1),
+		(select coalesce(max(dispatch_seq), 0) from dispatch_issues where key = $1))`, issue.key).Scan(&seq); err != nil {
+		r.t.Fatalf("read the Dispatch sequence of %s: %v", issue.key, err)
+	}
+	seq++
+	r.board.block(issue.key, unmet)
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.eligibility_changed", map[string]any{
+		"issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": "issue.eligibility_changed",
+		"actor": map[string]string{"kind": "system", "id": "dispatch"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"key": issue.key, "eligible": len(unmet) == 0, "unmet_blockers": unmet},
+	})
 }
 
 func (r *idleWakeRig) ageResume(issue idleRigIssue, by time.Duration) {
@@ -1167,6 +1180,7 @@ func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 		"payload": map[string]any{
 			"key": issue.key, "status": status, "title": "An idle pod", "parent": parent, "rank": "U",
 			"labels": liveDispatchLabels(parent == nil), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			"unmet_blockers": []string{},
 		},
 	})
 }
@@ -1183,7 +1197,7 @@ func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 
 const idleRigWaitsOnAnother = "waits-on-another"
 
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
+func TestADueBackstopOfASlotHolderThatWaitsOnAnotherIssueFiresOnceTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)
 	issue := rig.issue(idleRigWaitsOnAnother)
@@ -1192,40 +1206,49 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	rig.awaitReleased(issue)
 	rig.markPrompts()
 
-	var armed time.Time
+	var held int64
 	idleRigEventually(t, "the backstop the release of "+issue.key+" armed", func() bool {
 		var found bool
-		armed, _, found = rig.backstopOf(issue)
+		held, _, found = rig.backstopOf(issue)
 		return found
 	})
-	if released := rig.newestReleaseAt(issue); armed.Sub(released).Abs() > time.Second {
-		t.Fatalf("the backstop of %s was armed at %s, %s from its release at %s, want the moment of the release, within a second",
-			issue.key, armed, armed.Sub(released), released)
+	if rig.slotWaits(issue) {
+		t.Fatalf("the slot of %s waits before Dispatch reports an unfinished blocker of it, want it held with no wait", issue.key)
 	}
 
-	rig.waitsOnAnother(issue, rig.cfg.Project+"-90")
+	blocker := rig.cfg.Project + "-90"
+	rig.reportUnmet(issue, blocker)
+	idleRigEventually(t, "the slot of "+issue.key+" marked as waiting on "+blocker, func() bool {
+		return rig.slotWaits(issue)
+	})
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
 	idleRigSettle(t, 12*idleRigTick, func() {
 		state := rig.api.claim(token)
 		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
-			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",
-				issue.key, state.State, state.SuspendedBy)
+			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: it keeps its slot and waits on %s",
+				issue.key, state.State, state.SuspendedBy, blocker)
 		}
-		if _, fired, _ := rig.backstopOf(issue); fired {
-			t.Fatalf("the backstop of %s is fired, want it open: a fired row is never read again, and the pod would not come back after the day", issue.key)
+		if rig.backstopFired(held) {
+			t.Fatalf("backstop %d of %s is fired, want it open: a fired row is never read again, and the pod would not come back when the wait ends", held, issue.key)
 		}
 		if rig.kube.pod(issue.pod) {
-			t.Fatalf("a pod came back for %s while its issue waits and its backstop was armed under a day ago", issue.key)
+			t.Fatalf("a pod came back for %s while it waits on %s", issue.key, blocker)
 		}
 	})
 	if got := rig.pods.starts(issue.pod); got != started {
 		t.Fatalf("%s's pod was started %d times, want the %d it had: the backstop woke nothing", issue.key, got, started)
 	}
 
-	rig.armedADayAgo(issue)
+	rig.reportUnmet(issue)
 	rig.awaitResumed(issue, 2)
+	if !rig.backstopFired(held) {
+		t.Fatalf("backstop %d of %s is open after the pod came back, want it fired: the due backstop the wait held is what brings the pod back", held, issue.key)
+	}
+	if rig.slotWaits(issue) {
+		t.Fatalf("the slot of %s still waits after Dispatch reported no unfinished blocker of it", issue.key)
+	}
 	rig.awaitTask(issue, "The wake is the release's backstop running out")
 	idleRigEventually(t, "the backstop's resume of "+issue.key+" recorded", func() bool {
 		resumes := rig.resumesOf(issue)
@@ -1285,29 +1308,4 @@ func idleRigAwaitWakeAck(t *testing.T, rig *idleWakeRig, sequence uint64) {
 	idleRigEventually(t, "the daemon to acknowledge the replayed wake reports", func() bool {
 		return wakeAcked(context.Background(), rig.js, rig.cfg.Project, sequence)
 	})
-}
-
-func recordWaitingOn(ctx context.Context, t *testing.T, pool *store.Pool, project, issue, blocker string, at time.Time) {
-	t.Helper()
-	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var seq int64
-		if err := tx.QueryRow(ctx, `select coalesce(max(dispatch_seq), 0) from dispatch_issues where key = $1`,
-			issue).Scan(&seq); err != nil {
-			return err
-		}
-		for _, reading := range []record.DispatchReading{
-			{Key: issue, Project: project, Seq: seq + 1, Status: record.Carry("in_progress"), Parent: record.Carry(""),
-				Blockers: record.Carry([]string{blocker})},
-			{Key: blocker, Project: project, Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""),
-				Blockers: record.Carry[[]string](nil)},
-		} {
-			if err := records.PutDispatchIssue(ctx, tx, reading); err != nil {
-				return err
-			}
-		}
-		return records.ReleaseSlotForWait(ctx, tx, issue, at)
-	}); err != nil {
-		t.Fatalf("record %s as waiting on %s: %v", issue, blocker, err)
-	}
 }

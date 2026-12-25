@@ -105,7 +105,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
 	}
-	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+	settleOwedPasses(t, pool, w.handlers...)
 	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
 		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
 		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)
@@ -419,7 +419,7 @@ func seedTickMirror(t *testing.T, pool *store.Pool, key, status string, seq int6
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: "CAPTURE", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(blocked)})
+			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(blocked)})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", key, err)
 	}

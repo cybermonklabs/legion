@@ -862,7 +862,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	waitPollClosingPass(t, pool)
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
-	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
+	settleOwedPasses(t, pool, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
 	}
@@ -918,7 +918,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	waitPollClosingPass(t, pool)
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
-	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
+	settleOwedPasses(t, pool, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
 	}
@@ -994,7 +994,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
 	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
-	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
+	settleOwedPasses(t, pool, engine, admission)
 
 	if !admission.Held() {
 		t.Fatal("Held() = false after the boot read of a record behind Dispatch, want it held")

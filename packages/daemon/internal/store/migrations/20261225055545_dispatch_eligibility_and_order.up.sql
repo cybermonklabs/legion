@@ -37,6 +37,6 @@ alter table dispatch_issues
   add column order_place integer check (order_place >= 0),
   add column order_revision bigint not null default 0 check (order_revision >= 0);
 
-drop table blocker_merge_acceptances;
-drop table blocker_merge_reads;
-drop table admission_rank;
+drop table if exists blocker_merge_acceptances;
+drop table if exists blocker_merge_reads;
+drop table if exists admission_rank;

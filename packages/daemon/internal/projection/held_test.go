@@ -100,14 +100,11 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			"LEGION-197": openGate("LEGION-197", opened),
 		},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-130", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-903"}},
-			{Key: "LEGION-171", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}, Parent: "LEGION-170"},
-			{Key: "LEGION-180", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-901"}},
+			unmetRow("LEGION-130", "LEGION-903"),
+			{Key: "LEGION-171", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-900"}, UnmetKnown: true, Parent: "LEGION-170"},
+			unmetRow("LEGION-180", "LEGION-901"),
 			{Key: "LEGION-182", Project: "LEGION", Status: "backlog", Parent: "LEGION-181"},
 			{Key: "LEGION-187", Project: "LEGION", Status: "todo", Parent: "LEGION-186"},
-			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
-			{Key: "LEGION-901", Project: "LEGION", Status: "todo"},
-			{Key: "LEGION-903", Project: "LEGION", Status: "todo"},
 		},
 	}
 
@@ -277,8 +274,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				issues: []record.Issue{treeRoot("LEGION-1", "backlog", phase.Admitted),
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
 				mirror: []record.DispatchIssueRow{
-					{Key: "LEGION-2", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-					{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
+					unmetRow("LEGION-2", "LEGION-900"),
 				},
 			},
 			issue: "LEGION-2",
@@ -318,8 +314,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				lifecycles: []string{"LEGION-1"},
 				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
 				mirror: []record.DispatchIssueRow{
-					{Key: "LEGION-3", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-					{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
+					unmetRow("LEGION-3", "LEGION-900"),
 				},
 			},
 			issue: "LEGION-3",
@@ -334,13 +329,25 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				lifecycles: []string{"LEGION-1"},
 				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
 				mirror: []record.DispatchIssueRow{
-					{Key: "LEGION-2", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
+					unmetRow("LEGION-2", "LEGION-900"),
 					{Key: "LEGION-3", Project: "LEGION", Status: "backlog", Parent: "LEGION-2"},
-					{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
 				},
 			},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
+		},
+		{
+			name: "a child whose blockers Dispatch has not reported",
+			store: projectionStore{
+				issues: []record.Issue{openRoot,
+					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
+				slots:      slotted,
+				lifecycles: []string{"LEGION-1"},
+				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
+				mirror:     []record.DispatchIssueRow{{Key: "LEGION-2", Project: "LEGION", Status: "todo"}},
+			},
+			issue: "LEGION-2",
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{}},
 		},
 		{
 			name:  "a member of a parked tree whose linger is still running",

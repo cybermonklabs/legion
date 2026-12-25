@@ -46,7 +46,7 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			t.Run(head.name+"/"+action, func(t *testing.T) {
 				subject := "notifications.github." + strings.ReplaceAll(head.repo, "/", ".") + ".pr.42"
 				decoded, err := decodeMessage(subject, "CAPTURE", transferred, nil,
-					envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, head.repo, action, head.value))), nil)
+					envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, head.repo, action, head.value))))
 				if err != nil || decoded.Fact != nil {
 					t.Fatalf("%s of %s with head repository %v decoded to %T, %v; want no fact and no error", action, head.repo, head.value, decoded.Fact, err)
 				}
@@ -56,7 +56,7 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 	for _, action := range headRepositoryActions {
 		t.Run("own repository/"+action, func(t *testing.T) {
 			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
-				envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, "sjawhar/legion", action, "SJAWHAR/Legion"))), nil)
+				envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, "sjawhar/legion", action, "SJAWHAR/Legion"))))
 			if err != nil || decoded.Fact == nil {
 				t.Fatalf("%s with the event's own repository as head decoded to %T, %v; want a fact", action, decoded.Fact, err)
 			}

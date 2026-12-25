@@ -27,7 +27,7 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	mirror := NewMirror(records, testProject)
 	fact := intake.DispatchIssue{
 		Key: "LEGION-900", Seq: 4, Status: "todo", Title: "a blocked child", Rank: "U",
-		Blockers: []string{"LEGION-901", "LEGION-902"}, Labels: []string{"design"},
+		Unmet: []string{"LEGION-901", "LEGION-902"}, UnmetKnown: true, Labels: []string{"design"},
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		result, err := mirror.Apply(context.Background(), tx, fact)
@@ -40,7 +40,7 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	})
 	want := []record.DispatchIssueRow{{
 		Key: "LEGION-900", Project: testProject, Status: "todo",
-		Blockers: []string{"LEGION-901", "LEGION-902"}, Seq: 4, Labels: []string{"design"}, Rank: "U",
+		Unmet: []string{"LEGION-901", "LEGION-902"}, UnmetKnown: true, Seq: 4, Labels: []string{"design"}, Rank: "U",
 	}}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
@@ -63,6 +63,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
+		{fact: intake.DispatchEligibility{Key: "LEGION-905", Seq: 9, Unmet: []string{}}, rows: []string{"LEGION-905"}},
+		{name: "RankOrder of the project", fact: intake.RankOrder{Project: testProject, Seq: 10, Revision: 1,
+			Keys: []string{"LEGION-906", "LEGION-907"}}, rows: []string{"LEGION-906", "LEGION-907"}},
+		{name: "RankOrder of another project", fact: intake.RankOrder{Project: "OTHER", Seq: 10, Revision: 1, Keys: []string{"OTHER-1"}}},
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
 	}
@@ -70,9 +74,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{}, intake.SignalDeadline{},
-		intake.ProjectUpdated{Project: testProject, Seq: 4},
-		intake.ForeignIssue{Key: "OTHER-1", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
-		intake.RankDecisionRead{}, intake.RankExpired{},
 		intake.P0BoundChanged{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
@@ -134,15 +135,19 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	mirror := NewMirror(records, testProject)
-	parent, blockedBy, labels := "LEGION-810", []string{"LEGION-902", "LEGION-903"}, []string{"legion", "urgent"}
-	a := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-800", ParentSeq: 10, Blockers: []string{"LEGION-901"}, BlockersSeq: 10,
+	parent, unmet, labels := "LEGION-810", []string{"LEGION-902", "LEGION-903"}, []string{"legion", "urgent"}
+	a := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-800", ParentSeq: 10, Unmet: []string{"LEGION-901"}, UnmetSeq: 10,
 		Labels: []string{"design"}, LabelsSeq: 10, Rank: "a0", RankSeq: 10, Seq: 10}
-	b := copyRow{Status: "todo", StatusSeq: 20, Parent: parent, ParentSeq: 20, Blockers: blockedBy, BlockersSeq: 20,
+	b := copyRow{Status: "todo", StatusSeq: 20, Parent: parent, ParentSeq: 20, Unmet: unmet, UnmetSeq: 20,
 		Labels: labels, LabelsSeq: 20, Rank: "UUU", RankSeq: 20, Seq: 20, AppliedSeq: 20}
 	read := b
 	read.AppliedSeq = 0
 	released := read
 	released.Labels, released.LabelsSeq, released.Rank, released.RankSeq = a.Labels, a.LabelsSeq, a.Rank, a.RankSeq
+	unreported := read
+	unreported.Unmet, unreported.UnmetSeq = a.Unmet, a.UnmetSeq
+	eligibility := a
+	eligibility.Unmet, eligibility.UnmetSeq, eligibility.Seq = unmet, 20, 20
 	apply := func(fact intake.Fact) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
 			result, err := mirror.Apply(context.Background(), tx, fact)
@@ -157,22 +162,28 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		read      func(pgx.Tx) error
 		want      copyRow
 	}{
-		{name: "an issue event", key: testProject + "-3", read: apply(capturedIssueEvent(t, 20, parent, blockedBy, labels)), want: b},
+		{name: "an issue event", key: testProject + "-3", read: apply(capturedIssueEvent(t, 20, parent, unmet, labels)), want: b},
 		{name: "an Observed fact", key: "LEGION-911", read: apply(intake.ObservedIssue(dispatch.Issue{Key: "LEGION-911", Project: testProject,
-			Status: "todo", Parent: &parent, Rank: "UUU", Labels: labels, BlockedBy: blockedBy, LastSeq: 20})), want: b},
+			Status: "todo", Parent: &parent, Rank: "UUU", Labels: labels, UnmetBlockers: unmet, UnmetKnown: true, LastSeq: 20})), want: b},
 		{name: "the turn's re-read", key: "LEGION-912", read: apply(intake.ControllerTick{Observed: []intake.IssueStatus{{Key: "LEGION-912",
-			Project: testProject, Status: "todo", Blockers: blockedBy, Seq: 20, Parent: parent, Labels: labels, Rank: "UUU"}}}), want: read},
+			Project: testProject, Status: "todo", Unmet: unmet, UnmetKnown: true, Seq: 20, Parent: parent, Labels: labels, Rank: "UUU"}}}), want: read},
 		{name: "a listing", key: "LEGION-913", read: func(tx pgx.Tx) error {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-913", Status: "todo",
-				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, BlockedBy: blockedBy}})
+				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, UnmetBlockers: unmet, UnmetKnown: true}})
 		}, want: read},
+		{name: "a listing that does not report the unmet blockers", key: "LEGION-915", read: func(tx pgx.Tx) error {
+			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-915", Status: "todo",
+				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, BlockedBy: unmet}})
+		}, want: unreported},
 		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
-			{Issue: "LEGION-914", Parent: parent, Status: "todo", BlockedBy: blockedBy, Seq: 20}}}), want: released},
+			{Issue: "LEGION-914", Parent: parent, Status: "todo", Unmet: unmet, UnmetKnown: true, Seq: 20}}}), want: released},
+		{name: "an eligibility change", key: "LEGION-916", read: apply(intake.DispatchEligibility{Key: "LEGION-916", Seq: 20, Unmet: unmet}),
+			want: eligibility},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: tc.key, Project: testProject, Seq: 10,
-					Status: record.Carry(a.Status), Parent: record.Carry(a.Parent), Blockers: record.Carry(a.Blockers),
+					Status: record.Carry(a.Status), Parent: record.Carry(a.Parent), Unmet: record.Carry(a.Unmet),
 					Labels: record.Carry(a.Labels), Rank: record.Carry(a.Rank)}); err != nil {
 					t.Fatalf("write the reading at 10: %v", err)
 				}
@@ -193,12 +204,12 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	mirror := NewMirror(records, testProject)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-900", Project: testProject, Seq: 9,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed a fresher event's row: %v", err)
 		}
 		result, err := mirror.Apply(context.Background(), tx, intake.ControllerTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-900", Project: testProject, Status: "todo", Seq: 4},
-			{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6},
+			{Key: "LEGION-901", Project: testProject, Status: "done", Unmet: []string{"LEGION-902"}, UnmetKnown: true, Seq: 6},
 		}})
 		if err != nil {
 			t.Fatalf("apply the controller tick: %v", err)
@@ -208,8 +219,8 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 		}
 	})
 	want := []record.DispatchIssueRow{
-		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Blockers: []string{}, Seq: 9, Labels: []string{}},
-		{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6, Labels: []string{}},
+		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 9, Labels: []string{}},
+		{Key: "LEGION-901", Project: testProject, Status: "done", Unmet: []string{"LEGION-902"}, UnmetKnown: true, Seq: 6, Labels: []string{}},
 	}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
@@ -222,12 +233,12 @@ func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
 	mirror := NewMirror(records, testProject)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-900", Project: testProject, Seq: 4,
-			Status: record.Carry("todo"), Parent: record.Carry("LEGION-800"), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("todo"), Parent: record.Carry("LEGION-800"), Unmet: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed the child's row: %v", err)
 		}
 		result, err := mirror.Apply(context.Background(), tx, intake.ChildAdoption{Tree: "LEGION-800",
 			Children: []intake.AdoptedChild{{Issue: "LEGION-900", Parent: "LEGION-800", Status: "todo",
-				BlockedBy: []string{"LEGION-901"}, Seq: 7}}})
+				Unmet: []string{"LEGION-901"}, UnmetKnown: true, Seq: 7}}})
 		if err != nil {
 			t.Fatalf("apply the adoption: %v", err)
 		}
@@ -236,7 +247,7 @@ func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
 		}
 	})
 	want := []record.DispatchIssueRow{{Key: "LEGION-900", Project: testProject, Status: "todo",
-		Blockers: []string{"LEGION-901"}, Seq: 7, Parent: "LEGION-800", Labels: []string{}}}
+		Unmet: []string{"LEGION-901"}, UnmetKnown: true, Seq: 7, Parent: "LEGION-800", Labels: []string{}}}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
 	}
@@ -247,19 +258,19 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 	records := record.NewStore()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-900", Project: testProject, Seq: 9,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed a fresher event's row: %v", err)
 		}
 		if err := Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{
 			{Key: "LEGION-900", Status: "todo", LastSeq: 4},
-			{Key: "LEGION-901", Status: "done", LastSeq: 6, BlockedBy: []string{"LEGION-902"}},
+			{Key: "LEGION-901", Status: "done", LastSeq: 6, UnmetBlockers: []string{"LEGION-902"}, UnmetKnown: true},
 		}); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
 	})
 	want := []record.DispatchIssueRow{
-		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Blockers: []string{}, Seq: 9, ClaimSeq: 4, Labels: []string{}},
-		{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6, ClaimSeq: 6, Labels: []string{}},
+		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 9, ClaimSeq: 4, Labels: []string{}},
+		{Key: "LEGION-901", Project: testProject, Status: "done", Unmet: []string{"LEGION-902"}, UnmetKnown: true, Seq: 6, ClaimSeq: 6, Labels: []string{}},
 	}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
@@ -292,33 +303,33 @@ func keysOf(t *testing.T, tx pgx.Tx, query string) []string {
 }
 
 type copyRow struct {
-	Status      string
-	StatusSeq   int64
-	Parent      string
-	ParentSeq   int64
-	Blockers    []string
-	BlockersSeq int64
-	Labels      []string
-	LabelsSeq   int64
-	Rank        string
-	RankSeq     int64
-	Seq         int64
-	AppliedSeq  int64
+	Status     string
+	StatusSeq  int64
+	Parent     string
+	ParentSeq  int64
+	Unmet      []string
+	UnmetSeq   int64
+	Labels     []string
+	LabelsSeq  int64
+	Rank       string
+	RankSeq    int64
+	Seq        int64
+	AppliedSeq int64
 }
 
 func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	var row copyRow
-	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, blockers, blockers_seq,
+	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, unmet, unmet_seq,
 		labels, labels_seq, rank, rank_seq, dispatch_seq, applied_seq from dispatch_issues where key = $1`, key).Scan(&row.Status, &row.StatusSeq,
-		&row.Parent, &row.ParentSeq, &row.Blockers, &row.BlockersSeq, &row.Labels, &row.LabelsSeq, &row.Rank, &row.RankSeq, &row.Seq,
+		&row.Parent, &row.ParentSeq, &row.Unmet, &row.UnmetSeq, &row.Labels, &row.LabelsSeq, &row.Rank, &row.RankSeq, &row.Seq,
 		&row.AppliedSeq); err != nil {
 		t.Fatalf("read the row of %s: %v", key, err)
 	}
 	return row
 }
 
-func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, labels []string) intake.Fact {
+func capturedIssueEvent(t *testing.T, seq int64, parent string, unmet, labels []string) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")
 	if err != nil {
@@ -342,7 +353,7 @@ func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, label
 	for _, edit := range []struct{ from, to string }{
 		{`"seq":2,`, fmt.Sprintf(`"seq":%d,`, seq)},
 		{`"parent":null`, `"parent":` + text(parent)},
-		{`"labels":[]`, `"blocked_by":` + text(blockedBy) + `,"labels":` + text(labels)},
+		{`"labels":[]`, `"unmet_blockers":` + text(unmet) + `,"labels":` + text(labels)},
 	} {
 		edited := strings.Replace(event, edit.from, edit.to, 1)
 		if edited == event {

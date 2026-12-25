@@ -24,10 +24,7 @@ type heldFixture struct {
 
 func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
-	link := []record.DispatchIssueRow{
-		{Key: "LEGION-101", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-		{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
-	}
+	link := []record.DispatchIssueRow{unmetRow("LEGION-101", "LEGION-900")}
 	linked := func(store projectionStore) projectionStore {
 		store.mirror = link
 		return store
@@ -247,10 +244,7 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 		lifecycles: []string{"LEGION-100"},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour))},
-		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
-		},
+		mirror: []record.DispatchIssueRow{unmetRow("LEGION-101", "LEGION-900")},
 	}
 	blockedWhy(t, store,
 		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
@@ -266,7 +260,7 @@ func TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord(t *testing.T) {
 			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
 			"LEGION-101": shutGate("LEGION-101")},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Blockers: []string{"LEGION-100"}},
+			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Unmet: []string{"LEGION-100"}, UnmetKnown: true},
 		},
 	}
 	blockedWhy(t, store,

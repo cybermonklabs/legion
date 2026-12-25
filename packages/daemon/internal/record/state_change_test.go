@@ -545,14 +545,6 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 			}
 		}
 	}
-	releaseForWait := func(t *testing.T, key string) func(context.Context, pgx.Tx) {
-		return func(ctx context.Context, tx pgx.Tx) {
-			t.Helper()
-			if err := r.records.ReleaseSlotForWait(ctx, tx, key, admitted.Add(time.Hour)); err != nil {
-				t.Fatalf("release the slot of %s for its wait: %v", key, err)
-			}
-		}
-	}
 
 	t.Run("grant", func(t *testing.T) {
 		const key = "LEGION-101"
@@ -581,30 +573,10 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 		slotMoved(t, key, r.commit(t, key, release(t, key)), "40", "null")
 	})
 
-	t.Run("release for a wait", func(t *testing.T) {
-		const key = "LEGION-105"
-		recordIssue(t, key)
-		r.commit(t, key, grant(t, key, 50))
-		slotMoved(t, key, r.commit(t, key, releaseForWait(t, key)), "50", "null")
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := record.NewStore().Issue(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			if issue.ReleasedForWaitAt == nil || !issue.ReleasedForWaitAt.Equal(admitted.Add(time.Hour)) {
-				t.Fatalf("the release of %s for its wait marks it at %v, want %s", key, issue.ReleasedForWaitAt, admitted.Add(time.Hour))
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("read %s: %v", key, err)
-		}
-	})
-
 	t.Run("release of no slot", func(t *testing.T) {
 		const key = "LEGION-106"
 		recordIssue(t, key)
 		assertMoved(t, key, r.commit(t, key, release(t, key)))
-		assertMoved(t, key, r.commit(t, key, releaseForWait(t, key)))
 	})
 
 	t.Run("rollback", func(t *testing.T) {
@@ -614,7 +586,6 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 		r.commit(t, key, grant(t, key, 70))
 		assertMoved(t, key, r.rollBack(t, key, grant(t, key, 71)))
 		assertMoved(t, key, r.rollBack(t, key, release(t, key)))
-		assertMoved(t, key, r.rollBack(t, key, releaseForWait(t, key)))
 	})
 }
 

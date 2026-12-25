@@ -498,7 +498,7 @@ func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 		}{
 			{"issues", []string{"key", "tree", "project", "title", "parent", "phase", "generation", "status", "dispatch_status", "rank", "handed_over",
 				"last_dispatch_seq", "repo", "default_branch", "github_repo"}, issues},
-			{"dispatch_issues", []string{"key", "project", "status", "blockers", "dispatch_seq"}, mirror},
+			{"dispatch_issues", []string{"key", "project", "status", "unmet", "dispatch_seq"}, mirror},
 			{"slots", []string{"issue", "index", "admitted_at"}, slots},
 			{"tree_lifecycles", []string{"project", "tree", "epoch", "authority"}, lifecycles},
 			{"claims", []string{"token", "project", "tree", "issue", "role", "generation", "session", "session_file", "state",

@@ -25,7 +25,7 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: testProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry(waits)}
+			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(waits)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("seed the mirror of %s: %v", key, err)
 		}
@@ -49,13 +49,13 @@ func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string)
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
-		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key}, admission.engine)
+		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key, UnmetKnown: true}, admission.engine)
 }
 
 func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent, status string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
-		Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: key}, admission.engine)
+		Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: key, UnmetKnown: true}, admission.engine)
 }
 
 func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
@@ -91,7 +91,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	if root.Phase != phase.Admitted {
 		t.Fatalf("the root at its gate's opening = %s, want it still at admitted while its children are open", root.Phase)
 	}
-	assertSlots(t, pool, nil)
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
 		t.Fatalf("children-first notices = %+v, want exactly one", told)
@@ -144,7 +144,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
 	}
-	assertSlots(t, pool, nil)
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 	told := childrenFirstNotices(t, pool, cfFirst)
 	if len(told) != 1 || !strings.Contains(told[0].Reason, grandchild+" (backlog)") {
 		t.Fatalf("the child's children-first notices = %+v, want one naming %s", told, grandchild)

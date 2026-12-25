@@ -66,7 +66,7 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	})
 }
 
-func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
+func TestApplyFactPromotesWaitingRootsInKeyOrderWhateverTheirBoardRankWhenDispatchPlacesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -74,8 +74,8 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-ACTIVE-2", "B")
 
 	for _, event := range []intake.DispatchIssue{
-		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank C", Rank: "C", HandedOver: handed},
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed},
+		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed},
+		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank C", Rank: "C", HandedOver: handed},
 		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed},
 	} {
 		apply(t, pool, admission, "arrive-"+event.Key, event, engineStub{})
@@ -620,7 +620,7 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 	if got.Rank != "AB" || got.Title != "renamed" || got.Parent == nil || *got.Parent != "LEGION-9" || got.LastDispatchSeq != 2 {
 		t.Fatalf("observed record = %#v, want rank AB, title renamed, parent LEGION-9, seq 2", got)
 	}
-	assertWaiting(t, pool, []string{"LEGION-3", "LEGION-2"})
+	assertWaiting(t, pool, []string{"LEGION-2", "LEGION-3"})
 }
 
 func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *testing.T) {
@@ -658,7 +658,6 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 	}); err != nil {
 		t.Fatalf("reconcile the boot listing: %v", err)
 	}
-	drainRank(t, facts, admission)
 	if after := written(); after != before {
 		t.Fatalf("the boot listing of the title the record holds wrote the record again (xmin %s, then %s), want no write", before, after)
 	}
@@ -984,7 +983,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	})
 }
 
-func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
+func TestReconcileFillsRaisedCapInLineOrderAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))

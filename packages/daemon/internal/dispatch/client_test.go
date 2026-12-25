@@ -30,114 +30,116 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
-func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
+func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 	for _, tc := range []struct {
-		name                                 string
-		returned, starting, holding, waiting []string
-		body, reply                          string
-		want                                 DeliveryRankAnswer
+		name  string
+		reply string
+		want  RankOrder
 	}{
 		{
-			name:     "decision",
-			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
-			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
-			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
-			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
-				Project: "LEGION", Setting: "priority_first",
-				Bands: []RankBand{
-					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
-					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
-				},
-				First:   "LEGION-3",
-				Holders: []RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
-				ReadSet: RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
-					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
-				},
-				HiddenInputs: true, ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 123456000, time.UTC),
-			}},
+			name:  "placed keys",
+			reply: `{"project":"LEGION","revision":7,"keys":["LEGION-9","LEGION-1","LEGION-4"]}`,
+			want:  RankOrder{Project: "LEGION", Revision: 7, Keys: []string{"LEGION-9", "LEGION-1", "LEGION-4"}},
 		},
 		{
-			name:     "decision with no first",
-			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
-			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
-				Project: "LEGION", Setting: "board_rank_alone",
-				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
-				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
-			}},
-		},
-		{
-			name:     "decision with rank revisions",
-			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
-			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2,"LEGION-4":0,"OTHER-5":5},"projects":{"LEGION":1,"OTHER":0}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &RankDecision{
-				Project: "LEGION", Setting: "priority_first",
-				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-4": 10, "OTHER-5": 31},
-					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
-				},
-				Revisions: &RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 2, "LEGION-4": 0, "OTHER-5": 5},
-					Projects: map[string]int64{"LEGION": 1, "OTHER": 0},
-				},
-				ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
-			}},
-		},
-		{
-			name:  "unread",
-			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
-			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
-			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
+			name:  "no key placed",
+			reply: `{"project":"LEGION","revision":8,"keys":[]}`,
+			want:  RankOrder{Project: "LEGION", Revision: 8, Keys: []string{}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LEGION/delivery-rank" {
-					t.Errorf("request = %s %s, want POST /api/v1/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/LEGION/rank-order" || r.URL.RawQuery != "" {
+					t.Errorf("request = %s %s, want GET /api/v2/projects/LEGION/rank-order", r.Method, r.URL)
 				}
 				assertBearer(t, r)
-				var body json.RawMessage
-				decodeJSON(t, r, &body)
-				if string(body) != tc.body {
-					t.Errorf("request body = %s, want %s", body, tc.body)
-				}
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).RankOrder(context.Background(), "LEGION")
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
+				t.Fatalf("RankOrder = %#v, %v, want %#v", got, err, tc.want)
 			}
 		})
 	}
 }
 
-func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
-	for _, tc := range []struct {
-		code, message string
-		missingRoute  bool
-	}{
-		{"NOT_FOUND", "no route for POST /api/v1/projects/LEGION/delivery-rank", true},
-		{"PROJECT_NOT_FOUND", "project not found", false},
+func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
+	for _, tc := range []struct{ name, reply string }{
+		{"another project", `{"project":"OTHER","revision":7,"keys":["OTHER-1"]}`},
+		{"no project", `{"revision":7,"keys":["LEGION-1"]}`},
+		{"null keys", `{"project":"LEGION","revision":7,"keys":null}`},
+		{"no keys", `{"project":"LEGION","revision":7}`},
 	} {
-		t.Run(tc.code, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
+				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
-			var refusal *Error
-			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
-				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
-				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
+			got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
+			if err == nil || !reflect.DeepEqual(got, RankOrder{}) {
+				t.Fatalf("RankOrder answered with %s = %#v, %v; want it refused with no order", tc.reply, got, err)
+			}
+		})
+	}
+	t.Run("refusal", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "PROJECT_NOT_FOUND", "error": "project not found"})
+		}))
+		defer server.Close()
+		got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
+		var refusal *Error
+		if !reflect.DeepEqual(got, RankOrder{}) || !errors.As(err, &refusal) || refusal.Code != "PROJECT_NOT_FOUND" {
+			t.Fatalf("RankOrder = %#v, %v; want Dispatch's PROJECT_NOT_FOUND refusal", got, err)
+		}
+	})
+}
+
+func TestIssueReadsAndListingsCarryUnmetBlockersOnlyWhereDispatchReportsThem(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		unmet     any
+		reported  bool
+		wantUnmet []string
+		wantKnown bool
+	}{
+		{name: "absent"},
+		{name: "null", reported: true},
+		{name: "none unmet", unmet: []string{}, reported: true, wantUnmet: []string{}, wantKnown: true},
+		{name: "one unmet", unmet: []string{"LEGION-3"}, reported: true, wantUnmet: []string{"LEGION-3"}, wantKnown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"key": "LEGION-8", "project": "LEGION", "title": "Waits", "status": "todo", "rank": "a", "last_seq": 4,
+				"blocked_by": []string{"LEGION-3", "LEGION-5"}}
+			if tc.reported {
+				body["unmet_blockers"] = tc.unmet
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				switch r.URL.Path {
+				case "/api/v2/issues/LEGION-8":
+					writeJSON(t, w, body)
+				case "/api/v1/issues":
+					writeJSON(t, w, []map[string]any{body})
+				default:
+					t.Errorf("request = %s %s, want the issue's read or the project's listing", r.Method, r.URL)
+				}
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			read, err := client.IssueRow(context.Background(), "LEGION-8")
+			if err != nil {
+				t.Fatalf("read LEGION-8: %v", err)
+			}
+			if !reflect.DeepEqual(read.UnmetBlockers, tc.wantUnmet) || read.UnmetKnown != tc.wantKnown {
+				t.Errorf("the issue read carries unmet %#v known %v, want %#v known %v", read.UnmetBlockers, read.UnmetKnown, tc.wantUnmet, tc.wantKnown)
+			}
+			listed, err := client.ListIssues(context.Background(), "LEGION", nil)
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("list LEGION = %#v, %v; want LEGION-8 alone", listed, err)
+			}
+			if !reflect.DeepEqual(listed[0].UnmetBlockers, tc.wantUnmet) || listed[0].UnmetKnown != tc.wantKnown {
+				t.Errorf("the listing carries unmet %#v known %v, want %#v known %v", listed[0].UnmetBlockers, listed[0].UnmetKnown, tc.wantUnmet, tc.wantKnown)
 			}
 		})
 	}
@@ -252,9 +254,11 @@ func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	summary := IssueSummary{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
+		UnmetBlockers: []string{"LEGION-3"}, UnmetKnown: true, ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
+		UnmetBlockers: []string{"LEGION-3"}, UnmetKnown: true, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
 	}
@@ -293,62 +297,6 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 	if issue.Parent == nil || *issue.Parent != "LEGION-1" {
 		t.Fatalf("issue parent = %v, want LEGION-1", issue.Parent)
-	}
-}
-
-func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
-	t.Parallel()
-	const clearTime = "2026-01-02T01:20:03.123456Z"
-	for _, tc := range []struct {
-		name   string
-		value  any
-		valid  bool
-		clear  any
-		wantAt time.Time
-	}{
-		{name: "missing"},
-		{name: "null"},
-		{name: "false", value: false, valid: true},
-		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
-		{name: "true", value: true, valid: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const key = "LEGION-8"
-			evidence := map[string]any{
-				"created_at": "2026-01-02T00:00:00Z", "reopened_at": []any{},
-				"generations": []any{}, "plans": []any{}, "merges": []any{},
-				"pull_requests": []any{}, "dependents": []any{},
-			}
-			if tc.name != "missing" {
-				evidence["generation_observed"] = tc.value
-			}
-			if tc.name != "false" {
-				evidence["generation_cleared_at"] = tc.clear
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assertBearer(t, r)
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key || r.URL.RawQuery != "exclude=artifacts&include=blocker_evidence" {
-					t.Errorf("unexpected blocker evidence request: %s %s", r.Method, r.URL)
-				}
-				writeJSON(t, w, map[string]any{
-					"key": key, "project": "LEGION", "status": "in_progress", "last_seq": 47,
-					"external_links": []any{}, "blocker_evidence": evidence,
-				})
-			}))
-			defer server.Close()
-
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
-			if !tc.valid {
-				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
-					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
-				}
-			} else if err != nil || got.GenerationObserved != tc.value {
-				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
-			}
-			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
-				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
-			}
-		})
 	}
 }
 

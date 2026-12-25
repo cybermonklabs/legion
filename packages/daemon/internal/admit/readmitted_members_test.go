@@ -375,15 +375,6 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	assertMembersBack(t, pool, admission, lines)
 }
 
-func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow); err != nil {
-			t.Fatalf("release the slot of %s for a wait: %v", key, err)
-		}
-	})
-}
-
 type slotChange struct {
 	issue, from, to string
 }
@@ -413,7 +404,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			name: "the root holds its slot and a member's was given back for a wait",
 			before: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
 				takeSlot(t, pool, rmImplementing)
-				releaseForWait(t, pool, rmImplementing)
+				releaseForWait(t, pool, rmImplementing, fixedNow)
 			},
 			after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
@@ -428,7 +419,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "active-backlog", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
 					Type: "issue.updated", Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed}, admission.engine)
-				releaseForWait(t, pool, rmRoot)
+				releaseForWait(t, pool, rmRoot, fixedNow)
 				takeSlot(t, pool, rmImplementing)
 			},
 			after: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
@@ -517,7 +508,7 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 	}{
 		{name: "holding its slot at admitted", movedOn: func(*testing.T, *pgxpool.Pool) {}},
 		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			releaseForWait(t, pool, rmRoot)
+			releaseForWait(t, pool, rmRoot, fixedNow)
 		}},
 		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
 			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {

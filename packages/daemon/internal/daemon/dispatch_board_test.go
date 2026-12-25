@@ -46,9 +46,6 @@ type liveDispatch struct {
 	numbered          int64
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
-	rankInputs        dispatch.RankReadSet
-	rankRequests      int
-	heldRank          chan struct{}
 	held              map[string]chan struct{}
 	heldWrites        chan struct{}
 	heldArrivals      map[string]chan struct{}
@@ -248,7 +245,7 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	}
 	payload := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
-		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
+		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{}, "unmet_blockers": b.unmetOf(issue),
 	}
 	if len(changed) > 0 {
 		payload["changed"] = changed
@@ -388,7 +385,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.serveVerification(w, req) {
 		return
 	}
-	if b.serveRank(w, req) {
+	if b.serveRankOrder(w, req) {
 		return
 	}
 	if servedBootCall(b.t, w, req, b.project) {
@@ -714,10 +711,21 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	if issue.blockedBy != nil {
 		body["blocked_by"] = slices.Clone(issue.blockedBy)
 	}
+	body["unmet_blockers"] = b.unmetOf(issue)
 	if issue.primary != "" {
 		body["primary_artifact_id"] = issue.primary
 	}
 	return body
+}
+
+func (b *liveDispatch) unmetOf(issue liveDispatchIssue) []string {
+	unmet := []string{}
+	for _, blocker := range issue.blockedBy {
+		if b.issues[blocker].status != record.DoneStatus {
+			unmet = append(unmet, blocker)
+		}
+	}
+	return unmet
 }
 
 func (b *liveDispatch) lastSeq(key string) int64 {
@@ -1173,41 +1181,30 @@ func (b *liveDispatch) logReadsAfter(after int64) []liveDispatchLogRead {
 	return reads
 }
 
-func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool {
-	if req.Method != http.MethodPost || req.URL.Path != b.deliveryRankPath() {
+func (b *liveDispatch) serveRankOrder(w http.ResponseWriter, req *http.Request) bool {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/projects/"+b.project+"/rank-order" {
 		return false
 	}
-	var ask struct{ Returned, Starting, Holding, Waiting []string }
-	if err := json.NewDecoder(req.Body).Decode(&ask); err != nil {
-		b.t.Errorf("read the rank request: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		return true
-	}
-	decision := fixtureRank(b.project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting, b.rankIssue)
 	b.mu.Lock()
-	for key, seq := range b.rankInputs.Issues {
-		decision.ReadSet.Issues[key] = seq
+	type ranked struct{ key, rank string }
+	var open []ranked
+	for key, issue := range b.issues {
+		if !record.OutOfWorkflow(issue.status) {
+			rank, _ := issue.boardRank()
+			open = append(open, ranked{key, rank})
+		}
 	}
-	for project, seq := range b.rankInputs.Projects {
-		decision.ReadSet.Projects[project] = seq
-	}
-	b.rankRequests++
 	b.mu.Unlock()
+	slices.SortFunc(open, func(x, y ranked) int { return cmp.Or(cmp.Compare(x.rank, y.rank), cmp.Compare(x.key, y.key)) })
+	keys := make([]string, len(open))
+	for i, issue := range open {
+		keys[i] = issue.key
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(decision); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the rank decision: %v", err)
+	if err := json.NewEncoder(w).Encode(dispatch.RankOrder{Project: b.project, Revision: 1, Keys: keys}); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the committed order: %v", err)
 	}
 	return true
-}
-
-func (b *liveDispatch) rankReadCount() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.rankRequests
-}
-
-func (b *liveDispatch) deliveryRankPath() string {
-	return "/api/v1/projects/" + b.project + "/delivery-rank"
 }
 
 func (b *liveDispatch) holdsEventID(id int64) bool {
@@ -1362,10 +1359,6 @@ func (b *liveDispatch) holdWrites() (release func()) {
 	return b.holdSlot(&b.heldWrites)
 }
 
-func (b *liveDispatch) holdRankReads() (release func()) {
-	return b.holdSlot(&b.heldRank)
-}
-
 func (b *liveDispatch) holdListing() (arrived <-chan struct{}, release func()) {
 	b.mu.Lock()
 	b.listingArrived = make(chan struct{})
@@ -1410,9 +1403,6 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
-	}
-	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
-		hold = b.heldRank
 	}
 	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
 		hold = b.heldListing

@@ -229,7 +229,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	fact := RecordedFact(member)
 	if child.Issue == member.Key {
 		member.Parent = record.ParentOf(child.Parent)
-		fact.Parent, fact.Blockers = child.Parent, child.BlockedBy
+		fact.Parent, fact.Unmet, fact.UnmetKnown = child.Parent, child.Unmet, child.UnmetKnown
 	}
 	next := member.Generation + 1
 	if member.Tree != root.Tree {

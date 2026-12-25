@@ -231,7 +231,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		} {
 			blockers := map[string][]string{"LEGION-130": {"LEGION-903"}, "LEGION-171": {"LEGION-900"}, "LEGION-180": {"LEGION-901"}}[mirrored.key]
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,
-				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Blockers: record.Carry(append([]string{}, blockers...))}); err != nil {
+				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Unmet: record.Carry(append([]string{}, blockers...))}); err != nil {
 				return err
 			}
 		}

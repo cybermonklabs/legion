@@ -31,11 +31,11 @@ func TestOnePassWalksOneChain(t *testing.T) {
 		t.Fatalf("the chain of the pass holds %v, want %v: its own records and the records above them",
 			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
 	}
-	descendant := DispatchIssueRow{Key: "LEGION-904", Blockers: []string{merging.Key}}
-	if blocker := cycleAncestor(descendant, child, chain, nil); blocker != merging.Key {
+	descendant := DispatchIssueRow{Key: "LEGION-904", Unmet: []string{merging.Key}, UnmetKnown: true}
+	if blocker := cycleAncestor(descendant, child, chain); blocker != merging.Key {
 		t.Fatalf("the cycle through %s names %s, want %s past the done parent %s", child.Key, blocker, merging.Key, doneParent.Key)
 	}
-	if blocker := cycleAncestor(descendant, child, byKey(issues), nil); blocker != "" {
+	if blocker := cycleAncestor(descendant, child, byKey(issues)); blocker != "" {
 		t.Fatalf("the cycle with no record of %s names %s, want none", doneParent.Key, blocker)
 	}
 }
@@ -90,8 +90,8 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry([]string{filedUnder})},
-			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Blockers: Carry[[]string](nil)},
+			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Unmet: Carry([]string{filedUnder})},
+			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Unmet: Carry[[]string](nil)},
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}

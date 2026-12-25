@@ -77,63 +77,39 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const parent, child = "LEGION-220", "LEGION-230"
-	const project, repo = "LEGION", "acme/widgets"
-	at := time.Unix(100, 0).UTC()
-	now := at
-	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return now })
+	const project = "LEGION"
+	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		ancestor, dependent := issueFixture(parent), issueFixture(child)
 		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
 		dependent.LastDispatchSeq, dependent.Phase = 1, phase.Admitted
 		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
-		mirrorParent := func(seq int64, status string) {
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
+			Seq: 1, Status: Carry("in_progress")}))
+		mirrorChild := func(seq int64, unmet []string) {
 			t.Helper()
-			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
-				Seq: seq, Status: Carry(status)}))
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
+				Seq: seq, Status: Carry("todo"), Parent: Carry(parent), Unmet: Carry(unmet)}))
 		}
-		mirrorParent(1, "in_progress")
-		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
-			Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry([]string{parent})}))
-		readCycle := func(store Store, want string) {
+		readCycle := func(want string) {
 			t.Helper()
-			children, err := store.DispatchChildren(ctx, tx, []string{parent})
+			children, err := records.DispatchChildren(ctx, tx, []string{parent})
 			must(t, err)
-			waits, err := OpenChildWaits(ctx, tx, store, project, []Issue{ancestor}, children, nil)
+			waits, err := OpenChildWaits(ctx, tx, records, project, []Issue{ancestor}, children, nil)
 			must(t, err)
 			open := waits[parent].Open
 			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {
 				t.Fatalf("open children = %+v, want %s with cycle %q", open, child, want)
 			}
 		}
-		readCycle(records, parent)
-		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
-			Issue: parent, Seq: 1, ReadAt: at, Known: true, Repo: repo, CreatedAt: at.Add(-time.Minute),
-			Pulls: []BlockerPull{{Repo: repo, HeadRepo: repo, Number: 1, Branch: "feature/one", Base: "main",
-				DefaultBranch: "main", State: PullRequestMerged, Attributed: true,
-				CreatedAt: at.Add(-time.Minute), MergedAt: at, ClosedAt: at}},
-		}}))
-		readCycle(records, "")
-		readCycle(NewStore(), parent)
-		mirrorParent(2, "in_progress")
-		readCycle(records, parent)
-		_, err := records.AcceptBlockerMerges(ctx, tx, child, dependent.Generation, "merge", []string{parent})
-		must(t, err)
-		readCycle(records, "")
-		readCycle(NewStore(), parent)
-		dependent.Generation++
-		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
-		readCycle(records, parent)
-		mirrorParent(3, DoneStatus)
-		readCycle(records, "")
-
-		now = at.Add(time.Second)
-		mirrorParent(4, "in_progress")
-		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
-			Issue: parent, Seq: 4, ReadAt: now, Known: true, Repo: repo, Reopened: []time.Time{now},
-		}}))
-		readCycle(records, parent)
+		mirrorChild(1, []string{parent})
+		readCycle(parent)
+		mirrorChild(2, []string{})
+		readCycle("")
+		mirrorChild(3, []string{parent})
+		readCycle(parent)
 		ancestor.Status = DoneStatus
-		readCycle(NewStore(), "")
+		readCycle("")
 	})
 }
 
@@ -164,15 +140,15 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	}
 }
 
-func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+func TestAwaitingChildrenKeepsItsSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
 	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
-	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {
-		t.Errorf("PhaseKeepsSlot(awaiting_children) = true, want false: a parent waiting on its children holds no slot")
+	if !MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {
+		t.Errorf("PhaseKeepsSlot(awaiting_children) = false, want true: a parent waiting on its children keeps its slot")
 	}
-	if KeepsSlot(waiting) {
-		t.Errorf("KeepsSlot = true, want false: the phase keeps none of the cap's slots")
+	if !KeepsSlot(waiting) {
+		t.Errorf("KeepsSlot = false, want true: the phase keeps the slot the parent holds")
 	}
 	if AtWork(waiting, TreeGate{}) {
 		t.Errorf("AtWork(awaiting_children) = true, want false: no worker of it has work in the phase")

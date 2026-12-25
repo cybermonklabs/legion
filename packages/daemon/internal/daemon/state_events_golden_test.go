@@ -323,10 +323,10 @@ func TestStateEventsGolden(t *testing.T) {
 			}
 		}
 		for _, mirrored := range []record.DispatchReading{
-			{Key: "LEGION-2", Project: "LEGION", Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8"})},
-			{Key: "LEGION-3", Project: "LEGION", Seq: 1, Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
-			{Key: "LEGION-8", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
-			{Key: "LEGION-9", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
+			{Key: "LEGION-2", Project: "LEGION", Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{"LEGION-8"})},
+			{Key: "LEGION-3", Project: "LEGION", Seq: 1, Status: record.Carry("done"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
+			{Key: "LEGION-8", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
+			{Key: "LEGION-9", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, mirrored); err != nil {
 				return err
@@ -354,7 +354,7 @@ func TestStateEventsGolden(t *testing.T) {
 		{"a root is admitted", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: root.Key, Project: "LEGION", Seq: 1,
-					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
+					Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{})}); err != nil {
 					return err
 				}
 				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
@@ -430,7 +430,7 @@ func TestStateEventsGolden(t *testing.T) {
 		{"a blocker link moves what the waiting root is blocked by", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
-					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
+					Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{"LEGION-8", "LEGION-9"})})
 			})
 		}},
 		{"the root's architect registers its spec", func(t *testing.T) {

@@ -32,7 +32,7 @@ func seedStage3(s *seeding) composition {
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
 	reading := func(key, status string, seq int64) record.DispatchReading {
 		return record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(""),
-			Blockers: record.Carry([]string{}), Applied: true}
+			Unmet: record.Carry([]string{}), Applied: true}
 	}
 	s.putRecorded(
 		recorded{reviewing, reading("LEGION-208", "needs_review", 9), time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC)},
@@ -119,7 +119,7 @@ func seedDaemonController(s *seeding) composition {
 			blockers = []string{}
 		}
 		r := record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(parent),
-			Blockers: record.Carry(blockers), Applied: true}
+			Unmet: record.Carry(blockers), Applied: true}
 		if rank != "" {
 			r.Rank = record.Carry(rank)
 		}
@@ -207,7 +207,7 @@ func seedTaskState(s *seeding) composition {
 				Status: status, DispatchStatus: status, Generation: generation, HandedOver: true,
 				Repo: repo, GitHubRepo: repo, DefaultBranch: "main", LastDispatchSeq: seq},
 			mirror: record.DispatchReading{Key: key, Project: cfg.Project, Seq: seq, Applied: true,
-				Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
+				Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
 			moved: now,
 		}
 	}

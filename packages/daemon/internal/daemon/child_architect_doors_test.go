@@ -279,7 +279,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
 			Title: doorBlocker, Rank: "Z"})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
+			Title: doorChild, Parent: doorRoot, Rank: "V", Unmet: []string{doorBlocker}, UnmetKnown: true})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
 			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
 		}
