@@ -20,7 +20,8 @@ var testSites = []string{
 	"api/messages.go#postIssueMessage createStoredMessage",
 	"asks/settle.go#Queue set asks.answer",
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
-	"store/storetest/send_request_key_column.go#(package level) insert messages",
+	"store/storetest/send_request_key_column.go#previousReply insert messages",
+	"store/storetest/send_request_key_column.go#previousSend insert messages",
 }
 
 // If this test fails because it is brittle, delete it.
