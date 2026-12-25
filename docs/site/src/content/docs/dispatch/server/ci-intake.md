@@ -44,16 +44,16 @@ A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
 A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
 
-Only one Dispatch process holds the intake lease at a time.
+The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
 The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
 The intake creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` when it is missing, filtered to the repair subjects, and never deletes or changes any of the three on takeover.
-Both dedicated streams keep a message after it is acknowledged until their age or size limit drops it: `ENVOY_CI_COPIES` for 12 hours and `ENVOY_CI_RECEIPTS` for 72 hours, and neither allows the delete of one message.
-Under interest retention, as on `ENVOY_NOTIFICATIONS`, deleting a consumer can remove unread messages that no other consumer needs.
+Both dedicated streams keep a message after it is acknowledged until their age limit expires it, 12 hours on `ENVOY_CI_COPIES` and 72 hours on `ENVOY_CI_RECEIPTS`; at their size limit they refuse new messages and drop none they hold, and neither allows the delete of one message.
+Where `ENVOY_NOTIFICATIONS` runs under interest retention, deleting a consumer can remove unread messages that no other consumer needs.
 A change to a consumer's filters is therefore an operator action that must record a gap before the consumer is replaced, and a census or cleanup of consumers must keep all three.
 
 The intake creates `dispatch-ci-notifications` to deliver every repair answer the stream holds.
-If it is missing after Dispatch has recorded its position, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
-A changed consumer creation time records a gap because messages could have left while the consumer was absent.
+If it is missing after Dispatch has recorded its position on the same stream epoch, and that position is not past the stream's last sequence, it is recreated from the next fetched sequence, or the stream's first sequence when that is later; otherwise it starts with every repair answer the stream holds.
+A changed creation time of `dispatch-ci` records a gap because copies could have left while it was absent; a re-created `dispatch-ci-notifications` records none.
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
@@ -78,8 +78,9 @@ The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scri
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-That command records one closed gap row, from the first copy above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request;
+Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
 the span can include messages acknowledged out of order.
+Where the floor already reaches the cutoff, no copy it purges can be unread, and it purges without a gap row.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 

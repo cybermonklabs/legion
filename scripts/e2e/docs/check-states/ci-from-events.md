@@ -22,7 +22,7 @@ Dispatch's CI repair publishes its answers on GitHub's lane in `ENVOY_NOTIFICATI
 The driver keeps every message the broker carries under `envoy.ci.copies.>`, `envoy.ci.receipts.>` and `notifications.github.*.*.ci.>`.
 `late-suite` reads the record once none of the three durables holds a message pending or unacknowledged.
 
-A row that loses a run's end loses it as the copy stream's limits lose a copy: from the stream's front, before the intake reads it.
+A row that loses a run's end loses it as the copy stream's age limit loses a copy: from the stream's front, before the intake reads it.
 It waits until `dispatch-ci` holds nothing unread, pauses it, and posts the run's terminal `check_run`.
 It reads the listener's receipt of that copy on `ENVOY_CI_RECEIPTS`, which names the copy's sequence and the epoch of `ENVOY_CI_COPIES` (`lost-copy-receipt`).
 With that copy the one message `dispatch-ci` has not read (`pause-ci-intake`), it purges the acknowledged copies before it, so that copy is the stream's first, then purges that copy alone; the receipt stays (`lost-copy-raw`).
