@@ -78,6 +78,7 @@ func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 	require.Equal(t, "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra", s.Language.Go.ImportBasePath)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
 	require.ElementsMatch(t, []string{
@@ -132,6 +133,7 @@ func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	s := servedSchema(t)
 	hub, ok := s.Resources["envoy-infra:gcp:NatsHub"]
@@ -179,6 +181,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.ElementsMatch(t, []string{"allow"}, s.Types["envoy-infra:nats:Rules"].Required)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	s := servedSchema(t)
 	hub, ok := s.Resources["envoy-infra:gcp:ClusteredNatsHub"]

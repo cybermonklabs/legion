@@ -87,12 +87,10 @@ func ProtectedFamilies() []ProtectedFamily {
 	return families
 }
 
-// FamilyGrant says which families' denies a grant takes where it leaves Envoy.
 type FamilyGrant uint8
 
 const (
 	FamilyGrantNone FamilyGrant = iota
-	// FamilyGrantListener is Listener, ListenerHost, WebhookListener, WebhookListenerHost or Dispatch.
 	FamilyGrantListener
 	FamilyGrantHost
 )
@@ -233,7 +231,6 @@ func admitsSubject(capture, allow subjectPattern, denies []subjectPattern) bool 
 	return false
 }
 
-// DeniedFamilies is the captures of the families that every builder but their writers passes.
 func DeniedFamilies(families []ProtectedFamily, builders []Builder) []string {
 	denied := []string{}
 	for _, family := range families {

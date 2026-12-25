@@ -72,6 +72,7 @@ func TestCloudConfigNatsConfigurationWithUsersAlone(t *testing.T) {
 	require.Contains(t, conf, keyA)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()

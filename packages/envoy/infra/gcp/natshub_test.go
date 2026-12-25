@@ -426,6 +426,7 @@ func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
 	require.Equal(t, "example-hub-group", instanceGroup, "instanceGroup is the group's name")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
