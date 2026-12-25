@@ -3,16 +3,20 @@
 package catchup_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -97,8 +101,14 @@ type droppedLatch struct {
 
 func dropActivationLatch(t *testing.T) droppedLatch {
 	t.Helper()
+	return dropActivationLatchWith(t, catchup.Hooks{})
+}
+
+// dropActivationLatchWith is dropActivationLatch on a replica that runs with hooks.
+func dropActivationLatchWith(t *testing.T, hooks catchup.Hooks) droppedLatch {
+	t.Helper()
 	r := newRig(t, rigConfig{})
-	g, reads := startSightings(t, r, 0)
+	g, reads := startSightingsWith(t, r, 0, hooks)
 	transferID := id.New()
 	history := moved(t, transferID)
 	g.histories.Set(rigSession, history)
@@ -191,6 +201,66 @@ func TestALatchWriteBackWhoseCommitAnswerIsLostIsCounted(t *testing.T) {
 	latchIs(t, d.r, "host A's registration whose commit answer was dropped", rigSession, d.latch)
 	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
 		t.Errorf("the write-back whose commit answer was dropped counted %d write-backs, want one", n)
+	}
+	if n := d.logs.errorsNaming(rigSession); n != 1 {
+		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, d.logs)
+	}
+}
+
+// A write-back batch that the server refuses counts no write-back, though the read again after it
+// fails (R2: "each write-back batch that catch-up attempts adds one unless an answer of the server
+// refuses it"): in the R2 schedule, host A's acknowledged registration after the restore has its
+// commit batch, which would write the latch back, refused busy at its send, and its pinned
+// connection is cut there, so its read of the head again after the busy wait fails. The
+// registration answers unavailable, the counter reads 0, no error names the session and the slot
+// record holds no latch. Once the connection may be dialled again, the registration sent again
+// writes the latch back, counted once with one error.
+func TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails(t *testing.T) {
+	var watched atomic.Pointer[string]
+	var cut atomic.Pointer[func()]
+	var refused atomic.Int64
+	d := dropActivationLatchWith(t, catchup.Hooks{BucketSending: func(_ context.Context, subject string, batch bool) error {
+		if head := watched.Load(); !batch || head == nil || subject != *head || refused.Add(1) != 1 {
+			return nil
+		}
+		(*cut.Load())()
+		return bus.ErrBatchBusy
+	}})
+	cutPinned := d.a.pinned.Cut
+	cut.Store(&cutPinned)
+	request := d.hostA.registerRequest(betaTopic)
+	first := d.hostA.registerWith(request)
+	if first.Challenge == nil {
+		raw, _ := json.Marshal(first)
+		t.Fatalf("host A's first registration after the restore was answered %s, want the lost head's challenge", raw)
+	}
+	request = acknowledging(request, first.Challenge.Challenge)
+	head := catchuptest.HeadKey(t, d.hostA.sid, d.hostA.ctx)
+	watched.Store(&head)
+	if answer := d.hostA.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("host A's registration whose write-back batch was refused busy was answered %s, want unavailable", raw)
+	}
+	if refused.Load() == 0 {
+		t.Fatal("host A's registration sent no commit batch, so none was refused")
+	}
+	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 0 {
+		t.Errorf("the write-back batch refused busy counted %d write-backs, want none", n)
+	}
+	if n := d.logs.errorsNaming(rigSession); n != 0 {
+		t.Errorf("the replica logged %d errors naming the session, want none\n%s", n, d.logs)
+	}
+	latchIs(t, d.r, "host A's registration whose write-back batch was refused busy", rigSession, nil)
+	d.a.pinned.Restore()
+	var again registrationReply
+	testwait.Until(t, "host A's registration once its pinned connection may be dialled", func() (string, bool) {
+		again, _ = d.hostA.admit(retryOf(request))
+		raw, _ := json.Marshal(again)
+		return string(raw), again.Result != nil
+	})
+	latchIs(t, d.r, "host A's registration sent again", rigSession, d.latch)
+	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
+		t.Errorf("the registration sent again counted %d write-backs, want one", n)
 	}
 	if n := d.logs.errorsNaming(rigSession); n != 1 {
 		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, d.logs)

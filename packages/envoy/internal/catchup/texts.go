@@ -12,14 +12,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// serveTexts answers a context's texts read once the context's admission on this replica takes it
-// (admitTexts). After the hold read, the classification and the authority read, each requested
-// digest must be covered, by the accepted set and follows of a registered head or of a nonlost
-// retired head whose registration resolves, the sixth row's included, or by the accepted set of a
-// registration a commit of the last 72 hours named; otherwise the request is refused whole. A
-// digest whose text the store no longer holds, or holds as bytes that are not its topic, is listed
-// in missing, so one text that is gone refuses none of the others; the second is logged as an
-// error naming the digest, since only a fault of the store writes it.
+// serveTexts answers a context's texts read, which the endpoint's handler admitted for the context
+// on this replica (admitTextsRequest) and releases once this answer is published. After the hold
+// read and the classification it serves a registered head and a nonlost retired head whose
+// registration resolves, the sixth row's included, and refuses every other head bad_request, an
+// unavailable classification unavailable. After the authority read, each requested digest must be
+// covered, by the head's accepted set and follows, or by the accepted set of a registration a commit
+// of the last 72 hours named; otherwise the request is refused whole. A digest whose text the store
+// no longer holds, or holds as bytes that are not its topic, is listed in missing, so one text that
+// is gone refuses none of the others; the second is logged as an error naming the digest, since
+// only a fault of the store writes it.
 func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTextsRequest) (listenerwire.CatchupTextsAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTextsAnswer, bool) {
 		return listenerwire.CatchupTextsAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -28,11 +30,6 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 	if !ok {
 		return refuse(badRequest())
 	}
-	release, err := s.admitTexts(sid, cid)
-	if err != nil {
-		return refuse(s.unavailableAnswer(err))
-	}
-	defer release()
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
 	for {
@@ -50,21 +47,18 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 		if c.class.Kind == ClassUnavailable {
 			return refuse(unavailableRefusal())
 		}
-		if c.head.value == nil || c.head.value.Lost != "" {
+		if c.head.value == nil || c.head.value.Lost != "" || !servesTexts(c) {
 			return refuse(badRequest())
 		}
 		if _, err := s.authorityScope(ctx, conn, c.head); err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 		covered := make(map[string]bool)
-		if c.class.Kind == ClassRegistered || c.class.Kind == ClassRetired ||
-			c.class.Kind == ClassUnknown && c.class.Row == 6 && c.head.value.Status == listenerwire.CatchupStatusRetired {
-			for _, digest := range c.head.value.Registration.Accepted {
-				covered[digest] = true
-			}
-			for _, digest := range c.head.value.Follows {
-				covered[digest] = true
-			}
+		for _, digest := range c.head.value.Registration.Accepted {
+			covered[digest] = true
+		}
+		for _, digest := range c.head.value.Follows {
+			covered[digest] = true
 		}
 		if slices.ContainsFunc(request.Digests, func(digest string) bool { return !covered[digest] }) {
 			if err := s.recentRegistrationTexts(ctx, conn, c, covered); err != nil {
@@ -101,6 +95,34 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 		}
 		return listenerwire.CatchupTextsAnswer{RequestID: request.RequestID, Result: &result}, true
 	}
+}
+
+// servesTexts reports whether texts serves c's head: a registered head, or a retired head whose
+// registration resolves, its retirement's position known or, by the sixth row, aged out.
+func servesTexts(c classification) bool {
+	switch c.class.Kind {
+	case ClassRegistered, ClassRetired:
+		return true
+	case ClassUnknown:
+		return c.class.Row == 6 && c.head.value.Status == listenerwire.CatchupStatusRetired
+	}
+	return false
+}
+
+// admitTextsRequest admits request, a texts read of the context its subject names (admitTexts), in
+// the endpoint's handler, which releases it once the answer is published, so a second request of
+// the context that arrives while the first is answered is refused: bad_request for a subject that
+// names no context, and admitTexts' refusal answered unavailable.
+func (s *Service) admitTextsRequest(req *bus.ServiceRequest, _ listenerwire.CatchupTextsRequest) (func(), *listenerwire.CatchupRefusal) {
+	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbTexts)
+	if !ok {
+		return nil, badRequest()
+	}
+	release, err := s.admitTexts(sid, cid)
+	if err != nil {
+		return nil, s.unavailableAnswer(err)
+	}
+	return release, nil
 }
 
 func (s *Service) recentRegistrationTexts(ctx context.Context, conn *bus.Client, c classification, covered map[string]bool) error {

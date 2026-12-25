@@ -111,6 +111,9 @@ type Hooks struct {
 	// FollowsPublishing is called once a followers read has its answer, before the answer is
 	// encoded and published, while the read still holds its topic.
 	FollowsPublishing func(ctx context.Context)
+	// TextsPublishing is called once a texts read has its answer, before the answer is encoded and
+	// published, while the read still holds its context's admission.
+	TextsPublishing func(ctx context.Context)
 	// PassEntered is called on each collection pass's goroutine as the pass starts, before its
 	// scan, and PassExited as it ends.
 	PassEntered func(ctx context.Context)
@@ -241,6 +244,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		servedTimer:             h.ServedTimer,
 		registrationTimer:       h.RegistrationTimer,
 		followsPublishing:       h.FollowsPublishing,
+		textsPublishing:         h.TextsPublishing,
 		passEntered:             h.PassEntered,
 		passExited:              h.PassExited,
 		collectorWait:           h.CollectorWait,

@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -135,6 +137,43 @@ func TestTextsServesOneRequestOfAContextAtATime(t *testing.T) {
 	}
 }
 
+// A replica holds a texts request's admission of its context until its answer is published (R2:
+// "A replica serves at most one texts request of a context at a time"): while the test holds the
+// first request's answer after it is built and before it is published, a second request of the
+// context answers unavailable, and the first then answers alpha's text.
+func TestTextsHoldsItsContextUntilItsAnswerIsPublished(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	reached := make(chan struct{}, 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	var holding atomic.Bool
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{TextsPublishing: func(ctx context.Context) {
+		if !holding.CompareAndSwap(false, true) {
+			return
+		}
+		reached <- struct{}{}
+		select {
+		case <-released:
+		case <-ctx.Done():
+		}
+	}}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	digests := topicDigests(t, []string{alphaTopic})
+	request := listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: digests}
+	first := collectionAsync(c, listenerwire.CatchupVerbTexts, encode(t, request))
+	testwait.Receive(t, "the first texts answer, built and not yet published", reached)
+	if second := textsOf(t, c, digests...); second.Refusal == nil || second.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+		t.Errorf("the texts request sent while the first answer waited to be published answered %+v, want unavailable", second)
+	}
+	release()
+	answer, err := listenerwire.DecodeCatchupTextsAnswer(collectionReply(t, first), request)
+	if err != nil || answer.Result == nil || !slices.Equal(answer.Result.Texts, []string{alphaTopic}) {
+		t.Fatalf("the first texts request answered %+v, %v; want alpha's text", answer, err)
+	}
+}
+
 // A context's texts requests on one replica come from a bucket of four that refills one request
 // every 10 seconds on the service's clock: four requests in a row are admitted, and a fifth 4
 // seconds later answers unavailable with the time until the next refill as its retry interval,
@@ -226,6 +265,34 @@ func TestTextsRefusesAnUnavailableClassificationAndALostOrAbsentHead(t *testing.
 		if answer := textsOf(t, row.c, digests...); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
 			t.Errorf("%s answered %+v, want bad_request", row.name, answer)
 		}
+	}
+}
+
+// texts refuses a head whose registration resolves unknown, the classification's fourth row,
+// though a commit of the last 72 hours names a registration that accepts the requested digest (R2:
+// "texts serves registered contexts and nonlost retired heads whose registration resolves"): over a
+// test-written registration of alpha that holds neither a witness nor a birth pair and whose own
+// record has left, a follow written after that repeats the registration, so the head subject holds
+// a record of the last 72 hours naming it, and alpha's text is held. The context classifies unknown
+// by the fourth row, and a texts read of alpha is refused bad_request.
+func TestTextsRefusesAnUnresolvedRegistrationThatARecentCommitNames(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	c := testWrittenResolution(t, r, "12 fourth way", alphaTopic).c
+	h := r.writer.Head(c.sid, c.ctx)
+	follow := *h.Value
+	follow.Registration.Identity.Revision = new(h.Revision)
+	follow.StatusBefore = listenerwire.CatchupStatusRegistered
+	follow.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: h.Value.Change.Identity.Origin}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+	r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, follow, h.Revision))
+	a := r.start("texts", 2, recoveryReplicaConfig())
+	class, err := catchup.ClassifyForTest(testnats.Context(t), a.service, c.sid, c.ctx)
+	if err != nil || class.Kind != catchup.ClassUnknown || class.Row != 4 {
+		t.Fatalf("the context whose registration's own record left classifies %+v, %v; want unknown by the fourth row", class, err)
+	}
+	t.Logf("the context classifies kind %d (catchup.ClassUnknown is %d) by row %d, its resolution %s by row %d", class.Kind, catchup.ClassUnknown, class.Row, class.Resolution.Outcome, class.Resolution.Row)
+	collectionPresent(t, r, collectionTopic(t, c.ctx, alphaTopic))
+	if answer := textsOf(t, c, topicDigests(t, []string{alphaTopic})...); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
+		t.Errorf("the texts read of alpha over the unresolved registration answered %+v, want bad_request", answer)
 	}
 }
 

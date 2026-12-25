@@ -148,6 +148,62 @@ func TestARegistrationRetryWhoseRecordAnswersNoMessageAnswersRegistrationMoved(t
 	}
 }
 
+// A retry of a registration whose own record has left while its confirmation, a record that repeats
+// it, stays is found nowhere (R7: "a record that only repeats the change, such as a confirmation,
+// ... is not its own"): over the later registration that replaced it, the retry answers
+// registration_moved and commits nothing, in each form that binds a registration to the state it
+// replaces, an acknowledged registration and one that names its expected change. The test purges
+// ENVOY_NOTIFICATIONS below the retried registration's confirmation once the later registration
+// has replaced it.
+func TestARetryOfARegistrationWhoseOwnRecordLeftBeforeItsConfirmationIsMoved(t *testing.T) {
+	for _, form := range []string{"acknowledges", "expects_change"} {
+		t.Run(form, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			var request listenerwire.CatchupRegisterRequest
+			if form == "acknowledges" {
+				var answer registrationReply
+				answer, request = c.admit(c.registerRequest(alphaTopic))
+				admitted(t, "the acknowledged registration", answer)
+			} else {
+				first := c.registered(alphaTopic)
+				request = c.registerRequest(betaTopic)
+				request.ExpectsChange = new(first.Commit.Change)
+				admitted(t, "the registration that names its expected change", c.registerWith(request))
+			}
+			replaced := c.registered(gammaTopic)
+			var own, confirmation uint64
+			for _, record := range r.writer.Records(c.sid, c.ctx) {
+				switch {
+				case record.Value == nil || record.Value.Change.ID != request.Change:
+				case own == 0:
+					own = record.Seq
+				case confirmation == 0 && record.Value.Registration.ContextRetirementPair != nil:
+					confirmation = record.Seq
+				}
+			}
+			if own == 0 || confirmation == 0 {
+				t.Fatalf("the head subject holds the registration %s's own record at %d and its confirmation at %d, want both", request.Change, own, confirmation)
+			}
+			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(confirmation)); err != nil {
+				t.Fatal(err)
+			}
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			again := c.registerWith(retryOf(request))
+			registrationMoved(t, "the retry whose own record left before its confirmation", request.Change, again)
+			committedNothing(t, r, c, "the retry whose own record left before its confirmation", revision, before)
+			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ID != replaced.Commit.Change {
+				t.Fatalf("the head after the retry is %+v, want the registration %s that replaced the retried one", h, replaced.Commit.Change)
+			}
+		})
+	}
+}
+
 func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 	for _, row := range []struct {
 		name   string

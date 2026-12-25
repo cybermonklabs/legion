@@ -183,16 +183,16 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 					return 0, err
 				}
 				write := bus.SubjectWrite{Subject: subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: value}
-				return 0, s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
-					_, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, write, "", expected)
+				return 0, s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context, dispatched func()) error {
+					_, err := conn.PublishIfLastSubjectSequenceSent(attempt, contextRecordsStream, write, "", expected, dispatched)
 					return err
 				})
 			})
 		} else {
 			s.hooks.bucketWrites(ctx, subject)
 			if err = s.beforeBucketSend(ctx, subject, false); err == nil {
-				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
-					_, err := conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, value, headKey, headRevision)
+				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context, dispatched func()) error {
+					_, err := conn.PublishIfLastSubjectSequenceSent(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, headKey, headRevision, dispatched)
 					return err
 				})
 			}
@@ -289,14 +289,17 @@ type topicKey struct {
 // carries is topicBatch's: its first send carries first, what the caller's reads of the keys decided
 // (topicBatches), or where first is nil what its own reads decide, and reads no head, which a head
 // that moved refuses; step 1 reads the keys again before each later send, and step 2 (again) sends
-// what its first reads decided on every send. A batch that would carry nothing is not sent. Step
-// 1's batch, whose keys are charged, is sent under an attempt that ctx's end does not end
-// (sendChargedStore): at ctx's end the store returns at once and the batch's answer decides its
-// charge. A refused batch, one refused while another write that expects the head subject is in
-// flight, one whose commit drew no answer within recordAttemptWait and one whose attempt's bound
-// ended before its commit, which stored nothing, each start again from the head's read
-// (fencedHead), which ends the store with errHeadMoved where the head moved, until ctx ends. A batch
-// the full bucket refused stored nothing and is refused unavailable (fullBucket).
+// what its first reads decided on every send. A batch that would carry nothing is not sent. The
+// keys a batch stores that held no value are charged before it is sent: every key of step 1's
+// batch, and each index key of step 2's, which a step 2 that finds the text stored stores where it
+// is missing, while step 2's store again of a key that holds a value is free. A batch that carries
+// a charged key is sent under an attempt that ctx's end does not end (sendChargedStore): at ctx's
+// end the store returns at once and the batch's answer decides its charge. A refused batch, one
+// refused while another write that expects the head subject is in flight, one whose commit drew no
+// answer within recordAttemptWait and one whose attempt's bound ended before its commit, which
+// stored nothing, each start again from the head's read (fencedHead), which ends the store with
+// errHeadMoved where the head moved, until ctx ends. A batch the full bucket refused stored nothing
+// and is refused unavailable (fullBucket).
 func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, topic string, keys []topicKey, headRevision uint64, again bool, first *topicDecision) error {
 	ctx, cancelWrite := headWriteContext(ctx)
 	defer cancelWrite()
@@ -331,14 +334,25 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 		if len(batch) == 0 {
 			return nil
 		}
+		var charged []string
 		if !again {
 			if err := s.chargeContextStores(ctx, conn, sid, cid, []contextStoreUnit{{keys: keys}}); err != nil {
 				return err
 			}
 			for _, msg := range batch {
-				if err := s.checkChargedStore(ctx, msg.Subject); err != nil {
-					return err
-				}
+				charged = append(charged, msg.Subject)
+			}
+		} else if len(first.missing) > 0 {
+			if err := s.chargeContextStores(ctx, conn, sid, cid, []contextStoreUnit{{keys: first.missing}}); err != nil {
+				return err
+			}
+			for _, key := range first.missing {
+				charged = append(charged, key.subject)
+			}
+		}
+		for _, subject := range charged {
+			if err := s.checkChargedStore(ctx, subject); err != nil {
+				return err
 			}
 		}
 		for _, msg := range batch {
@@ -350,21 +364,17 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 			}
 			return err
 		}
-		if again {
+		if len(charged) == 0 {
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			_, err = conn.PublishBatch(attempt, contextRecordsStream, batch)
 			cancel()
 		} else {
-			subjects := make([]string, 0, len(batch))
-			for _, msg := range batch {
-				subjects = append(subjects, msg.Subject)
-			}
-			err = s.sendChargedStore(ctx, subjects, func(attempt context.Context) error {
+			err = s.sendChargedStore(ctx, charged, func(attempt context.Context, _ func()) error {
 				_, err := conn.PublishBatchSentWithin(attempt, ctx, contextRecordsStream, batch)
 				return err
 			})
 			if errors.Is(err, bus.ErrUnacknowledged) {
-				s.contextStoreUnanswered(ctx, subjects)
+				s.contextStoreUnanswered(ctx, charged)
 			}
 		}
 		switch {
@@ -376,18 +386,20 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 		}
 		for _, msg := range batch {
 			s.hooks.bucketStored(ctx, msg.Subject)
-			if !again {
-				s.contextStoreAcknowledged(ctx, msg.Subject)
-			}
+		}
+		for _, subject := range charged {
+			s.contextStoreAcknowledged(ctx, subject)
 		}
 		return nil
 	}
 }
 
-// topicDecision is what a topic's batch carries (topicBatch), or the refusal that decided it.
+// topicDecision is what a topic's batch carries (topicBatch), or the refusal that decided it, and
+// for step 2 each index key of the batch that holds no value, which storeTopic charges.
 type topicDecision struct {
-	batch []bus.BatchMessage
-	err   error
+	batch   []bus.BatchMessage
+	missing []topicKey
+	err     error
 }
 
 // topicBatches is topicBatch for each of topics, the keys of a topic's batch each (topicKeys), from
@@ -421,7 +433,7 @@ func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][
 		if texts[n].held == again {
 			read, indexes = append(read, indexes[:len(keys)-1]...), indexes[len(keys)-1:]
 		}
-		decided[n].batch, decided[n].err = s.topicBatch(keys, read, again)
+		decided[n].batch, decided[n].missing, decided[n].err = s.topicBatch(keys, read, again)
 	}
 	return decided, nil
 }
@@ -432,14 +444,16 @@ func (s *Service) topicBatches(ctx context.Context, conn *bus.Client, topics [][
 // text holds a value, whatever its age. For step 2 (again) it carries the text where it is older
 // than textRestoreAge, with the bytes read, and each index key that holds no value, one that holds
 // a value other than the one built from sid and cid, a pattern value with topic too, and one older
-// than textRestoreAge, with the built value, never the value read; a text that holds no value, or
-// bytes that are not its topic's, is text_missing, so no commit rests on a text that is not there.
-func (s *Service) topicBatch(keys []topicKey, read []keyHeld, again bool) ([]bus.BatchMessage, error) {
+// than textRestoreAge, with the built value, never the value read, and answers too each index key
+// of the batch that holds no value; a text that holds no value, or bytes that are not its topic's,
+// is text_missing, so no commit rests on a text that is not there.
+func (s *Service) topicBatch(keys []topicKey, read []keyHeld, again bool) ([]bus.BatchMessage, []topicKey, error) {
 	var batch []bus.BatchMessage
+	var missing []topicKey
 	for n, k := range keys {
 		msg, held := read[n].msg, read[n].held
 		if !again && k.text && held {
-			return nil, nil
+			return nil, nil, nil
 		}
 		data := k.value
 		switch {
@@ -447,17 +461,19 @@ func (s *Service) topicBatch(keys []topicKey, read []keyHeld, again bool) ([]bus
 			continue
 		case !again:
 		case k.text && (!held || !textHolds(msg.Data, k.digest)):
-			return nil, contextRule(native.ContextRefusalTextMissing)
+			return nil, nil, contextRule(native.ContextRefusalTextMissing)
 		case k.text && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
 			continue
 		case k.text:
 			data = msg.Data
-		case held && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
+		case !held:
+			missing = append(missing, k)
+		case bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
 			continue
 		}
 		batch = append(batch, bus.BatchMessage{Subject: k.subject, Data: data})
 	}
-	return batch, nil
+	return batch, missing, nil
 }
 
 // topicKeys are the keys of topic's batch in context cid of session sid, in the order the batch

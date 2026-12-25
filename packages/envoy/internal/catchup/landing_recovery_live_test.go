@@ -269,6 +269,28 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 	}
 }
 
+// An acknowledged registration's landing waits count under step2, never under collector (R6:
+// "labelled by the path that waits"): counted from before a new context's first registration,
+// within the hour after the replica's start in which it runs no collection pass, the acknowledged
+// attempt's wait for the sync it writes, since its context has no head value to land, and its
+// commit's wait raise step2 alone.
+func TestAnAcknowledgedRegistrationCountsItsLandingWaitsUnderStep2(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	paths := []string{"step2", "tail_check", "retirement", "collector"}
+	before := map[string]int64{}
+	for _, path := range paths {
+		before[path] = landingWaitsOf(t, a, path)
+	}
+	r.contextOf(1, rigSession, 0).registered(alphaTopic)
+	for _, path := range paths {
+		got := landingWaitsOf(t, a, path) - before[path]
+		if path == "step2" && got < 1 || path != "step2" && got != 0 {
+			t.Errorf("the acknowledged registration counted %d landing waits under %s, want its waits under step2 alone", got, path)
+		}
+	}
+}
+
 func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
 	t.Helper()
 	request := c.registerRequest()

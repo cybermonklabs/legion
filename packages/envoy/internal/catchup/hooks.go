@@ -152,6 +152,7 @@ type hooks struct {
 	servedTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
 	registrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	followsPublishing func(ctx context.Context)
+	textsPublishing   func(ctx context.Context)
 	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
 	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
 	// holds a pass at its start.

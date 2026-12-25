@@ -468,13 +468,19 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 	}
 }
 
-// awaitLanded is one landing wait of a collection pass: it asks landed every landingPoll until it
-// answers true, at most landing_wait, and counts the wait under the collector's path. done is false
-// once landing_wait passed while ctx lasts.
+// awaitLanded is one landing wait of a collection pass, counted under the collector's path
+// (awaitLandedOn).
 func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
+	return s.awaitLandedOn(ctx, landingCollector, landed)
+}
+
+// awaitLandedOn is one landing wait of path: it asks landed every landingPoll until it answers
+// true, at most landing_wait, and counts the wait under path. done is false once landing_wait
+// passed while ctx lasts.
+func (s *Service) awaitLandedOn(ctx context.Context, path landingPath, landed func(context.Context) (bool, error)) (done bool, err error) {
 	started := time.Now()
 	defer func() {
-		s.landingWaits.Inc([2]string{"path", string(landingCollector)})
+		s.landingWaits.Inc([2]string{"path", string(path)})
 		s.landingSeconds.Observe(time.Since(started).Seconds())
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)

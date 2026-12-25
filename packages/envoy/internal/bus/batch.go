@@ -86,11 +86,12 @@ func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMe
 	return c.PublishBatchSentWithin(ctx, ctx, stream, msgs)
 }
 
-// PublishBatchSentWithin is PublishBatch whose messages go out only while sending lives: once it
-// ends it sends no further message and answers ErrBatchUnsent, since a batch whose commit was not
-// sent stores nothing, while ctx alone bounds the wait for each answer, the commit's among them. So
-// a write whose answer may outlive the request that made it sends nothing after that request's end
-// and still learns the fate of a commit it sent.
+// PublishBatchSentWithin is PublishBatch whose messages go out only while sending lives: each
+// message is handed to the connection only where sending has not ended by then, on the goroutine
+// that sends it, and once it ends no further message goes out and it answers ErrBatchUnsent, since
+// a batch whose commit was not sent stores nothing, while ctx alone bounds the wait for each answer,
+// the commit's among them. So a write whose answer may outlive the request that made it sends
+// nothing after that request's end and still learns the fate of a commit it sent.
 func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	id := nuid.Next()
 	named := func(err error) error {
@@ -158,8 +159,14 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 			recorder.sent(stream, msg, c.ownClock().Now(), conn)
 		}
 		reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+			if err := sending.Err(); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
+			}
 			return conn.RequestMsgWithContext(ctx, msg)
 		})
+		if errors.Is(err, ErrBatchUnsent) {
+			return nil, false, err
+		}
 		if errors.Is(err, nats.ErrNoResponders) {
 			return nil, false, fmt.Errorf("%w: %w", ErrNoStreamResponder, err)
 		}

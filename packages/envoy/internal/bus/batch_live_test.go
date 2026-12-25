@@ -188,6 +188,29 @@ func TestABatchSendsNothingOnceItsSendingEnds(t *testing.T) {
 	}
 }
 
+// A batch whose sending ends after its send began, but before the message is handed to the
+// connection, sends nothing: sending is checked on the goroutine that sends, just before the
+// request, so a delay between a send's start and its dispatch, here a recorder that ends sending as
+// the commit's send begins, keeps the commit unsent. It answers ErrBatchUnsent, not
+// ErrUnacknowledged, and the stream stores nothing, which the commit sent would have stored.
+func TestABatchWhoseSendingEndsBeforeItsDispatchSendsNothing(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_DISPATCH"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	sending, stop := context.WithCancel(ctx)
+	defer stop()
+	restore := client.RecordConditionalSendsForTest(func(ConditionalSend) { stop() })
+	defer restore()
+	seqs, err := client.PublishBatchSentWithin(ctx, sending, stream, []BatchMessage{{Subject: "batch.a", Data: []byte("a")}})
+	if !errors.Is(err, ErrBatchUnsent) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the batch whose sending ended before its dispatch answered %v, %v; want ErrBatchUnsent", seqs, err)
+	}
+	if last := streamLast(t, client, stream); last != 0 {
+		t.Fatalf("the unsent batch stored up to %d, want nothing", last)
+	}
+}
+
 // A batch whose one message's expectation moved is refused whole with ErrBatchConflict: the first
 // message's own subject, or the second's expected subject in its own subject's place. Each refused
 // batch stores nothing. With every expectation at its subject's last sequence the batch commits,

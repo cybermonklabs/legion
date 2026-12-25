@@ -26,13 +26,14 @@ type endpoint struct {
 
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
 // the request's member that holds it where that is not request_id (idField), and the answer to a
-// request id that carries refusal in place of a result.
+// request id that carries refusal in place of a result. admit, where set, admits each request
+// before it is served and answers the release that the handler runs once the answer is published.
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	requestID  func(Req) string
 	idField    string
 	refused    func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 	send       func(context.Context, bus.SubjectWrite) error
-	admit      func(request Req) (release func(), refusal *listenerwire.CatchupRefusal)
+	admit      func(req *bus.ServiceRequest, request Req) (release func(), refusal *listenerwire.CatchupRefusal)
 	publishing func(ctx context.Context)
 }
 
@@ -79,6 +80,8 @@ func (s *Service) endpoints() []endpoint {
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupTextsAnswer {
 			return listenerwire.CatchupTextsAnswer{RequestID: id, Refusal: refusal}
 		},
+		admit:      s.admitTextsRequest,
+		publishing: s.hooks.textsPublishing,
 	}
 	replay := answering[listenerwire.CatchupReplayRequest, listenerwire.CatchupReplayAnswer]{
 		requestID: func(r listenerwire.CatchupReplayRequest) string { return r.RequestID },
@@ -97,7 +100,9 @@ func (s *Service) endpoints() []endpoint {
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchFollowsAnswer {
 			return listenerwire.CatchupDispatchFollowsAnswer{RequestID: id, Refusal: refusal}
 		},
-		admit:      s.admitFollows,
+		admit: func(_ *bus.ServiceRequest, r listenerwire.CatchupDispatchFollowsRequest) (func(), *listenerwire.CatchupRefusal) {
+			return s.admitFollows(r)
+		},
 		publishing: s.hooks.followsPublishing,
 	}
 	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
@@ -164,7 +169,7 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 			return refuseBody(ctx, req, a)
 		}
 		if a.admit != nil {
-			release, refusal := a.admit(request)
+			release, refusal := a.admit(req, request)
 			if refusal != nil {
 				return a.publish(ctx, req, a.refused(a.requestID(request), refusal))
 			}
