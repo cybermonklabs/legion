@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -467,7 +468,7 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 					if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
 						return err
 					}
-					time.Sleep(rolelease.ActivationWindow)
+					synctest.Sleep(rolelease.ActivationWindow)
 					return w.commit(d, recActivation, rolelease.MoverOperator)
 				}},
 			}
@@ -488,7 +489,7 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 				return err
 			}
 			before, _ := w.b.Peek(w.leaseKey())
-			time.Sleep(rolelease.ActivationWindow + time.Hour)
+			synctest.Sleep(rolelease.ActivationWindow + time.Hour)
 			after, _ := w.b.Peek(w.leaseKey())
 			if record := w.record(d); record.State != rolelease.RecordPrepared || after.Revision != before.Revision || record.Authority() != nil {
 				return fmt.Errorf("after its deadline the move reads %s at revision %d (was %d); want the same prepared value until an abort", record.State, after.Revision, before.Revision)
@@ -681,14 +682,14 @@ func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
 					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
 						return rolelease.CommitRequest{}, err
 					}
-					time.Sleep(rolelease.ActivationWindow - time.Nanosecond)
+					synctest.Sleep(rolelease.ActivationWindow - time.Nanosecond)
 					return w.commitRequest(d, recActivation, mover), nil
 				}},
 				{"deadline-passed", false, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
 					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
 						return rolelease.CommitRequest{}, err
 					}
-					time.Sleep(rolelease.ActivationWindow)
+					synctest.Sleep(rolelease.ActivationWindow)
 					return w.commitRequest(d, recActivation, mover), nil
 				}},
 			}
@@ -808,7 +809,7 @@ func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
 			if err := firstUse.quiesce(d, recActivation, drainEvidence()); err != nil {
 				return err
 			}
-			time.Sleep(30 * time.Second)
+			synctest.Sleep(30 * time.Second)
 			if err := firstUse.commit(d, recActivation, rolelease.MoverFirstUse); !errors.Is(err, rolelease.ErrDeadlinePassed) {
 				return fmt.Errorf("a commit at the deadline answers %v, want ErrDeadlinePassed", err)
 			}

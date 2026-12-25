@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -654,7 +655,7 @@ func s2CancellationAndReadAhead(impl s2Impl) error {
 		if impl.cancel(state, alpha[0].seq, rolelease.CancellationProof{Current: rolelease.AttemptsJoined, Inherited: rolelease.AttemptsTimedOut}) {
 			return errors.New("a cancellation after only a current-session join was permitted while inherited K covers the input")
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}

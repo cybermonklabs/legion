@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -227,7 +228,7 @@ func filtReceiptAndDeadlineNotice(impl s2Impl) error {
 				d, err := w.receipt(ctx, filtSees(w, private, recProject, s2Bravo), false)
 				return errors.Join(err, s2Outcome("the later authorized holder's receipt", d, rolelease.ReceiptCommitted))
 			}
-			time.Sleep(rolelease.ExpiryWindow)
+			synctest.Sleep(rolelease.ExpiryWindow)
 			if _, err := w.expire(ctx, s2Bravo); err != nil {
 				return err
 			}
@@ -542,7 +543,7 @@ func filtPrivateRecordKept(impl s2Impl) error {
 					return fmt.Errorf("the later authorized holder's receipt answers %q %v", d.Outcome, err)
 				}
 			}
-			time.Sleep(rolelease.ExpiryWindow)
+			synctest.Sleep(rolelease.ExpiryWindow)
 			if _, err := w.expire(ctx, s2Bravo); err != nil {
 				return err
 			}

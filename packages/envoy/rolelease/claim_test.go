@@ -744,7 +744,7 @@ func replacedProcess(ops leaseOps) (*claimRig, error) {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-s", "proc-1")
-	time.Sleep(rolelease.LiveWindow)
+	synctest.Sleep(rolelease.LiveWindow)
 	d, err := r.claim(softClaim("ses-s", "proc-2", 2))
 	if err != nil {
 		return nil, err
@@ -1524,7 +1524,7 @@ func reaperKeepsAnUnmarkedHolderUntilGone(ops leaseOps) error {
 		r := newClaimRig(ops)
 		r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
 		r.heartbeat("ses-h", "proc-1")
-		time.Sleep(age.after)
+		synctest.Sleep(age.after)
 		d, err := r.reap()
 		if err != nil {
 			return err
@@ -1551,7 +1551,7 @@ func explicitClaimIsAnotherSchedule(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-h", "proc-1")
-	time.Sleep(301 * time.Second)
+	synctest.Sleep(301 * time.Second)
 	reaped, err := r.reap()
 	if err != nil {
 		return err
@@ -1573,11 +1573,11 @@ func reaperReadsPresenceNotRenewal(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-h", "proc-1")
-	time.Sleep(50 * time.Minute)
+	synctest.Sleep(50 * time.Minute)
 	if _, err := r.claim(softClaim("ses-h", "proc-1", 2)); err != nil {
 		return err
 	}
-	time.Sleep(10 * time.Minute)
+	synctest.Sleep(10 * time.Minute)
 	d, err := r.reap()
 	if err != nil {
 		return err
@@ -1649,7 +1649,7 @@ func secondProcessAtTheLiveWindow(ops leaseOps) error {
 		r := newClaimRig(ops)
 		r.put(clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4))
 		r.heartbeat("ses-s", "proc-1")
-		time.Sleep(age.after)
+		synctest.Sleep(age.after)
 		d, err := r.claim(softClaim("ses-s", "proc-2", 2))
 		if err != nil {
 			return err
@@ -1671,10 +1671,10 @@ func secondProcessAtTheLiveWindow(ops leaseOps) error {
 func holdingProcessKeepsTheRole(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.heartbeat("ses-s", "proc-2")
-	time.Sleep(400 * time.Second)
+	synctest.Sleep(400 * time.Second)
 	r.put(clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-s", "proc-1")
-	time.Sleep(10 * time.Second)
+	synctest.Sleep(10 * time.Second)
 	d, err := r.claim(softClaim("ses-s", "proc-3", 3))
 	if err != nil {
 		return err
@@ -1689,7 +1689,7 @@ func holderItselfKeepsItsEpoch(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-s", "proc-1")
-	time.Sleep(10 * time.Second)
+	synctest.Sleep(10 * time.Second)
 	d, err := r.claim(softClaim("ses-s", "proc-1", 2))
 	if err != nil {
 		return err
@@ -1724,7 +1724,7 @@ func otherSessionSoftClaimAtTheLiveWindow(ops leaseOps) error {
 		r := newClaimRig(ops)
 		r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
 		r.heartbeat("ses-h", "proc-1")
-		time.Sleep(age.after)
+		synctest.Sleep(age.after)
 		d, err := r.claim(softClaim("ses-x", "proc-x", 2))
 		if err != nil {
 			return err
@@ -1740,7 +1740,7 @@ func otherSessionHardClaimTakesALiveHolder(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-h", "proc-1", 1, time.Now()), 4))
 	r.heartbeat("ses-h", "proc-1")
-	time.Sleep(10 * time.Second)
+	synctest.Sleep(10 * time.Second)
 	d, err := r.claim(hardClaim("ses-x", "proc-x", 2))
 	if err != nil {
 		return err
@@ -1773,7 +1773,7 @@ func handBackKeepsTheHolderUntilReaped(ops leaseOps) error {
 	if err := wantPair("the hand-back", lease, clPair(4)); err != nil {
 		return err
 	}
-	time.Sleep(10 * time.Second)
+	synctest.Sleep(10 * time.Second)
 	r.heartbeat("ses-h", "proc-1")
 	soft, err := r.claim(softClaim("ses-x", "proc-x", 2))
 	if err != nil {
@@ -1782,7 +1782,7 @@ func handBackKeepsTheHolderUntilReaped(ops leaseOps) error {
 	if err := wantOutcome("another session's soft claim of a handed-back live holder", soft.Outcome, rolelease.ClaimHeld); err != nil {
 		return err
 	}
-	time.Sleep(289 * time.Second)
+	synctest.Sleep(289 * time.Second)
 	kept, err := r.reap()
 	if err != nil {
 		return err
@@ -1790,7 +1790,7 @@ func handBackKeepsTheHolderUntilReaped(ops leaseOps) error {
 	if err := wantOutcome("the reaper at base age 299 seconds", kept.Outcome, rolelease.ReapKept); err != nil {
 		return err
 	}
-	time.Sleep(time.Second)
+	synctest.Sleep(time.Second)
 	reaped, err := r.reap()
 	if err != nil {
 		return err
@@ -1818,7 +1818,7 @@ func declaredPredecessorHandsOver(ops leaseOps) error {
 		r := newClaimRig(ops)
 		r.put(clHeld(clHolder("ses-p", row.holderInstance, 1, time.Now()), 4))
 		r.heartbeat("ses-p", row.holderInstance)
-		time.Sleep(row.predecessorAge)
+		synctest.Sleep(row.predecessorAge)
 		req := softClaim("ses-s", row.claimantInstance, 2)
 		req.Predecessor = "ses-p"
 		d, err := r.claim(req)
@@ -1917,7 +1917,7 @@ func markedHolder(ops leaseOps, markAfter time.Duration) (*claimRig, time.Time, 
 	base := time.Now()
 	r.put(clHeld(clHolder("ses-h", "proc-1", 1, base), 4))
 	r.heartbeat("ses-h", "proc-1")
-	time.Sleep(markAfter)
+	synctest.Sleep(markAfter)
 	d, err := r.release(laneRelease("ses-h", "", clPair(4)))
 	if err != nil {
 		return nil, base, err
@@ -1931,11 +1931,11 @@ func markedHolder(ops leaseOps, markAfter time.Duration) (*claimRig, time.Time, 
 func liveUntil(r *claimRig, base time.Time, until time.Duration) {
 	for next := base.Add(90 * time.Second); !next.After(base.Add(until)); next = next.Add(90 * time.Second) {
 		if wait := time.Until(next); wait > 0 {
-			time.Sleep(wait)
+			synctest.Sleep(wait)
 			r.heartbeat("ses-h", "proc-1")
 		}
 	}
-	time.Sleep(time.Until(base.Add(until)))
+	synctest.Sleep(time.Until(base.Add(until)))
 }
 
 func wantReapAt(r *claimRig, at time.Duration, reaped bool) error {
@@ -2025,7 +2025,7 @@ func generationCopyKeepsTheBase(ops leaseOps) error {
 	if d, err := r.reap(); err != nil || d.Outcome != rolelease.ReapKept {
 		return fmt.Errorf("the reaper of the copy at base age 299 seconds answers %q, %v", d.Outcome, err)
 	}
-	time.Sleep(time.Second)
+	synctest.Sleep(time.Second)
 	d, err := r.reap()
 	if err != nil {
 		return err
@@ -2193,10 +2193,10 @@ func emptyIDHolder(ops leaseOps, present bool) (*claimRig, time.Time, error) {
 
 func heartbeatProcessUntil(r *claimRig, base time.Time, until time.Duration) {
 	for next := base; !next.After(base.Add(until)); next = next.Add(90 * time.Second) {
-		time.Sleep(time.Until(next))
+		synctest.Sleep(time.Until(next))
 		r.heartbeat("ses-s", "proc-p")
 	}
-	time.Sleep(time.Until(base.Add(until)))
+	synctest.Sleep(time.Until(base.Add(until)))
 }
 
 func sameSessionClaimsAtTheLiveWindow(ops leaseOps, present bool) error {
@@ -2288,7 +2288,7 @@ func twoEmptyIDLives(ops leaseOps) error {
 	if err != nil {
 		return err
 	}
-	time.Sleep(rolelease.LiveWindow)
+	synctest.Sleep(rolelease.LiveWindow)
 	d, err := r.claim(softClaim("ses-s", "", 2))
 	if err != nil {
 		return err
@@ -2406,7 +2406,7 @@ func epochChangesOnlyWithHolder(ops leaseOps) error {
 		{name: "20 heartbeats", do: func() error {
 			for range 20 {
 				r.heartbeat("ses-a", "proc-a")
-				time.Sleep(10 * time.Second)
+				synctest.Sleep(10 * time.Second)
 			}
 			return nil
 		}},
@@ -2431,7 +2431,7 @@ func epochChangesOnlyWithHolder(ops leaseOps) error {
 			return err
 		}},
 		{name: "the reap of the handed-back holder", raises: true, writes: true, do: func() error {
-			time.Sleep(rolelease.LiveWindow)
+			synctest.Sleep(rolelease.LiveWindow)
 			d, err := r.reap()
 			if err == nil && d.Outcome != rolelease.ReapReaped {
 				err = fmt.Errorf("answered %q", d.Outcome)

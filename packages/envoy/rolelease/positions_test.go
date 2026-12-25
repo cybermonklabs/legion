@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -41,7 +42,7 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 						return err
 					}
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}

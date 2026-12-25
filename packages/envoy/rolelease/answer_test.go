@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -260,7 +261,7 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				}
 				open, _, _ := w.record(key)
 				w.mailbox.SetMaxBytes(0)
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
@@ -277,7 +278,7 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 					return err
 				}
 				for range 5 {
-					time.Sleep(15 * time.Hour)
+					synctest.Sleep(15 * time.Hour)
 					if err := w.pass(ctx, key); err != nil {
 						return err
 					}
@@ -407,18 +408,22 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					answers := make([]rolelease.RoleSendAnswer, 100)
 					failures := make([]error, 100)
 					var wg sync.WaitGroup
-					for r := range 100 {
-						wg.Go(func() {
-							time.Sleep(time.Duration(r%4) * time.Millisecond)
-							answers[r], failures[r] = w.retry(ctx, key, s3Retry())
-						})
+					for wave := range 4 {
+						if wave > 0 {
+							synctest.Sleep(time.Millisecond)
+						}
+						for r := wave; r < 100; r += 4 {
+							wg.Go(func() {
+								answers[r], failures[r] = w.retry(ctx, key, s3Retry())
+							})
+						}
 					}
 					wg.Wait()
 					var errs []error
 					for r := range 100 {
 						errs = append(errs, failures[r], s3Answer(answers[r], s3StoredAnswer()))
 					}
-					time.Sleep(71 * time.Hour)
+					synctest.Sleep(71 * time.Hour)
 					late, err := w.retry(ctx, key, s3Retry())
 					_, stored := s3Stored(w, key)
 					return s3Check(append(errs, err, stored, s3Answer(late, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))...)
@@ -464,7 +469,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					return err
 				}
 				w.leases.Restore(cut)
-				time.Sleep(time.Hour)
+				synctest.Sleep(time.Hour)
 				answer, err := w.newSend(ctx, key, in, s3Send("pub-1"))
 				return s3Check(err, s3Answer(answer, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 			})
@@ -481,7 +486,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					return err
 				}
 				held := s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive))
-				time.Sleep(rolelease.AnswerWindow - time.Hour)
+				synctest.Sleep(rolelease.AnswerWindow - time.Hour)
 				inside, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
 				if err != nil {
 					return err
@@ -490,7 +495,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(time.Hour)
+				synctest.Sleep(time.Hour)
 				past, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
 				if err != nil {
 					return err

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -979,7 +980,7 @@ func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.AnswerWindow)
+				synctest.Sleep(rolelease.AnswerWindow)
 				purged, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
 				if err != nil {
 					return err

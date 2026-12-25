@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -124,7 +125,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				if _, err := w.receipt(ctx, w.req(read), false); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -189,7 +190,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.notes.SetMaxBytes(w.notes.StoredBytes())
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
@@ -214,7 +215,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				if err := s2Installed(w, d, err, m); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				expiry, err := impl.expire(w, w.read(), m.copy, w.recordOf(m.copy), time.Now())
 				if err != nil {
 					return err

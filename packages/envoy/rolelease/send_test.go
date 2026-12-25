@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -625,7 +626,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				if _, err := w.send(ctx, key, s3Send("pub-1"), "admitted"); !errors.Is(err, errS3Crash) {
 					return fmt.Errorf("the send ended with %v, want the crash", err)
 				}
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
@@ -638,7 +639,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				if _, err := w.send(ctx, key, s3Send("pub-1"), "copied"); !errors.Is(err, errS3Crash) {
 					return fmt.Errorf("the send ended with %v, want the crash", err)
 				}
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
@@ -655,7 +656,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 					return err
 				}
 				record, _, _ := w.record(key)
-				time.Sleep(2 * time.Hour)
+				synctest.Sleep(2 * time.Hour)
 				copyAt := time.Now()
 				publish, err := rolelease.SendCopy(record, s3Origin, s3MailboxStream, 0)
 				if err != nil {
@@ -664,7 +665,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				if _, err := w.mailbox.Publish(ctx, publish); err != nil {
 					return err
 				}
-				time.Sleep(71*time.Hour + 30*time.Minute)
+				synctest.Sleep(71*time.Hour + 30*time.Minute)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
@@ -681,12 +682,12 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				if _, err := w.send(ctx, key, s3Send("pub-1"), "admitted"); !errors.Is(err, errS3Crash) {
 					return err
 				}
-				time.Sleep(72*time.Hour + 30*time.Minute)
+				synctest.Sleep(72*time.Hour + 30*time.Minute)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
 				waiting, _, _ := w.record(key)
-				time.Sleep(time.Hour)
+				synctest.Sleep(time.Hour)
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
@@ -784,7 +785,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				if err := w.impl.sendAction(w, ctx, key, s3Legacy("pub-1", rolelease.ActionKeep)); err != nil {
 					return err
 				}
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				if _, err := w.execute(ctx, key, rolelease.CausePass, true); err != nil {
 					return err
 				}
@@ -800,7 +801,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 					return err
 				}
 				uncertain, _, _ := w.record(key)
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				result, err := w.execute(ctx, key, rolelease.CausePass, true)
 				if err != nil {
 					return err
@@ -964,7 +965,7 @@ func s3ReceiptWhileAccepting(impl s2Impl) error {
 		if err := w.mailbox.Delete(m.seq); err != nil {
 			return err
 		}
-		time.Sleep(rolelease.OldRecordAge + time.Hour)
+		synctest.Sleep(rolelease.OldRecordAge + time.Hour)
 		record, read, err := w.record(m.key)
 		if err != nil {
 			return err
@@ -1066,7 +1067,7 @@ func s3NL6(impl s3Impl) error {
 			landed := s3Landed(w)
 			var errs []error
 			for range 3 {
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				result, err := w.execute(ctx, key, rolelease.CausePass, true)
 				if err != nil {
 					return err
@@ -1110,7 +1111,7 @@ func s3NL6(impl s3Impl) error {
 			}
 			open, _, _ := w.record(key)
 			w.exec.always = rolelease.ExecutionStored
-			time.Sleep(time.Minute)
+			synctest.Sleep(time.Minute)
 			result, err := w.execute(ctx, key, rolelease.CausePass, true)
 			if err != nil {
 				return err
@@ -1155,7 +1156,7 @@ func s3NL6(impl s3Impl) error {
 			if err := w.impl.sendAction(w, ctx, key, s3Legacy("pub-1", rolelease.ActionKeep)); err != nil {
 				return err
 			}
-			time.Sleep(time.Minute)
+			synctest.Sleep(time.Minute)
 			w.exec.always = rolelease.ExecutionStored
 			early, err := w.execute(ctx, key, rolelease.CausePass, true)
 			if err != nil {
@@ -1163,7 +1164,7 @@ func s3NL6(impl s3Impl) error {
 			}
 			w.exec.always = rolelease.ExecutionNoResponders
 			for range 2 {
-				time.Sleep(time.Minute)
+				synctest.Sleep(time.Minute)
 				later, err := w.execute(ctx, key, rolelease.CausePass, true)
 				if err != nil {
 					return err
@@ -1318,7 +1319,7 @@ func s3NL7(impl s3Impl) error {
 			errs := []error{s3Answer(answer, s3Unavailable()),
 				s3Expect(uncertain.State == rolelease.SendUncertain && s3Landed(w) == landed, "the retry recorded something or left the record %s", uncertain.State),
 				s3Expect(len(w.exec.Calls()) == calls, "the retry dispatched the action again")}
-			time.Sleep(time.Minute)
+			synctest.Sleep(time.Minute)
 			result, err := w.execute(ctx, key, rolelease.CausePass, true)
 			if err != nil {
 				return err
@@ -1357,7 +1358,7 @@ func s3NL7(impl s3Impl) error {
 			if _, err := w.send(ctx, key, s3Send("pub-1"), "admitted"); !errors.Is(err, errS3Crash) {
 				return err
 			}
-			time.Sleep(73 * time.Hour)
+			synctest.Sleep(73 * time.Hour)
 			if err := w.pass(ctx, key); err != nil {
 				return err
 			}

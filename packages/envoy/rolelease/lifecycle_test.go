@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -288,7 +289,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			}
 			issued = append(issued, after.Active.Pair)
 		}
-		time.Sleep(rolelease.AnswerWindow)
+		synctest.Sleep(rolelease.AnswerWindow)
 		settled := w.lease()
 		purged, err = purgeAdmissions(ctx, w.leases, s3Gen, recRole, impl.purge)
 		if err == nil && purged == 0 {

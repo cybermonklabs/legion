@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -899,7 +900,7 @@ func TestSessionPositionRetained72HoursAfterLastWrite(t *testing.T) {
 		}
 		return nil
 	}
-	sleepUntil := func(at time.Time) { time.Sleep(time.Until(at)) }
+	sleepUntil := func(at time.Time) { synctest.Sleep(time.Until(at)) }
 	rows := []recRow[succPositionRule]{
 		{"retained-after-session-death", func(rule succPositionRule) error {
 			presence := leasetest.NewPresence()

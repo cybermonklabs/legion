@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -164,7 +165,7 @@ func returnKeepsMailIdentityAndDeadlines(ops leaseOps) error {
 		if _, err := sendThrough(r, fmt.Sprintf("pub-%d", i)); err != nil {
 			return err
 		}
-		time.Sleep(time.Minute)
+		synctest.Sleep(time.Minute)
 	}
 	before := r.mailbox.Stored()
 	for _, cut := range []rolelease.CutRequest{
