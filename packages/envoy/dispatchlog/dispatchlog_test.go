@@ -212,6 +212,11 @@ func TestTextLineReadsTheLinesOfSlogsTextHandler(t *testing.T) {
 		{"a quoted value that runs into the next field", `msg="dispatch: request"`, `msg="dispatch: request"x`, "field msg runs into the next one", "", []string{"time"}, []string{"method"}},
 		{"a word with no value", `roster_wait_ms=0`, `roster_wait_ms=0 stray`, `"stray" is no key=value field`, "dispatch: request", []string{"roster_wait_ms"}, nil},
 		{"its message written twice", ` method=`, ` msg="dispatch: requested" method=`, "field msg comes twice", "dispatch: request", nil, []string{"method"}},
+		{"repeated field separators", ` level=`, `  level=`, `"" is no key=value field`, "", []string{"time"}, []string{"method"}},
+		{"a tab after a quoted value", `msg="dispatch: request" `, "msg=\"dispatch: request\"\t", "field msg runs into the next one", "", []string{"time"}, []string{"method"}},
+		{"a quote in a key", ` method=`, ` meth"od=`, `"meth\"od=GET" is no key=value field`, "dispatch: request", []string{"time"}, []string{"route"}},
+		{"a duplicate before a malformed value", ` method=`, ` msg="unfinished method=`, "field msg comes twice", "dispatch: request", []string{"time"}, []string{"method"}},
+		{"an out-of-order key before a malformed value", `time=2026-12-18T17:50:21.603Z level=INFO`, `level="unfinished time=2026-12-18T17:50:21.603Z`, "it has level= where slog's text form has time=", "", nil, []string{"time"}},
 		{"its level and time swapped", `time=2026-12-18T17:50:21.603Z level=INFO`, `level=INFO time=2026-12-18T17:50:21.603Z`, "it has level= where slog's text form has time=", "", nil, []string{"time"}},
 		{"no message", ` msg="dispatch: request" method=GET route=/api/v1/whoami path=/api/v1/whoami caller_kind=shared-token caller="" host=127.0.0.1:17431 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=200 elapsed_ms=0 bytes=123 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`, ``, "it ends before its msg=", "", []string{"time"}, nil},
 	})

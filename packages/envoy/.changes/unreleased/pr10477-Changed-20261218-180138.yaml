@@ -46,6 +46,11 @@ body: |-
   `githubreceipts`, so the Go `legion`, which writes receipts through `githubrate`, links no log
   reader.
 
+  The route-cost report shares text-value decoding without narrowing the text records it accepts:
+  repeated whitespace and reordered fields keep their measurements, and malformed fields on an
+  unmeasured route remain excluded before validation. Measured routes retain their duplicate,
+  quoting, missing-value and truncation checks.
+
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
   text-form reads through the `textreaders` analyzer in nogo and a repository-wide script rule,

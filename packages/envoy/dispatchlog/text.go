@@ -43,21 +43,14 @@ func TextLine(raw string) (Line, error) {
 		if _, duplicate := read.Attrs[key]; duplicate || field >= len(textOpening) && (key == "level" || key == "msg") {
 			return read, fmt.Errorf("field %s comes twice", key)
 		}
-		var value string
-		if strings.HasPrefix(after, `"`) {
-			quoted, err := strconv.QuotedPrefix(after)
-			if err != nil {
-				return read, fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			value, _ = strconv.Unquote(quoted)
-			after = after[len(quoted):]
-			if after != "" && !strings.HasPrefix(after, " ") {
-				return read, fmt.Errorf("field %s runs into the next one", key)
-			}
-			rest = strings.TrimPrefix(after, " ")
-		} else {
-			value, rest, _ = strings.Cut(after, " ")
+		value, after, err := TextValue(after, " ")
+		if err != nil {
+			return read, fmt.Errorf("field %s has an unterminated quoted value", key)
 		}
+		if after != "" && !strings.HasPrefix(after, " ") {
+			return read, fmt.Errorf("field %s runs into the next one", key)
+		}
+		rest = strings.TrimPrefix(after, " ")
 		switch key {
 		case "level":
 			read.Level = cloudSeverity(value)
@@ -67,6 +60,40 @@ func TextLine(raw string) (Line, error) {
 			read.Attrs[key] = value
 		}
 	}
+}
+
+// TextValue reads a bare text-field value up to any character in separators, or a
+// double-quoted Go string literal. Rest starts at the bare value's separator or
+// just after the quoted literal; the caller checks and consumes field separators.
+// If a quoted literal is invalid, the error accompanies its text without the
+// enclosing quotes and the rest after its closing quote, or no rest if it has none.
+// This lets a caller classify malformed lines before deciding whether to refuse them.
+func TextValue(raw, separators string) (value, rest string, err error) {
+	if !strings.HasPrefix(raw, `"`) {
+		end := strings.IndexAny(raw, separators)
+		if end < 0 {
+			return raw, "", nil
+		}
+		return raw[:end], raw[end:], nil
+	}
+	quoted, err := strconv.QuotedPrefix(raw)
+	if err == nil {
+		value, _ = strconv.Unquote(quoted)
+		return value, raw[len(quoted):], nil
+	}
+	end := 1
+	for end < len(raw) {
+		if raw[end] == '\\' && end+1 < len(raw) {
+			end += 2
+			continue
+		}
+		if raw[end] == '"' {
+			end++
+			break
+		}
+		end++
+	}
+	return strings.Trim(raw[:end], `"`), raw[end:], err
 }
 
 func clip(s string) string {

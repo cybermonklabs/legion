@@ -72,6 +72,10 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: meaning search embeds through Azure AI Foundry"`: ownDefaultLogger,
 		`msg="dispatch: meaning search unavailable"`:                     ownDefaultLogger,
 	},
+	"cmd/dispatch/envoy_config_move_test.go": {
+		`level=WARN msg="dispatch: a checkout's .opencode/envoy.json is not read"`: mainAddedConfigMove,
+		`level=ERROR msg="dispatch: load envoy config"`:                            mainAddedConfigMove,
+	},
 	"cmd/dispatch/migrate_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
 	},
@@ -198,6 +202,9 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: HNSW freeze inventory"`: {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 2},
 		`msg="dispatch: HNSW freeze"`:           {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
+	"internal/dispatch/identity/membership_test.go": {
+		`msg="dispatch: the sign-in issuer could not confirm a lapsed membership`: ownDefaultLogger,
+	},
 	"internal/dispatch/mergebot/landing_stops_test.go": {
 		`msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged`: mergebotTestLogger,
 	},
@@ -236,6 +243,11 @@ var TextReaders = map[string]map[string]Entry{
 		`path=/auth/whoami`:       ownDefaultLogger,
 		`route=`:                  ownDefaultLogger,
 	},
+	"internal/dispatch/routes/github_proxy_signin_test.go": {
+		`level=DEBUG msg="dispatch: request closed by its client"`:                                  ownDefaultLogger,
+		`msg="dispatch: caller lookup failed"`:                                                      ownDefaultLogger,
+		`msg="dispatch: the GitHub proxy could not read whether its caller is a restricted member"`: ownDefaultLogger,
+	},
 	"internal/session/known_chunks_test.go": {
 		`msg="known session store skipped chunk collection`: {OwnLogger, "the known-session store logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
@@ -262,6 +274,12 @@ var TextReaders = map[string]map[string]Entry{
 	"loadtest/request_line_test.go": {
 		`msg="dispatch: request"`: {OwnLogger, "a row of readServerLine's refusals, which changes one field of a captured text line of testdata/request-lines-forms.txt; the parser's text fixture", 2},
 	},
+	"loadtest/routecost_test.go": {
+		`route=/api/v1/inbox`:    routeCostFixture.admitting(2),
+		`route=/api/v1/whoami`:   routeCostFixture,
+		`method=`:                routeCostFixture,
+		`msg="dispatch: request`: routeCostFixture.admitting(9),
+	},
 	"loadtest/server_latency_test.go": {
 		`msg="dispatch: request"`:                      serverLatencyFixture.admitting(3),
 		`msg="dispatch: request closed by its client"`: serverLatencyFixture.admitting(2),
@@ -277,8 +295,11 @@ var (
 		"and git log -S of the text names 2c7b60f572, count committed writes to embeddings by class and hour (#9972), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
+	mainAddedConfigMove = Entry{ChangesWithTheFormat, "main added it after a159b46f: the file is not in a159b46f's tree, " +
+		"and git log -S of the text over a159b46f..2367c40699b4 names 78c0322204, share POSIX shellQuote across Go and TS and quote executable paths (#8402), which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +
 		"and changes one field of them (strings.Replace); it reads no server's output", 1}
+	routeCostFixture    = Entry{OwnLogger, "selects captured access lines in testdata/route-cost/dispatch.log and mutates text fields to exercise the report's accepted records and refusals; testdata/route-cost/README.md records the capture and selection", 1}
 	mergebotTestLogger  = Entry{OwnLogger, "the merge bot's test rig logs through slog's text handler on the test's own buffer (the rig's Bot.Log), and starts no server process", 1}
 	accesslogTestLogger = Entry{OwnLogger, "the access log's own test, which writes the request line through a slog text handler on its own buffer", 1}
 	ownDefaultLogger    = Entry{OwnLogger, "the test installs slog's text handler on its own buffer as the default logger (logtest.SetDefault) and reads that buffer", 1}
