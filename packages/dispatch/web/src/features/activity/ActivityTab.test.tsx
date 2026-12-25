@@ -391,3 +391,50 @@ test("a page of older events that fails keeps the events drawn and offers Retry 
     getIssueEvents.mockRestore();
   }
 });
+
+test("a Retry that fails is not sent again without a second press, after a refreshed first page moved the cursor", async () => {
+  const user = userEvent.setup();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    if (options?.before === undefined) return firstPage;
+    throw new Error("the log is down");
+  });
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const layout = installRowLayout();
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+
+  try {
+    const list = await screen.findByRole("list", { name: "Issue activity" });
+    await waitFor(() => expect(list.querySelector("[data-event-seq]")).not.toBeNull());
+    act(() => scrollTo(LIST_TOP + firstPage.length * ROW_STEP));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
+    expect(olderReads()).toEqual([1]);
+
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], {
+        pageParams: [null],
+        pages: [Array.from({ length: 200 }, (_, index) => message(202 - index))],
+      });
+    });
+    await waitFor(() => expect(list.querySelector('[data-event-seq="2"]')).toBeNull());
+    await afterFrameAndTasks();
+    expect(olderReads(), "a refreshed first page asked for older events without Retry").toEqual([
+      1,
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(olderReads()).toEqual([1, 3]));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(olderReads(), "a failed Retry was sent again without a second press").toEqual([1, 3]);
+  } finally {
+    view.unmount();
+    layout.restore();
+    getIssueEvents.mockRestore();
+  }
+});

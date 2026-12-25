@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   createContext,
@@ -8,19 +9,34 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
 } from "react";
 
+import { dangerText } from "../theme/shell-classes";
 import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
+import {
+  type PagingEvent,
+  type PagingQuery,
+  type PagingShown,
+  pagingShown,
+  pagingStart,
+  pagingStep,
+} from "./row-paging";
 
 export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
 
 export interface Continuation {
-  readonly state: "more" | "loading" | "failed" | "end";
   readonly cursor: string | undefined;
-  readonly load: () => void;
+  readonly query: PagingQuery;
+  readonly load: () => Promise<boolean>;
+}
+
+export interface Paging {
+  readonly shown: PagingShown;
+  readonly press: () => void;
 }
 
 export interface RowWindowOptions {
@@ -43,6 +59,7 @@ export interface RowWindowModel {
   readonly paddingTop: number;
   readonly paddingBottom: number;
   readonly measure: (node: Element | null) => void;
+  readonly paging: Paging;
 }
 
 interface ReadersRow {
@@ -132,14 +149,35 @@ export function useRowWindow({
 
   const visibleEnd = virtualizer.range?.endIndex;
   const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
-  const requested = useRef<string | undefined>(undefined);
+  const paging = useRef(pagingStart(after?.cursor));
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  const load = useRef(after?.load);
+  load.current = after?.load;
+  const send = useCallback(function send(event: PagingEvent): void {
+    const before = paging.current;
+    const stepped = pagingStep(before, event);
+    paging.current = stepped.state;
+    const { request } = stepped;
+    if (request !== undefined) {
+      const read = load.current;
+      if (read === undefined) {
+        send({ ok: false, type: "settled" });
+      } else {
+        read().then(
+          (ok) => send({ ok, type: "settled" }),
+          () => send({ ok: false, type: "settled" })
+        );
+      }
+    }
+    if (pagingShown(paging.current) !== pagingShown(before)) rerender();
+  }, []);
   useEffect(() => {
-    if (!readAhead || after?.state !== "more" || after.cursor === undefined) return;
-    if (requested.current === after.cursor) return;
+    if (after === undefined) return;
+    if (after.cursor !== paging.current.cursor) send({ cursor: after.cursor, type: "cursor" });
+    if (after.query !== paging.current.query) send({ query: after.query, type: "query" });
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
-    if (lastRow == null || lastRow.getBoundingClientRect().height === 0) return;
-    requested.current = after.cursor;
-    after.load();
+    const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
+    if (drawn !== paging.current.drawn) send({ drawn, type: "drawn" });
   });
 
   const items = virtualizer.getVirtualItems();
@@ -151,6 +189,10 @@ export function useRowWindow({
     },
     measure: virtualizer.measureElement,
     mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
+    paging: {
+      press: () => send({ type: paging.current.refused ? "retry" : "show-more" }),
+      shown: pagingShown(paging.current),
+    },
     paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
     paddingTop: first === undefined ? 0 : first.start - margin,
   };
@@ -270,6 +312,40 @@ export interface RowWindowProps<Row> {
   readonly total?: number;
   readonly label: string;
   readonly as?: "ol" | "ul";
+  readonly words?: ContinuationWords;
+}
+
+export interface ContinuationWords {
+  readonly more: string;
+  readonly loading: string;
+  readonly retry: string;
+  readonly refused: string;
+}
+
+function ContinuationControl({
+  paging,
+  words,
+}: {
+  readonly paging: Paging;
+  readonly words: ContinuationWords;
+}): ReactNode {
+  if (paging.shown === "end") return null;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-3">
+      {paging.shown === "failed" ? (
+        <p className={`text-sm ${dangerText}`} role="alert">
+          {words.refused}
+        </p>
+      ) : null}
+      <Button onClick={paging.press} pending={paging.shown === "loading"}>
+        {paging.shown === "loading"
+          ? words.loading
+          : paging.shown === "failed"
+            ? words.retry
+            : words.more}
+      </Button>
+    </div>
+  );
 }
 
 export function RowWindow<Row>({
@@ -283,6 +359,7 @@ export function RowWindow<Row>({
   rows,
   scroller,
   total,
+  words,
 }: RowWindowProps<Row>): ReactNode {
   const keySequence = useRef<readonly string[]>([]);
   const before = keySequence.current;
@@ -304,32 +381,40 @@ export function RowWindow<Row>({
   const focus = useWindowFocus(listRef, keys);
   const setSize = total ?? -1;
   return (
-    <List
-      aria-label={label}
-      onBlur={focus.onBlur}
-      onFocus={focus.onFocus}
-      ref={(node: HTMLElement | null) => {
-        listRef.current = node;
-        rowsWindow.listRef(node);
-      }}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        paddingBottom: rowsWindow.paddingBottom,
-        paddingTop: rowsWindow.paddingTop,
-        rowGap: gap,
-      }}
-      tabIndex={-1}
-    >
-      {rowsWindow.mounted.map(({ index, key }) => {
-        const row = rows[index];
-        if (row === undefined) return null;
-        return (
-          <WindowSlotContext key={key} value={{ index, key, measure: rowsWindow.measure, setSize }}>
-            {children(row)}
-          </WindowSlotContext>
-        );
-      })}
-    </List>
+    <>
+      <List
+        aria-label={label}
+        onBlur={focus.onBlur}
+        onFocus={focus.onFocus}
+        ref={(node: HTMLElement | null) => {
+          listRef.current = node;
+          rowsWindow.listRef(node);
+        }}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          paddingBottom: rowsWindow.paddingBottom,
+          paddingTop: rowsWindow.paddingTop,
+          rowGap: gap,
+        }}
+        tabIndex={-1}
+      >
+        {rowsWindow.mounted.map(({ index, key }) => {
+          const row = rows[index];
+          if (row === undefined) return null;
+          return (
+            <WindowSlotContext
+              key={key}
+              value={{ index, key, measure: rowsWindow.measure, setSize }}
+            >
+              {children(row)}
+            </WindowSlotContext>
+          );
+        })}
+      </List>
+      {after === undefined || words === undefined ? null : (
+        <ContinuationControl paging={rowsWindow.paging} words={words} />
+      )}
+    </>
   );
 }

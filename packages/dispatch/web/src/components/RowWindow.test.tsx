@@ -64,8 +64,11 @@ test("RowWindow requests a page once per cursor, and rows added above it ask for
   const load: string[] = [];
   const continuation = (cursor: string): Continuation => ({
     cursor,
-    load: () => load.push(cursor),
-    state: "more",
+    load: async () => {
+      load.push(cursor);
+      return true;
+    },
+    query: "idle",
   });
   const view = render(<List after={continuation("c1")} rows={rowsOf(0, 10)} />);
   try {
@@ -91,7 +94,14 @@ test("RowWindow requests no page while its rows have no layout", async () => {
   const load: string[] = [];
   const view = render(
     <List
-      after={{ cursor: "c1", load: () => load.push("c1"), state: "more" }}
+      after={{
+        cursor: "c1",
+        load: async () => {
+          load.push("c1");
+          return true;
+        },
+        query: "idle",
+      }}
       rows={rowsOf(0, 10)}
     />
   );

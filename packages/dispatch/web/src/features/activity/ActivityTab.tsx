@@ -1,6 +1,5 @@
-import { Button } from "@legion/design/ui";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
@@ -17,6 +16,13 @@ import { ActivityLine } from "./ActivityLine";
 import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
 
 const EVENT_ROW_PX = 44;
+
+const OLDER_ACTIVITY = {
+  loading: "Loading…",
+  more: "Load older",
+  refused: "Could not load older activity.",
+  retry: "Retry",
+};
 
 const DIVIDER_ROW_PX = 32;
 
@@ -117,14 +123,6 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
   const oldest = events.at(-1)?.seq;
   const cursor = log.hasNextPage && oldest !== undefined ? String(oldest) : undefined;
-  const [olderRefused, setOlderRefused] = useState(false);
-  useEffect(() => {
-    if (log.isFetchNextPageError) setOlderRefused(true);
-  }, [log.isFetchNextPageError]);
-  const loadOlder = () => {
-    setOlderRefused(false);
-    void log.fetchNextPage();
-  };
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -142,21 +140,14 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const firstRow = items.find(
     (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
   )?.id;
-  const olderFailed = olderRefused && log.hasNextPage && !log.isFetchingNextPage;
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">
       <RowWindow
         after={{
           cursor,
-          load: loadOlder,
-          state: !log.hasNextPage
-            ? "end"
-            : log.isFetchingNextPage
-              ? "loading"
-              : olderFailed
-                ? "failed"
-                : "more",
+          load: async () => !(await log.fetchNextPage()).isFetchNextPageError,
+          query: log.fetchStatus,
         }}
         as="ol"
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
@@ -164,6 +155,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         label="Issue activity"
         rowKey={(item) => item.id}
         rows={items}
+        words={OLDER_ACTIVITY}
       >
         {(item) =>
           item.kind === "event" ? (
@@ -186,18 +178,6 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
           No activity yet.
         </p>
-      ) : null}
-      {log.hasNextPage ? (
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          {olderFailed ? (
-            <p className={`text-sm ${dangerText}`} role="alert">
-              Could not load older activity.
-            </p>
-          ) : null}
-          <Button onClick={loadOlder} pending={log.isFetchingNextPage}>
-            {log.isFetchingNextPage ? "Loading…" : olderFailed ? "Retry" : "Load older"}
-          </Button>
-        </div>
       ) : null}
     </section>
   );
