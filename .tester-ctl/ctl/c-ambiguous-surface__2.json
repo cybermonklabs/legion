@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 2,
+ "control": "In other copies: enforce the named workflow only where two suites stand, and the one-suite row of pull-request.yaml passes",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads absent, naming it, a head whose one run of unit-tests-2 / test is of pull-request.yaml' fails: with one suite the workflows entry (run-required-jobs.yaml) is not applied, the pull_request run counts by its event, and the row reads pass (ci-run:149700000101) where requireCI wants no_result/absent. The next row (one run of run-required-jobs.yaml, a workflow_dispatch suite) now reads absent by its event, where it wants pass.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: sets named = named && len(suitesOf(kept)) > 1 after reading the map's workflows entry, so the named workflow holds only where the name's runs stand in two or more suites."
+}

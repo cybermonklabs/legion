@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 24,
+ "control": "In another, give a suite of another App the attempt rules: its fail-then-pass row reads ambiguous, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads the pass that follows a fail of the name in a suite of another App' fails: the other App's suite has no workflow run, so with the attempt rules neither run is placed in an attempt and the row reads no_result/ambiguous where requireCI wants pass from ci-run:149700002302.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: the early return that decides another App's suite by the name's latest counting run (latest.AppID != GitHubActionsAppID) is removed, so another App's suite reaches rule 5 and suiteOutcome, where only concluded-alike runs decide and otherwise the attempt rules apply."
+}

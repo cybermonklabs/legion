@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 16,
+ "control": "In another, read two suites of one workflow file as ambiguous: the two pull_request suites row reads ambiguous, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads two pull_request suites of one workflow file by the suite of the latest run' fails: each suite now counts as its own file, so the fail and the pass of ci.yaml read no_result/ambiguous where requireCI wants pass from ci-run:149700001502. The push-and-pull_request row (16) and the older-suite-holds-the-higher-id row (19) fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: files is keyed by fileOf(run) plus the run's suite id, so two suites of one workflow file are two files."
+}

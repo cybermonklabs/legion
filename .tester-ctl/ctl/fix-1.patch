@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/cistore/revisions.go b/packages/envoy/internal/cistore/revisions.go
+index 894174872d..b3e1a01001 100644
+--- a/packages/envoy/internal/cistore/revisions.go
++++ b/packages/envoy/internal/cistore/revisions.go
+@@ -87,13 +87,13 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
+ 		return "", r.generation, true
+ 	}
+ 	h := sha256.New()
+-	_, _ = fmt.Fprintf(h, "%d\n", r.created.UnixNano())
++	_, _ = fmt.Fprintf(h, "%d\n", r.generation)
+ 	for _, key := range slices.Sorted(slices.Values(keys)) {
+ 		r.forgetKey(key, now)
+ 		held := r.revisions[key]
+ 		_, _ = io.WriteString(h, key)
+ 		for _, spelling := range slices.Sorted(maps.Keys(held)) {
+-			_, _ = fmt.Fprintf(h, " %s=%d", spelling, held[spelling].revision)
++			_, _ = fmt.Fprintf(h, " %s", spelling)
+ 		}
+ 		_, _ = io.WriteString(h, "\n")
+ 	}

@@ -1,0 +1,9 @@
+{
+  "test": "TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails",
+  "run": "^TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails$/^with_the_pass.s_bound_ending_during_the_failed_look_and_a_settle_that_clears_the_request$",
+  "package": "./internal/dispatch/cireconcile/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/cireconcile/pass.go, Reconciler.leaveUnread: `context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)` becomes `context.WithTimeout(ctx, leaveUnreadTimeout)`. The clear then runs on the pass's context, which the test's endBound has ended during the failed look.",
+  "expect": "whole_read_test.go:422 in the subtest with_the_pass's_bound_ending_during_the_failed_look_and_a_settle_that_clears_the_request: \"after a whole read whose look after its writes failed the head is stamped %+v, want ci_read_sha and ci_read_version null\". The other two subtests pass. The `.` in the run pattern matches the apostrophe."
+}
