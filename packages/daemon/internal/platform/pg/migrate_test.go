@@ -17,59 +17,73 @@ import (
 
 const migrateRounds, migrators = 6, 4
 
+var migrateIsolations = []string{"read committed", "repeatable read"}
+
 // Processes that migrate one empty database at once apply each migration once between them, with
-// no error: one that waited on the migration lock while another made schema_version finds that
-// table under the lock and skips the versions the other recorded.
+// no error, whatever isolation the database gives a transaction by default: one that waited on the
+// migration lock while another made schema_version finds that table under the lock and skips the
+// versions the other recorded.
 func TestConcurrentMigratesOfAnEmptyDatabaseApplyEachMigrationOnce(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
 	set := firstMigrations(t)
-	for round := range migrateRounds {
-		dsn := testdb.Database(t, "legion_pg_migrate")
-		if applied := migrateAtOnce(ctx, t, round, dsn, "", set); applied != len(set) {
-			t.Errorf("round %d: the processes applied %d migrations in all, want each of the %d once", round, applied, len(set))
-		}
-		check := migratorPool(t, dsn, "")
-		wantRecorded(ctx, t, round, check, set)
-		check.Close()
+	for _, isolation := range migrateIsolations {
+		t.Run(isolation, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			for round := range migrateRounds {
+				dsn := testdb.Database(t, "legion_pg_migrate")
+				if applied := migrateAtOnce(ctx, t, round, dsn, "", isolation, set); applied != len(set) {
+					t.Errorf("round %d: the processes applied %d migrations in all, want each of the %d once", round, applied, len(set))
+				}
+				check := migratorPool(t, dsn, "", isolation)
+				wantRecorded(ctx, t, round, check, set)
+				check.Close()
+			}
+		})
 	}
 }
 
 // Processes whose search path puts an otherwise empty schema ahead of public, which holds
-// schema_version, find that table under the migration lock as their reads and writes of it do: a
-// pending migration they contend for runs once between them, and the empty schema gets only the
-// table that migration makes, never a schema_version or an earlier migration's table.
+// schema_version, find that table under the migration lock as their reads and writes of it do,
+// whatever isolation the database gives a transaction by default: a pending migration they contend
+// for runs once between them, and the empty schema gets only the table that migration makes, never
+// a schema_version or an earlier migration's table.
 func TestConcurrentMigratesFindSchemaVersionThroughTheSearchPath(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
 	base := firstMigrations(t)
 	set := append(slices.Clone(base), migrations.Migration{
 		Version: 29991231235959,
 		Name:    "29991231235959_pending.up.sql",
 		SQL:     "create table pending_migration (id integer)",
 	})
-	for round := range migrateRounds {
-		dsn := testdb.Database(t, "legion_pg_migrate")
-		setup := migratorPool(t, dsn, "")
-		if n, err := setup.Migrate(ctx, base); err != nil || n != len(base) {
-			t.Fatalf("round %d: migrate an empty database: applied %d, %v; want %d", round, n, err, len(base))
-		}
-		if _, err := setup.ExecText(ctx, "create schema ahead"); err != nil {
-			t.Fatal(err)
-		}
-		if applied := migrateAtOnce(ctx, t, round, dsn, "ahead, public", set); applied != 1 {
-			t.Errorf("round %d: the processes applied %d migrations in all, want the one pending migration once", round, applied)
-		}
-		wantRecorded(ctx, t, round, setup, set)
-		rows, err := setup.QueryText(ctx, "select tablename::text from pg_catalog.pg_tables where schemaname = 'ahead' order by 1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		made, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(made, []string{"pending_migration"}) {
-			t.Errorf("round %d: tables in the schema ahead of public = %v, %v; want only the pending migration's pending_migration", round, made, err)
-		}
-		setup.Close()
+	for _, isolation := range migrateIsolations {
+		t.Run(isolation, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			for round := range migrateRounds {
+				dsn := testdb.Database(t, "legion_pg_migrate")
+				setup := migratorPool(t, dsn, "", isolation)
+				if n, err := setup.Migrate(ctx, base); err != nil || n != len(base) {
+					t.Fatalf("round %d: migrate an empty database: applied %d, %v; want %d", round, n, err, len(base))
+				}
+				if _, err := setup.ExecText(ctx, "create schema ahead"); err != nil {
+					t.Fatal(err)
+				}
+				if applied := migrateAtOnce(ctx, t, round, dsn, "ahead, public", isolation, set); applied != 1 {
+					t.Errorf("round %d: the processes applied %d migrations in all, want the one pending migration once", round, applied)
+				}
+				wantRecorded(ctx, t, round, setup, set)
+				rows, err := setup.QueryText(ctx, "select tablename::text from pg_catalog.pg_tables where schemaname = 'ahead' order by 1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				made, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil || !slices.Equal(made, []string{"pending_migration"}) {
+					t.Errorf("round %d: tables in the schema ahead of public = %v, %v; want only the pending migration's pending_migration", round, made, err)
+				}
+				setup.Close()
+			}
+		})
 	}
 }
 
@@ -82,13 +96,14 @@ func firstMigrations(t *testing.T) []migrations.Migration {
 	return all[:3]
 }
 
-func migratorPool(t *testing.T, dsn, searchPath string) *Pool {
+func migratorPool(t *testing.T, dsn, searchPath, isolation string) *Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.MaxConns = 2
+	config.ConnConfig.RuntimeParams["default_transaction_isolation"] = isolation
 	if searchPath != "" {
 		config.ConnConfig.RuntimeParams["search_path"] = searchPath
 	}
@@ -101,11 +116,11 @@ func migratorPool(t *testing.T, dsn, searchPath string) *Pool {
 	return pool
 }
 
-func migrateAtOnce(ctx context.Context, t *testing.T, round int, dsn, searchPath string, set []migrations.Migration) int {
+func migrateAtOnce(ctx context.Context, t *testing.T, round int, dsn, searchPath, isolation string, set []migrations.Migration) int {
 	t.Helper()
 	var pools [migrators]*Pool
 	for i := range migrators {
-		pools[i] = migratorPool(t, dsn, searchPath)
+		pools[i] = migratorPool(t, dsn, searchPath, isolation)
 	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup

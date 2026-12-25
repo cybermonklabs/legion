@@ -110,7 +110,7 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 
 func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
-	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
@@ -154,10 +154,10 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 }
 
 // SchemaVersionExists answers whether a table named schema_version is in a schema of the search
-// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_tables, which each
-// statement reads afresh, so under the migration lock it sees a schema_version that another process
-// committed while this one waited; to_regclass can answer from this backend's catalog cache, which
-// waiting on an advisory lock does not refresh.
+// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_tables, which a
+// statement at read committed reads afresh, so under the migration lock it sees a schema_version
+// that another process committed while this one waited; to_regclass can answer from this backend's
+// catalog cache, which waiting on an advisory lock does not refresh.
 func SchemaVersionExists(ctx context.Context, q rowQuerier) (bool, error) {
 	_, exists, err := schemaVersionSchema(ctx, q)
 	return exists, err
