@@ -7,15 +7,15 @@ import (
 	"time"
 )
 
-func TestAFloorAdmitsAStartAtOrBelowTheFirstSequenceOrAtOrAboveTheFloor(t *testing.T) {
+func TestAFloorAdmitsAStartAtOrAboveTheFloorAlone(t *testing.T) {
 	t.Parallel()
 	floor := Floor{First: 100, Seq: 500}
 	for _, row := range []struct {
 		start uint64
 		want  bool
 	}{
-		{start: 1, want: true},
-		{start: 100, want: true},
+		{start: 1, want: false},
+		{start: 100, want: false},
 		{start: 101, want: false},
 		{start: 499, want: false},
 		{start: 500, want: true},
@@ -24,6 +24,9 @@ func TestAFloorAdmitsAStartAtOrBelowTheFirstSequenceOrAtOrAboveTheFloor(t *testi
 		if got := floor.Admits(row.start); got != row.want {
 			t.Errorf("a floor at 500 over a stream whose first sequence is 100 admits a start at %d: %t, want %t", row.start, got, row.want)
 		}
+	}
+	if whole := (Floor{First: 100, Seq: 100}); !whole.Admits(1) || !whole.Admits(100) {
+		t.Errorf("a floor at the stream's first sequence 100, a stream within the bounds, refuses a start at 1 or 100, want it to admit every start")
 	}
 	if (Floor{}).Admits(1) {
 		t.Errorf("a floor no read found admits a start at 1, want it to admit nothing")

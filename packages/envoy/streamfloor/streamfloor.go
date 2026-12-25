@@ -1,13 +1,16 @@
-// Package streamfloor holds the read floor of a JetStream stream: the lowest sequence above the
-// stream's first at which a stored-message read that names a subject (next_by_subj) may start.
-// nats-server (v2.15.4, fileStore.LoadNextMsg) answers such a read by loading every block from
-// its start to the subject's next message under the stream's read lock, and every publish to the
-// stream waits behind that walk; only the start bounds it. A start at or below the stream's first
-// sequence is the one exception: the server jumps through its per-subject index to the subject's
-// first message. So a read naming a subject starts at or below the first sequence, or at or above
-// the floor, which leaves it at most Bounds.Window and Bounds.Bytes of the stream's newest
-// messages to walk. Every such read of Envoy and of the daemon goes through a reader that checks
-// Floor.Admits first.
+// Package streamfloor holds the read floor of a JetStream stream: the lowest sequence at which a
+// stored-message read that names a subject (next_by_subj) may start. nats-server v2.15.4 answers
+// such a read by loading every block from its start to the subject's next message under the
+// stream's read lock (fileStore.LoadNextMsg), and every publish to the stream waits behind that
+// walk; only the start bounds it. A start at or below the stream's first sequence is no way
+// around it: the server then finds the subject's first message through its per-subject index,
+// whose first block it moves up only lazily, so for a subject whose early messages left the
+// stream it loads every block from that stale first block on (fileStore.numFilteredPendingWithLast,
+// fileStore.removePerSubject;
+// https://github.com/nats-io/nats-server/blob/v2.15.4/server/filestore.go). So a read naming a
+// subject starts at or above the floor, which leaves it at most Bounds.Window and Bounds.Bytes of
+// the stream's newest messages to walk. Every such read of Envoy and of the daemon goes through a
+// reader that checks Floor.Admits first.
 package streamfloor
 
 import (
@@ -53,17 +56,18 @@ type Floor struct {
 	Stream string
 	// First is the stream's first sequence at the read.
 	First uint64
-	// Seq is the floor: the lowest sequence above First a read that names a subject may start at.
+	// Seq is the floor: the lowest sequence a read that names a subject may start at. It is First
+	// when the whole stream lies within the bounds.
 	Seq uint64
 	// At is the store time of the message at Seq, zero when the stream no longer holds it or held
 	// no message at the read.
 	At time.Time
 }
 
-// Admits reports whether a read that names a subject may start at start. A Floor no read found
-// admits nothing.
+// Admits reports whether a read that names a subject may start at start: at or above the floor,
+// or anywhere when the whole stream lies within the bounds. A Floor no read found admits nothing.
 func (f Floor) Admits(start uint64) bool {
-	return f.Seq != 0 && (start <= f.First || start >= f.Seq)
+	return f.Seq != 0 && (start >= f.Seq || f.Seq <= f.First)
 }
 
 // State is what one stream info read says of the stream.
