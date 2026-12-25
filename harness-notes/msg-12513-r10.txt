@@ -1,0 +1,8 @@
+fix(envoy): an interest write over a damaged record records no scope, and its refresh skip is main's byte comparison (INFRA-9352)
+
+The rewrite over a damaged head recorded the scope it built from this listener's cached entry under the head's principal. A stale PUB entry over a newer PRIV record then gave a token without PRIV the record's PRIV topic. A head whose recorded principal was empty, from a registration with no credential, read the rebuilt scope as recorded too. The write cannot tell whether the cached entry is the head's registration, so it now writes no scope there and keeps the principal, its flag, the key thumbprint and the proof hash as fields. The record fails closed until the session's next full registration records its own scope.
+
+The refresh skip judged topics by content, so two removals could leave a record whose topics were empty and a row that was gone, and skip a write main made. It also read this listener's copy after the leader read, so a copy that caught up in between could skip. It now reads the copy once before the leader read, at the leader's revision, and skips only where the record with the entry's title and capabilities and the row's topics encodes to the bytes stored, as main compared.
+
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5
+Legion-Role: implementer
