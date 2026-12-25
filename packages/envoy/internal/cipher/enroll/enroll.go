@@ -421,7 +421,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			if err != nil {
 				return Enrollment{}, err
 			}
-			_ = recorded
+			in.recorded = nullable(recorded)
 			name := podperson.SessionName(claims.PodUID)
 			if !exchange.ValidPersonPodSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)

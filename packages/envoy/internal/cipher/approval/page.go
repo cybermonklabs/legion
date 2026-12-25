@@ -460,6 +460,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		ID: d.RecordID, MachineLogin: d.Kind == record.KindLauncherCredential,
 		Identifiers: d.Identifiers, Enrollment: d.Enrollment,
 		EnrollmentSession: d.Session.Enrollment,
+		RecordedSession:   d.Session.Recorded,
 		Reason:            d.Reason, Lifetime: "until the session ends",
 		RequestedAt: d.RequestedAt.UTC().Format(timeLayout), ExpiresAt: d.ExpiresAt.UTC().Format(timeLayout),
 		Approver: approverText(d.Approver), State: d.State,
