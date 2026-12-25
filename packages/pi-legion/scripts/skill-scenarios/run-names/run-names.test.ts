@@ -1,10 +1,9 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import { SCRIPT_RUN } from "../test-limit";
 import { FORWARD_WORLDS, runFields, scoredRunScenario } from "./run-names";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
-
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" }));
 
 test("runFields reads each scenario's name, its case when it carries one, and a label with hyphens", () => {
   expect(runFields("tester-proof-ablate-head-12")).toEqual({
@@ -81,7 +80,7 @@ test("runFields says a cased scenario's name names no case, and reads no unknown
 
 function cli(...args: string[]) {
   const result = spawnWithin(
-    { ...SCRIPT_RUN, part: "run-names.ts" },
+    { part: "run-names.ts", boundMs: Math.min(SCRIPT_RUN.boundMs, Math.floor(timeLeft())) },
     [process.execPath, path.join(import.meta.dir, "run-names.ts"), ...args],
     { env: process.env }
   );
