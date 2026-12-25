@@ -1,5 +1,5 @@
 # classify-go-verdict-kept-on-move: advance keeps GitHub's verdict on merging when the head moves,
-# the fault #5398 fixed, with the Lean copy left as it is. A verdict about the code of the head the
+# with the Lean copy left as it is. A verdict about the code of the head the
 # record left is then read as the new head's. Caught by the comparison (FuzzClassifyCopy, seeds
 # read and verdict-replay). Applied with patch -p1 from a copy.
 

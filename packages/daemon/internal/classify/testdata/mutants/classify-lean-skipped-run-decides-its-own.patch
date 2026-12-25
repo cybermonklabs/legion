@@ -1,5 +1,5 @@
 # classify-lean-skipped-run-decides-its-own: the copy's concludedBy reads a run that ran nothing by
-# its own conclusion, the rule before #9288, so a check whose newest run skipped loses its older
+# its own conclusion, so a check whose newest run skipped loses its older
 # run's failure. Caught by lake build: a_skipped_run_keeps_its_older_failure no longer holds.
 # Applied with git apply -p1 from a copy.
 

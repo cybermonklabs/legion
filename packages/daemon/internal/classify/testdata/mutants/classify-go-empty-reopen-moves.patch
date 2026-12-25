@@ -1,5 +1,5 @@
-# classify-go-empty-reopen-moves: the rule before #6418 in Reopen, with the Lean copy left as it
-# is. A reopen that names no head moves the record to no head, which chains by a push that names
+# classify-go-empty-reopen-moves: Reopen moves a record to the empty head, with the Lean copy left
+# as it is. A reopen that names no head moves the record to no head, which chains by a push that names
 # none when no head run is open and replays as nothing inside one, so where that push fell decides
 # the head. Caught by the comparison (FuzzClassifyCopy, seeds empty-reopen-push-first and reopen).
 # Applied with patch -p1 from a copy.

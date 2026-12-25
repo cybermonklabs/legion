@@ -1138,8 +1138,8 @@ theorem openedPR_inv2 (h : String) (t : Time) : Inv2 (openedPR h t) :=
   ⟨⟨⟨by simp [openedPR, emptyFence, items], by simp [openedPR, emptyFence, items]⟩, by simp [openedPR, items]⟩,
    fun _ hr => by cases hr⟩
 
-/-- **The pushes decide no CI judgement** (#2379's promise, "every order of a pull request's
-pushes gives the pushes-first judgement", for the CI judgement): from the record the workflow
+/-- **The pushes decide no CI judgement** (the promise "every order of a pull request's pushes
+gives the pushes-first judgement", for the CI judgement): from the record the workflow
 opens, the CI part (head, fence, remembered fences), the clock and the state after any sequence of
 facts are a function of its facts that are no push: every settlement delivered any number of
 times, renumbered or not, a reopen at any head, the empty one too. -/
@@ -1217,7 +1217,7 @@ theorem headRuns_are_the_fence_iff_settled (h : String) (t : Time) (xs : List In
     simp only [this, Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_and]
     exact hset
 
-/-! ## A verdict cleared when the head moves (#5398) -/
+/-! ## A verdict cleared when the head moves -/
 
 /-- **The function's promise:** `advance` to another head leaves GitHub's verdict unread: any
 push may change the code GitHub answered about, and the time it was read goes with it. -/
@@ -1362,7 +1362,7 @@ theorem a_move_clears_the_verdict (h : String) (t : Time) (xs : List Input) (x :
   | read v =>
     exfalso; apply hm; rfl
 
-/-! ## The conclusion of a skipped run (#4541) -/
+/-! ## The conclusion of a skipped run -/
 
 /-- **The conclusion of a skipped run**: a run the listener's decoder took as skipped, whose
 name neither the failing nor the cancelled list of its settlement gives, comes into the fence
@@ -1419,7 +1419,7 @@ theorem a_listed_run_concludes_as_its_list_says (c : Settlement) (r : AttemptRun
       inheritedVerdict_ran c _ (by simp [ranNothing, runCancelled])
     simp only [hst, hv]
 
-/-! ## A check whose newest run skipped keeps its older run's verdict (#9288) -/
+/-! ## A check whose newest run skipped keeps its older run's verdict -/
 
 /-- A run a settlement brings in keeps a verdict only when it ran nothing, and then the verdict of
 an older run that concluded. -/
@@ -1659,7 +1659,7 @@ theorem concludedNames_has (fence : List AttemptRun) (listed : Slice String) (k 
   rw [items_grown]
   exact foldl_decidedStep_adds fence k fence _ x hx hd
 
-/-- **A check whose newest run skipped keeps its older run's failure** (#9288): in the outcome a
+/-- **A check whose newest run skipped keeps its older run's failure**: in the outcome a
 fence decides, a check whose one run there ran nothing and keeps the verdict of an older run that
 failed is failing, and not cancelled, whatever lists the settlements gave. -/
 theorem a_skipped_run_keeps_its_older_failure (fence : Slice AttemptRun) (o : CiOutcome) (x : AttemptRun)
@@ -1688,7 +1688,7 @@ theorem applySettlement_newer (f : Fence) (c : Settlement) (hnew : classifySettl
   simp only [h1, h2, Bool.false_eq_true, ite_false]
   split <;> (refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl)
 
-/-- **A check whose newest run skipped keeps its older run's failure** (#9288), in the fence a
+/-- **A check whose newest run skipped keeps its older run's failure**, in the fence a
 newer settlement leaves: a check whose run there ran nothing and keeps the verdict of an older run
 that failed is failing, and not cancelled. -/
 theorem a_settlement_keeps_a_skipped_checks_older_failure (f : Fence) (c : Settlement) (x : AttemptRun)
@@ -1701,7 +1701,8 @@ theorem a_settlement_keeps_a_skipped_checks_older_failure (f : Fence) (c : Settl
   exact a_skipped_run_keeps_its_older_failure _ _ x hx
     (fun y hy hyx => eq_of_nodup_names _ (mergeAttemptSets_names_nodup _ _) y hy x hx hyx) hn hv hf
 
-/-- The history #9288 fixed: check `A` fails on its first run, and its run again is skipped. -/
+/-- A history the fence must judge failing: check `A` fails on its first run, and its run again is
+skipped. -/
 def failedA : AttemptRun :=
   { name := "A", id := 1, head := "", conclusion := "", githubConclusion := "failure", appId := 0, verdict := noVerdict }
 
@@ -1738,7 +1739,7 @@ theorem a_skipped_rerun_keeps_a_named_failure :
       [.settle { settledSkipped with concluded := some [{ failedA with conclusion := runFailed }] }]).ci.fence.failing =
       some ["A"] := by decide
 
-/-! ## An approval that does not stand while code is on its way (#4089) -/
+/-! ## An approval that does not stand while code is on its way -/
 
 /-- **No approval stands while code is on its way**, and none is set aside, regardless of the
 forward observation. The round waits for the push's head to arrive. -/
@@ -1905,7 +1906,7 @@ def noCommit : String := "0000000000000000000000000000000000000000"
 /-- GitHub's SHA-256 commit of no code. -/
 def noCommit256 : String := "0000000000000000000000000000000000000000000000000000000000000000"
 
-/-- **A deletion of either kind of branch is no code on its way** (#10251): a record whose every
+/-- **A deletion of either kind of branch is no code on its way**: a record whose every
 push is GitHub's commit of no code, of a SHA-1 head or of a SHA-256 one, holds no approval back. -/
 theorem a_zero_commit_push_is_no_code_on_its_way (pr : PR)
     (hd : ∀ p ∈ items pr.pushes, p.sha = noCommit ∨ p.sha = noCommit256) : codeOnItsWay pr = false :=
@@ -1928,7 +1929,7 @@ theorem advance_when_waiting (pr : PR) (a : Arrival) (h : String) (n : Slice Nam
   unfold advance
   simp [hw]
 
-/-! ## A replay keeps the record's own read (#9861)
+/-! ## A replay keeps the record's own read
 
 A record holds a read of GitHub's verdict of its own when it holds a merge state, the time a read
 was taken, or a merge-read fence (`holdsRead`): the fence is what marking the verdict unread
@@ -2086,7 +2087,7 @@ theorem step_keeps_the_read (pr : PR) (x : Input) (h1 : Inv1 pr) (hx : x.reads =
         intro _
         trivial
 
-/-- **A fact that moves no head keeps the record's read** (#9861): from any record with no head run
+/-- **A fact that moves no head keeps the record's read**: from any record with no head run
 open (the one the workflow opens, or one the store marked unread, its merge-read fence set), after
 any sequence of facts, a push, a synchronize, a close or a settlement that leaves the head where it
 was leaves GitHub's verdict as the record holds it, whenever the record holds a merge state, a read
@@ -2105,7 +2106,7 @@ theorem a_fact_that_moves_no_head_keeps_the_read (start : PR) (hs : start.run = 
   revert hr
   cases pr.verdict.mergeState != "" <;> cases isZero pr.verdict.stateReadAt <;> cases isZero pr.mergeReadFence <;> simp
 
-/-! ## A synchronize that asks for a read of the head (#12784) -/
+/-! ## A synchronize that asks for a read of the head -/
 
 /-- **An ambiguous synchronize at the record's own clock changes nothing**: a move that starts
 elsewhere than the head (`SynchronizeNeedsHeadRead`) at the very clock the record holds asks for a
@@ -2128,24 +2129,23 @@ end Classify
 open Classify
 
 /-!
-# The two histories that made the CI judgement depend on where a push fell before #6418
+# Two histories whose CI judgement must not depend on where a push falls
 
 **A settlement delivered again after a renumbered one.** A settlement `cA` of h2 (run A:1,
 generation 5), then `cB` (A:1 and B:1, generation 3: a listener record the bucket's TTL removed
 and wrote again numbers its settlements afresh), then `cA` again. With the push h1..h2 recorded
 before h2 arrives no head run is open, and the second `cA` is applied (an equal attempt set at a
-higher generation is newer): generation 5. With the push recorded after, a head run is open. The
-fold before #6418 dropped the second `cA` there as a copy (`redundantSettlement`), and the
-push then closed the run at generation 3. Now a copy is dropped only when it changes nothing
-(`redundantSettlement`, `settle`), so the second `cA` is a step and the run closes at generation 5,
-as with the push first. The comparison's seeds `redelivery-push-first` and `redelivery-push-last`
-hold the Go to the same answers.
+higher generation is newer): generation 5. With the push recorded after, a head run is open, and a
+copy is dropped only when it changes nothing (`redundantSettlement`, `settle`), so the second `cA`
+is a step and the run closes at generation 5, as with the push first. Dropping every settlement a
+step of the run already holds would close it at generation 3. The comparison's seeds
+`redelivery-push-first` and `redelivery-push-last` hold the Go to the same answers.
 
-**A reopen that names no head.** With a push from h2 to "" (no head) recorded, a reopen at "" moved
-the head to "" when that push came first (it chained, so no run opened), and left it at h2 when the
-push came after (a run opened, and a step with no head replays as nothing in `applyStep`). Now a
-reopen that names no head moves none (`reopen`, `movesBy`), so the head stays h2 in both orders
-(seeds `empty-reopen-push-first` and `empty-reopen-push-last`).
+**A reopen that names no head.** With a push from h2 to "" (no head) recorded, if a reopen at ""
+moved the head to "", the head would end at "" when that push came first (the move chains, so no
+run opens) and at h2 when the push came after (a run opens, and a step with no head replays as
+nothing in `applyStep`). A reopen that names no head moves none (`reopen`, `movesBy`), so the head
+stays h2 in both orders (seeds `empty-reopen-push-first` and `empty-reopen-push-last`).
 
 Each pair is judged alike by `push_order_never_changes_the_ci_judgement`, which needs no
 hypothesis to exclude either history; the values below are checked by `decide`.

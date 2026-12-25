@@ -1,5 +1,5 @@
 # classify-lean-sha256-deletion-on-its-way: the copy's commitZero knows only the SHA-1 commit of no
-# code, the rule before #10251, so a deletion of a SHA-256 branch is code on its way and holds an
+# code, so a deletion of a SHA-256 branch is code on its way and holds an
 # approval back. Caught by lake build: a_zero_commit_push_is_no_code_on_its_way no longer holds.
 # Applied with git apply -p1 from a copy.
 

@@ -1,5 +1,5 @@
-# classify-go-redelivery-dropped: the rule before #6418 in redundantSettlement, with the Lean copy
-# left as it is. While a head run is open, any settlement a step of the run already holds is
+# classify-go-redelivery-dropped: redundantSettlement drops every settlement a step holds, with the
+# Lean copy left as it is. While a head run is open, any settlement a step of the run already holds is
 # dropped as a copy, even one a renumbered settlement of its head came between, so the settlement
 # that stands depends on where the head's push fell. Caught by the comparison (FuzzClassifyCopy,
 # seeds redelivery-push-last and renumbered). Applied with patch -p1 from a copy.

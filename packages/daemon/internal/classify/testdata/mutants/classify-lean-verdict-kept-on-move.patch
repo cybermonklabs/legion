@@ -1,5 +1,5 @@
 # classify-lean-verdict-kept-on-move: the copy's advance keeps GitHub's verdict on merging when the
-# head moves, the fault #5398 fixed. Caught by lake build: advance_clears_the_verdict, on which
+# head moves. Caught by lake build: advance_clears_the_verdict, on which
 # a_move_clears_the_verdict rests, no longer holds. Applied with git apply -p1 from a copy.
 
 --- a/packages/daemon/internal/classify/lean/Classify/Model.lean
