@@ -1,0 +1,128 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -339,7 +339,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.id, o.issue_key, o.ref_key from old_rows o
+-        except all select n.id, n.issue_key, n.ref_key from new_rows n) then
++        except select n.id, n.issue_key, n.ref_key from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.id, o.issue_key, o.ref_key from old_rows o
+@@ -396,7 +396,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
+-        except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
++        except select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
+@@ -451,7 +451,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.ask_id, o.block_id, o.position from old_rows o
+-        except all select n.ask_id, n.block_id, n.position from new_rows n) then
++        except select n.ask_id, n.block_id, n.position from new_rows n) then
+       return null;
+     end if;
+     with moved as (select s.ask_id, s.block_id, s.position, s.node_id
+@@ -505,7 +505,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
+-        except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n) then
++        except select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
+@@ -562,7 +562,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
+-        except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
++        except select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
+@@ -617,7 +617,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.block_id, o.comment_id, o.position from old_rows o
+-        except all select n.block_id, n.comment_id, n.position from new_rows n) then
++        except select n.block_id, n.comment_id, n.position from new_rows n) then
+       return null;
+     end if;
+     with moved as (select s.block_id, s.comment_id, s.position, s.node_id
+@@ -669,7 +669,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.node_id, o.type from old_rows o
+-        except all select n.node_id, n.type from new_rows n) then
++        except select n.node_id, n.type from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.node_id, o.type from old_rows o
+@@ -722,7 +722,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
+-        except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n) then
++        except select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
+@@ -779,7 +779,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
+-        except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n) then
++        except select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
+@@ -836,7 +836,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.issue_key, o.kind, o.target_key from old_rows o
+-        except all select n.issue_key, n.kind, n.target_key from new_rows n) then
++        except select n.issue_key, n.kind, n.target_key from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.issue_key, o.kind, o.target_key from old_rows o
+@@ -893,7 +893,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.key, o.parent_key from old_rows o
+-        except all select n.key, n.parent_key from new_rows n) then
++        except select n.key, n.parent_key from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.key, o.parent_key from old_rows o
+@@ -950,7 +950,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
+-        except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n) then
++        except select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
+@@ -1005,7 +1005,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.block_id, o.message_id, o.position from old_rows o
+-        except all select n.block_id, n.message_id, n.position from new_rows n) then
++        except select n.block_id, n.message_id, n.position from new_rows n) then
+       return null;
+     end if;
+     with moved as (select s.block_id, s.message_id, s.position, s.node_id
+@@ -1059,7 +1059,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   elsif tg_op = 'UPDATE' then
+     if not exists (select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
+-        except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n) then
++        except select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n) then
+       return null;
+     end if;
+     with moved as ((select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o

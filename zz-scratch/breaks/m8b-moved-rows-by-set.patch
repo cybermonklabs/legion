@@ -1,0 +1,134 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -343,9 +343,9 @@
+       return null;
+     end if;
+     with moved as ((select o.id, o.issue_key, o.ref_key from old_rows o
+-        except all select n.id, n.issue_key, n.ref_key from new_rows n)
++        except select n.id, n.issue_key, n.ref_key from new_rows n)
+       union all (select n.id, n.issue_key, n.ref_key from new_rows n
+-        except all select o.id, o.issue_key, o.ref_key from old_rows o))
++        except select o.id, o.issue_key, o.ref_key from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'artifacts', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -400,9 +400,9 @@
+       return null;
+     end if;
+     with moved as ((select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
+-        except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n)
++        except select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n)
+       union all (select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n
+-        except all select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o))
++        except select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'ask_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -509,9 +509,9 @@
+       return null;
+     end if;
+     with moved as ((select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
+-        except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n)
++        except select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n)
+       union all (select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n
+-        except all select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o))
++        except select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -566,9 +566,9 @@
+       return null;
+     end if;
+     with moved as ((select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
+-        except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n)
++        except select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n)
+       union all (select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n
+-        except all select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o))
++        except select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'comment_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -673,9 +673,9 @@
+       return null;
+     end if;
+     with moved as ((select o.node_id, o.type from old_rows o
+-        except all select n.node_id, n.type from new_rows n)
++        except select n.node_id, n.type from new_rows n)
+       union all (select n.node_id, n.type from new_rows n
+-        except all select o.node_id, o.type from old_rows o))
++        except select o.node_id, o.type from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'document_blocks', 'update', m.issues, m.nodes
+     from (select '{}'::text[] as issues,
+@@ -726,9 +726,9 @@
+       return null;
+     end if;
+     with moved as ((select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
+-        except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n)
++        except select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n)
+       union all (select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n
+-        except all select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o))
++        except select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_nodes', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -783,9 +783,9 @@
+       return null;
+     end if;
+     with moved as ((select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
+-        except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n)
++        except select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n)
+       union all (select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n
+-        except all select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o))
++        except select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_tuples', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -840,9 +840,9 @@
+       return null;
+     end if;
+     with moved as ((select o.issue_key, o.kind, o.target_key from old_rows o
+-        except all select n.issue_key, n.kind, n.target_key from new_rows n)
++        except select n.issue_key, n.kind, n.target_key from new_rows n)
+       union all (select n.issue_key, n.kind, n.target_key from new_rows n
+-        except all select o.issue_key, o.kind, o.target_key from old_rows o))
++        except select o.issue_key, o.kind, o.target_key from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'issue_links', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -897,9 +897,9 @@
+       return null;
+     end if;
+     with moved as ((select o.key, o.parent_key from old_rows o
+-        except all select n.key, n.parent_key from new_rows n)
++        except select n.key, n.parent_key from new_rows n)
+       union all (select n.key, n.parent_key from new_rows n
+-        except all select o.key, o.parent_key from old_rows o))
++        except select o.key, o.parent_key from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'issues', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -954,9 +954,9 @@
+       return null;
+     end if;
+     with moved as ((select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
+-        except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n)
++        except select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n)
+       union all (select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n
+-        except all select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o))
++        except select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'message_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+@@ -1063,9 +1063,9 @@
+       return null;
+     end if;
+     with moved as ((select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
+-        except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n)
++        except select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n)
+       union all (select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n
+-        except all select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o))
++        except select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o))
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"

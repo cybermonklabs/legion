@@ -82,6 +82,12 @@ go_library(
     ],
 )
 
+# keep
+exports_files(
+    ["dispatch_scripts.go"],
+    visibility = ["//packages/envoy/internal/dispatch/refs:__pkg__"],
+)
+
 go_test(
     name = "aws_test",
     size = "small",  # keep

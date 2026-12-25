@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1050,7 +1050,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -1069,7 +1069,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -1083,7 +1083,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id

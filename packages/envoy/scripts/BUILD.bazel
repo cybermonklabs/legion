@@ -12,7 +12,10 @@ load(":hooked_binaries.bzl", "hooked_test_binaries")
 
 # keep
 exports_files(
-    ["corpus-copy.sh"],
+    [
+        "corpus-copy.sh",
+        "dev-postgres.sh",
+    ],
     visibility = ["//packages/envoy/internal/dispatch/refs:__pkg__"],
 )
 
