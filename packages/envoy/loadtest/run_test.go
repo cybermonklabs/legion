@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -38,6 +39,158 @@ func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the refused foreign run reached the local restart command: %v", err)
+	}
+}
+
+func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
+	isolatePG(t)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name             string
+		root             string
+		selected         string
+		redirectMetadata bool
+		noRestart        bool
+		noScript         bool
+		refuse           bool
+	}{
+		{name: "default"},
+		{name: "explicit root stack", selected: "root"},
+		{name: "relative selected stack", selected: "relative"},
+		{name: "relative command root", root: "relative"},
+		{name: "command root directory symlink", root: "symlink"},
+		{name: "command root symlink with actual selected file", root: "symlink", selected: "root"},
+		{name: "selected directory symlink", selected: "directory symlink"},
+		{name: "selected file symlink", selected: "file symlink"},
+		{name: "other root", selected: "other", refuse: true},
+		{name: "copied metadata", selected: "copy", refuse: true},
+		{name: "separate hardlink name", selected: "hardlink", refuse: true},
+		{name: "root metadata symlink", redirectMetadata: true, refuse: true},
+		{name: "root metadata symlink with selected target", selected: "other", redirectMetadata: true, refuse: true},
+		{name: "no restart with other root", selected: "other", noRestart: true},
+		{name: "no restart with root metadata symlink", redirectMetadata: true, noRestart: true},
+		{name: "no restart without command root or script", root: "missing", selected: "other", noRestart: true, noScript: true},
+		{name: "restart without script", noScript: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+			for _, path := range []string{root, other} {
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stack := testStack()
+			stack.Root = root
+			data, err := json.Marshal(stack)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootStack, otherStack := filepath.Join(root, "stack.json"), filepath.Join(other, "stack.json")
+			if err := os.WriteFile(otherStack, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.redirectMetadata {
+				if err := os.Symlink(otherStack, rootStack); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(rootStack, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rootAlias := filepath.Join(dir, "root-alias")
+			if err := os.Symlink(root, rootAlias); err != nil {
+				t.Fatal(err)
+			}
+			commandRoot := root
+			switch tc.root {
+			case "relative":
+				commandRoot, err = filepath.Rel(wd, root)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				commandRoot = rootAlias
+			case "missing":
+				commandRoot = filepath.Join(dir, "missing-root")
+			}
+			t.Setenv("LOADTEST_ROOT", commandRoot)
+			marker := filepath.Join(dir, "restarted")
+			command := filepath.Join(dir, "restart.sh")
+			if err := os.WriteFile(command, []byte("touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.noScript {
+				command = ""
+			}
+			t.Setenv("LOADTEST_STACK_SH", command)
+			out, seed := filepath.Join(dir, "output"), filepath.Join(dir, "missing-seed.json")
+			args := []string{
+				"-events", "0", "-requests", "0", "-sessions", "1",
+				"-duration", "2s", "-out", out, "-seed", seed,
+			}
+			if !tc.noRestart {
+				args = append(args, "-restart-at", "1s")
+			}
+			selected := ""
+			switch tc.selected {
+			case "root":
+				selected = rootStack
+			case "relative":
+				selected, err = filepath.Rel(wd, rootStack)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "directory symlink":
+				selected = filepath.Join(rootAlias, "stack.json")
+			case "file symlink":
+				selected = filepath.Join(dir, "selected.json")
+				if err := os.Symlink(rootStack, selected); err != nil {
+					t.Fatal(err)
+				}
+			case "other":
+				selected = otherStack
+			case "copy":
+				selected = filepath.Join(dir, "copied.json")
+				if err := os.WriteFile(selected, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "hardlink":
+				selected = filepath.Join(dir, "hardlink.json")
+				if err := os.Link(rootStack, selected); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if selected != "" {
+				args = append(args, "-stack", selected)
+			}
+			err = runLoad(args)
+			switch {
+			case tc.refuse:
+				if err == nil || !strings.Contains(err.Error(), "-restart-at") || !strings.Contains(err.Error(), "-stack") {
+					t.Errorf("restart using %q with LOADTEST_ROOT=%q answered %v, want a restart target identity refusal", selected, commandRoot, err)
+				}
+			case tc.noScript && !tc.noRestart:
+				if err == nil || !strings.Contains(err.Error(), "-restart-at restarts the local stack's Dispatch") {
+					t.Errorf("restart without its inherited command answered %v, want the local-only refusal", err)
+				}
+			default:
+				if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "read seed:") || !strings.Contains(err.Error(), seed) {
+					t.Errorf("compatible stack selection answered %v, want the missing seed %q after preflight", err, seed)
+				}
+			}
+			if got := os.Getenv("LOADTEST_ROOT"); got != commandRoot {
+				t.Errorf("run changed LOADTEST_ROOT to %q, want %q", got, commandRoot)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("preflight created output %q: %v", out, err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("preflight reached the restart command: %v", err)
+			}
+		})
 	}
 }
 

@@ -299,6 +299,28 @@ func runLoad(args []string) error {
 	if *restartAt > 0 && (ef.allowForeign || stackSh == "") {
 		return fmt.Errorf("-restart-at restarts the local stack's Dispatch through stack.sh: run loadgen under `stack.sh loadgen` (it sets LOADTEST_STACK_SH), without -allow-foreign")
 	}
+	if *restartAt > 0 {
+		selected, err := filepath.EvalSymlinks(ep.stack)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve -stack %q: %w", ep.stack, err)
+		}
+		selected, err = filepath.Abs(selected)
+		if err != nil {
+			return fmt.Errorf("-restart-at: absolute -stack path %q: %w", selected, err)
+		}
+		root, err := filepath.EvalSymlinks(loadtestRoot())
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve LOADTEST_ROOT %q: %w", loadtestRoot(), err)
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return fmt.Errorf("-restart-at: absolute LOADTEST_ROOT path %q: %w", root, err)
+		}
+		expected := filepath.Join(root, "stack.json")
+		if selected != expected {
+			return fmt.Errorf("-restart-at requires -stack to identify the command root's stack.json: %q resolves to %q, want %q", ep.stack, selected, expected)
+		}
+	}
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
