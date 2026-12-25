@@ -1171,7 +1171,10 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            ":layout_postgres_template",
+            "e2e/multiprocess-shard-weights.json",
+        ],
     )
     for shard in range(
         1,
@@ -1223,14 +1226,16 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        } if phase.startswith("two_builds_") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+        } if phase.startswith("dashboard_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + ["cc"] + (["tar"] if phase.startswith("dashboard_") else []),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]

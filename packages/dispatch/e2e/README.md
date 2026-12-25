@@ -504,8 +504,9 @@ The suite contains twenty-four same-build dashboard shards (`e2e_multiprocess_da
 `e2e_multiprocess_dashboard_24`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
 six previous-release web app parts (`e2e_multiprocess_two_builds_1` through
 `e2e_multiprocess_two_builds_6`), one for each direction of the route walk, focus check, and roll.
-Each target uses the declared Chromium and starts its own PostgreSQL
-from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
+Each target uses the declared Chromium and starts its own PostgreSQL from Bazel's declared
+binaries. The dashboard targets each copy the template that Bazel builds with the current
+Dispatch server for the layout shards. They still build the disk-stall library for the read-mark row.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
