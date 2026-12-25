@@ -55,7 +55,6 @@ type Settings struct {
 	NatsURLs                                []string                   `json:"nats_urls"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
-	BlockerMergeEndsWait                    bool                       `json:"blocker_merge_ends_wait,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
 	Gates                                   GatesSettings              `json:"gates"`
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
@@ -81,14 +80,16 @@ type Settings struct {
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
 	maxFixAttemptsShown                     bool
 	reviewRoundCapShown                     bool
+	blockerMergeEndsWaitShown               bool
 }
 
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
-		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
-		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
+		MaxFixAttempts       *int  `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap       *int  `json:"review_round_cap,omitempty"`
+		BlockerMergeEndsWait *bool `json:"blocker_merge_ends_wait,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
@@ -98,6 +99,10 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	if s.reviewRoundCapShown {
 		reviewRoundCap := reviewRoundCapStandIn
 		out.ReviewRoundCap = &reviewRoundCap
+	}
+	if s.blockerMergeEndsWaitShown {
+		endsWait := blockerMergeEndsWaitStandIn
+		out.BlockerMergeEndsWait = &endsWait
 	}
 	return json.Marshal(out)
 }
@@ -355,7 +360,6 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
-		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),

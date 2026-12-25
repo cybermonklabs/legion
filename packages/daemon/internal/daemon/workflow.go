@@ -58,7 +58,6 @@ type workflowRuntime struct {
 	alerts                                                  *alertline.Route
 	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	controllerP0                                            bool
-	blockerEvidence                                         func(context.Context, string) (dispatch.BlockerEvidence, error)
 	recordStore                                             *record.Postgres
 	stateRun                                                string
 	bootSchemaVersion                                       int64
@@ -270,12 +269,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	if cfg.BlockerMergeEndsWait {
-		w.blockerEvidence = client.BlockerEvidence
-		w.recordStore = record.NewStoreWithBlockerMerges(cfg.Project, 2*cfg.ControllerWakeInterval, clock)
-	} else {
-		w.recordStore = record.NewStore()
-	}
+	w.recordStore = record.NewStore()
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()

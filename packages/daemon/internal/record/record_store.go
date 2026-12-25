@@ -93,12 +93,6 @@ type Store interface {
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	BlockerMergesEnabled() bool
-	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
-
-	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
-
-	ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error)
 
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
 
@@ -166,8 +160,6 @@ type Store interface {
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
-
-	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 
@@ -298,7 +290,6 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
-	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 

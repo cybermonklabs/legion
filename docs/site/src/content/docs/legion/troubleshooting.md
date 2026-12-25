@@ -420,7 +420,7 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, or as a merged issue in `verifying` whose close waits), `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, or in `verifying`, where it waits for Dispatch to verify its close), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or a
@@ -433,13 +433,7 @@ the rest of the line's own members; from an older daemon, or an older pod, read 
 follows.
 
 If `why` names a blocker, check its status in Dispatch.
-By default the issue waits for the blocker to reach `done`.
-If `blocker_merge_ends_wait` is on, check the pull requests against the [merge conditions](/legion/legion/concepts/#admission-and-the-legion-label).
-For a planned task, check the pull request on its merge step, not another pull request from the same branch.
-If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
-Dispatch receives the pull request when the run ends.
-A merge from before a reopen does not end the wait for an issue that has not started.
-The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+The issue waits for the blocker to reach `done`.
 
 Check, in order:
 

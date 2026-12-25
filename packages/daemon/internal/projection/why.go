@@ -95,7 +95,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			}
 			cause := causes[issue.Key]
 			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
-				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				why = &api.WhyView{State: api.WhyWaiting, Reason: verifyingReason}
 				break
 			}
 			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
@@ -275,3 +275,5 @@ func englishIssues(keys []string) string {
 	}
 	return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
 }
+
+const verifyingReason = "It waits in verifying for Dispatch to verify its close."

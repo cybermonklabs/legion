@@ -18,7 +18,6 @@ export interface HandoffReportInput {
   readonly completionPhase?: LegionIssue["completionPhase"];
   readonly step?: StepCopy;
   readonly role: LegionStepRole;
-  readonly pullRequest?: StepCopy["pullRequest"];
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
   readonly deferMissingBookmark?: boolean;
@@ -27,7 +26,7 @@ export interface HandoffReportInput {
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "pullRequest" | "step" | "deferMissingBookmark"
+  "phase" | "completionPhase" | "step" | "deferMissingBookmark"
 >;
 
 export type HandoffReporter = (
@@ -69,7 +68,6 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
-      pullRequest: issue.pullRequest,
       ...(issue.deferMissingBookmark ? { deferMissingBookmark: true } : {}),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
@@ -109,7 +107,7 @@ const FOR_STEP = "the working copy of this session's step cannot be found";
 
 export function stepCopy(
   env: NodeJS.ProcessEnv,
-  record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
+  record: Pick<LegionIssue, "phase" | "tasks">,
   token: string
 ): StepCopy {
   const own = issueBranch(env, FOR_STEP);
@@ -121,12 +119,7 @@ export function stepCopy(
       (task.state === "held" || (task.state === "running" && task.wait === undefined))
   );
   if (task === undefined) {
-    return {
-      workspace,
-      bookmark: own.bookmark,
-      phase: record.phase,
-      ...(record.pullRequest === undefined ? {} : { pullRequest: record.pullRequest }),
-    };
+    return { workspace, bookmark: own.bookmark, phase: record.phase };
   }
   const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
   const phase =
@@ -137,12 +130,7 @@ export function stepCopy(
     );
   }
   const bookmark = task.branch ?? own.bookmark;
-  return {
-    workspace: taskDir(dir, own, bookmark),
-    bookmark,
-    phase,
-    ...(task.pullRequest === undefined ? {} : { pullRequest: task.pullRequest }),
-  };
+  return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
 }
 
 export function taskReportStepCopy(
@@ -284,7 +272,6 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   }
   const works = of === at;
   const own = issueBranch(env, FOR_HANDOFF);
-  const { issue } = own;
   const bookmark = input.step?.bookmark ?? own.bookmark;
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
@@ -310,7 +297,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
-    const pullRequest = (input.step ?? input).pullRequest;
+    const pullRequest = input.step?.pullRequest;
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
@@ -326,12 +313,12 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
+          `the pull request on ${bookmark} merged at ${mergedHead}, as this task's pull request names it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
         );
       }
       if (head !== mergedHead) {
         throw new Error(
-          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
+          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as this task's pull request names it: complete again with the report's \`head\` set to ${mergedHead}`
         );
       }
       return { commit: mergedHead, report };

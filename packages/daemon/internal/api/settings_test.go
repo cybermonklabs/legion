@@ -846,27 +846,3 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 		})
 	}
 }
-
-func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		on   bool
-		want string
-	}{
-		"on":  {true, "true"},
-		"off": {false, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := settingsFixtureConfig(t)
-			cfg.BlockerMergeEndsWait = tc.on
-			encoded, err := json.Marshal(SettingsOf(cfg))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, present := keysOf(t, encoded)["blocker_merge_ends_wait"]
-			if got := string(raw); present != (tc.want != "") || got != tc.want {
-				t.Fatalf("settings.blocker_merge_ends_wait = %q (present %t), want %q", got, present, tc.want)
-			}
-		})
-	}
-}

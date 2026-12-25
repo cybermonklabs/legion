@@ -68,7 +68,6 @@
 ["TestAnswersWithNoConversationStoreStillRefusesAMalformedBlock"]	300
 ["TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool"]	300
 ["TestBackendsAreTheBackendsInUse"]	300
-["TestBlockerMergeWaitConfigurationDefaultsOff"]	300
 ["TestBothReadersAcceptTheLiveSpendAttributes"]	300
 ["TestBothReadersRefuseWhatTheDetectorWouldThrowOn"]	300
 ["TestClaimFirstTurnBoundGolden"]	300

@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "projection",
     srcs = [
-        "close_wait.go",
         "project.go",
         "waiting_line_reason.go",
         "why.go",
@@ -15,10 +14,8 @@ go_library(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/phase",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
@@ -35,7 +32,6 @@ go_test(
         "attestation_test.go",
         "awaiting_children_placement_test.go",
         "blocked_cycle_test.go",
-        "close_wait_pull_requests_test.go",
         "close_wait_test.go",
         "controller_claim_test.go",
         "held_test.go",

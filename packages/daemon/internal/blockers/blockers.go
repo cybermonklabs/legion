@@ -16,19 +16,14 @@ import (
 )
 
 type Row struct {
-	Status             string
-	Blockers           []string
-	Seq                int64
-	Merge              *record.BlockerMerge
-	Accepted           map[string]string
-	acceptedGeneration uint64
+	Status   string
+	Blockers []string
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers}
 	}
 	return rows
 }
@@ -66,7 +61,7 @@ func Unfinished(rows map[string]Row, key string) []string {
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if !finished(rows, blocker) {
+		if row, ok := rows[blocker]; !ok || row.Status != record.DoneStatus {
 			unfinished = append(unfinished, blocker)
 		}
 	}
@@ -200,7 +195,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = UnfinishedStarted(rows, issue.Key)
+		waits.Issues = Unfinished(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
@@ -236,10 +231,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
-		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
-			row.Accepted, row.acceptedGeneration = nil, issue.Generation
-			rows[issue.Key] = row
-		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}

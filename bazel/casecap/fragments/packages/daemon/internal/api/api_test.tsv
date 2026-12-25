@@ -715,7 +715,6 @@
 ["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]	300
 ["TestSettingsOfLeavesOutTheWatchedWorkflows"]	300
 ["TestSettingsOfNamesAProjectsExperiments"]	300
-["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
 ["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300

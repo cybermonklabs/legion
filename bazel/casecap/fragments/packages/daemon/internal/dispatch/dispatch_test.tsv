@@ -19,7 +19,6 @@
 ["TestAskReadsTheStateAndWhoClosedIt"]	300
 ["TestBaselineApprovalReadReplaysTheCapturedAnswers"]	300
 ["TestBaselineReviewsAcceptCarryProvenance"]	300
-["TestBlockerEvidenceRequiresGenerationObserved"]	300
 ["TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse"]	300
 ["TestChangesRequestedLatestNamesOnlyTheLatestVersion"]	300
 ["TestClientBoundsEveryCall"]	300

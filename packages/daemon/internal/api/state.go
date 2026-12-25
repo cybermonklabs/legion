@@ -479,6 +479,7 @@ type Issue struct {
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 
 	branchRefusedForCaller bool
+	pullRequestsForCaller  bool
 }
 
 type TaskView struct {
@@ -678,6 +679,15 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if !i.branchRefusedForCaller {
 		out.BranchRefused = nil
+	}
+	if !i.pullRequestsForCaller {
+		out.PullRequest, out.PullRequests, out.MergeWait, out.CloseWait, out.SubmittedReviews = nil, nil, nil, nil, nil
+		if len(out.Tasks) > 0 {
+			out.Tasks = slices.Clone(out.Tasks)
+			for place := range out.Tasks {
+				out.Tasks[place].PullRequest, out.Tasks[place].MergeWait = nil, nil
+			}
+		}
 	}
 	return json.Marshal(out)
 }
