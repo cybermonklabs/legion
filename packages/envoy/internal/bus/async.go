@@ -61,8 +61,10 @@ var ErrNotCaptured = errors.New("the stream does not capture the topic")
 // the window's owner may no longer send at all, whatever the connection does.
 var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
-// ErrWindowStopped answers each send of a window that had no answer when the window stopped, and
-// each send asked of it after: nothing of it is known to be stored, and nothing was sent after the stop.
+// ErrWindowStopped answers each single send and request of a window that had no answer when the
+// window stopped, and each send asked of it after; a fast batch's items take it as their batch's
+// stop where the window's stop ended the batch (BatchSends). Nothing of such a send is known to be
+// stored, and nothing was sent after the stop.
 var ErrWindowStopped = errors.New("bus: the window stopped before this send's answer")
 
 // ErrReplyPathShut answers a send that the fence refused, with nothing sent. It wraps ErrUnavailable.
@@ -76,10 +78,15 @@ type Sender interface {
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
-	// Stop ends the window: from its call, every answer not yet given is ErrWindowStopped, every
-	// later publish, request and batch is refused, and it returns once each fast batch the window
-	// started has ended and each send already past its stop check has made its write. Probe still
-	// answers as the connection does. Stop may be called more than once: a call after the first has
+	// Stop ends the window: every later publish, request and batch is refused. Each fast batch the
+	// window started hands off nothing more and ends; once it has ended, it gives each of its items
+	// still without an answer the one BatchItemAnswer reads from its outcome, ErrWindowStopped where
+	// the stream's acknowledgement covering the item came only after the call. So, where the stop
+	// ended the batch, an item handed off and not covered before the call answers ErrWindowStopped,
+	// and one never handed off ErrBatchUnsent wrapping it. Then every other answer not given before
+	// the call is ErrWindowStopped. Stop returns once each batch has given its answers and each send
+	// already past its stop check has made its write, however long those take. Probe still answers
+	// as the connection does. Stop may be called more than once: a call after the first has
 	// returned returns at once.
 	Stop()
 }
@@ -153,10 +160,11 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 }
 
 // fencedWindowUntil is WindowUntil with a fence (window.fence): window.send and window.request ask
-// it immediately before the write, after the pin and the window's own checks, and publishBatch once
-// before its first message; a fence that answers false refuses the send with ErrReplyPathShut and
-// nothing sent, and BatchRefusals answers it as the window's refusal. Probe asks nothing.
-// WindowUntil leaves the fence nil, and a nil fence asks nothing.
+// it after the pin and the window's own checks, then check the deadline once more immediately
+// before the write, and publishBatch asks it once before its first message; a fence that answers
+// false refuses the send with ErrReplyPathShut and nothing sent, and BatchRefusals answers it as
+// the window's refusal. Probe asks nothing. WindowUntil leaves the fence nil, and a nil fence asks
+// nothing.
 func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
@@ -184,6 +192,7 @@ type window struct {
 	batchGateMu           sync.Mutex
 	batchGateSet          bool
 	batchGateErr          error
+	batchGateRead         uint64
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -196,12 +205,16 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 	return w.answered(w.send(subject, item, msgID))
 }
 
-// Stop ends the window: every answer it has handed out and not given answers ErrWindowStopped
-// from the call, an answer that comes after is dropped, and every send asked after it is refused
-// with ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
-// started, and returns once each has given its answers and each single send and request that
-// passed its stop check before the call has made its write, so nothing of the window is written
-// after it returns. Probe still answers as the connection does.
+// Stop ends the window: every send asked after it is refused with ErrWindowStopped, answered at
+// once with nothing sent. It ends each fast batch the window started, which reads the stop before
+// each hand-off, and waits for it to end and give its items their answers: an acknowledgement the
+// batch reads after the call gives no nil, so each item not covered before the call answers the
+// batch's stop, ErrWindowStopped where the stop ended it, wrapped in ErrBatchUnsent for an item
+// never handed off. It waits too for each single send and request that passed its stop check
+// before the call to make its write, so nothing of the window is written after it returns. Then
+// every answer of a single send or request not given before the call is ErrWindowStopped, and an
+// answer that comes after the call is dropped. No time bounds these waits. Probe still answers as
+// the connection does.
 func (w *window) Stop() {
 	w.answers.stop()
 }
@@ -226,6 +239,10 @@ func (w *window) admit() (written func(), err error) {
 		return nil, ErrWindowStopped
 	}
 	if err := w.fenced(); err != nil {
+		written()
+		return nil, err
+	}
+	if err := w.expired(); err != nil {
 		written()
 		return nil, err
 	}

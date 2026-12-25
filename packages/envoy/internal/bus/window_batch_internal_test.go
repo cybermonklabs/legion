@@ -50,13 +50,16 @@ func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 			w := client.WindowUntil(nil)
 			outcome := testwait.Receive(t, "version-gated batch", w.PublishBatchAsync(t.Context(), items).Outcome)
 			if version == "2.14.0" || version == "2.15.4" {
-				if outcome.Err != nil || outcome.Stored != 20 {
-					t.Fatalf("supported version: %+v", outcome)
+				if outcome.Err != nil || outcome.Stored != 20 || outcome.Gate == 0 {
+					t.Fatalf("supported version: %+v, want covered under the order of the stream read", outcome)
 				}
 			} else {
 				var stopped *BatchStopError
 				if !errors.As(outcome.Err, &stopped) || stopped.BatchesNotAllowed() != (version != "") || outcome.Sent != 0 {
 					t.Fatalf("version %q: %+v, want unsent stop, batches not allowed %t", version, outcome, version != "")
+				}
+				if refused := version != ""; refused != (outcome.Gate != 0) {
+					t.Fatalf("version %q: %+v, want the order of the version read %t", version, outcome, refused)
 				}
 				info, err := client.JS().StreamInfo(Stream)
 				if err != nil || info.State.Msgs != 0 {
@@ -68,8 +71,8 @@ func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 			wantReads := int32(1)
 			if version == "" {
 				wantReads = 2
-				if next.Err != nil || next.Stored != 20 {
-					t.Fatalf("retry after unanswered version: %+v", next)
+				if next.Err != nil || next.Stored != 20 || next.Gate == 0 {
+					t.Fatalf("retry after unanswered version: %+v, want covered under the order of the stream read", next)
 				}
 			}
 			if got := reads.Load(); got != wantReads {
@@ -276,7 +279,10 @@ func TestAWindowsRunsWaitOnOneUnansweredStreamRead(t *testing.T) {
 	answers := make(chan error, 3)
 	began := time.Now()
 	for range 3 {
-		go func() { answers <- w.batchGate(t.Context(), wait) }()
+		go func() {
+			_, err := w.batchGate(t.Context(), wait)
+			answers <- err
+		}()
 	}
 	for range 3 {
 		if err := testwait.Receive(t, "a run's gate", answers); err == nil || errors.Is(err, ErrStreamTakesNoBatch) {
@@ -298,15 +304,44 @@ func TestAFastBatchGateReadsAgainAfterARunGaveUpItsRead(t *testing.T) {
 	held := proxy.Withhold(jsAPI("STREAM.INFO", Stream), "")
 	ctx, cancel := context.WithCancel(t.Context())
 	gaveUp := make(chan error, 1)
-	go func() { gaveUp <- w.batchGate(ctx, publishAcknowledgementTimeout) }()
+	go func() {
+		_, err := w.batchGate(ctx, publishAcknowledgementTimeout)
+		gaveUp <- err
+	}()
 	testwait.Receive(t, "the stream read held", held.Held())
 	cancel()
 	if err := testwait.Receive(t, "the gate of the run that gave up", gaveUp); !errors.Is(err, context.Canceled) {
 		t.Fatalf("gate whose run ended = %v, want its context's end", err)
 	}
 	held.Release()
-	if err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
 		t.Fatalf("gate after a run gave up its read = %v, want a fresh read of the stream", err)
+	}
+}
+
+// TestAFastBatchCarriesTheOrderOfTheGateReadThatDecidedIt runs batches on two windows of one
+// client. The first window reads the stream refusing fast batches; the second, once the stream
+// allows them, reads it allowing them, under a later order. A later batch of the first window is
+// refused by its window's kept read, under that read's order, below the second's.
+func TestAFastBatchCarriesTheOrderOfTheGateReadThatDecidedIt(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	setStreamAllowsBatches(t, client.Conn, false)
+	items := internalBatchItems()
+	first := client.WindowUntil(nil)
+	refused := testwait.Receive(t, "the first window's batch", first.PublishBatchAsync(t.Context(), items).Outcome)
+	var stopped *BatchStopError
+	if !errors.As(refused.Err, &stopped) || !stopped.BatchesNotAllowed() || refused.Gate == 0 {
+		t.Fatalf("the first window's batch on a stream refusing fast batches = %+v, want the gate's refusal under its read's order", refused)
+	}
+	setStreamAllowsBatches(t, client.Conn, true)
+	allowed := testwait.Receive(t, "the second window's batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	if allowed.Err != nil || allowed.Gate <= refused.Gate {
+		t.Fatalf("the second window's batch once the stream allows fast batches = %+v, want covered under an order above the first read's %d", allowed, refused.Gate)
+	}
+	again := testwait.Receive(t, "the first window's later batch", first.PublishBatchAsync(t.Context(), items).Outcome)
+	if !errors.As(again.Err, &stopped) || !stopped.BatchesNotAllowed() || again.Gate != refused.Gate {
+		t.Fatalf("the first window's later batch = %+v, want its kept refusal under its read's order %d", again, refused.Gate)
 	}
 }
 
@@ -449,7 +484,7 @@ func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
 	if err := w.pinToSend(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Drain(); err != nil {
@@ -505,7 +540,7 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 			if err := w.pinToSend(); err != nil {
 				t.Fatal(err)
 			}
-			if err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+			if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
 				t.Fatal(err)
 			}
 			items := internalBatchItems()

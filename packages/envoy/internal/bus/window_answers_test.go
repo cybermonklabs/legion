@@ -57,11 +57,16 @@ func TestAWindowAnswerTakesOnlyWhatCameBeforeItsStop(t *testing.T) {
 		}},
 		{"a batch's items read as acknowledged before the stop answer nil and the rest that the window stopped", func(t *testing.T) {
 			var book answerBook
-			items := []*answerSlot{book.slot(), book.slot(), book.slot()}
-			items[0].give(nil)
+			items := book.batchSlots(3)
+			ctx, end, _ := book.batch(context.Background())
+			go func() {
+				defer end()
+				<-ctx.Done()
+				book.cover(items[1:])
+				book.endBatch(items, BatchOutcome{Sent: 3, Stored: 3, Err: context.Cause(ctx)})
+			}()
+			book.cover(items[:1])
 			book.stop()
-			items[1].give(nil)
-			items[2].give(nil)
 			requireAnswer(t, "the item acknowledged before the stop", items[0], nil)
 			requireAnswer(t, "an item the close after the stop acknowledged", items[1], ErrWindowStopped)
 			requireAnswer(t, "an item the close after the stop acknowledged", items[2], ErrWindowStopped)
@@ -70,15 +75,12 @@ func TestAWindowAnswerTakesOnlyWhatCameBeforeItsStop(t *testing.T) {
 			const rounds, covered = 200, 64
 			for round := range rounds {
 				var book answerBook
-				items := make([]*answerSlot, covered)
-				for i := range items {
-					items[i] = book.slot()
-				}
+				items := book.batchSlots(covered)
 				start := make(chan struct{})
 				var both sync.WaitGroup
 				both.Go(func() {
 					<-start
-					book.give(items, nil)
+					book.cover(items)
 				})
 				both.Go(func() {
 					<-start
@@ -86,6 +88,7 @@ func TestAWindowAnswerTakesOnlyWhatCameBeforeItsStop(t *testing.T) {
 				})
 				close(start)
 				both.Wait()
+				book.endBatch(items, BatchOutcome{Sent: covered, Stored: covered, Err: ErrWindowStopped})
 				first := <-items[0].answer
 				for i, item := range items[1:] {
 					if got := <-item.answer; got != first {

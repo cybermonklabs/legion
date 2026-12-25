@@ -468,6 +468,8 @@ type Client struct {
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string
+	batchVersionRead        uint64
+	batchGateReads          atomic.Uint64
 
 	recovering int32
 	stopCh     chan struct{}

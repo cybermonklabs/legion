@@ -16,8 +16,9 @@ type answerBook struct {
 }
 
 type answerSlot struct {
-	book   *answerBook
-	answer chan error
+	book    *answerBook
+	answer  chan error
+	batched bool
 }
 
 func (b *answerBook) slot() *answerSlot {
@@ -28,24 +29,57 @@ func (b *answerBook) slot() *answerSlot {
 		s.answer <- ErrWindowStopped
 		return s
 	}
+	b.addLocked(s)
+	return s
+}
+
+func (b *answerBook) batchSlots(n int) []*answerSlot {
+	slots := make([]*answerSlot, n)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range slots {
+		slots[i] = &answerSlot{book: b, answer: make(chan error, 1), batched: true}
+		b.addLocked(slots[i])
+	}
+	return slots
+}
+
+func (b *answerBook) addLocked(s *answerSlot) {
 	if b.empty == nil {
 		b.empty = make(map[*answerSlot]struct{})
 	}
 	b.empty[s] = struct{}{}
-	return s
 }
 
 func (s *answerSlot) give(err error) {
 	b := s.book
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stopped {
+		err = ErrWindowStopped
+	}
 	b.giveLocked(s, err)
 }
 
-func (b *answerBook) give(slots []*answerSlot, err error) {
+func (b *answerBook) cover(slots []*answerSlot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stopped {
+		return
+	}
 	for _, s := range slots {
+		b.giveLocked(s, nil)
+	}
+}
+
+func (b *answerBook) endBatch(slots []*answerSlot, outcome BatchOutcome) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, s := range slots {
+		err := BatchItemAnswer(i, outcome)
+		if err == nil && b.stopped {
+			err = ErrWindowStopped
+		}
 		b.giveLocked(s, err)
 	}
 }
@@ -96,10 +130,6 @@ func (b *answerBook) stop() {
 	b.mu.Lock()
 	if !b.stopped {
 		b.stopped = true
-		for s := range b.empty {
-			s.answer <- ErrWindowStopped
-		}
-		b.empty = nil
 		if b.halted != nil {
 			b.halted(ErrWindowStopped)
 		}
@@ -107,4 +137,11 @@ func (b *answerBook) stop() {
 	b.mu.Unlock()
 	b.writes.Wait()
 	b.batches.Wait()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for s := range b.empty {
+		if !s.batched {
+			b.giveLocked(s, ErrWindowStopped)
+		}
+	}
 }
