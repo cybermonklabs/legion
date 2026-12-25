@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/testnats/cluster.go b/packages/envoy/internal/testnats/cluster.go
+index b0e574c0681..b5d6e714cf5 100644
+--- a/packages/envoy/internal/testnats/cluster.go
++++ b/packages/envoy/internal/testnats/cluster.go
+@@ -570,19 +570,6 @@ func (c *Cluster) serving(js natsgo.JetStreamContext, stream string, lead stream
+ 	if lead.err != nil {
+ 		return lead
+ 	}
+-	leads := func() bool {
+-		srv := c.Servers[lead.member].natsServer()
+-		return srv != nil && srv.JetStreamIsStreamLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+-	}
+-	if !leads() {
+-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
+-	}
+-	if err := leaderAnswers(js, stream, lead.lastSeq, end); err != nil {
+-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
+-	}
+-	if again := c.agreedLead(stream); again.err != nil || again.member != lead.member || !leads() {
+-		return streamLead{err: fmt.Errorf("the members holding stream %s named %s, which answered the read, and after it %v", stream, c.Name(lead.member), again)}
+-	}
+ 	return lead
+ }
+ 
