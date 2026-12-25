@@ -10,15 +10,19 @@
 -- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
 -- migration finds: no release before this one stopped an issue beneath the one a person moved.
 --
--- The release before reads and writes no stopped_by, so it runs over the column untouched. A
--- rollback past this migration runs its way back first, the last paragraph of this header
--- (migrations.WayBack), with every daemon of the database stopped: it drops the column and deletes
--- this migration's version row, so a roll forward runs this file again. Each issue a stop held
--- then runs again at its tree's next return, as the release before would run it. Each statement
--- runs again with no error.
+-- The release before reads and writes no stopped_by, so it runs over the column untouched. It
+-- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's
+-- stop queues end_session rows carrying release: true, which ends the process through the
+-- runtime's release. A rollback past this migration runs its way back first, the last paragraph of
+-- this header (migrations.WayBack), with every daemon of the database stopped: it drops the column,
+-- takes release off each queued supervise row, so the release before ends that process with a plain
+-- stop, and deletes this migration's version row, so a roll forward runs this file again. Each issue
+-- a stop held then runs again at its tree's next return, as the release before would run it. Each
+-- statement runs again with no error.
 --
 -- begin;
 -- alter table issues drop column if exists stopped_by;
+-- update outbox set payload = payload - 'release' where kind = 'supervise' and payload ? 'release';
 -- delete from schema_version where version = 20261225041905;
 -- commit;
 alter table issues add column stopped_by text not null default '';
