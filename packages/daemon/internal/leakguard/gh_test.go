@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -749,7 +750,11 @@ func TestAJsonBodysEscapesAreRead(t *testing.T) {
 
 func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
 	t.Parallel()
-	const size = maxGhFile + 1
+	const size = maxGhFile + 4096
+	whole := make([]byte, size)
+	for i := range whole {
+		whole[i] = 'a' + byte(i%26)
+	}
 	for _, tc := range []struct {
 		name       string
 		check      string
@@ -768,7 +773,7 @@ func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
 			if tc.check != "" {
 				check, extra = leakguardtest.Write(t, t.TempDir(), tc.check), nil
 			}
-			stdin := bytes.NewReader(bytes.Repeat([]byte("a"), size))
+			stdin := bytes.NewReader(whole)
 			answer, err := guardWith(t, check, tc.visibility, extra...).GhCall(bound(t), GhRequest{
 				Args:  []string{"pr", "create", "--body-file", "-"},
 				Stdin: stdin,
@@ -787,8 +792,15 @@ func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
 			if !strings.Contains(failed.Error(), "standard input is longer than") {
 				t.Fatalf("the failure is %q, want it to name the bound", failed)
 			}
-			if answer.Stdin != nil {
-				t.Errorf("the caller got %d bytes back of an input the guard never read whole", len(answer.Stdin))
+			if !answer.StdinRest || len(answer.Stdin) == 0 || len(answer.Stdin) > maxGhFile+1 {
+				t.Fatalf("GhCall handed back %d bytes, the rest unread %t; want the bytes the guard read, at most %d, and the rest unread", len(answer.Stdin), answer.StdinRest, maxGhFile+1)
+			}
+			rest, err := io.ReadAll(stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(append(slices.Clone(answer.Stdin), rest...), whole) {
+				t.Errorf("the %d bytes the guard handed back and the %d it left unread are not the caller's input of %d bytes in order", len(answer.Stdin), len(rest), size)
 			}
 		})
 	}

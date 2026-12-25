@@ -724,6 +724,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   input is the commit read on that pull request. If omitted, the daemon uses its recorded head.
   A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff.
+  Before it records or posts a review, the daemon runs the shared leak check's text form over the
+  review's body and inline findings: a finding (a credential, a customer's name or private code)
+  is refused with `REVIEW_TEXT_REFUSED`, and nothing is posted or recorded; a check that does not
+  finish lets the review go out, and the daemon logs that and records the miss.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
   nor its review holds or rejects the round.

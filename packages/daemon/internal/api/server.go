@@ -86,6 +86,7 @@ type Options struct {
 	ExperimentSource        func(uint64) (uint64, error)
 	Now                     func() time.Time
 	GitHubAPI               string
+	ReviewTextCheck         TextCheck
 	Grants                  *credential.Grants
 	Pool                    *store.Pool
 	Handlers                []intake.Handler
@@ -174,6 +175,7 @@ type server struct {
 	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
 	repositoryVisibilityRead  RepositoryVisibilityReader
 	githubAPI                 string
+	reviewTextCheck           TextCheck
 	grants                    *credential.Grants
 	releaser                  store.TreeReleaser
 	trees                     TreeLifecycles
@@ -269,6 +271,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		serving:                  serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
+		reviewTextCheck:          opts.ReviewTextCheck,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,

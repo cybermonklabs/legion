@@ -13,11 +13,16 @@ import (
 
 const noSuchRepo = "acme/no-such-repo"
 
-func notFoundSays(what string) string {
-	return what + ": GitHub answers 404 for " + noSuchRepo + ", so the repository does not exist or this credential cannot read it"
-}
+// notFoundWhy is why a guard whose visibility read GitHub answered 404 did not finish.
+const notFoundWhy = "GitHub answers 404 for " + noSuchRepo + ", so the repository does not exist or this credential cannot read it"
 
-var guardMarkers = []string{"LEAK CHECK SETUP ERROR", "LEAK CHECK: refusing"}
+// unreadWhy is why a guard did not finish when its visibility read got neither a visibility nor a 404.
+const unreadWhy = "the visibility of " + noSuchRepo + " could not be read"
+
+// uncheckedLine is the one line a write whose guard did not finish prints: why, then that the write went out unchecked.
+func uncheckedLine(why, write string) string {
+	return "LEAK CHECK DID NOT FINISH: " + why + ". " + write + " went out unchecked.\n"
+}
 
 var restRead = strings.Join(leakguard.VisibilityReadWithHeadersArgs(noSuchRepo), " ")
 
@@ -57,39 +62,20 @@ type visibilityReadCase struct {
 	gh       func(t *testing.T) string
 	curl     func(t *testing.T) string
 	curlRuns int
-	says     string
+	why      string
 }
 
 func curlNotFound(t *testing.T) string { return printsAnswer(forkReadFixture(t, "not-found.http"), 0) }
 
-func visibilityReadCases(what string) []visibilityReadCase {
-	setupError := "LEAK CHECK SETUP ERROR: " + what + ": the visibility of " + noSuchRepo + " could not be read"
+func visibilityReadCases() []visibilityReadCase {
 	ghNotFound := func(t *testing.T) string { return ghAnswers(t, leakguardtest.GhReadNotFound) }
 	ghServerError := func(t *testing.T) string { return ghAnswers(t, leakguardtest.GhReadServerError) }
 	unreached := func(*testing.T) string { return ghCannotReachGitHub }
 	return []visibilityReadCase{
-		{name: "gh's 404", gh: ghNotFound, curl: curlNotFound},
-		{name: "curl's 404 after gh could not reach GitHub", gh: unreached, curl: curlNotFound, curlRuns: 1},
-		{name: "gh's 500", gh: ghServerError, curl: curlNotFound, says: setupError},
-		{name: "curl's 500 after gh could not reach GitHub", gh: unreached, curl: func(*testing.T) string { return curlServerError }, curlRuns: 1, says: setupError},
-	}
-}
-
-func saysWhatWasRead(t *testing.T, tc visibilityReadCase, printed, what string) {
-	t.Helper()
-	if tc.says != "" {
-		if !strings.Contains(printed, tc.says) || strings.Contains(printed, "GitHub answers 404") {
-			t.Errorf("printed %q, want it to hold %q and no 404 of GitHub's", printed, tc.says)
-		}
-		return
-	}
-	if want := notFoundSays(what); !strings.Contains(printed, want) {
-		t.Errorf("printed %q, want it to hold %q", printed, want)
-	}
-	for _, marker := range guardMarkers {
-		if strings.Contains(printed, marker) {
-			t.Errorf("printed %q, which holds %q", printed, marker)
-		}
+		{name: "gh's 404", gh: ghNotFound, curl: curlNotFound, why: notFoundWhy},
+		{name: "curl's 404 after gh could not reach GitHub", gh: unreached, curl: curlNotFound, curlRuns: 1, why: notFoundWhy},
+		{name: "gh's 500", gh: ghServerError, curl: curlNotFound, why: unreadWhy},
+		{name: "curl's 500 after gh could not reach GitHub", gh: unreached, curl: func(*testing.T) string { return curlServerError }, curlRuns: 1, why: unreadWhy},
 	}
 }
 
@@ -98,35 +84,33 @@ func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)
 	get := []string{"api", "-i", "repos/" + noSuchRepo}
 	patch := []string{"api", "-X", "PATCH", "repos/" + noSuchRepo + "/pulls/1", "-f", "title=x"}
-	for _, read := range visibilityReadCases("the gh call") {
+	for _, read := range visibilityReadCases() {
 		calls := [][]string{get, patch}
-		if read.says != "" {
+		if read.why != notFoundWhy {
 			calls = calls[:1]
 		}
 		for _, args := range calls {
 			t.Run(read.name+", gh "+strings.Join(args, " "), func(t *testing.T) {
 				stub, record := visibilityReadGh(t, read.gh(t))
 				curl := newFakeGitHub(t, "ghs_acme_write", read.curl(t))
+				state := t.TempDir()
 				code, stdout, stderr := legionGh(t, map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-					"GH_TOKEN": "", "GITHUB_TOKEN": "", "XDG_STATE_HOME": t.TempDir(),
+					"GH_TOKEN": "", "GITHUB_TOKEN": "", "XDG_STATE_HOME": state,
 					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 					testCurlEnv:            curl.program,
 				}, args...)
-				if code != 2 || stdout != "" {
-					t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2 and nothing on stdout", args, code, stdout, stderr)
+				if want := uncheckedLine(read.why, "This gh call"); code != 0 || stdout != "gh ran\n" || stderr != want {
+					t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want gh's own exit 0 and %q, and %q", args, code, stdout, stderr, "gh ran\n", want)
 				}
-				if !strings.HasPrefix(stderr, "legion gh: ") {
-					t.Errorf("legion gh %q printed %q on stderr, want it to start `legion gh: `", args, stderr)
-				}
-				saysWhatWasRead(t, read, stderr, "the gh call")
-				if got := readRecord(t, record); got != restRead+"\n" {
-					t.Errorf("the real gh ran\n%q\nwant the guard's REST read alone:\n%q", got, restRead+"\n")
+				if got, want := readRecord(t, record), restRead+"\n"+strings.Join(args, " ")+"\n"; got != want {
+					t.Errorf("the real gh ran\n%q\nwant the guard's REST read and then the call as it was asked:\n%q", got, want)
 				}
 				if got := len(curl.runs(t)); got != read.curlRuns {
 					t.Errorf("curl ran %d times, want %d", got, read.curlRuns)
 				}
+				missedOnce(t, state, leakCheckMiss{Mode: "gh-guard", Destination: noSuchRepo, Why: read.why})
 			})
 		}
 	}
@@ -135,14 +119,13 @@ func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 //nolint:paralleltest // it sets environment variables of the whole process (pushVisibilityReadEnv); it changes the whole process's working directory (pushVisibilityReadEnv); it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 func TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)
-	for _, read := range visibilityReadCases("the push to origin") {
+	for _, read := range visibilityReadCases() {
 		t.Run(read.name, func(t *testing.T) {
 			record, curl, gitRecord := pushVisibilityReadEnv(t, root, defaultDir, read)
 			code, printed := leakCheck(t, refusedRefDeletion, "pre-push", "origin", "https://github.com/"+noSuchRepo+".git")
-			if code != leakguard.StatusSetupFailure {
-				t.Errorf("exited %d, want %d: %s", code, leakguard.StatusSetupFailure, printed)
+			if want := uncheckedLine(read.why, "This push to origin"); code != leakguard.StatusClean || printed != want {
+				t.Errorf("exited %d, printed %q; want exit %d and %q", code, printed, leakguard.StatusClean, want)
 			}
-			saysWhatWasRead(t, read, printed, "the push to origin")
 			if got := readRecord(t, record); got != restRead+"\n" {
 				t.Errorf("the real gh ran\n%q\nwant the guard's REST read alone:\n%q", got, restRead+"\n")
 			}
@@ -152,6 +135,7 @@ func TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound(t *testing.T) {
 			if got := readRecord(t, gitRecord); got != "" {
 				t.Errorf("git ran as %q, want never", got)
 			}
+			missedOnce(t, os.Getenv("XDG_STATE_HOME"), leakCheckMiss{Mode: "pre-push", Destination: noSuchRepo, Why: read.why})
 		})
 	}
 }

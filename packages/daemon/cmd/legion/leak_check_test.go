@@ -7,9 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -106,6 +109,50 @@ func says(t *testing.T, printed string, wants []string) {
 	}
 }
 
+type leakCheckMiss struct {
+	Time        string `json:"time"`
+	Mode        string `json:"mode"`
+	Destination string `json:"destination"`
+	Why         string `json:"why"`
+}
+
+func missesUnder(t *testing.T, state string) []leakCheckMiss {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(state, "public-leak-check", "misses.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var misses []leakCheckMiss
+	for line := range strings.Lines(string(data)) {
+		var miss leakCheckMiss
+		decoder := json.NewDecoder(strings.NewReader(line))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&miss); err != nil {
+			t.Fatalf("the misses file holds %q, which is no record of exactly time, mode, destination and why: %v", line, err)
+		}
+		if _, err := time.Parse(time.RFC3339, miss.Time); err != nil || !strings.HasSuffix(miss.Time, "Z") {
+			t.Errorf("the record's time %q is no RFC 3339 UTC time", miss.Time)
+		}
+		miss.Time = ""
+		misses = append(misses, miss)
+	}
+	return misses
+}
+
+func missedOnce(t *testing.T, state string, want leakCheckMiss) {
+	t.Helper()
+	if got := missesUnder(t, state); len(got) != 1 || got[0] != want {
+		t.Errorf("the misses file records %+v, want exactly %+v", got, want)
+	}
+}
+
+const sharedCheckSaysItDidNotFinish = "cat >/dev/null 2>&1\n" +
+	"echo 'LEAK CHECK DID NOT FINISH: the held fuzz-target list could not be read. This push to origin went out unchecked.' >&2\n" +
+	"exit 0\n"
+
 func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -113,6 +160,7 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 		standIn, checker string
 		code             int
 		says             []string
+		missed           []leakCheckMiss
 	}{
 		{
 			name:    "the shared check refuses the push",
@@ -138,8 +186,24 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 			name:    "no shared check resolves under a deployment that names one",
 			message: "a commit of nothing in particular",
 			checker: theChecker,
-			code:    2,
-			says:    []string{"LEAK CHECK SETUP ERROR: the push to origin: the shared public leak check could not be found"},
+			code:    0,
+			says:    []string{"LEAK CHECK DID NOT FINISH: the shared public leak check could not be found. This push to origin went out unchecked.\n"},
+			missed:  []leakCheckMiss{{Mode: "pre-push", Why: "the shared public leak check could not be found"}},
+		},
+		{
+			name:    "the shared check cannot finish",
+			message: "a commit of nothing in particular",
+			standIn: leakguardtest.CannotFinish,
+			code:    0,
+			says:    []string{"LEAK CHECK DID NOT FINISH: the shared public leak check could not finish (exit 2). This push to origin went out unchecked.\n"},
+			missed:  []leakCheckMiss{{Mode: "pre-push", Why: "the shared public leak check could not finish (exit 2)"}},
+		},
+		{
+			name:    "the shared check says it did not finish and records the miss itself",
+			message: "a commit of nothing in particular",
+			standIn: sharedCheckSaysItDidNotFinish,
+			code:    0,
+			says:    []string{"LEAK CHECK DID NOT FINISH: the held fuzz-target list could not be read. This push to origin went out unchecked.\n"},
 		},
 		{
 			name:    "no shared check under a deployment that names none",
@@ -161,14 +225,39 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 			} else {
 				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
 			}
+			state := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", state)
 			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 			code, printed := leakCheck(t, line, "pre-push", "origin", url)
 			if code != tc.code {
 				t.Errorf("exited %d, want %d: %s", code, tc.code, printed)
 			}
 			says(t, printed, tc.says)
+			if got := missesUnder(t, state); !slices.Equal(got, tc.missed) {
+				t.Errorf("the misses file records %+v, want %+v", got, tc.missed)
+			}
 		})
 	}
+}
+
+func TestLeakCheckPrePushThatRunsOutOfItsBoundGoesOutUnchecked(t *testing.T) {
+	dir, url, line := aGuardedPushFixture(t, "a commit of nothing in particular")
+	t.Chdir(dir)
+	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), "cat >/dev/null 2>&1\nsleep 20\nexit 0\n"))
+	t.Setenv("LEGION_LEAK_CHECK_DEADLINE", "1")
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	started := time.Now()
+	code, printed := leakCheck(t, line, "pre-push", "origin", url)
+	took := time.Since(started)
+	const want = "LEAK CHECK DID NOT FINISH: the leak check ran out of its bound of 1 s (LEGION_LEAK_CHECK_DEADLINE). This push to origin went out unchecked.\n"
+	if code != 0 || printed != want {
+		t.Errorf("legion leak-check pre-push under a check that outlives its bound = exit %d, stderr %q; want exit 0 and %q", code, printed, want)
+	}
+	if took > 15*time.Second {
+		t.Errorf("the push waited %s for a check whose bound is 1 s", took.Round(time.Second))
+	}
+	missedOnce(t, state, leakCheckMiss{Mode: "pre-push", Why: "the leak check ran out of its bound of 1 s (LEGION_LEAK_CHECK_DEADLINE)"})
 }
 
 func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, line, url string) (int, string) {
@@ -355,6 +444,7 @@ func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 		standIn, checker string
 		code             int
 		says             []string
+		missed           []leakCheckMiss
 	}{
 		{
 			name:    "the shared check refuses the text",
@@ -380,8 +470,17 @@ func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 			name:    "no shared check resolves under a deployment that names one",
 			text:    "a title\na body of nothing in particular\n",
 			checker: theChecker,
-			code:    2,
-			says:    []string{"LEAK CHECK SETUP ERROR: " + kind + ": the shared public leak check could not be found"},
+			code:    0,
+			says:    []string{"LEAK CHECK DID NOT FINISH: the shared public leak check could not be found. This text went out unchecked.\n"},
+			missed:  []leakCheckMiss{{Mode: "text", Why: "the shared public leak check could not be found"}},
+		},
+		{
+			name:    "the shared check cannot finish",
+			text:    "a title\na body of nothing in particular\n",
+			standIn: leakguardtest.CannotFinish,
+			code:    0,
+			says:    []string{"LEAK CHECK DID NOT FINISH: the shared public leak check could not finish (exit 2). This text went out unchecked.\n"},
+			missed:  []leakCheckMiss{{Mode: "text", Why: "the shared public leak check could not finish (exit 2)"}},
 		},
 		{
 			name: "no shared check under a deployment that names none",
@@ -401,14 +500,37 @@ func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 			} else {
 				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
 			}
+			state := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", state)
 			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 			code, printed := leakCheck(t, tc.text, "text", kind)
 			if code != tc.code {
 				t.Errorf("exited %d, want %d: %s", code, tc.code, printed)
 			}
 			says(t, printed, tc.says)
+			if got := missesUnder(t, state); !slices.Equal(got, tc.missed) {
+				t.Errorf("the misses file records %+v, want %+v", got, tc.missed)
+			}
 		})
 	}
+}
+
+func TestLeakCheckTextThatRunsOutOfItsBoundGoesOutUnchecked(t *testing.T) {
+	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), "cat >/dev/null 2>&1\nsleep 20\nexit 0\n"))
+	t.Setenv("LEGION_LEAK_CHECK_DEADLINE", "1")
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	started := time.Now()
+	code, printed := leakCheck(t, "a title\na body of nothing in particular\n", "text", "the pull request body")
+	took := time.Since(started)
+	const want = "LEAK CHECK DID NOT FINISH: the leak check ran out of its bound of 1 s (LEGION_LEAK_CHECK_DEADLINE). This text went out unchecked.\n"
+	if code != 0 || printed != want {
+		t.Errorf("legion leak-check text under a check that outlives its bound = exit %d, stderr %q; want exit 0 and %q", code, printed, want)
+	}
+	if took > 15*time.Second {
+		t.Errorf("the text waited %s for a check whose bound is 1 s", took.Round(time.Second))
+	}
+	missedOnce(t, state, leakCheckMiss{Mode: "text", Why: "the leak check ran out of its bound of 1 s (LEGION_LEAK_CHECK_DEADLINE)"})
 }
 
 func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
@@ -520,6 +642,7 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 	const token = "FAKEtok3nZQ9x"
 	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
 	shown := redact.URLCredentials(leakguard.PushName(remote))
+	unchecked := "This push to " + redact.URLCredentials(remote)
 	root, defaultDir := gitCredentialBundle(t)
 	refusedPush := func(t *testing.T, check, message string) (int, string) {
 		dir, url, line := aGuardedPushFixture(t, message)
@@ -529,7 +652,7 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 		return leakCheck(t, line, "pre-push", remote, url)
 	}
 	var ghNotFound visibilityReadCase
-	for _, read := range visibilityReadCases(shown) {
+	for _, read := range visibilityReadCases() {
 		if read.name == "gh's 404" {
 			ghNotFound = read
 		}
@@ -538,19 +661,21 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 		t.Fatal(`visibilityReadCases holds no "gh's 404" row`)
 	}
 	for _, tc := range []struct {
-		name string
-		code int
-		says string
-		run  func(t *testing.T) (int, string)
+		name   string
+		code   int
+		says   string
+		missed []leakCheckMiss
+		run    func(t *testing.T) (int, string)
 	}{
 		{
 			name: "a call it cannot read", code: leakguard.StatusSetupFailure, says: leakCheckPrePushUsage,
 			run: func(t *testing.T) (int, string) { return leakCheck(t, "", "pre-push", remote) },
 		},
 		{
-			name: "update lines it cannot read", code: leakguard.StatusSetupFailure,
-			says: "LEAK CHECK SETUP ERROR: " + shown + ": git's update lines could not be read",
-			run:  func(t *testing.T) (int, string) { return leakCheck(t, "a b c\n", "pre-push", remote, remote) },
+			name: "update lines it cannot read", code: leakguard.StatusClean,
+			says:   uncheckedLine("git's update lines could not be read", unchecked),
+			missed: []leakCheckMiss{{Mode: "pre-push", Destination: noSuchRepo, Why: "git's update lines could not be read"}},
+			run:    func(t *testing.T) (int, string) { return leakCheck(t, "a b c\n", "pre-push", remote, remote) },
 		},
 		{
 			name: "the shared check refuses", code: leakguard.StatusRefused,
@@ -567,7 +692,8 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 			},
 		},
 		{
-			name: "GitHub answers 404", code: leakguard.StatusSetupFailure, says: notFoundSays(shown),
+			name: "GitHub answers 404", code: leakguard.StatusClean, says: uncheckedLine(notFoundWhy, unchecked),
+			missed: []leakCheckMiss{{Mode: "pre-push", Destination: noSuchRepo, Why: notFoundWhy}},
 			run: func(t *testing.T) (int, string) {
 				pushVisibilityReadEnv(t, root, defaultDir, ghNotFound)
 				return leakCheck(t, refusedRefDeletion, "pre-push", remote, remote)
@@ -575,6 +701,7 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			code, printed := tc.run(t)
 			if code != tc.code {
 				t.Errorf("exited %d, want %d: %s", code, tc.code, strings.ReplaceAll(printed, token, "<the token>"))
@@ -584,6 +711,13 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 			}
 			if !strings.Contains(printed, tc.says) {
 				t.Errorf("printed %q, want it to hold %q", strings.ReplaceAll(printed, token, "<the token>"), tc.says)
+			}
+			state := os.Getenv("XDG_STATE_HOME")
+			if recorded := readRecord(t, filepath.Join(state, "public-leak-check", "misses.jsonl")); strings.Contains(recorded, token) {
+				t.Errorf("recorded the token the remote carries: %s", strings.ReplaceAll(recorded, token, "<the token>"))
+			}
+			if got := missesUnder(t, state); !slices.Equal(got, tc.missed) {
+				t.Errorf("the misses file records %+v, want %+v", got, tc.missed)
 			}
 		})
 	}
@@ -597,10 +731,12 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 	}
 	lists := "printf '%s\\tHEAD\\n' " + strings.Repeat("1", 40) + "\nexit 0\n"
 	refused := "echo 'fatal: could not read Username for '\\''https://github.com'\\'': terminal prompts disabled' >&2\nexit 128\n"
+	const unread = "the visibility of other-owner/invented-repo could not be read"
 	for _, tc := range []struct {
 		name, repo, git string
 		code            int
 		says            []string
+		missed          []leakCheckMiss
 		reads           string
 	}{
 		{
@@ -610,14 +746,10 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 		},
 		{
 			name: "an unserved owner's repository GitHub asks ls-remote a credential for", repo: "other-owner/invented-repo", git: refused,
-			code: 2,
-			says: []string{
-				"LEAK CHECK SETUP ERROR: the push to origin: the visibility of other-owner/invented-repo could not be read: " +
-					`gh api repos/other-owner/invented-repo exited 2: legion gh: the role's GitHub App is not installed on "other-owner": ` + root + " holds no gh directory for it, " +
-					"and git ls-remote with no credential could not answer: git ls-remote of other-owner/invented-repo exited 128",
-				"could not read Username",
-			},
-			reads: "git\n",
+			code:   0,
+			says:   []string{uncheckedLine(unread, "This push to origin")},
+			missed: []leakCheckMiss{{Mode: "pre-push", Destination: "other-owner/invented-repo", Why: unread}},
+			reads:  "git\n",
 		},
 		{name: "a served owner's private repository", repo: "acme/widgets", git: lists, code: 0, reads: "rest\n"},
 	} {
@@ -637,10 +769,11 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 				t.Fatal(err)
 			}
 			t.Chdir(t.TempDir())
+			state := t.TempDir()
 			for name, value := range map[string]string{
 				testMainEnv: "1", "PATH": ghWrapperDir(t) + ":" + bin + ":" + os.Getenv("PATH"),
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-				"GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_STANDIN_RECORD": record, "XDG_STATE_HOME": t.TempDir(),
+				"GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_STANDIN_RECORD": record, "XDG_STATE_HOME": state,
 				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			} {
@@ -654,6 +787,9 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 			says(t, printed, tc.says)
 			if got := readRecord(t, record); got != tc.reads {
 				t.Errorf("the stand-ins recorded the reads %q, want %q", got, tc.reads)
+			}
+			if got := missesUnder(t, state); !slices.Equal(got, tc.missed) {
+				t.Errorf("the misses file records %+v, want %+v", got, tc.missed)
 			}
 		})
 	}
@@ -947,31 +1083,29 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			remote := cmp.Or(tc.remote, "origin")
 			for _, check := range []struct {
 				name string
-				set  func(t *testing.T, url string) (int, string)
+				set  func(t *testing.T, url string) (code int, printed, unchecked string)
 				skip bool
 			}{
-				{name: "with no shared check under a deployment that names one", set: func(t *testing.T, _ string) (int, string) {
+				{name: "with no shared check under a deployment that names one", set: func(t *testing.T, _ string) (int, string, string) {
 					noSharedCheck(t, theChecker)
-					pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
-					return 2, "LEAK CHECK SETUP ERROR: the push to " + remote + ": the shared public leak check could not be found: " +
-						"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer +
-						" could not be read: no such file or directory\n"
+					const why = "the shared public leak check could not be found"
+					return 0, uncheckedLine(why, "This push to "+remote), why
 				}},
-				{name: "with a stand-in check that refuses", set: func(t *testing.T, _ string) (int, string) {
+				{name: "with a stand-in check that refuses", set: func(t *testing.T, _ string) (int, string, string) {
 					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
-					return 3, "LEAK CHECK: refusing the push to " + remote + ": the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n"
+					return 3, "LEAK CHECK: refusing the push to " + remote + ": the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n", ""
 				}},
-				{name: "with a stand-in check that passes", skip: tc.github, set: func(t *testing.T, url string) (int, string) {
+				{name: "with a stand-in check that passes", skip: tc.github, set: func(t *testing.T, _ string) (int, string, string) {
 					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 					if tc.holdsThePush {
-						return 0, ""
+						return 0, "", ""
 					}
 					if tc.unread != "" {
-						return 2, "LEAK CHECK SETUP ERROR: the push to " + remote + ": the destination's refs could not be read: git ls-remote " +
-							url + " exited 128: " + tc.unread + "\n"
+						const why = "the destination's refs could not be read"
+						return 0, uncheckedLine(why, "This push to "+remote), why
 					}
 					return 3, "LEAK CHECK: refusing the push to " + remote + ": the deployment's private-name rules match it\n" +
-						"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n"
+						"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n", ""
 				}},
 			} {
 				if check.skip {
@@ -984,13 +1118,27 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 					fixture.Run(root, fixturegit.InitBare(r.local, "main")...)
 					url := tc.push(t, r)
 					t.Chdir(dir)
-					code, want := check.set(t, url)
+					state := t.TempDir()
+					t.Setenv("XDG_STATE_HOME", state)
+					code, want, unchecked := check.set(t, url)
 					t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 					gotCode, printed := leakCheck(t, line, "pre-push", remote, url)
 					if gotCode != code || printed != want {
 						t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr\n%s\nwant exit %d and\n%s", remote, url, gotCode, printed, code, want)
 					}
-					if gotCode != 0 || tc.cleared == nil {
+					var missed []leakCheckMiss
+					if unchecked != "" {
+						destination := ""
+						if tc.github {
+							destination = "invented-org/invented-repo"
+						}
+						missed = []leakCheckMiss{{Mode: "pre-push", Destination: destination, Why: unchecked}}
+					}
+					if got := missesUnder(t, state); !slices.Equal(got, missed) {
+						t.Errorf("the misses file records %+v, want %+v", got, missed)
+					}
+					// A push that went out unchecked goes wherever git sends it; only a push the guard checked and cleared must reach no repository but the one its URL names.
+					if gotCode != 0 || tc.cleared == nil || unchecked != "" {
 						return
 					}
 					if wrote := tc.cleared(t, r); wrote != "" {

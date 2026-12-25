@@ -1,0 +1,15 @@
+kind: Changed
+body: >-
+  A leak guard that does not finish no longer blocks the write it gates. `legion leak-check pre-push`,
+  `legion leak-check text` and `legion gh` refuse only a finding (exit 3, and 2 for `legion gh` as
+  before); a setup failure, a destination GitHub answers 404 for, an unreadable input and a guard that
+  runs past `LEGION_LEAK_CHECK_DEADLINE` (seconds, 60 by default) let the write go out with one line,
+  `LEAK CHECK DID NOT FINISH: <why>. This push to <remote> went out unchecked.` (or `This gh call`,
+  `This text`), and one JSON line in `public-leak-check/misses.jsonl` under the state home; the call's
+  `legion_gh_calls` line says `guard: "unchecked"` and `guard_why`. `legion gh` hands gh the whole
+  standard input the guard read part of. `legion leak-check credentials` keeps exit 2. The daemon
+  runs the shared check's text form over a review before it posts it: a finding is refused with
+  `REVIEW_TEXT_REFUSED`, and a check that does not finish lets the review go out, logged and recorded.
+time: 2026-12-25T04:22:47Z
+custom:
+    Issue: INFRA-9191

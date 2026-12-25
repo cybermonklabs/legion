@@ -41,9 +41,10 @@ const (
 )
 
 const (
-	ghGuardNone    = "none"
-	ghGuardWhole   = "whole"
-	ghGuardRefused = "refused"
+	ghGuardNone      = "none"
+	ghGuardWhole     = "whole"
+	ghGuardRefused   = "refused"
+	ghGuardUnchecked = "unchecked"
 )
 
 type ghCallRecord struct {
@@ -53,7 +54,7 @@ type ghCallRecord struct {
 	relays *ghRelays
 
 	command, owner, repository, appSlug string
-	guard, guardSource                  string
+	guard, guardSource, guardWhy        string
 	guardREST, guardGraphQL             int
 	sentGuardREST, sentGuardGraphQL     int
 	guardFile                           *os.File
@@ -89,6 +90,7 @@ type ghCallLine struct {
 	ghRequests
 	Guard        string  `json:"guard,omitempty"`
 	GuardSource  string  `json:"guard_source,omitempty"`
+	GuardWhy     string  `json:"guard_why,omitempty"`
 	GuardREST    int     `json:"guard_rest,omitempty"`
 	GuardGraphQL int     `json:"guard_graphql,omitempty"`
 	Unwritten    int     `json:"unwritten,omitempty"`
@@ -287,6 +289,10 @@ func (c *ghCallRecord) guardRan(read leakguard.GhRead, err error) {
 	}
 }
 
+func (c *ghCallRecord) guardUnchecked(why string) {
+	c.guard, c.guardWhy = ghGuardUnchecked, why
+}
+
 func (c *ghCallRecord) visibility() string {
 	if c.guard == ghCheckedOnlyVisibility || c.guard == ghNoRulesVisibility {
 		return c.guard
@@ -423,7 +429,7 @@ func (c *ghCallRecord) end(status int) {
 		c.mu.Lock()
 		made := c.gh.REST + c.gh.GraphQL + c.guardREST + c.guardGraphQL
 		c.mu.Unlock()
-		if made == 0 {
+		if made == 0 && c.guard != ghGuardUnchecked {
 			return
 		}
 	}
@@ -442,7 +448,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 		Role: ghLineValue(c.env["LEGION_ROLE"]), Issue: ghLineValue(c.env["LEGION_ISSUE"]), Session: agentSession(c.env),
 		Owner: ghLineValue(c.owner), Repository: ghLineValue(c.repository), Command: ghLineValue(c.command),
 		VisibilityRead: c.kind == ghKindGuardRead, Counted: true, ghRequests: gh.minus(c.sent),
-		Guard: c.guard, GuardSource: c.guardSource, Unwritten: c.unwritten,
+		Guard: c.guard, GuardSource: c.guardSource, GuardWhy: ghLineValue(c.guardWhy), Unwritten: c.unwritten,
 		GuardREST: guardREST - c.sentGuardREST, GuardGraphQL: guardGraphQL - c.sentGuardGraphQL,
 		Seconds: time.Since(c.start).Seconds(),
 	}

@@ -2,15 +2,11 @@ package ghtool
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 type LeakCheckSource interface {
@@ -22,36 +18,7 @@ const leakCheckDir = "leak-check"
 const leakCheckBuildDir = "leak-check-build"
 
 func installLeakCheck(ctx context.Context, source LeakCheckSource, tag, manifest, stateDir string, log *slog.Logger) (path, bytecodeEnv string, err error) {
-	served, err := source.Get(ctx, tag)
-	if err != nil {
-		return "", "", err
-	}
-	if served.ManifestSHA256 != manifest {
-		return "", "", errors.New(leakguard.Cause(fmt.Sprintf("the check the daemon read at %s has the manifest digest %s, not the deployment's %s (%s or leak_check.manifest_sha256)",
-			tag, served.ManifestSHA256, manifest, leakguard.ManifestVar), nil))
-	}
-	build := filepath.Join(stateDir, leakCheckBuildDir)
-	if err := os.MkdirAll(build, 0o700); err != nil {
-		return "", "", errors.New(leakguard.Cause("the directory to build the check's bytecode in could not be made", err))
-	}
-	dir := filepath.Join(stateDir, leakCheckDir)
-	bytecode, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{
-		Dir: dir, BuildDir: build, Tag: tag, Body: served.Body, Start: procgroup.NoReaper,
-		Log: func(format string, args ...any) { log.Info("answers: " + fmt.Sprintf(format, args...)) },
-	})
-	if err != nil {
-		return "", "", errors.New(leakguard.Cause(err.Error(), nil))
-	}
-	env := append(make([]string, 0, 3), leakguard.TagVariable+"="+tag, leakguard.CheckerVar+"="+manifest)
-	if bytecode != "" {
-		bytecodeEnv = leakguard.BytecodeCheckerVar + "=" + bytecode
-		env = append(env, bytecodeEnv)
-	}
-	path, err = leakguard.Installed(env, dir)
-	if err != nil {
-		return "", "", err
-	}
-	return path, bytecodeEnv, nil
+	return leakguard.InstallServedCheck(ctx, source, tag, manifest, stateDir, func(format string, args ...any) { log.Info("answers: " + fmt.Sprintf(format, args...)) })
 }
 
 type LeakChecker interface {

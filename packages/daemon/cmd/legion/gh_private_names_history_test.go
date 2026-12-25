@@ -138,17 +138,17 @@ func TestLegionGhChecksPrivateNamesBeforeWritingHistory(t *testing.T) {
 	}
 }
 
+const privateHistoryUnread = "cannot read the history content for the Legion private-name scan (redacted). Give each parameter once. Use a JSON object with --input. Use standard base64 for encoded content"
+
 func TestLegionGhRefusesDuplicateRESTHistoryKeys(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)
 	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
 	body := `{"message":"Add contents","content":"` + base64.StdEncoding.EncodeToString([]byte(fakePrivateName)) +
 		`","content":"Y2xlYW4="}`
-	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, body,
-		"api", "repos/cybermonklabs/legion/contents/docs/example.md", "-X", "PUT", "--input", "-")
-	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the history content") {
-		t.Errorf("duplicate REST content: exit %d, sent %q, stderr %q; want a refusal before the write", code, sent, stderr)
-	}
+	args := []string{"api", "repos/cybermonklabs/legion/contents/docs/example.md", "-X", "PUT", "--input", "-"}
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, body, args...)
+	privateNamesUnchecked(t, code, sent, stderr, strings.Join(args, " ")+"\n"+body, privateHistoryUnread)
 }
 
 func TestLegionGhChecksPrivateNamesBeforeReverting(t *testing.T) {
@@ -237,7 +237,7 @@ func TestLegionGhChecksGraphQLCommitAdditionsFromFields(t *testing.T) {
 		name, additions, content, diagnostic string
 	}{
 		{"planted in second addition", "[]", fakePrivateName, "private-name rules match"},
-		{"unsupported array form", "[][]", fakePrivateName, "cannot read the history content"},
+		{"unsupported array form", "[][]", fakePrivateName, privateHistoryUnread},
 		{"clean additions", "[]", "Public text", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,12 +252,17 @@ func TestLegionGhChecksGraphQLCommitAdditionsFromFields(t *testing.T) {
 				"-f", additions + "[path]=second.md", "-f", additions + "[contents]=" + base64.StdEncoding.EncodeToString([]byte(tc.content)),
 			}
 			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
-			if tc.diagnostic == "" {
+			switch tc.diagnostic {
+			case "":
 				if code != 0 || sent == "" || stderr != "" {
 					t.Errorf("exit %d, sent %q, stderr %q; want the clean write forwarded", code, sent, stderr)
 				}
-			} else if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
-				t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal containing %q", code, sent, stderr, tc.diagnostic)
+			case privateHistoryUnread:
+				privateNamesUnchecked(t, code, sent, stderr, strings.Join(args, " ")+"\n", privateHistoryUnread)
+			default:
+				if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
+					t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal containing %q", code, sent, stderr, tc.diagnostic)
+				}
 			}
 		})
 	}

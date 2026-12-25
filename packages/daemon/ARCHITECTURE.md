@@ -58,6 +58,9 @@ The daemon is one pipeline, and each stage has one home:
   A public answer the daemon shares lasts one hour, and a private or internal one, in the daemon's keep or the guard's own, at most two minutes from the GitHub read.
   The leak guard falls back to its own reads when the daemon gives no answer, and its fresh reads bypass both its own kept answers and the daemon's.
 
+- A leak guard that does not finish never blocks the write it gates: `legion leak-check pre-push`, `legion leak-check text`, `legion gh` and the daemon's review route refuse only a finding, and any other answer lets the write go out with one line that says so and a record of the miss (`leakguard.Miss`), since a check that blocks every write when it breaks stops all work for a check that found nothing.
+  The daemon checks a review's text before it posts it, with the shared check it installs for itself from the tag it serves its pods (`leakguard.DaemonText`).
+
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A key or value a contract entry adds to the state is held back from a caller below that entry, so an older caller reads the shape it knows.
 

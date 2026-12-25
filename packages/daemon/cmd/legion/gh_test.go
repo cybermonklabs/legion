@@ -370,15 +370,22 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			if tc.token {
 				env["GH_TOKEN"] = "ghs_caller"
 			}
-			var code int
-			var stdout, stderr string
-			if tc.args != nil {
-				env[leakguard.VisibilityReadVar] = slug
-				code, stdout, stderr = legionGh(t, env, tc.args...)
-			} else {
+			if tc.args == nil {
 				env[leakguard.RunByRealGhVar] = shim
-				code, stderr = legionLeakCheckPrePush(t, pushDir, env, pushLine, "https://github.com/"+slug+".git")
+				state := t.TempDir()
+				env["XDG_STATE_HOME"] = state
+				code, stderr := legionLeakCheckPrePush(t, pushDir, env, pushLine, "https://github.com/"+slug+".git")
+				// The guard's visibility read starts `legion gh` once more, which refuses the real gh that ran it, so the read has no answer and the push goes out unchecked.
+				const why = "the visibility of " + slug + " could not be read"
+				if got, want := startsOf(t), uncheckedLine(why, "This push to origin"); code != 0 || stderr != want || got != tc.starts {
+					t.Errorf("%s with LEGION_GH_PATH %s = exit %d, stderr %q, and `legion gh` started %d more times; want exit 0, %q and %d more starts",
+						tc.name, shim, code, stderr, got, want, tc.starts)
+				}
+				missedOnce(t, state, leakCheckMiss{Mode: "pre-push", Destination: slug, Why: why})
+				return
 			}
+			env[leakguard.VisibilityReadVar] = slug
+			code, stdout, stderr := legionGh(t, env, tc.args...)
 			want := "the real gh " + shim + " ran `legion gh` again"
 			if got := startsOf(t); code != 2 || stdout != "" || !strings.Contains(stderr, want) || got != tc.starts {
 				t.Errorf("%s with LEGION_GH_PATH %s = exit %d, stdout %q, stderr %q, and `legion gh` started %d more times; want exit 2 containing %q and %d more starts",
@@ -1321,8 +1328,8 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 		}
 	}
 	type lookupRun struct {
-		code                        int
-		stdout, stderr, record, log string
+		code                                int
+		stdout, stderr, record, log, misses string
 	}
 	run := func(t *testing.T, env map[string]string, args []string, stdout, stderr string, status int) lookupRun {
 		t.Helper()
@@ -1340,7 +1347,8 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 			"GH_STANDIN_STDOUT": out, "GH_STANDIN_STDERR": errOut, "GH_STANDIN_STATUS": strconv.Itoa(status),
 		})
 		code, gotOut, gotErr := legionGh(t, env, args...)
-		return lookupRun{code, gotOut, gotErr, readRecord(t, record), readRecord(t, filepath.Join(state, "legion-gh", "calls.log"))}
+		return lookupRun{code, gotOut, gotErr, readRecord(t, record), readRecord(t, filepath.Join(state, "legion-gh", "calls.log")),
+			readRecord(t, filepath.Join(state, "public-leak-check", "misses.jsonl"))}
 	}
 	linesOf := func(record, prefix string) []string {
 		var lines []string
@@ -1447,7 +1455,17 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 			t.Errorf("legion gh %q under a check that cannot run = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", lookup, got.code, got.stdout, got.stderr, answer)
 		}
 		answered(t, got, lookup, defaultDir, noTokens)
-		refusedBeforeGh(t, run(t, env, fork, "", "", 0), fork, 2, "LEAK CHECK SETUP ERROR")
+		const why = "the shared public leak check found is not the one the deployment names"
+		got = run(t, env, fork, "", "", 5)
+		if want := uncheckedLine(why, "This gh call"); got.code != 5 || got.stdout != "" || got.stderr != want {
+			t.Errorf("legion gh %q under a check that cannot run = exit %d, stdout %q, stderr %q; want gh's own exit 5, nothing on standard output and %q", fork, got.code, got.stdout, got.stderr, want)
+		}
+		if calls := linesOf(got.record, "gh "); !slices.Equal(calls, []string{strings.Join(fork, " ")}) {
+			t.Errorf("gh ran %q, want the call %q once, as it was asked", calls, strings.Join(fork, " "))
+		}
+		if want := `"mode":"gh-guard","destination":"` + slug + `","why":"` + why + `"}`; strings.Count(got.misses, "\n") != 1 || !strings.Contains(got.misses, want) {
+			t.Errorf("the misses file holds %q, want one record ending %q", got.misses, want)
+		}
 	})
 
 	pairRoot := pairRoutedBundle(t)
@@ -1708,7 +1726,8 @@ func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 		fixture.Run(repository, append([]string{"git"}, args...)...)
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := strings.Replace(ghStandInPrefix(help), "  echo \"${GH_STANDIN_VISIBILITY:-public}\"\n  exit 0;;\n", "  echo unavailable >&2\n  exit 1;;\n", 1) + "exit 0\n"
+	script := strings.Replace(ghStandInPrefix(help), "  echo \"${GH_STANDIN_VISIBILITY:-public}\"\n  exit 0;;\n", "  echo unavailable >&2\n  exit 1;;\n", 1) +
+		"printf 'gh %s\\n' \"$*\" >>\"${GH_STANDIN_RECORD:-/dev/null}\"\nexit 0\n"
 	if !strings.Contains(script, "echo unavailable") {
 		t.Fatal("the stand-in's visibility answer was not replaced, so this test would read a visibility")
 	}
@@ -1722,12 +1741,16 @@ func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 		check     string
 		wantCode  int
 		wantReads int
+		says      string
 	}{
-		{"the GET, under a check that would refuse it", []string{"api", "rate_limit"}, ghCheckRefuses, 0, 0},
-		{"a POST", []string{"api", "rate_limit", "--method", "POST"}, ghCheckRefuses, 2, 0},
-		{"another endpoint's GET under a check that refuses it", []string{"api", "user"}, ghCheckRefuses, 2, 0},
-		{"another endpoint's GET while the visibility read fails", []string{"api", "repos/acme/widgets/pulls"}, ghCheckPasses, 0, 0},
-		{"another endpoint's write while the visibility read fails", []string{"api", "repos/acme/widgets/issues", "--method", "POST"}, ghCheckPasses, 2, 1},
+		{"the GET, under a check that would refuse it", []string{"api", "rate_limit"}, ghCheckRefuses, 0, 0, ""},
+		{"a POST", []string{"api", "rate_limit", "--method", "POST"}, ghCheckRefuses, 2, 0, ""},
+		{"another endpoint's GET under a check that refuses it", []string{"api", "user"}, ghCheckRefuses, 2, 0, ""},
+		{"another endpoint's GET while the visibility read fails", []string{"api", "repos/acme/widgets/pulls"}, ghCheckPasses, 0, 0, ""},
+		{
+			"another endpoint's write while the visibility read fails", []string{"api", "repos/acme/widgets/issues", "--method", "POST"}, ghCheckPasses, 0, 1,
+			uncheckedLine("the visibility of acme/widgets could not be read", "This gh call"),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "gh")
@@ -1742,11 +1765,29 @@ func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 				testProvenCheckEnv:     ghProvenProgramSHA256,
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			}
-			if code, _, stderr := legionGhIn(t, repository, env, "", tc.args...); code != tc.wantCode {
+			code, _, stderr := legionGhIn(t, repository, env, "", tc.args...)
+			if code != tc.wantCode {
 				t.Fatalf("legion gh %q = exit %d, stderr %q; want exit %d", tc.args, code, stderr, tc.wantCode)
 			}
-			if reads := strings.Count(readRecord(t, record), "visibility "); reads != tc.wantReads {
+			if tc.says != "" && stderr != tc.says {
+				t.Errorf("legion gh %q printed %q, want %q", tc.args, stderr, tc.says)
+			}
+			recorded := readRecord(t, record)
+			if reads := strings.Count(recorded, "visibility "); reads != tc.wantReads {
 				t.Errorf("the visibility read reached gh %d times, want %d", reads, tc.wantReads)
+			}
+			var want []string
+			if tc.wantCode == 0 {
+				want = []string{strings.Join(tc.args, " ")}
+			}
+			var ran []string
+			for line := range strings.Lines(recorded) {
+				if call, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "gh "); ok {
+					ran = append(ran, call)
+				}
+			}
+			if !slices.Equal(ran, want) {
+				t.Errorf("gh ran %q, want %q", ran, want)
 			}
 		})
 	}

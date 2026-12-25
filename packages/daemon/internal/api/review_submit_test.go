@@ -160,25 +160,31 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
-	h := newHarness(t)
-	h.handoffs = &statusRecorder{}
-	github := newReviewGitHub(t)
 	var now func() time.Time
 	if len(clock) > 0 {
 		now = clock[0]
 	}
+	return newReviewHarnessWith(t, func(opts *Options) { opts.Now = now })
+}
+
+func newReviewHarnessWith(t *testing.T, edit func(*Options)) (*harness, *workflow.Engine, *reviewGitHub) {
+	t.Helper()
+	h := newHarness(t)
+	h.handoffs = &statusRecorder{}
+	github := newReviewGitHub(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: reviewTokens{}, GitHubAPI: github.url,
-		Now: now,
-	}).Handler
+	}
+	edit(&opts)
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, engine, github
 }
 

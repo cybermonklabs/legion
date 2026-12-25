@@ -438,6 +438,9 @@ func sharedNotRun(what string, err error, printed string) error {
 func readStatus(what string, status int, printed string) error {
 	switch status {
 	case StatusClean:
+		if unchecked := uncheckedIn(what, printed); unchecked != nil {
+			return unchecked
+		}
 		return nil
 	case StatusRefused:
 		return &Refusal{What: what, By: bySharedCheck, Lines: reportLines(printed)}
