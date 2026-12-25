@@ -466,6 +466,7 @@ filegroup(
             "scripts/skill-scenarios/worlds/**",
             "test-timeout-preload.ts",
         ],
+        allow_empty = True,  # Not every source extension exists in this package.
     ),
     visibility = ["//packages/envoy-client:__pkg__"],
 )

@@ -91,6 +91,7 @@ filegroup(
             for suffix in [".test", ".spec", ".generated", ".gen", ".d", "-fixture", "-fixtures", ".fixture", ".fixtures"]
             for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
         ] + ["**/*_test.go"],
+        allow_empty = True,  # Not every source extension exists in this package.
     ),
 )
 
