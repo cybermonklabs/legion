@@ -68,6 +68,29 @@ function xmlText(parent: Y.XmlFragment, texts: string[]) {
   }
 }
 
+function deletedXMLText(parent: Y.XmlFragment, texts: string[], deleted = false) {
+  for (let item = parent._start; item; item = item.right) {
+    if (!(item.content instanceof Y.ContentType)) continue;
+    const child = item.content.type;
+    const hidden = deleted || item.deleted;
+    if (child instanceof Y.XmlText) {
+      let historical = hidden;
+      const text: string[] = [];
+      for (let part = child._start; part; part = part.right) {
+        if (part.content instanceof Y.ContentString) {
+          text.push(part.content.str);
+          historical ||= part.deleted;
+        } else if (part.countable) {
+          text.push("\uFFFC");
+        }
+      }
+      if (historical) texts.push(text.join(""));
+    } else if (child instanceof Y.XmlElement) {
+      deletedXMLText(child, texts, hidden);
+    }
+  }
+}
+
 export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
   const documents = readingsOf(scenario);
   const stored = new Map(
@@ -143,7 +166,7 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
     if (result.rows === 0) reasons.push(`${result.path}: the read returned no doc_updates rows`);
     if (result.checkpoint || result.rows === 0) continue;
 
-    const document = new Y.Doc();
+    const document = new Y.Doc({ gc: false });
     try {
       for (const update of updates) Y.applyUpdate(document, update);
       requireEvidence(
@@ -151,11 +174,17 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
         "Yjs still has updates waiting for missing history"
       );
       const texts: string[] = [];
-      xmlText(document.getXmlFragment(FRAGMENT_NAME), texts);
+      const fragment = document.getXmlFragment(FRAGMENT_NAME);
+      xmlText(fragment, texts);
+      const history: string[] = [];
+      deletedXMLText(fragment, history);
       result.texts = Object.fromEntries(
         markerNames.map((marker) => [
           marker,
-          texts.some((text) => text.includes(scenarioDocument.texts[marker])),
+          texts.some((text) => text.includes(scenarioDocument.texts[marker])) ||
+            (marker !== "A" &&
+              marker !== "C" &&
+              history.some((text) => text.includes(scenarioDocument.texts[marker]))),
         ])
       ) as Record<Marker, boolean>;
       for (const marker of markerNames) {

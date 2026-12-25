@@ -260,6 +260,30 @@ test("proves actual XML content, not a marker kept in a Yjs map", () => {
   doc.destroy();
 });
 
+for (const compact of [false, true]) {
+  test(`refuses stored B after a later deletion (${compact ? "folded" : "separate updates"})`, () => {
+    const scenario = run();
+    const [first, second] = scenario.documents;
+    const doc = new Y.Doc({ gc: false });
+    try {
+      append(doc, first.texts.A);
+      append(doc, first.texts.C);
+      append(doc, first.texts.B);
+      const inserted = row(page, 1, Y.encodeStateAsUpdate(doc));
+      const beforeDelete = Y.encodeStateVector(doc);
+      doc.getXmlFragment(FRAGMENT_NAME).delete(2, 1);
+      const updates = compact
+        ? [row(page, 2, Y.encodeStateAsUpdate(doc))]
+        : [inserted, row(page, 2, Y.encodeStateAsUpdate(doc, beforeDelete))];
+      const result = verdict(scenario, output(...updates, ...rows(second)));
+      expect(result.verdict).toBe("FAIL");
+      expect(result.documents[0]?.texts).toEqual({ A: true, B: true, C: true, D: false, E: false });
+    } finally {
+      doc.destroy();
+    }
+  });
+}
+
 test("a Yjs edit parked behind a missing predecessor is UNKNOWN", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
