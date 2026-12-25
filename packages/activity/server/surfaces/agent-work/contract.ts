@@ -38,8 +38,11 @@ const measure = z.enum([
 ]);
 export type WorkMeasure = z.infer<typeof measure>;
 
+const checkpoint = z.string().min(1).optional();
+
 export const summarySchema = z.strictObject({
   receipt: receiptSchema,
+  checkpoint,
   focus: z.strictObject({
     issue: focusedIssue,
     experimentId: text,
@@ -137,6 +140,7 @@ export const eventSchema = z.strictObject({
 
 export const detailSchema = z.strictObject({
   receipt: receiptSchema,
+  checkpoint,
   events: pageSchema(eventSchema),
 });
 
@@ -151,6 +155,7 @@ const evidenceRowSchema = z.strictObject({
 
 export const evidenceSchema = z.strictObject({
   receipt: receiptSchema,
+  checkpoint,
   events: pageSchema(evidenceRowSchema),
 });
 

@@ -12,9 +12,11 @@ import {
 } from "./source";
 import {
   type AgentWorkPartData,
+  type AgentWorkRevision,
   completeCut,
   indexKeys,
   prepareAgentWorkPart,
+  prepareAgentWorkRevisions,
   publishAgentWorkParts,
   sessionHosts,
 } from "./storage";
@@ -32,7 +34,12 @@ export const agentWorkSurface = "agent-work";
 const minimumWriteMs = 8_000;
 type Window = { from: number; to: number };
 type Part = Window & { start: number };
-type PreparedPart = AgentWorkPartData & { range: Window; prepareMs: number };
+type PreparedPart = AgentWorkPartData & {
+  range: Window;
+  prepareMs: number;
+  revisions?: ReadonlyMap<string, AgentWorkRevision>;
+};
+type ScopedPart = { range: Part; revisions: Map<string, AgentWorkRevision> };
 type SavedFill = {
   generation: string;
   observedAt: number;
@@ -148,8 +155,12 @@ async function observeRevisions(
 ) {
   const revisionCut = { ...cut, previous: previous.observedAt, previousTo: cut.to };
   const changed = new Map<string, AgentWorkSession>();
+  const scoped = new Map<number, ScopedPart>();
+  const priorParts = new Map(covered);
+  const invalidated = new Set<number>();
   const repairs = indexKeys(added);
   const children = new Map<string, AgentWorkSession>();
+  const resetChildren = new Set<string>();
   const positions = db.query<{ at: number }, [string, string]>(`SELECT bucket_at AS at
     FROM agent_work_activity WHERE host = ?1 AND session_id = ?2
     UNION SELECT bucket_at FROM agent_work_deliveries WHERE host = ?1 AND session_id = ?2
@@ -158,12 +169,31 @@ async function observeRevisions(
     FROM agent_work_deliveries WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3
     UNION SELECT bucket_at FROM agent_work_activity
       WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3 AND kind = 'compaction'`);
-  const oldLaunches = db.query<{ at: number }, [string, string]>(
-    "SELECT started_at AS at FROM agent_work_launches WHERE host = ? AND child_session = ?"
+  const oldLaunches = db.query<{ at: number; parent: string }, [string, string]>(
+    "SELECT started_at AS at, session_id AS parent FROM agent_work_launches WHERE host = ? AND child_session = ?"
   );
-  const hide = (at: number) => {
-    covered.delete(floorPart(at));
-  };
+  function hide(at: number) {
+    const start = floorPart(at);
+    invalidated.add(start);
+    scoped.delete(start);
+    covered.delete(start);
+  }
+  function revise(host: string, sessionId: string, at: number) {
+    const start = floorPart(at);
+    const range = priorParts.get(start);
+    const key = sessionKey(host, sessionId);
+    const session = sessions.get(key);
+    if (!session || !range || at >= range.to || invalidated.has(start)) return;
+    let part = scoped.get(start);
+    if (!part) {
+      part = { range, revisions: new Map() };
+      scoped.set(start, part);
+    }
+    const quarter = Math.floor(at / agentWorkQuarterMs) * agentWorkQuarterMs;
+    const from = Math.max(range.from, Math.min(quarter, part.revisions.get(key)?.from ?? quarter));
+    part.revisions.set(key, { session, from });
+    covered.delete(start);
+  }
   for (const pair of removed) for (const { at } of positions.all(...pair)) hide(at);
 
   if (cut.from < cut.to && previous.observedAt < cut.observedAt) {
@@ -183,6 +213,7 @@ async function observeRevisions(
     )) {
       const key = sessionKey(host, sessionId);
       if (sessions.has(key) || oldSessions.has(key)) repairs.set(key, [host, sessionId]);
+      resetChildren.add(key);
       children.set(key, [host, sessionId]);
     }
     for await (const change of readAgentWorkChangeParts(
@@ -197,34 +228,42 @@ async function observeRevisions(
       if (wholeSession) repairs.set(key, [host, sessionId]);
       if (launchTouched) children.set(key, [host, sessionId]);
       if (partAt === null || earliestAt === null) continue;
-      const priorPart = covered.get(partAt);
-      if (priorPart && earliestAt < priorPart.to) covered.delete(partAt);
+      revise(host, sessionId, earliestAt);
       if (replayTouched)
-        for (const { at } of replayPositions.all(host, sessionId, earliestAt)) hide(at);
+        for (const { at } of replayPositions.all(host, sessionId, earliestAt))
+          revise(host, sessionId, at);
     }
   }
 
   for (const pair of repairs.values()) for (const { at } of positions.all(...pair)) hide(at);
   if (cut.from < cut.to) {
-    if (covered.size > 0) {
+    if (priorParts.size > 0) {
       for await (const { partAt } of readAgentWorkNativeParts(
         store,
         revisionCut,
         [...repairs.values()].filter((pair) => sessions.has(sessionKey(...pair))),
         signal
       ))
-        covered.delete(partAt);
+        hide(partAt);
     }
-    for (const pair of children.values()) for (const { at } of oldLaunches.all(...pair)) hide(at);
-    for await (const { host, sessionId, at } of readAgentWorkChangedLaunches(
+    for (const [host, child] of children.values()) {
+      for (const { at, parent } of oldLaunches.all(host, child)) {
+        if (resetChildren.has(sessionKey(host, child))) hide(at);
+        else revise(host, parent, at);
+      }
+    }
+    for await (const { host, sessionId, childSession, at } of readAgentWorkChangedLaunches(
       store,
       revisionCut,
       [...children.values()],
       signal
-    ))
-      if (sessions.has(sessionKey(host, sessionId))) hide(at);
+    )) {
+      if (!sessions.has(sessionKey(host, sessionId))) continue;
+      if (resetChildren.has(sessionKey(host, childSession))) hide(at);
+      else revise(host, sessionId, at);
+    }
 
-    if (previous.from < cut.from && covered.size > 0) {
+    if (previous.from < cut.from && priorParts.size > 0) {
       const retired = db
         .query<{ host: string; session: string }, [number, number]>(`
         SELECT host, session_id AS session FROM agent_work_deliveries WHERE bucket_at >= ?1 AND bucket_at < ?2
@@ -254,35 +293,201 @@ async function observeRevisions(
         previous.from,
         signal
       )) {
-        hide(earliestAt);
+        revise(host, sessionId, earliestAt);
         for await (const { partAt } of readAgentWorkNativeParts(
           store,
           { ...revisionCut, from: earliestAt },
           [[host, sessionId]],
           signal
         ))
-          covered.delete(partAt);
+          revise(host, sessionId, Math.max(earliestAt, partAt));
       }
     }
   }
-  return changed;
+  return { changed, scoped };
 }
 
-/** Prepares newest complete parts, with an independent deadline that leaves time for publication. */
+function* newestRanges(gaps: readonly Window[]): Generator<Window> {
+  for (const gap of gaps.toReversed()) {
+    for (let to = gap.to; to > gap.from; ) {
+      const from = Math.max(floorPart(to - 1), gap.from);
+      yield { from, to };
+      to = from;
+    }
+  }
+}
+
+function addCoverage(covered: Map<number, Part>, range: Window) {
+  const start = floorPart(range.from);
+  const old = covered.get(start);
+  if (old && old.to >= range.from && range.to >= old.from) {
+    covered.set(start, { start, from: Math.min(old.from, range.from), to: Math.max(old.to, range.to) });
+  } else if (!old || range.to > old.to) {
+    covered.set(start, { start, ...range });
+  }
+}
+
+function preparationBudget(budgetEndsAt: number, signal: AbortSignal, lastWriteMs: number) {
+  const now = Date.now();
+  const available = budgetEndsAt - now;
+  if (available <= 1) return null;
+  const writeReserve = Math.min(
+    available - 1,
+    Math.max(minimumWriteMs, Math.ceil(lastWriteMs * 1.25 + 500))
+  );
+  const until = budgetEndsAt - writeReserve;
+  const reserve = AbortSignal.timeout(until - now);
+  return { until, reserve, signal, readSignal: AbortSignal.any([signal, reserve]) };
+}
+
+type PreparationBudget = NonNullable<ReturnType<typeof preparationBudget>>;
+
+async function prepareWithinBudget(
+  budget: PreparationBudget,
+  expectedMs: number,
+  collect: () => Promise<AgentWorkPartData>
+) {
+  const started = Date.now();
+  if (budget.reserve.aborted || budget.until - started <= expectedMs) return null;
+  try {
+    const rows = await collect();
+    budget.signal.throwIfAborted();
+    if (Date.now() >= budget.until) return null;
+    return { ...rows, prepareMs: Math.max(0, Date.now() - started) };
+  } catch (failure) {
+    budget.signal.throwIfAborted();
+    if (budget.reserve.aborted && failure === budget.reserve.reason) return null;
+    throw failure;
+  }
+}
+
+function summaryGeneration(db: Database) {
+  return db.query<{ generation: string }, []>(
+    "SELECT generation_id AS generation FROM agent_work_summary_cell_state"
+  ).get()?.generation ?? null;
+}
+
+function publishPreparedParts({
+  closed,
+  previous,
+  sourceParts,
+  covered,
+  prepared,
+  hosts,
+  summaryState,
+  prepareMs,
+  foreground,
+}: {
+  closed: ReturnType<typeof completeCut>;
+  previous: SavedFill | null;
+  sourceParts: readonly Part[];
+  covered: ReadonlyMap<number, Part>;
+  prepared: readonly PreparedPart[];
+  hosts: ReadonlyMap<string, string[]>;
+  summaryState: string | null;
+  prepareMs: number;
+  foreground?: {
+    replaceRoster: boolean;
+    added: AgentWorkSession[];
+    removed: AgentWorkSession[];
+    attribution: Sessions;
+    peers: ReadonlySet<string>;
+    previousCore: string | null;
+  };
+}): WriteGeneration | PartialWrite {
+  const parts = [...covered.values()].sort((a, b) => a.start - b.start);
+  let completeFrom = closed.to;
+  for (const part of parts.toReversed()) {
+    if (part.to !== completeFrom) break;
+    completeFrom = part.from;
+  }
+  const envelope = { from: parts[0]?.from ?? closed.to, to: parts.at(-1)?.to ?? closed.to };
+  const replacements = prepared.flatMap(({ range, revisions }) => revisions ? [] : [range]);
+  const newlyCovered = replacements.filter(
+    ({ from, to }) => !sourceParts.some((source) => source.from <= from && source.to >= to)
+  );
+  const facts = prepared.flatMap(({ range, revisions }) =>
+    [...(revisions?.values() ?? [])].map(({ session, from }) => [...session, from, range.to] as const)
+  );
+  const launches = prepared.flatMap(({ range, revisions }) =>
+    [...(revisions?.values() ?? [])].map(({ session }) => [...session, range.from, range.to] as const)
+  );
+  const priorCore = foreground ? foreground.previousCore : previous?.generation;
+  const reconcile = summaryState !== null && priorCore !== summaryState;
+  const write: WriteGeneration = (writer, id) => {
+    const started = performance.now();
+    if (savedFill(writer)?.generation !== previous?.generation)
+      throw new Error("The Agent work checkpoint changed during preparation.");
+    if (parts.length > 0) {
+      const attributed = [...(foreground?.attribution.values() ?? [])];
+      const changed = reconcile
+        ? indexKeys([
+            ...attributed,
+            ...issuePeriodChanges(writer).map(({ host, session }) => [host, session] as const),
+          ])
+        : indexKeys(attributed);
+      publishAgentWorkParts(writer, {
+        from: closed.from,
+        replacements,
+        newlyCovered,
+        sessions: [...changed.values()],
+        facts,
+        launches,
+        children: [],
+        peerChanges: foreground?.peers ?? new Set<string>(),
+      }, prepared.flatMap(({ chunks }) => chunks), hosts);
+    }
+    writer.run("DELETE FROM agent_work_fill_parts");
+    const savePart = writer.query("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)");
+    for (const { start, from, to } of parts) savePart.run(start, from, to);
+    if (foreground) {
+      if (foreground.replaceRoster) writer.run("DELETE FROM agent_work_fill_sessions");
+      const eraseSession = writer.query(
+        "DELETE FROM agent_work_fill_sessions WHERE host = ? AND session_id = ?"
+      );
+      for (const pair of foreground.removed) eraseSession.run(...pair);
+      const saveSession = writer.query("INSERT INTO agent_work_fill_sessions VALUES (?, ?)");
+      for (const pair of foreground.added) saveSession.run(...pair);
+    }
+    writer.run("DELETE FROM agent_work_generation");
+    writer.run(
+      `INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to,launch_roles_id)
+      VALUES (?1,?1,?2,?3,?1)`,
+      [id, completeFrom, closed.to]
+    );
+    if (parts.length > 0) writeSummaryCells(writer, id, envelope, false, summaryState);
+    writer.run(
+      `INSERT INTO agent_work_fill_state VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+      ON CONFLICT (singleton) DO UPDATE SET generation_id = ?1, observed_at = ?2, retention_from = ?3,
+        complete_to = ?4, prepare_ms = ?5, write_ms = ?6, prepared_parts = ?7`,
+      [
+        id, closed.observedAt, closed.from, closed.to, prepareMs, Math.ceil(performance.now() - started),
+        JSON.stringify(prepared.map(({ range, keyCount, rowCount, prepareMs }) => ({
+          range, keyCount, rowCount, prepareMs,
+        }))),
+      ]
+    );
+    return undefined;
+  };
+  return completeFrom > closed.from ? { write, completeFrom } : write;
+}
+
+/** Closes new quarters and repairs ordinary native revisions on the foreground budget. */
 export async function prepareAgentWorkFill(
   store: StoreReader,
   cut: ReadCut,
   signal: AbortSignal,
   { db, last, budgetEndsAt, inputs }: SurfaceStepContext
 ): Promise<WriteGeneration | PartialWrite> {
-  const prepareStarted = performance.now();
+  const started = performance.now();
   if (!inputs) throw new Error("Agent work needs the candidate generation's session keys.");
   signal.throwIfAborted();
   const closed = completeCut(cut);
   const previous = savedFill(db);
-  const sameCheckpoint = previous?.generation === last?.generation;
-  const resumable = previous && sameCheckpoint && previous.observedAt <= closed.observedAt;
-  const prior = resumable ? previous : null;
+  const prior =
+    previous && previous.generation === last?.generation && previous.observedAt <= closed.observedAt
+      ? previous
+      : null;
   const sourceParts = prior && prior.from <= closed.from ? coveredParts(db) : [];
   const covered = new Map<number, Part>();
   for (const part of sourceParts) {
@@ -295,25 +500,15 @@ export async function prepareAgentWorkFill(
   const old = prior ? savedSessions(db) : new Map<string, AgentWorkSession>();
   const added = [...sessions].flatMap(([key, pair]) => (old.has(key) ? [] : [pair]));
   const removed = [...old].flatMap(([key, pair]) => (sessions.has(key) ? [] : [pair]));
-  const summaryState =
-    db
-      .query<{ generation: string }, []>(
-        "SELECT generation_id AS generation FROM agent_work_summary_cell_state"
-      )
-      .get()?.generation ?? null;
-  const available = budgetEndsAt - Date.now();
-  if (available <= 1) throw new Error("Agent work has no time left to prepare a part.");
-  const writeReserve = Math.min(
-    available - 1,
-    Math.max(minimumWriteMs, Math.ceil((prior?.writeMs ?? 0) * 1.25 + 500))
-  );
-  const prepareUntil = budgetEndsAt - writeReserve;
-  const remaining = prepareUntil - Date.now();
-  if (remaining <= 0) throw new Error("Agent work has no time left to prepare a part.");
-  const reserve = AbortSignal.timeout(remaining);
-  const prepareSignal = AbortSignal.any([signal, reserve]);
-  const nativeChanges = prior
-    ? await observeRevisions(
+  const budget = preparationBudget(budgetEndsAt, signal, 0);
+  if (!budget) throw new Error("Agent work has no time left to prepare.");
+  let changes = {
+    changed: new Map<string, AgentWorkSession>(),
+    scoped: new Map<number, ScopedPart>(),
+  };
+  if (prior && covered.size > 0) {
+    try {
+      changes = await observeRevisions(
         store,
         db,
         closed,
@@ -324,127 +519,114 @@ export async function prepareAgentWorkFill(
         removed,
         sourceParts,
         covered,
-        prepareSignal
-      )
-    : new Map<string, AgentWorkSession>();
-  const rosterChanges = prior ? [...added, ...removed] : [];
-  const attribution = indexKeys([
-    ...inputs.changedSessions,
-    ...nativeChanges.values(),
-    ...rosterChanges,
-  ]);
-  const peers = new Set(rosterChanges.map(([, key]) => key));
-
-  const prepared: PreparedPart[] = [];
-  let expectedMs = 0;
-  for (
-    let start = floorPart(closed.to - 1);
-    start + agentWorkPartMs > closed.from;
-    start -= agentWorkPartMs
-  ) {
-    const from = Math.max(start, closed.from);
-    const to = Math.min(start + agentWorkPartMs, closed.to);
-    if (from >= to) break;
-    const current = covered.get(start);
-    if (current && current.from <= from && current.to >= to) continue;
-    const availableMs = prepareUntil - Date.now();
-    if (availableMs <= expectedMs || reserve.aborted) break;
-    const range = { from: current?.from === from ? current.to : from, to };
-    const started = Date.now();
-    try {
-      const rows = await prepareAgentWorkPart(store, closed, range, sessions, hosts, prepareSignal);
-      const prepareMs = Math.max(0, Date.now() - started);
-      if (Date.now() >= prepareUntil) break;
-      covered.set(start, { start, from, to });
-      prepared.push({ ...rows, range, prepareMs });
-      expectedMs = Math.max(expectedMs, prepareMs);
+        budget.readSignal
+      );
     } catch (failure) {
       signal.throwIfAborted();
-      if (!reserve.aborted) throw failure;
-      break;
+      if (!budget.reserve.aborted || failure !== budget.reserve.reason) throw failure;
+      covered.clear();
     }
   }
-  signal.throwIfAborted();
-  if (!prior && prepared.length === 0 && closed.from < closed.to)
-    throw new Error("Agent work could not prepare its first part in time.");
-
-  const parts = [...covered.values()].sort((a, b) => a.start - b.start);
-  let completeFrom = closed.to;
-  for (const part of parts.toReversed()) {
-    if (part.to !== completeFrom) break;
-    completeFrom = part.from;
+  const prepared: PreparedPart[] = [];
+  let expectedMs = 0;
+  const newFrom = Math.max(closed.from, prior?.to ?? closed.to - agentWorkQuarterMs);
+  for (const range of newestRanges([{ from: newFrom, to: closed.to }])) {
+    const rows = await prepareWithinBudget(budget, expectedMs, () =>
+      prepareAgentWorkPart(store, closed, range, sessions, hosts, budget.readSignal)
+    );
+    if (!rows) break;
+    addCoverage(covered, range);
+    prepared.push({ ...rows, range });
+    expectedMs = Math.max(expectedMs, rows.prepareMs);
   }
-  const envelope = { from: parts[0]?.from ?? closed.to, to: parts.at(-1)?.to ?? closed.to };
-  const replacements = prepared.map(({ range }) => range);
-  const newlyCovered = replacements.filter(
-    ({ from, to }) => !sourceParts.some((source) => source.from <= from && source.to >= to)
-  );
-  const dirtyMemberships = summaryState !== null && inputs.previousGeneration !== summaryState;
-  const prepareMs = Math.ceil(performance.now() - prepareStarted);
-  const write: WriteGeneration = (writer, id) => {
-    const started = performance.now();
-    if (savedFill(writer)?.generation !== previous?.generation)
-      throw new Error("The Agent work checkpoint changed during preparation.");
-    const changed = dirtyMemberships
-      ? indexKeys([
-          ...attribution.values(),
-          ...issuePeriodChanges(writer).map(({ host, session }) => [host, session] as const),
-        ])
-      : attribution;
-    publishAgentWorkParts(
-      writer,
-      {
-        from: closed.from,
-        replacements,
-        newlyCovered,
-        sessions: [...changed.values()],
-        facts: [],
-        launches: [],
-        children: [],
-        peerChanges: peers,
-      },
-      prepared.flatMap(({ chunks }) => chunks),
-      hosts
+  expectedMs = 0;
+  const revisionsByRecency = [...changes.scoped.values()].sort((a, b) => b.range.from - a.range.from);
+  for (const { range, revisions } of revisionsByRecency) {
+    const rows = await prepareWithinBudget(budget, expectedMs, () =>
+      prepareAgentWorkRevisions(store, closed, range, revisions, sessions, hosts, budget.readSignal)
     );
-    writer.run("DELETE FROM agent_work_fill_parts");
-    const savePart = writer.query("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)");
-    for (const { start, from, to } of parts) savePart.run(start, from, to);
-    if (!prior) writer.run("DELETE FROM agent_work_fill_sessions");
-    const eraseSession = writer.query(
-      "DELETE FROM agent_work_fill_sessions WHERE host = ? AND session_id = ?"
+    if (!rows) break;
+    addCoverage(covered, range);
+    prepared.push({ ...rows, range, revisions });
+    expectedMs = Math.max(expectedMs, rows.prepareMs);
+  }
+  signal.throwIfAborted();
+  const rosterChanges = prior ? [...added, ...removed] : [];
+  return publishPreparedParts({
+    closed,
+    previous,
+    sourceParts,
+    covered,
+    prepared,
+    hosts,
+    summaryState: summaryGeneration(db),
+    prepareMs: Math.ceil(performance.now() - started),
+    foreground: {
+      replaceRoster: !prior,
+      added,
+      removed,
+      previousCore: inputs.previousGeneration,
+      attribution: indexKeys([
+        ...inputs.changedSessions,
+        ...changes.changed.values(),
+        ...rosterChanges,
+      ]),
+      peers: new Set(rosterChanges.map(([, key]) => key)),
+    },
+  });
+}
+
+/** Fills earlier gaps at the already-published generation's observation. */
+export async function prepareAgentWorkHistory(
+  store: StoreReader,
+  cut: ReadCut,
+  signal: AbortSignal,
+  { db, last, budgetEndsAt }: SurfaceStepContext
+): Promise<WriteGeneration | PartialWrite | null> {
+  signal.throwIfAborted();
+  const started = performance.now();
+  const closed = completeCut(cut);
+  const previous = savedFill(db);
+  if (
+    !previous ||
+    !last ||
+    last.generation !== previous.generation ||
+    last.completeFrom === null ||
+    closed.observedAt !== previous.observedAt ||
+    closed.from !== previous.from ||
+    closed.to !== previous.to
+  )
+    return null;
+  const sourceParts = coveredParts(db);
+  const gaps = uncoveredRanges(sourceParts, closed);
+  if (gaps.length === 0) return null;
+  const budget = preparationBudget(budgetEndsAt, signal, previous.writeMs);
+  if (!budget) return null;
+  const sessions = savedSessions(db);
+  const hosts = sessionHosts(sessions.values());
+  const covered = new Map(sourceParts.map((part) => [part.start, part]));
+  const prepared: PreparedPart[] = [];
+  let expectedMs = 0;
+  for (const range of newestRanges(gaps)) {
+    if (prepared.length === 6) break;
+    const rows = await prepareWithinBudget(budget, expectedMs, () =>
+      prepareAgentWorkPart(store, closed, range, sessions, hosts, budget.readSignal)
     );
-    for (const pair of removed) eraseSession.run(...pair);
-    const saveSession = writer.query("INSERT INTO agent_work_fill_sessions VALUES (?, ?)");
-    for (const pair of added) saveSession.run(...pair);
-    writer.run("DELETE FROM agent_work_generation");
-    writer.run(
-      `INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to,launch_roles_id)
-      VALUES (?1,?1,?2,?3,?1)`,
-      [id, completeFrom, closed.to]
-    );
-    writeSummaryCells(writer, id, envelope, false, summaryState);
-    writer.run(
-      `INSERT INTO agent_work_fill_state VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
-      ON CONFLICT (singleton) DO UPDATE SET generation_id = ?1, observed_at = ?2, retention_from = ?3,
-        complete_to = ?4, prepare_ms = ?5, write_ms = ?6, prepared_parts = ?7`,
-      [
-        id,
-        closed.observedAt,
-        closed.from,
-        closed.to,
-        prepareMs,
-        Math.ceil(performance.now() - started),
-        JSON.stringify(
-          prepared.map((part) => ({
-            range: part.range,
-            keyCount: part.keyCount,
-            rowCount: part.rowCount,
-            prepareMs: part.prepareMs,
-          }))
-        ),
-      ]
-    );
-    return undefined;
-  };
-  return completeFrom > closed.from ? { write, completeFrom } : write;
+    if (!rows) break;
+    addCoverage(covered, range);
+    prepared.push({ ...rows, range });
+    expectedMs = Math.max(expectedMs, rows.prepareMs);
+  }
+  signal.throwIfAborted();
+  if (prepared.length === 0) return null;
+  return publishPreparedParts({
+    closed,
+    previous,
+    sourceParts,
+    covered,
+    prepared,
+    hosts,
+    summaryState: summaryGeneration(db),
+    prepareMs: Math.ceil(performance.now() - started),
+  });
 }

@@ -3,7 +3,7 @@ import { attributeDeliveries } from "./attribution";
 import { hasLaunchKinds } from "./launch-kinds";
 import { type AgentWorkSession, agentWorkQuarterMs } from "./source";
 
-type Range = readonly [host: string, sessionId: string, from: number];
+type Range = readonly [host: string, sessionId: string, from: number, to?: number];
 export interface WarmScope {
   from: number;
   replacements?: readonly { from: number; to: number }[];
@@ -59,10 +59,10 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
       host TEXT, session_id TEXT, bucket_at INTEGER, PRIMARY KEY (host,session_id,bucket_at)
     ) WITHOUT ROWID;
     CREATE TEMP TABLE IF NOT EXISTS agent_work_fact_ranges (
-      host TEXT,session_id TEXT,from_at INTEGER, PRIMARY KEY (host,session_id)
+      host TEXT,session_id TEXT,from_at INTEGER,to_at INTEGER, PRIMARY KEY (host,session_id,from_at)
     ) WITHOUT ROWID;
     CREATE TEMP TABLE IF NOT EXISTS agent_work_launch_ranges (
-      host TEXT,session_id TEXT,from_at INTEGER, PRIMARY KEY (host,session_id)
+      host TEXT,session_id TEXT,from_at INTEGER,to_at INTEGER, PRIMARY KEY (host,session_id,from_at)
     ) WITHOUT ROWID;
     CREATE TEMP TABLE IF NOT EXISTS agent_work_changed_children (
       host TEXT,session_id TEXT, PRIMARY KEY (host,session_id)
@@ -84,10 +84,10 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
     DELETE FROM agent_work_next_launch_kinds;`);
   const session = db.query("INSERT INTO agent_work_refresh_sessions VALUES (?,?)");
   for (const pair of scope.sessions) session.run(...pair);
-  const facts = db.query("INSERT INTO agent_work_fact_ranges VALUES (?,?,?)");
-  for (const range of scope.facts) facts.run(...range);
-  const launches = db.query("INSERT INTO agent_work_launch_ranges VALUES (?,?,?)");
-  for (const range of scope.launches) launches.run(...range);
+  const facts = db.query("INSERT INTO agent_work_fact_ranges VALUES (?,?,?,?)");
+  for (const [host, id, from, to] of scope.facts) facts.run(host, id, from, to ?? null);
+  const launches = db.query("INSERT INTO agent_work_launch_ranges VALUES (?,?,?,?)");
+  for (const [host, id, from, to] of scope.launches) launches.run(host, id, from, to ?? null);
   const child = db.query("INSERT INTO agent_work_changed_children VALUES (?,?)");
   for (const pair of scope.children) child.run(...pair);
   for (const { name, at, keys, values } of tables) {
@@ -104,7 +104,8 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
     for (const { from, to } of scope.replacements ?? [])
       db.run(`${old} ${live} d WHERE d.${at} >= ? AND d.${at} < ?`, [from, to]);
     db.run(
-      `${old} ${ranges} r CROSS JOIN ${live} d USING (host,session_id) WHERE d.${at} >= r.from_at`
+      `${old} ${ranges} r CROSS JOIN ${live} d USING (host,session_id)
+      WHERE d.${at} >= r.from_at AND d.${at} < coalesce(r.to_at, 9223372036854775807)`
     );
   }
   db.run(`INSERT OR IGNORE INTO agent_work_old_launches SELECT d.* FROM agent_work_changed_children c
@@ -133,7 +134,7 @@ export function publishWarmScope(
   scope: WarmScope,
   hosts: ReadonlyMap<string, string[]>
 ) {
-  if (scope.replacements?.length)
+  if (scope.replacements?.length || scope.launches.some((range) => range[3] !== undefined))
     db.run(`INSERT OR IGNORE INTO agent_work_old_launches
       SELECT d.* FROM agent_work_next_launches n CROSS JOIN agent_work_launches d
         USING (host, session_id, child_session)`);
@@ -143,7 +144,8 @@ export function publishWarmScope(
   db.run(
     `INSERT OR IGNORE INTO agent_work_next_deliveries SELECT d.* FROM agent_work_old_deliveries d
     WHERE d.bucket_at >= ? AND NOT EXISTS (SELECT 1 FROM agent_work_fact_ranges r
-      WHERE r.host = d.host AND r.session_id = d.session_id AND r.from_at <= d.bucket_at)
+      WHERE r.host = d.host AND r.session_id = d.session_id AND r.from_at <= d.bucket_at
+      AND d.bucket_at < coalesce(r.to_at, 9223372036854775807))
       ${replaced ? `AND NOT (${replaced})` : ""}`,
     [scope.from, ...(scope.replacements ?? []).flatMap(({ from, to }) => [from, to])]
   );

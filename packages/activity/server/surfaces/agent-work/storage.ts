@@ -369,6 +369,35 @@ export async function prepareAgentWorkPart(
   };
 }
 
+export type AgentWorkRevision = { session: AgentWorkSession; from: number };
+
+/** Re-reads known dirty keys without a host-wide discovery read. */
+export async function prepareAgentWorkRevisions(
+  store: StoreReader,
+  cut: ReadCut,
+  range: { from: number; to: number },
+  affected: ReadonlyMap<string, AgentWorkRevision>,
+  sessions: ReadonlyMap<string, AgentWorkSession>,
+  peerHosts: ReadonlyMap<string, string[]>,
+  signal: AbortSignal
+): Promise<AgentWorkPartData> {
+  const suffixes = new Map([...affected].map(([key, { from }]) => [key, from]));
+  const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
+    for (const group of Map.groupBy(affected.values(), ({ session }) => session[0]).values()) {
+      const keys = group.map(({ session }) => session);
+      for (let offset = 0; offset < keys.length; offset += 256) {
+        const batch = keys.slice(offset, offset + 256);
+        yield readAgentWork(store, { ...cut, to: range.to }, batch, signal, { suffixes });
+        yield readSubagentWork(store, { ...cut, ...range }, batch, signal);
+      }
+    }
+  })();
+  return {
+    ...(await collectRows(partitions, sessions, peerHosts, signal)),
+    keyCount: affected.size,
+  };
+}
+
 /** Stages and publishes replacement facts, recording the affected summary quarters. */
 export function publishAgentWorkParts(
   db: Database,

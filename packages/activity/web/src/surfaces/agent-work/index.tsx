@@ -1,7 +1,7 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import {
   type Section,
   summarySchema,
@@ -608,10 +608,14 @@ function Summary({
       if (burst === "peak" && peak) filters.sender = peak.sender;
       label = `${label} · ${period(interval.from, interval.to, true)}`;
     }
-    const query = { ...filters, generation: receipt.generation };
+    const query = {
+      ...filters,
+      generation: receipt.generation,
+      ...(summary.checkpoint === undefined ? {} : { checkpoint: summary.checkpoint }),
+    };
     return (
       <Evidence
-        key={JSON.stringify(query)}
+        key={JSON.stringify([filters, receipt.generation])}
         selection={selection}
         section={section}
         coverage={coverageFor(entry.measure)}
@@ -814,13 +818,16 @@ function AgentWorkView({
     queryKey: [summaryPath, selection, focusQuery],
     queryFn: ({ signal }) =>
       readActivity(summaryPath, summarySchema, selection, signal, readFocus(queryParameters)),
+    refetchInterval: ({ state }) =>
+      state.data?.checkpoint && state.data.checkpoint !== "complete" ? 30_000 : false,
   });
   const availableWindow =
     query.data?.availability.window === "complete" ? query.data.receipt.window : undefined;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
   }, [availableWindow, onWindowRead, selection]);
-  const reload = () => void query.refetch();
+  const { refetch } = query;
+  const reload = useCallback(() => void refetch({ cancelRefetch: false }), [refetch]);
   const requestedIssue = issueKeySchema.safeParse(queryParameters.get("issue"));
   const issue =
     selection.scope.kind !== "experiments" && requestedIssue.success ? requestedIssue.data : null;

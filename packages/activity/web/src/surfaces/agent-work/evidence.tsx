@@ -87,6 +87,7 @@ function TranscriptText({ event, selection, query, reloadSummary }: TranscriptRe
   const params = {
     ...readFocus(new URLSearchParams(query)),
     generation: query.generation,
+    ...(query.checkpoint === undefined ? {} : { checkpoint: query.checkpoint }),
     section: event.kind,
     entryHost: event.host,
     entrySession: event.session,
@@ -101,6 +102,9 @@ function TranscriptText({ event, selection, query, reloadSummary }: TranscriptRe
     (page) => page.events
   );
   const stale = isStaleGeneration(read.error);
+  useEffect(() => {
+    if (stale) reloadSummary();
+  }, [stale, reloadSummary]);
   const rows = read.data?.pages.flatMap((page) => page.events.rows) ?? [];
   return (
     <div className="agent-work-excerpts">
@@ -297,6 +301,9 @@ export function Evidence({
     (value) => value.events
   );
   const stale = isStaleGeneration(pages.error);
+  useEffect(() => {
+    if (stale) reloadSummary();
+  }, [stale, reloadSummary]);
   const rows = pages.data?.pages.flatMap((page) => page.events.rows) ?? [];
   const headingId = `${evidenceId(section)}-heading`;
   const heading = useRef<HTMLHeadingElement>(null);

@@ -45,7 +45,7 @@ import {
 } from "./window";
 
 export type Focus = Omit<WorkSummary["focus"], "label">;
-export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock" | "availability"> &
+export type EventSummary = Omit<WorkSummary, "receipt" | "checkpoint" | "focus" | "modelClock" | "availability"> &
   Required<
     Pick<WorkSummary, "waitingCommands" | "commandGroups" | "subagentUsage" | "compactionUsage">
   > & {
@@ -443,6 +443,7 @@ export function eventPosition(row: GroupRow): EventPosition {
 
 export class AgentWorkRead {
   readonly receipt: Receipt;
+  readonly checkpoint: string | null;
   readonly focus: WorkSummary["focus"];
   readonly snapshot: SelectionRead;
   readonly gaps: readonly Window[];
@@ -464,6 +465,9 @@ export class AgentWorkRead {
     const generation = snapshot.receipt.generation;
     const preparation = surfacePreparation(db, agentWorkSurface);
     const behind = preparation !== null && preparation.generation !== generation;
+    this.checkpoint = preparation && !behind
+      ? preparation.completeFrom === null ? "complete" : String(preparation.completeFrom)
+      : null;
     if (!hasSessionSpans(db, generation)) {
       throw new HttpError(503, "unavailable", "Agent work needs the next data refresh.", 5);
     }
@@ -646,6 +650,7 @@ export class AgentWorkRead {
     );
     return {
       receipt: { ...this.receipt, coverage },
+      checkpoint: this.checkpoint ?? undefined,
       focus: this.focus,
       ...summary,
       messageBuckets,

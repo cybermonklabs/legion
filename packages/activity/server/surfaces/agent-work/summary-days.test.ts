@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
-import { migrate, openModel } from "../../model";
+import { migrate, openModel, surfacePreparation } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { registerSurfaces } from "../../surface-registry";
 import * as timeline from "../timeline";
 import type { WorkSummary } from "./contract";
 import { migrations, refresh, routes } from "./index";
@@ -310,6 +311,9 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
     } else if (sql.includes("FROM events.session_batches AS b") && updated) {
       yield decode({ host: local, sessionId: "shared" });
       yield decode({ host: remote, sessionId: child });
+    } else if (updated && sql.includes("SELECT DISTINCT host, sessionId FROM (") &&
+      sql.includes("FROM transcripts.resets FINAL")) {
+      yield decode({ host: remote, sessionId: child });
     } else if (sql.includes("AS launchTouched") && includes(local, "shared")) {
       const at = second + 7 * hour;
       yield decode({
@@ -343,12 +347,19 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
       }
     }
   };
-  const model = openModel(":memory:", [...migrations, ...timeline.migrations]);
+  const model = registerSurfaces([{ migrations, refresh, routes }, timeline], warmStore).openWriter(":memory:");
   try {
-    const steps = refresh(warmStore);
     const signal = new AbortController().signal;
     const handle = createHandler(routes({ model, sources: warmSources, store }));
-    await model.refresh(warmSources, { from: start, to: end, observedAt: end }, signal, steps);
+    await model.refresh(warmSources, { from: start, to: end, observedAt: end }, signal);
+    while (true) {
+      const completeFrom = surfacePreparation(model.db, "agent-work")?.completeFrom;
+      if (completeFrom === null) break;
+      if (completeFrom === undefined) throw new Error("The foreground did not publish Agent work.");
+      await model.fillHistory(Date.now() + 60_000, signal);
+      const next = surfacePreparation(model.db, "agent-work")?.completeFrom;
+      expect(next === null || (next !== undefined && next < completeFrom)).toBe(true);
+    }
     const before = await summary(handle);
     expect(before.totals).toMatchObject({ subagents: 1, compactions: 6, commands: 8 });
     expect(before.subagentUsage?.top).toEqual([{ name: "Reviewer", count: 1 }]);
@@ -368,20 +379,21 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
     const { id } = await model.refresh(
       warmSources,
       { from: start, to: end, observedAt: end + 1 },
-      signal,
-      steps
+      signal
     );
-    const after = await summary(handle);
-    expect(after.receipt.generation).toBe(id);
-    expect(after.totals).toMatchObject({ subagents: 1, compactions: 11, commands: 5 });
-    expect(after.subagentUsage?.top).toEqual([{ name: "Planner", count: 1 }]);
-    expect(after.compactionUsage).toMatchObject({ sessions: 2, median: 5.5, max: 7 });
+    expect((await summary(handle)).totals.subagents).toBe(0);
     expect(
       model.db
         .query(`SELECT 1 FROM temp.agent_work_refresh_quarters
         WHERE (host = ?1 AND session_id = 'shared') OR (host = ?2 AND session_id = 'fifth')`)
         .get(remote, local)
     ).toBeNull();
+    await model.fillHistory(Date.now() + 60_000, signal);
+    const after = await summary(handle);
+    expect(after.receipt.generation).toBe(id);
+    expect(after.totals).toMatchObject({ subagents: 1, compactions: 11, commands: 5 });
+    expect(after.subagentUsage?.top).toEqual([{ name: "Planner", count: 1 }]);
+    expect(after.compactionUsage).toMatchObject({ sessions: 2, median: 5.5, max: 7 });
     expect(
       model.db
         .query(`SELECT launch_roles, command_starts, compactions FROM agent_work_summary_days

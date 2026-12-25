@@ -5,6 +5,7 @@ import { type Model, migrate, openModel } from "../../model";
 import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { MembershipRecord, Sources } from "../../sources/types";
+import { registerSurfaces } from "../../surface-registry";
 import * as timeline from "../timeline";
 import type { WorkEvent, WorkSummary } from "./contract";
 import * as agentWork from "./index";
@@ -1233,6 +1234,7 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
     async *changedSessions() {},
   };
   const reader: StoreReader = async function* (sql, params, decode) {
+    if (q(2) < Number(params.from) || q(2) >= Number(params.to)) return;
     if (params.sessions === undefined && sql.includes("FROM transcripts.tool_calls")) {
       for (const { session } of sessions) yield decode({ host, sessionId: session });
       return;
@@ -1258,9 +1260,8 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
       });
     }
   };
-  const model = openModel(":memory:", agentWork.migrations);
+  const model = registerSurfaces([agentWork], reader).openWriter(":memory:");
   try {
-    const [step] = agentWork.refresh(reader);
     const signal = new AbortController().signal;
     const cellRows = model.db.query(`SELECT * FROM agent_work_summary_cells
       WHERE scope_kind IN ('all', 'issue') ORDER BY scope_kind, scope_id, bucket_at, kind, name`);
@@ -1269,7 +1270,8 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
     const factRows = model.db.query(
       "SELECT * FROM agent_work_activity ORDER BY host, session_id, bucket_at, kind, name"
     );
-    await model.refresh(reassigned, { from, to, observedAt: to }, signal, [step]);
+    await model.refresh(reassigned, { from, to, observedAt: to }, signal);
+    await model.fillHistory(Date.now() + 60_000, signal);
     const originalFacts = factRows.all();
     const originalIssueAndAll = cellRows.all();
     expect(originalFacts).toHaveLength(3);
@@ -1299,7 +1301,7 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
     expect(cellRows.all()).toEqual(originalIssueAndAll);
 
     movedProject = "OTHER";
-    await model.refresh(reassigned, { from, to, observedAt: to + 1 }, signal, [step]);
+    await model.refresh(reassigned, { from, to, observedAt: to + 1 }, signal);
     expect(model.db.query("SELECT * FROM temp.agent_work_refresh_sessions").all()).toEqual([]);
     expect(model.db.query("SELECT * FROM temp.agent_work_refresh_quarters").all()).toEqual([]);
     expect(factReads).toBe(1);
