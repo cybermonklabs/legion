@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -87,6 +88,12 @@ func (r *backfillRig) storeReceipt(sha string) {
 		r.t.Fatalf("publish the receipt of %s on %s: ack=%+v, err=%v", delivery, cievidence.ReceiptsStream, ack, err)
 	}
 	r.awaitCIAck(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, ack.Sequence)
+	testwait.Until(r.t, "the receipt intake's position to reach the stored receipt", func() (int64, bool) {
+		var applied int64
+		err := r.db.Pool.QueryRow(context.Background(), `select last_applied_seq from ci_event_positions where durable = $1 and worker = 0`,
+			cievidence.ReceiptsDurable).Scan(&applied)
+		return applied, err == nil && applied >= int64(ack.Sequence)
+	})
 }
 
 func (r *backfillRig) proveReceiptCoverage() {
