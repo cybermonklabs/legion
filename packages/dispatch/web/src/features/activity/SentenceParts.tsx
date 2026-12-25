@@ -80,7 +80,6 @@ export function SentenceParts({
   const drawn = parts.map((part, index) => {
     if (isProse(part)) {
       return (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
         <Fragment key={index}>
           {oneLine ? (
             <MarkdownPreview
@@ -114,7 +113,6 @@ export function SentenceParts({
       />
     );
     return (
-      // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
       <Fragment key={index}>
         {clamped && typeof part === "string" ? (
           <span className="whitespace-pre-wrap">{words}</span>

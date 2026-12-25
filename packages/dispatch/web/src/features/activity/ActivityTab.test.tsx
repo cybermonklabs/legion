@@ -89,8 +89,45 @@ test("ActivityTab lists the issue's events under its own label and writes no rea
   }
 });
 
-test("ActivityTab's Load older fetches the page before the oldest event it holds", async () => {
+test("ActivityTab mounts one window of its events, and Load older fetches the page before the oldest it holds", async () => {
   const user = userEvent.setup();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    calls.push(options ?? {});
+    return options?.before === undefined ? firstPage : [message(0)];
+  });
+  const layout = installRowLayout();
+  const view = renderTab({});
+
+  try {
+    const list = await screen.findByRole("list", { name: "Issue activity" });
+    await waitFor(() =>
+      expect(within(list).getAllByText("sent a message").length).toBeGreaterThan(0)
+    );
+    const drawn = within(list).getAllByText("sent a message").length;
+    expect(drawn, "the list mounts every event it holds").toBeLessThan(100);
+    expect(calls, "the window read the next page before the reader reached it").toHaveLength(1);
+
+    await user.click(await screen.findByRole("button", { name: "Load older" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ before: 1, limit: 200 });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Load older" }),
+        "the older page never landed"
+      ).toBeNull()
+    );
+    expect(within(list).getAllByText("sent a message").length).toBe(drawn);
+  } finally {
+    view.unmount();
+    layout.restore();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("ActivityTab reads the page before its oldest event once, when the window draws that event", async () => {
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
   const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
@@ -100,16 +137,13 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
   const view = renderTab({});
 
   try {
-    await screen.findByRole("list", { name: "Issue activity" });
-    await user.click(await screen.findByRole("button", { name: "Load older" }));
-
+    const list = await screen.findByRole("list", { name: "Issue activity" });
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ before: 1, limit: 200 });
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("list", { name: "Issue activity" })).getAllByText("sent a message")
-      ).toHaveLength(201)
-    );
+    await waitFor(() => expect(list.querySelector('[data-event-seq="0"]')).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+    expect(list.querySelector("[data-event-seq]")?.getAttribute("aria-setsize")).toBe("-1");
+    expect(calls).toHaveLength(2);
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
@@ -215,6 +249,13 @@ function installRowLayout(): { restore: () => void } {
   const point = spyOn(document, "elementFromPoint").mockImplementation(
     (_x, y) => rows()[Math.floor((window.scrollY + y - LIST_TOP) / ROW_HEIGHT)] ?? null
   );
+  const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getBoundingClientRect().height;
+    },
+  });
   const originalScrollBy = window.scrollBy;
   window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
     const top = typeof x === "number" ? y : x.top;
@@ -224,6 +265,11 @@ function installRowLayout(): { restore: () => void } {
     restore: () => {
       rect.mockRestore();
       point.mockRestore();
+      if (offsetHeight === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      } else {
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
+      }
       window.scrollBy = originalScrollBy;
     },
   };

@@ -16,8 +16,11 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { describeFocus, frameAndTask } from "./focus";
 import { expectNoneOf } from "./none-of";
 import { sql } from "./psql";
+import { expectMountedRows, mountedKeys, readsOf, WINDOW_VIEWPORT } from "./row-window";
+import { tenAtATime } from "./scale-seed";
 import { setEventCreatedAt, sqlLiteral } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -402,6 +405,91 @@ test("an Activity row whose comment event carried the body in part links to the 
     await expect(page).toHaveURL(
       new RegExp(`/issues/${issue.key}/comments/${comment.id}(\\?|#|$)`)
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+const EVENT_ROWS = { key: "data-event-seq", rows: "[data-event-seq]" };
+
+const EVENT_ROW_FLOOR_PX = 20;
+
+const OVERSCAN = 12;
+
+const MOST_EVENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / EVENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
+
+// SLOW(>=2s): 650 comments seeded through the API, three pages of events scrolled through,
+// and a Tab walk across the window's edge.
+test("Activity mounts one window of 650 events and reads the next page only at the end", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A long history" });
+  await tenAtATime(650, (index) => createComment(issue.key, { body: `Note ${index + 1}.` }, agent));
+  const [newest] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  expect(newest?.seq, "the seed wrote 650 events").toBeGreaterThan(650);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(WINDOW_VIEWPORT);
+    const order: string[] = [];
+    const eventPage = (url: URL) =>
+      url.pathname === `/api/v1/issues/${issue.key}/events` &&
+      url.searchParams.get("limit") === "200";
+    page.on("response", async (response) => {
+      if (response.request().method() !== "GET" || !eventPage(new URL(response.url()))) return;
+      const events = (await response.json()) as { seq: number }[];
+      order.push(...events.map((event) => String(event.seq)));
+    });
+    const reads = readsOf(
+      page,
+      (request) => request.method() === "GET" && eventPage(new URL(request.url()))
+    );
+    await page.goto(`/issues/${issue.key}/activity`);
+    const list = page.getByRole("list", { name: "Issue activity" });
+    await expect(list.locator(EVENT_ROWS.rows).first()).toBeVisible();
+    await expect.poll(() => order.length).toBe(200);
+    const bounds = { ...EVENT_ROWS, max: MOST_EVENT_ROWS, order };
+    const opened = await expectMountedRows(page, bounds);
+    expect(reads, "a page was read before the reader reached the end").toHaveLength(1);
+
+    for (const pages of [2, 3]) {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect.poll(() => reads.length).toBe(pages);
+      await expect.poll(() => order.length).toBe(pages * 200);
+      await expectMountedRows(page, bounds);
+    }
+    await expect(list.locator(`[data-event-seq="${order[0]}"]`)).toHaveCount(0);
+    await expect(list.locator(`[data-event-seq="${order.at(-1)}"]`)).toBeInViewport();
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const first = list.locator(`[data-event-seq="${order[0]}"]`);
+    await first.getByRole("button", { name: "Pin" }).focus();
+    let landed: string | null = null;
+    for (let press = 0; press < 400 && landed === null; press += 1) {
+      await page.keyboard.press("Tab");
+      const seq = await page.evaluate(
+        () =>
+          document.activeElement?.closest("[data-event-seq]")?.getAttribute("data-event-seq") ??
+          null
+      );
+      if (seq === null) throw new Error(`Tab left the list at ${await describeFocus(page)}`);
+      if (!opened.includes(seq)) landed = seq;
+    }
+    expect(landed, "Tab never reached a row the window had not mounted").not.toBeNull();
+    await expectMountedRows(page, bounds);
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await first.getByRole("button", { name: "Pin" }).focus();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+    await expect(first).toHaveCount(0);
+    await expect(list, "the focus left the list when its row left the window").toBeFocused();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(first).toBeFocused();
+    await frameAndTask(page);
+    expect(await mountedKeys(page, EVENT_ROWS)).toContain(order[0]);
   } finally {
     await alice.close();
   }

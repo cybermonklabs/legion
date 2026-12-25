@@ -6,6 +6,7 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -21,11 +22,75 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
-import { buildActivityItems, dateKey } from "./activity-model";
+import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
+
+const EVENT_ROW_PX = 24;
+
+const DIVIDER_ROW_PX = 32;
 
 interface ActivityTabProps {
   issueKey: string;
   state: UserState | undefined;
+}
+
+function ActivityDivider({ children, unread }: { children: string; unread: boolean }): ReactNode {
+  return (
+    <li
+      aria-label={children}
+      className={`flex items-center gap-3 py-2 text-xs font-semibold ${
+        unread ? linkText : textMutedOnCanvas
+      }`}
+      {...useWindowRow()}
+    >
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+      {children}
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+    </li>
+  );
+}
+
+function ActivityRow({
+  author,
+  first,
+  issueKey,
+  item,
+  onPin,
+  pinned,
+}: {
+  author: string;
+  first: boolean;
+  issueKey: string;
+  item: Extract<ActivityItem, { kind: "event" }>;
+  onPin: () => void;
+  pinned: boolean;
+}): ReactNode {
+  return (
+    <li
+      className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
+      data-event-seq={item.seq}
+      {...useWindowRow()}
+    >
+      <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
+        <span className="min-w-0 truncate font-medium" title={author}>
+          <AgentName actor={item.author} inline />
+        </span>
+        <span aria-hidden="true">·</span>
+        <Timestamp at={item.at} />
+      </span>
+      <span
+        className="min-w-48 flex-1 break-words"
+        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
+      >
+        <ActivityLine
+          description={item.description}
+          event={item.event}
+          issueKey={issueKey}
+          oneLine
+        />
+      </span>
+      <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+    </li>
+  );
 }
 
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
@@ -83,62 +148,40 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       item="data-event-seq"
       label="Activity"
     >
-      <ol aria-label="Issue activity" className="flex flex-col gap-1">
-        {items.map((item) => {
-          if (item.kind === "day-divider" || item.kind === "unread-divider") {
-            const label = item.kind === "day-divider" ? item.label : "New since you last read";
-            return (
-              <li
-                aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold ${
-                  item.kind === "unread-divider" ? linkText : textMutedOnCanvas
-                }`}
-                key={item.id}
-              >
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-                {label}
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-              </li>
-            );
-          }
-
-          const author = agentText.label(item.author);
-          const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
-          return (
-            <li
-              className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
-              data-event-seq={item.seq}
-              key={item.id}
-            >
-              {}
-              <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
-                <span className="min-w-0 truncate font-medium" title={author}>
-                  <AgentName actor={item.author} inline />
-                </span>
-                <span aria-hidden="true">·</span>
-                <Timestamp at={item.at} />
-              </span>
-              <span
-                className="min-w-48 flex-1 break-words"
-                {...{ elementtiming: item.id === firstRow ? "issue-panel-content" : undefined }}
-              >
-                <ActivityLine
-                  description={item.description}
-                  event={item.event}
-                  issueKey={issueKey}
-                  oneLine
-                />
-              </span>
-              <PinButton
-                label={pinned ? "Unpin" : "Pin"}
-                onClick={() => togglePin(item.event.id)}
-                pinned={pinned}
-                quiet
-              />
-            </li>
-          );
-        })}
-      </ol>
+      <RowWindow
+        after={{
+          load: () => void log.fetchNextPage(),
+          state: !log.hasNextPage
+            ? "end"
+            : log.isFetchingNextPage
+              ? "loading"
+              : log.isFetchNextPageError
+                ? "failed"
+                : "more",
+        }}
+        as="ol"
+        estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
+        gap={4}
+        label="Issue activity"
+        renderRow={(item) =>
+          item.kind === "event" ? (
+            <ActivityRow
+              author={agentText.label(item.author)}
+              first={item.id === firstRow}
+              issueKey={issueKey}
+              item={item}
+              onPin={() => togglePin(item.event.id)}
+              pinned={isPinnedEvent(issueState.dismissed ?? [], item.event.id)}
+            />
+          ) : (
+            <ActivityDivider unread={item.kind === "unread-divider"}>
+              {item.kind === "day-divider" ? item.label : "New since you last read"}
+            </ActivityDivider>
+          )
+        }
+        rowKey={(item) => item.id}
+        rows={items}
+      />
       {items.length === 0 ? (
         <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
           No activity yet.
