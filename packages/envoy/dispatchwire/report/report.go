@@ -11,31 +11,58 @@ import (
 )
 
 const (
-	Accepted = "accepted"
-	Applied  = "applied"
-	Returned = "returned"
-	Event    = "workflow.report.accepted"
+	Accepted         = "accepted"
+	Applied          = "applied"
+	Returned         = "returned"
+	Historical       = "historical"
+	Event            = "workflow.report.accepted"
+	TaskChangedEvent = "workflow.task.changed"
 )
 
 type Facts struct {
-	Summary     string   `json:"summary" required:"true"`
-	Verdict     string   `json:"verdict,omitempty"`
-	Commit      string   `json:"commit,omitempty"`
-	Body        string   `json:"body"`
-	ReturnTo    *int     `json:"return_to,omitempty"`
-	FailedTasks []string `json:"failed_tasks,omitempty"`
+	Summary     string             `json:"summary" required:"true"`
+	Verdict     string             `json:"verdict,omitempty"`
+	Commit      string             `json:"commit,omitempty"`
+	Body        string             `json:"body"`
+	ReturnTo    *int               `json:"return_to,omitempty"`
+	FailedTasks []string           `json:"failed_tasks,omitempty"`
+	PullRequest *ResultPullRequest `json:"pull_request,omitempty"`
+}
+
+type ResultPullRequest struct {
+	Repository string `json:"repository" required:"true"`
+	Number     int    `json:"number" required:"true" minimum:"1"`
 }
 
 func (f Facts) SameAs(other Facts) bool {
 	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
 		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
-		(f.ReturnTo == other.ReturnTo || f.ReturnTo != nil && other.ReturnTo != nil && *f.ReturnTo == *other.ReturnTo)
+		(f.ReturnTo == other.ReturnTo || f.ReturnTo != nil && other.ReturnTo != nil && *f.ReturnTo == *other.ReturnTo) &&
+		(f.PullRequest == other.PullRequest || f.PullRequest != nil && other.PullRequest != nil && *f.PullRequest == *other.PullRequest)
 }
 
 type Binding struct {
-	Session   string `json:"session" required:"true"`
-	Start     int64  `json:"start" required:"true" minimum:"1"`
-	BindingID string `json:"binding_id" required:"true"`
+	Session           string `json:"session,omitempty"`
+	Start             int64  `json:"start,omitempty" minimum:"1"`
+	BindingID         string `json:"binding_id" required:"true"`
+	TeamRun           string `json:"team_run,omitempty"`
+	AgentKey          string `json:"agent_key,omitempty"`
+	Repository        string `json:"repository,omitempty"`
+	Revision          string `json:"revision,omitempty"`
+	PullRequest       int    `json:"pull_request,omitempty"`
+	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
+}
+
+type Placement struct {
+	Workspace   string `json:"workspace" enum:"issue,worktree,pod"`
+	PlaceKey    string `json:"place_key"`
+	Repository  string `json:"repository,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	PullRequest int    `json:"pull_request,omitempty"`
+}
+
+type Confirmation struct {
+	Placement *Placement `json:"placement,omitempty"`
 }
 
 type Submission struct {
@@ -54,7 +81,7 @@ type Receipt struct {
 	Session        string `json:"session"`
 	HandoffID      string `json:"handoff_id,omitempty"`
 	HandoffVersion int    `json:"handoff_version,omitempty"`
-	Status         string `json:"status" enum:"accepted,returned,applied"`
+	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
 	Facts
 }
@@ -71,6 +98,10 @@ type Retirement struct {
 type Wake struct {
 	Run     string `json:"run"`
 	Receipt string `json:"receipt"`
+}
+
+type TaskChanged struct {
+	Task string `json:"task"`
 }
 
 type Refusal struct {

@@ -1,0 +1,99 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_serial": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "decision": {
+      "type": "string"
+    },
+    "definition": {
+      "$ref": "#/components/schemas/AttemptPlanTask"
+    },
+    "delivered": {
+      "type": "boolean"
+    },
+    "findings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fix_check": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "independent_for": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/components/schemas/AttemptInput"
+      },
+      "type": "array"
+    },
+    "launches": {
+      "items": {
+        "$ref": "#/components/schemas/AttemptLaunch"
+      },
+      "type": "array"
+    },
+    "pass_stands": {
+      "type": "boolean"
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "plan_version": {
+      "type": "integer"
+    },
+    "previous_attempt": {
+      "type": "string"
+    },
+    "report": {
+      "$ref": "#/components/schemas/Receipt"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "step": {
+      "$ref": "#/components/schemas/StepRecord"
+    },
+    "task": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "team_project": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "task",
+    "task_key",
+    "definition",
+    "inputs",
+    "launches",
+    "current",
+    "pass_stands",
+    "delivered",
+    "independent_for",
+    "findings"
+  ],
+  "type": "object"
+}

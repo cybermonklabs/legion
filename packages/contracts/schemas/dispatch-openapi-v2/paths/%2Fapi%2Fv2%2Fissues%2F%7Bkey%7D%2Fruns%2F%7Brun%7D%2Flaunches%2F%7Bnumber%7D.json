@@ -1,6 +1,128 @@
 {
+  "get": {
+    "description": "Check whether the task's current confirmed launch may receive its work. The caller's credential must prove the exact bound worker session.",
+    "operationId": "getApiV2IssuesByKeyRunsByRunLaunchesByNumber",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "run",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "number",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "task",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskLaunchEligibility"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-cli": {
+      "no_command": "program-only:task-workflow"
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
+      "RUN_REPORT_INPUT": 400,
+      "RUN_REPORT_NOT_FOUND": 404,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  },
   "put": {
-    "description": "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. The launch number starts at 1 and increases within a run; start increases across runs of the slot. The same binding can be replayed. A superseded, retired or ended launch cannot be restored. A downgrade seal refuses the first bind of that exact launch. Answers {}.",
+    "description": "Confirm the current task attempt's launch for its team, or bind a projected step run. Only the issue's proven daemon writes it. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A downgrade seal refuses the first bind of that exact launch.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -62,13 +184,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "additionalProperties": false,
-              "properties": {
-                "write_recipients": {
-                  "$ref": "#/components/schemas/WriteRecipients"
-                }
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/Confirmation"
             }
           }
         }

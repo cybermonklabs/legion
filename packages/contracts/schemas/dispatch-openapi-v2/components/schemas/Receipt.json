@@ -29,6 +29,9 @@
       "minimum": 0,
       "type": "integer"
     },
+    "pull_request": {
+      "$ref": "#/components/schemas/ResultPullRequest"
+    },
     "reason": {
       "type": "string"
     },
@@ -45,7 +48,8 @@
       "enum": [
         "accepted",
         "returned",
-        "applied"
+        "applied",
+        "historical"
       ],
       "type": "string"
     },

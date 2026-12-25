@@ -3,11 +3,15 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -129,6 +133,93 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 }
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
+
+type sightRunReport struct {
+	worker, outsider tourCaller
+	receipt          report.Receipt
+}
+
+const sightReportTask = "report-work"
+
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenRunReport) }
+
+func seedHiddenRunReport(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	rig := taskWorkflowRig{
+		routeTour: tour,
+		issue:     tourIssue{Key: f.hidden.issue},
+		daemon:    outageByItsDaemon(t, tour, f.hidden.key, nil).As,
+	}
+	wantStatus(t, "select a task plan after HIDDEN's legacy plan", rig.call(t, http.MethodPut,
+		"/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+			"source": "default", "generation": 2,
+			"tasks": []map[string]any{{"id": sightReportTask, "role": "implementer"}},
+		}), http.StatusOK)
+	team := uuid.NewString()
+	run := rig.take(t, sightReportTask, team)
+	worker := rig.worker(t, "session-of-HIDDEN-report")
+	binding := rig.confirm(t, run, team, worker)
+	facts := report.Facts{Summary: "Report on HIDDEN's work", Commit: taskWorkflowHead, Body: "{}"}
+	accepted := decodeBody[report.Receipt](t, wantStatus(t, "submit HIDDEN's task report",
+		rig.submit(t, run, binding, worker, facts), http.StatusOK))
+	if accepted.ID == "" || accepted.Issue != f.hidden.issue || accepted.Run != run || accepted.Launch != 1 ||
+		accepted.Session != worker.Token || accepted.Status != report.Accepted || !reflect.DeepEqual(accepted.Facts, facts) {
+		t.Fatalf("HIDDEN's report submission returned %+v, want the bound task's accepted receipt with %+v", accepted, facts)
+	}
+
+	const outsiderSession = "session-of-outsider-report"
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Session, answer.Projects = sightOutsider, outsiderSession, []string{f.hidden.key}
+	tour.brokerSays(outsiderSession, answer)
+	f.runReport = sightRunReport{worker: worker, outsider: tourCaller{Token: outsiderSession, Broker: caller}, receipt: accepted}
+}
+
+func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route apiRoute) (matched, witnessed bool) {
+	t.Helper()
+	const run = "/api/v2/issues/{key}/runs/{run}"
+	seed := f.runReport
+	request := tourRequest{Path: map[string]string{"run": seed.receipt.Run}}
+	switch route.Pattern {
+	case run + "/launches/{number}":
+		request.Path["number"] = "1"
+		request.Query = url.Values{"task": {sightReportTask}}
+	case run + "/report":
+	case run + "/reports/{receipt}":
+		request.Path["receipt"] = seed.receipt.ID
+	default:
+		return false, false
+	}
+
+	read := func(issue string, caller tourCaller) *httptest.ResponseRecorder {
+		request.Path["key"], request.As = issue, caller
+		return tour.send(t, route, request, "")
+	}
+	visible := read(f.hidden.issue, seed.worker)
+	empty := read(f.empty.issue, seed.worker)
+	hidden := read(f.hidden.issue, seed.outsider)
+	missing := read(sightHidden+"-1999999999", seed.outsider)
+	if !refusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+		!sightSameHeaders(hidden.Header(), sightCall{}, missing.Header(), sightCall{}) {
+		t.Errorf("GET %s as the proven outsider: HIDDEN %d %v %s, missing issue %d %v %s; want the same issue 404",
+			route.Pattern, hidden.Code, hidden.Header(), hidden.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+	}
+	if visible.Code != http.StatusOK || empty.Code != http.StatusNotFound || gateRefusalOf(empty).Code != apicode.RunReportMissing.Name() {
+		t.Errorf("GET %s as the proven worker: HIDDEN %d %s, EMPTY %d %s; want 200 and 404 %s",
+			route.Pattern, visible.Code, visible.Body.String(), empty.Code, empty.Body.String(), apicode.RunReportMissing.Name())
+		return true, false
+	}
+	if request.Query != nil {
+		if got := decodeBody[taskLaunchEligibility](t, visible); !got.Eligible {
+			t.Errorf("GET %s returned %s, want the bound launch to be eligible", route.Pattern, visible.Body.String())
+			return true, false
+		}
+	} else if got := decodeBody[report.Receipt](t, visible); !reflect.DeepEqual(got, seed.receipt) {
+		t.Errorf("GET %s returned %+v, want HIDDEN's exact receipt %+v", route.Pattern, got, seed.receipt)
+		return true, false
+	}
+	return true, true
+}
 
 const (
 	sightSnippetRepository = "example-org/hidden-snippets"

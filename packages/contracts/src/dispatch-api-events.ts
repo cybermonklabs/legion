@@ -128,12 +128,23 @@ export const PlanRecordSchema = z.object({
   issue: z.string(),
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
+  plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
   tasks: z.array(
     z.object({
       id: z.string(),
-      steps: z.array(z.string()),
+      block_id: z.string().optional(),
+      steps: z.array(z.string()).optional(),
+      role: z.string().optional(),
+      type: z.string().optional(),
+      agent: z.string().optional(),
+      model: z.string().optional(),
+      attests: z.array(z.string()).optional(),
+      workspace: z.enum(["issue", "worktree", "pod"]).optional(),
+      merges: z.boolean().optional(),
+      repository: z.string().optional(),
+      pull_request: z.number().int().positive().optional(),
       needs: z.array(z.string()).nullable(),
       attesters: z
         .array(z.object({ task: z.string(), place: z.number().int().positive() }))
@@ -319,6 +330,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "plan.recorded";
       readonly payload: PlanRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.changed";
+      readonly payload: { readonly task: string };
     })
   | (DispatchEventBase & {
       readonly type: "artifact.created";
