@@ -417,6 +417,43 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+Each `issue.created`, `issue.updated` and `issue.closed` payload, each issue read
+(`GET /api/v1/issues/<KEY>`, `GET /api/v2/issues/<KEY>`) and each row of the issue list carry
+`unmet_blockers`, the sorted keys of the issue's `blocked_by` issues that are not `done` (`[]` when
+none is), and `eligible`, which is true exactly when that list is empty. Dispatch computes both in
+the statement that writes the event or answers the read, so an event carries them as they stand
+after the write it reports, and a change of the issue's own `blocked_by` moves them in its own
+`issue.updated`. A move of an issue's status to or from `done`, the reopen of a closed issue above a
+reopened one included, appends in the same transaction one `issue.eligibility_changed` on each
+issue it blocks that is not `done`, on that issue's topic: `{key, eligible, unmet_blockers}` as
+they stand after the move. A blocker key of a project that a session cannot see is not in the
+`unmet_blockers` it receives, as it is not in `blocked_by`, and `eligible` is not changed. An event
+written before these fields existed carries neither.
+
+The Legion daemon's publication of an issue's role holders
+(`PUT /api/v2/issues/<KEY>/role-holder-session-set`) can name `failures`, the failed or
+unproductive exits of the issue's agents. In the transaction of the publication, Dispatch appends
+one `issue.role_failed` `{key, id, role, session, cause, at}` for each failure whose `id` no
+`issue.role_failed` of the issue names yet, so a failure sent again appends nothing.
+
+`issue.eligibility_changed` and `issue.role_failed` are quiet: they wake no route or claimant, and
+a session subscribed to the issue's topic is not shown them. The stream keeps them for the Legion
+daemon.
+
+A project's committed delivery-rank order is its issues whose status is not `done`, `triage`,
+`icebox` or `backlog`, in delivery-rank order: an issue's own rank is its board rank, then its
+creation time, then its key, and its rank is the highest of its own and the rank of each issue of
+any project that it blocks through unfinished `blocked_by` links. A write that changes the order of
+a project (a status move, a board move, a change of `blocked_by` links, a create with blockers, on
+an issue of the project or on an issue linked to one) advances the project's delivery-rank
+revision and appends, in its own transaction, one `project.updated` on the project, on the
+project's topic: the project row, `changed: ["rank_order"]` and
+`rank_order: {revision, keys}`, the order after the write. A write that leaves the order as it was
+last published appends none. The event is quiet, as the quiet `issue.updated` above is.
+`GET /api/v2/projects/<PROJECT>/rank-order` answers `{project, revision, keys}` computed at the
+read, so a reader that missed an event reads the order there. A `project.updated` of a release
+before this one carried `rank_order` as the name of a project setting, a string.
+
 Dispatch appends one `check.state_changed` on an issue each time the state of one of its
 `before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of

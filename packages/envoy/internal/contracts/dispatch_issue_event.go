@@ -92,7 +92,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 		nullKey("from")
 		nullKey("to")
 	}
-	for _, field := range [...]string{"ancestors", "blocked_by", "needs"} {
+	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
 	changed = redactEventReferences(payload, sees) || changed

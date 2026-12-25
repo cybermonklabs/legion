@@ -266,6 +266,7 @@ type lineHolds struct {
 	lifecycles   map[string]treelifecycle.Lifecycle
 	childWaits   map[string]record.ChildWait
 	startedWaits map[string]record.ChildWait
+	waits        map[string]record.StartedWait
 	inWorkflow   map[string]struct{}
 }
 
@@ -275,7 +276,7 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
 		holders: make(map[string]struct{}, len(slots)),
 		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
-		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
+		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, waits: facts.Waits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
 		if record.InWorkflow(issue) {
 			holds.inWorkflow[issue.Key] = struct{}{}
@@ -301,6 +302,9 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	}
 	if entry, waits := h.line[issue.Key]; waits {
 		return !entry.Holds
+	}
+	if h.holdsThroughIssueWait(issue) {
+		return true
 	}
 	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
 	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
@@ -335,9 +339,13 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		if len(open) == 0 {
 			return false
 		}
+	} else if entry, stands := h.line[issue.Key]; stands {
+		if entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && !entry.Blocked && entry.WaitingOn == "" {
+			return false
+		}
+		open = h.childWaits[issue.Key].Open
 	} else {
-		entry, stands := h.line[issue.Key]
-		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
+		if !h.holdsThroughIssueWait(issue) {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
@@ -349,6 +357,14 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 	}
 	return true
+}
+
+func (h lineHolds) holdsThroughIssueWait(issue record.Issue) bool {
+	if _, holds := h.holders[issue.Key]; !holds {
+		return false
+	}
+	wait, waits := h.waits[issue.Key]
+	return waits && (wait.Blocked || len(wait.Issues) > 0)
 }
 
 func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, holds lineHolds,

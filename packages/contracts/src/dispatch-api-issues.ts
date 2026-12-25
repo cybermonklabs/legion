@@ -56,6 +56,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
+  eligible: z.boolean().optional(),
+  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()
@@ -190,6 +192,31 @@ export const IssueRoleHoldersChangedEventPayloadSchema = z
 export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
+
+export const IssueEligibilityChangedEventPayloadSchema = z
+  .strictObject({
+    key: z.string(),
+    eligible: z.boolean(),
+    unmet_blockers: z.array(z.string()),
+  })
+  .readonly();
+
+export type IssueEligibilityChangedEventPayload = z.output<
+  typeof IssueEligibilityChangedEventPayloadSchema
+>;
+
+export const IssueRoleFailedEventPayloadSchema = z
+  .strictObject({
+    key: z.string(),
+    id: z.string(),
+    role: legionStepRole,
+    session: z.string(),
+    cause: z.string(),
+    at: z.iso.datetime({ offset: true }),
+  })
+  .readonly();
+
+export type IssueRoleFailedEventPayload = z.output<typeof IssueRoleFailedEventPayloadSchema>;
 
 export const IssueDeployedEventPayloadSchema = z.strictObject({
   repo: z.string(),

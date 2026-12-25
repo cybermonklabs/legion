@@ -332,14 +332,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil {
-		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+	var wasDone bool
+	if dependencyWrite || input.Status != nil || input.Rank != nil {
+		if err := tx.QueryRow(ctx, `select project_key, status = 'done' from issues where key = $1`, key).Scan(&project, &wasDone); err != nil {
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
-		if dependencyWrite {
+		switch {
+		case dependencyWrite:
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
+				return issueWriteResult{}, err
+			}
+		case input.Status != nil:
+			if err := shareDeploymentIssueDependencies(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -403,9 +409,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	movesDone := input.Status != nil && closes != wasDone
+	if movesDone {
+		blocked, err := readDependents(ctx, tx, []string{key}, false)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, blocked...)
+	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, movesDone && !closes, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -787,6 +801,24 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, owner := range above.owners() {
 		addOwner(owner)
 	}
+	dependents, err := readDependents(ctx, tx, doneMovedKeys(before, statusChanged, status, above), true)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	for index := range dependents {
+		addOwner(&dependents[index])
+	}
+	var rankProjects []string
+	if statusChanged || input.Rank != nil || waitsProvided || linksMoved || len(above.moves) > 0 {
+		seeds := slices.Concat([]string{key}, before.BlockedBy, above.keys())
+		for _, position := range rankPlaced.Rewritten {
+			seeds = append(seeds, position.Key)
+		}
+		if rankProjects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
+			return issueWriteResult{}, err
+		}
+		owners = append(owners, rankOrderOwners(rankProjects, actor)...)
+	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 			return issueWriteResult{}, err
@@ -908,6 +940,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, aboveEvents...)
+	notices, err := s.queueEligibilityChangedEvents(ledger, actor, dependents)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	appended = append(appended, notices...)
+	orders, err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankProjects)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	appended = append(appended, orders...)
 	if parentChanged {
 		if before.Parent != nil {
 			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
@@ -1033,6 +1075,47 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
+}
+
+func doneMovedKeys(before model.Issue, statusChanged bool, status string, above reopenAbove) []string {
+	var moved []string
+	if statusChanged && (before.Status == "done") != (status == "done") {
+		moved = append(moved, before.Key)
+	}
+	for _, move := range above.moves {
+		if move.before.Status == "done" {
+			moved = append(moved, move.before.Key)
+		}
+	}
+	return moved
+}
+
+func readDependents(ctx context.Context, q queryer, blockers []string, openOnly bool) ([]string, error) {
+	if len(blockers) == 0 {
+		return nil, nil
+	}
+	var dependents []string
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}')
+		from issue_links l join issues dependent on dependent.key = l.issue_key
+		where l.kind = 'blocked_by' and l.target_key = any($1) and (not $2 or dependent.status <> 'done')
+	`, blockers, openOnly).Scan(&dependents); err != nil {
+		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
+	}
+	return dependents, nil
+}
+
+func (s *server) queueEligibilityChangedEvents(ledger *docs.Ledger, actor model.Actor, dependents []string) ([]*model.Event, error) {
+	appended := make([]*model.Event, 0, len(dependents))
+	for _, dependent := range dependents {
+		event, err := s.queueEvent(ledger, issueOwner(dependent).event(model.IssueEligibilityChangedEventType, actor,
+			model.IssueEligibilityChangedEventPayload{Key: dependent}))
+		if err != nil {
+			return nil, err
+		}
+		appended = append(appended, event)
+	}
+	return appended, nil
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)

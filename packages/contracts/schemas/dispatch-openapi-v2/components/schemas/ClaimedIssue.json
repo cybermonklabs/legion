@@ -72,6 +72,9 @@
         "string"
       ]
     },
+    "eligible": {
+      "type": "boolean"
+    },
     "external_links": {
       "items": {
         "$ref": "#/components/schemas/ExternalLink"
@@ -173,6 +176,12 @@
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

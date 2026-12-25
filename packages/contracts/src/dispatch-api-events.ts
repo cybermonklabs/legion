@@ -22,6 +22,7 @@ import type {
   ProjectAccessChangedEventPayload,
   ProjectCreatedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
+  ProjectRankOrderChange,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
@@ -48,10 +49,12 @@ import type {
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
+  IssueEligibilityChangedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
+  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
 } from "./dispatch-api-issues";
 import type {
@@ -197,7 +200,10 @@ export type DispatchEvent =
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
     })
-  | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.updated";
+      readonly payload: Project & ProjectRankOrderChange;
+    })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
       readonly payload: GitHubRepositoryInvalidatedPayload;
@@ -280,6 +286,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.role_failed";
+      readonly payload: IssueRoleFailedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.eligibility_changed";
+      readonly payload: IssueEligibilityChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";

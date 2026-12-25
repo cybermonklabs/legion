@@ -291,7 +291,6 @@ go_test(
         "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
-        "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

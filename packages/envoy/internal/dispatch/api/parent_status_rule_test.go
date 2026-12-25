@@ -587,7 +587,9 @@ var ruleStatusWriters = []struct {
 // as a reopen of it would: its closed_at is cleared, the ask its close withdrew is open again, and
 // its issue.updated (status in_progress, changed status and closed_at) commits in the one
 // transaction that wrote the reopened issue's own. The open issue above the closed ones keeps its
-// status and gets no event, and no link moves. Each writer of a status alone reopens them.
+// status and gets no event, and no link moves. An open issue blocked by a reopened ancestor is
+// told in that transaction that it waits on it again (issue.eligibility_changed). Each writer of a
+// status alone reopens them.
 func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -599,10 +601,12 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 			lower := rig.file(t, writer.name+": the closed lower issue", "in_progress", upper)
 			ask := createSessionAsk(t, rig.handler, lower, "Is the lower issue still needed?")
 			leaf := rig.file(t, writer.name+": the closed leaf", "done", lower)
+			waiting := rig.file(t, writer.name+": waits on the upper issue", "todo", "")
+			setBlockerLinks(t, rig.handler, waiting, upper)
 			setIssueStatus(t, rig.handler, lower, "done")
 			setIssueStatus(t, rig.handler, upper, "done")
 			seq := map[string]int{}
-			for _, key := range []string{leaf, lower, upper, top} {
+			for _, key := range []string{leaf, lower, upper, top, waiting} {
 				seq[key] = issueLastSeq(t, rig.database, key)
 			}
 			write := writer.write(leaf, "backlog")
@@ -646,6 +650,15 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 					t.Errorf("the issue.updated of %s was written by transaction %s, and %s's by %s: want one transaction",
 						key, events[0].xmin, leaf, written[leaf][0].xmin)
 				}
+			}
+			notices := eventsAfterSeq(t, rig.database, waiting, seq[waiting])
+			if len(notices) != 1 || notices[0].Type != "issue.eligibility_changed" || notices[0].Payload.Eligible == nil ||
+				*notices[0].Payload.Eligible || !slices.Equal(notices[0].Payload.UnmetBlockers, []string{upper}) {
+				t.Errorf("the reopen of %s appended %+v on %s, which waits on it, want one issue.eligibility_changed: not eligible, waiting on %s",
+					upper, notices, waiting, upper)
+			} else if len(written[leaf]) == 1 && notices[0].Xmin != written[leaf][0].xmin {
+				t.Errorf("the notice on %s was written by transaction %s, and %s's issue.updated by %s: want one transaction",
+					waiting, notices[0].Xmin, leaf, written[leaf][0].xmin)
 			}
 		})
 	}

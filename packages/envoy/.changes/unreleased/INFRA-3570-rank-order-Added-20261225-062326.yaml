@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  Dispatch publishes each project's committed delivery-rank order: a write that changes it advances
+  the project's delivery-rank revision and appends a quiet `project.updated` whose `changed` is
+  `[rank_order]` and whose `rank_order` is `{revision, keys}`, and `GET
+  /api/v2/projects/{key}/rank-order` answers the order and revision at the read.
+time: 2026-12-25T06:23:26Z
+custom:
+  Issue: INFRA-3570

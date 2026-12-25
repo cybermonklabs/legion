@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  `project.updated` may carry `changed: ["rank_order"]` and `rank_order` (`ProjectRankOrderSchema
+  {revision, keys}`, `ProjectRankOrderChange`), the project's committed delivery-rank order, and the
+  Dispatch API documents `GET /api/v2/projects/{key}/rank-order`.
+time: 2026-12-25T06:23:26Z
+custom:
+  Issue: INFRA-3570

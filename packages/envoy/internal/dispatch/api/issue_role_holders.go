@@ -85,9 +85,23 @@ type issueRoleHolderSet struct {
 }
 
 type issueRoleHolderSetInput struct {
-	Holders *[]issueRoleHolderSetEntry `json:"holders" required:"true"`
-	Actor   *model.Actor               `json:"actor"`
+	Holders  *[]issueRoleHolderSetEntry `json:"holders" required:"true"`
+	Failures []issueRoleFailure         `json:"failures,omitempty"`
+	Actor    *model.Actor               `json:"actor"`
 }
+
+type issueRoleFailure struct {
+	ID      string    `json:"id" required:"true"`
+	Role    string    `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session string    `json:"session" required:"true"`
+	Cause   string    `json:"cause" required:"true"`
+	At      time.Time `json:"at" required:"true"`
+}
+
+const (
+	maxRoleFailureIDBytes    = 256
+	maxRoleFailureCauseBytes = 2000
+)
 
 func (in issueRoleHolderSetInput) sorted() issueRoleHolderSetInput {
 	if in.Holders == nil {
@@ -392,6 +406,10 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 	}
+	if refusal := refuseRoleFailures(input.Failures); refusal != "" {
+		writeError(w, r, apicode.InvalidRoleHolder, refusal)
+		return
+	}
 	if checkUnchanged {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.actor.Proven, shape)
 		if err != nil {
@@ -503,12 +521,81 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		changed = append(changed, event)
 	}
+	failed, err := s.appendRoleFailures(r.Context(), tx, issue, writer.actor, input.Failures)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	changed = append(changed, failed...)
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), changed...)
 	WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
+}
+
+func refuseRoleFailures(failures []issueRoleFailure) string {
+	for index, failure := range failures {
+		switch {
+		case failure.ID == "":
+			return fmt.Sprintf("failures[%d] has no id. A failure's id names it once for its issue.", index)
+		case len(failure.ID) > maxRoleFailureIDBytes:
+			return fmt.Sprintf("the id of failures[%d] is over %d bytes.", index, maxRoleFailureIDBytes)
+		case slices.ContainsFunc(failures[:index], func(f issueRoleFailure) bool { return f.ID == failure.ID }):
+			return fmt.Sprintf("failure %s is named twice. A failure's id names one failure of an issue.", failure.ID)
+		case !legionclaim.IsRole(failure.Role):
+			return fmt.Sprintf("the role of failure %s, %s, is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the issue's plan defines.",
+				failure.ID, failure.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", "))
+		case len(failure.Cause) > maxRoleFailureCauseBytes:
+			return fmt.Sprintf("the cause of failure %s is over %d bytes.", failure.ID, maxRoleFailureCauseBytes)
+		case failure.At.IsZero():
+			return fmt.Sprintf("failure %s has no at, the time it happened.", failure.ID)
+		}
+	}
+	return ""
+}
+
+func unrecordedRoleFailures(ctx context.Context, q queryer, issue string, failures []issueRoleFailure) ([]issueRoleFailure, error) {
+	if len(failures) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(failures))
+	for index, failure := range failures {
+		ids[index] = failure.ID
+	}
+	rows, err := q.Query(ctx, `
+		select payload->>'id' from events
+		where issue_key = $1 and type = '`+model.IssueRoleFailedEventType+`' and payload->>'id' = any($2::text[])
+	`, issue, ids)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(failures), func(failure issueRoleFailure) bool {
+		return slices.Contains(recorded, failure.ID)
+	}), nil
+}
+
+func (s *server) appendRoleFailures(ctx context.Context, tx pgx.Tx, issue string, actor model.Actor, failures []issueRoleFailure) ([]model.Event, error) {
+	unrecorded, err := unrecordedRoleFailures(ctx, tx, issue, failures)
+	if err != nil {
+		return nil, err
+	}
+	appended := make([]model.Event, 0, len(unrecorded))
+	for _, failure := range unrecorded {
+		event, err := s.appendEvent(ctx, tx, issueOwner(issue).event(model.IssueRoleFailedEventType, actor, model.IssueRoleFailedEventPayload{
+			Key: issue, ID: failure.ID, Role: failure.Role, Session: failure.Session, Cause: failure.Cause, At: failure.At,
+		}))
+		if err != nil {
+			return nil, err
+		}
+		appended = append(appended, event)
+	}
+	return appended, nil
 }
 
 func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHolderSetRecord, now time.Time) ([]issueRoleHolderSetRecord, []issueRoleHolderRecord) {

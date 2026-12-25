@@ -969,9 +969,11 @@ export const QUESTION_MAP_RULES: Record<
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
+  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
@@ -1190,7 +1192,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   return targets;
 }
 
+function publishesRankOrderAlone(event: DispatchEvent): boolean {
+  const changed = payloadStrings(event, "changed");
+  return changed !== undefined && changed.length === 1 && changed[0] === "rank_order";
+}
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+  if (event.type === "project.updated" && publishesRankOrderAlone(event)) {
+    return [];
+  }
   if (event.type === "project.created" || event.type === "project.updated") {
     if (event.project === undefined) {
       throw new Error("project event is missing its project");
@@ -1382,7 +1392,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.role_failed" ||
+    event.type === "issue.eligibility_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");

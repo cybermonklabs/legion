@@ -434,7 +434,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+	var rankProjects []string
+	if len(blockers) > 0 {
+		if rankProjects, err = rankOrderProjects(r.Context(), tx, blockers); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
+	for _, project := range rankProjects {
+		projectOwners = append(projectOwners, store.ProjectOwner(project))
+	}
+	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -707,6 +718,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	orders, err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankProjects)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var outageComment *model.Event
 	if outage != nil {
 		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
@@ -752,6 +768,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	s.publish(r.Context(), appendedEvents(orders...)...)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}

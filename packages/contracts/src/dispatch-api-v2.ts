@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   Receipt,
+  ResultPullRequest,
   Submission,
   WriteRecipient,
   WriteRecipientAttempt,
@@ -35,6 +36,11 @@ export const WriteRecipientsSchema = z.object({
   known: z.boolean(),
 } satisfies Record<keyof WriteRecipients, z.ZodType>);
 
+const ResultPullRequestSchema = z.strictObject({
+  repository: z.string(),
+  number: z.number().int().positive(),
+} satisfies Record<keyof ResultPullRequest, z.ZodType>);
+
 export const WorkflowRunReportReceiptSchema = z.object({
   id: z.uuid(),
   issue: z.string().min(1),
@@ -52,6 +58,7 @@ export const WorkflowRunReportReceiptSchema = z.object({
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),
   write_recipients: WriteRecipientsSchema.optional(),
+  pull_request: ResultPullRequestSchema.optional(),
 } satisfies Record<keyof Receipt, z.ZodType>);
 
 export type WorkflowRunReportReceipt = Receipt;
@@ -70,5 +77,6 @@ export type WorkflowRunReportSchemasAgreeWithTheDocument = EverySchemaAgrees<
     Mutual<z.output<typeof WriteRecipientsSchema>, WriteRecipients>,
     Mutual<z.output<typeof WriteRecipientSchema>, WriteRecipient>,
     Mutual<z.output<typeof WriteRecipientAttemptSchema>, WriteRecipientAttempt>,
+    Mutual<z.output<typeof ResultPullRequestSchema>, ResultPullRequest>,
   ]
 >;

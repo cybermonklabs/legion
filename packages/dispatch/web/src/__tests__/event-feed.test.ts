@@ -1662,6 +1662,22 @@ const rules: Record<string, Rule> = {
       ],
       spares: ["projectDefaultAssignees"],
     },
+  "a publication of a project's committed delivery-rank order refreshes none of the project's reads, which show no order":
+    {
+      event: event(
+        "project.updated",
+        {
+          changed: ["rank_order"],
+          created_at: "2026-10-26T00:00:00Z",
+          key: "CORE",
+          name: "Core",
+          rank_order: { keys: ["CORE-2", "CORE-1"], revision: 3 },
+        },
+        { issue_key: null }
+      ),
+      refreshes: [],
+      spares: ["projects", "projectList", "otherProjectList", "pinned", "detail", "unrelatedDetail", "inbox"],
+    },
   "a correction of a message in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
     {
       event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
@@ -1942,6 +1958,19 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
+
+test.each(["issue.role_failed", "issue.eligibility_changed"] as const)(
+  "%s refreshes its issue's reads, its log and its project's lists, and nothing else",
+  (type) => {
+    expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([
+      { exact: true, queryKey: ["issue", "CORE-1"] },
+      { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+      { queryKey: ["events", "CORE-1"] },
+      { queryKey: ["issues", "project", "CORE"] },
+      { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
+    ]);
+  }
+);
 
 test("a retracted result refreshes the results of the check's issue and of the recording issue", () => {
   const retracted = event("result.retracted", {
@@ -2325,10 +2354,23 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.role_failed": event("issue.role_failed", {
+    at: "2026-12-25T06:00:00.123456789Z",
+    cause: "the pod ran out of memory",
+    id: "legion-core-core-1-implementer:death:2026-12-25T06:00:00.123456789Z",
+    key: "CORE-1",
+    role: "implementer",
+    session: "ses-implementer",
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
     previous_holders: [],
+  }),
+  "issue.eligibility_changed": event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
   }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),

@@ -120,6 +120,10 @@ func projectsTourSteps() []tourStep {
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
 			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
 		},

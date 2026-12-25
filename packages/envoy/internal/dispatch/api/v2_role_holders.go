@@ -54,5 +54,9 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
 	}
+	unrecorded, err := unrecordedRoleFailures(ctx, tx, key, sent.Failures)
+	if err != nil || len(unrecorded) > 0 {
+		return false, zero, err
+	}
 	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
 }

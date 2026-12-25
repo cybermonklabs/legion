@@ -293,6 +293,15 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.role_failed":
+      return `The ${event.payload.role} ${event.payload.session === "" ? "" : `session ${event.payload.session} `}failed${event.payload.cause === "" ? "" : `: ${event.payload.cause}`}`;
+    case "issue.eligibility_changed":
+      if (event.payload.eligible) {
+        return "Every blocker is done";
+      }
+      return event.payload.unmet_blockers.length === 0
+        ? "Waiting on a blocker"
+        : `Waiting on ${event.payload.unmet_blockers.join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":

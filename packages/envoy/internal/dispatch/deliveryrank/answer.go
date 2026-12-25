@@ -1,6 +1,13 @@
 package deliveryrank
 
-import "slices"
+import (
+	"context"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 type BandEntries struct {
 	Band     Band     `json:"band" enum:"all"`
@@ -81,6 +88,41 @@ func (data Loaded) inRankOrder(keys []string) []string {
 	}
 	slices.SortFunc(ordered, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
 	return ordered
+}
+
+// UnorderedStatuses is the statuses whose issues a project's committed order leaves out: an issue
+// that is done, in triage, in the icebox or on the backlog waits for no slot.
+var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
+
+// ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
+// UnorderedStatuses, in rank order (CompareRanked, each rank the highest of its own and of each
+// issue of any project it blocks through unfinished blocked_by links), and Revision, the project's
+// delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
+// is nil.
+type ProjectOrder struct {
+	Revision int64
+	Keys     []string
+	Unread   *Unread
+}
+
+// ReadProjectOrder reads project's ProjectOrder from tx, with every project's issues as the
+// inputs of its ranks.
+func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOrder, error) {
+	var keys []string
+	var revision int64
+	if err := tx.QueryRow(ctx, `
+		select array(select key from issues where project_key = $1 and status <> all($2::text[]) order by key),
+		       `+store.ProjectRankRevisionOf("$1"), project, UnorderedStatuses).Scan(&keys, &revision); err != nil {
+		return ProjectOrder{}, readFailure(ctx, "read the issues of the project's committed delivery-rank order", err)
+	}
+	data, err := newLoaded().rank(ctx, tx, keys, everyProject, MaxClosure)
+	if err != nil {
+		return ProjectOrder{}, err
+	}
+	if data.Unread != nil {
+		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
+	}
+	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
 }
 
 type RankLink struct {
