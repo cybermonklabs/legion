@@ -300,3 +300,40 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Errorf("CIVIC's queue after its own boot = %q, want %q", got, want)
 	}
 }
+
+func TestBootSettlesOnlyItsProjectsReleasedEscalationAndStallNotices(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := t.Context()
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
+		values
+		(1, 'controller_notice', 'LEGION-208', '{"kind":"architect-escalation","role":"architect","reason":"stop the implementer"}', 0, now(), ''),
+		(2, 'controller_notice', 'LEGION-208', '{"kind":"stall-stopped","role":"architect","reason":"the stall watch stopped"}', 3, now(), 'retry'),
+		(3, 'controller_notice', 'LEGION', '{"kind":"tick"}', 0, now(), ''),
+		(4, 'notice', 'LEGION-208', '{"kind":"architect-escalation","role":"architect","reason":"not a controller notice"}', 0, now(), ''),
+		(5, 'controller_notice', 'CIVIC-208', '{"kind":"architect-escalation","role":"architect","reason":"another project"}', 0, now(), ''),
+		(6, 'controller_notice', 'CIVIC-208', '{"kind":"stall-stopped","role":"architect","reason":"another project"}', 0, now(), '')`); err != nil {
+		t.Fatal(err)
+	}
+	remaining := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select id::text from outbox order by id`)
+	}
+	for _, boot := range []struct {
+		project string
+		settled int64
+		want    []string
+	}{
+		{"LEGION", 2, []string{"3", "4", "5", "6"}},
+		{"LEGION", 0, []string{"3", "4", "5", "6"}},
+		{"CIVIC", 2, []string{"3", "4"}},
+	} {
+		settled, err := store.RetireObsoleteOutboxAtBoot(ctx, boot.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := remaining(); settled != boot.settled || !slices.Equal(got, boot.want) {
+			t.Errorf("%s's boot settled %d rows and left %q, want %d and %q", boot.project, settled, got, boot.settled, boot.want)
+		}
+	}
+}
