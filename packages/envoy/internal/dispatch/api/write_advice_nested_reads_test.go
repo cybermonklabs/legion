@@ -87,7 +87,9 @@ type lateCancel struct {
 	planted  atomic.Bool
 }
 
-const lateCancelFetch = "declare late_cancel cursor for select lpad('', size, 'x') from (select 33554432 as size offset 0) fence; " +
+// Copy the row in blocks so that the statement reaches the blocked socket
+// before its deadline, rather than spending that time padding one byte at a time.
+const lateCancelFetch = "declare late_cancel cursor for select repeat(repeat('x', 1024), size / 1024) from (select 33554432 as size offset 0) fence; " +
 	"fetch 1 from late_cancel"
 
 func (*lateCancel) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
