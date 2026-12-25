@@ -47,10 +47,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// Project is the project of INFRA's size; its key is the one the measurements read.
 const Project = "INFRA"
 
-// The stated rate: root R14's INFRA volumes (dispatch://INFRA-979/spec#b-r14) and its run rate.
 const (
 	issues         = 13103
 	issueDays      = 365
@@ -63,18 +61,11 @@ const (
 	deployRuns     = 20
 	checkRuns      = 60
 	checkJobs      = 40
-	// observedDays is how far back Dispatch recorded INFRA's daemon state: the issues opened in
-	// the last 120 days carry observations and the older ones the event log alone, so the
-	// project's first observation falls inside the history, as it does for a project whose
-	// daemon Dispatch began to read partway through.
-	observedDays = 120
+	observedDays   = 120
 )
 
-// repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
-// reads and whose pull requests a deploy ships.
 var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 
-// actor is the actor every row this package writes that records one names.
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
 
 // Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate
@@ -95,19 +86,12 @@ type Spec struct {
 	StateURL string
 }
 
-// scaled is count at the spec's scale, at least floor.
 func (s Spec) scaled(count float64, floor int) int {
 	return max(floor, int(math.Round(count*s.Scale)))
 }
 
-// Counts is what one load wrote, by table, read back from the database once it is done.
 type Counts map[string]int64
 
-// countedTables are the tables Counts reads, in the order it prints them; a build before
-// migration 20261204124950 lacks issue_sessions. issue_sessions holds each (issue, session) pair a
-// session event names (store migration 20261204124950): the COPY of the events writes it through
-// the events' insert trigger (20261204124951), and a database the server migrated on an empty log
-// owes no fill of it (20261204124952), so its count is the pairs of the loaded log.
 var countedTables = []string{
 	"projects", "issues", "events", "handoffs", "legion_current", "legion_settings",
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
@@ -151,9 +135,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := keywordFillCaughtUp(ctx, pool); err != nil {
 		return nil, err
 	}
-	// Autovacuum would analyze the loaded tables in its own time; the measurements read plans,
-	// so the statistics a long-running store holds are taken now.
-	if _, err := pool.Exec(ctx, `analyze`); err != nil {
+	if err := analyzeLoaded(ctx, pool); err != nil {
 		return nil, fmt.Errorf("analyze the loaded tables: %w", err)
 	}
 	step("analyze")
@@ -164,8 +146,23 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	return counts, nil
 }
 
-// checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's
-// counts are the history's only where nothing else is there.
+func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
+	connection, err := pool.Dedicated(ctx, "legionbench-analyze")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
+	_, err = connection.Exec(ctx, `analyze`)
+	return err
+}
+
 func checkEmpty(ctx context.Context, pool *store.Pool) error {
 	var projects, issues, pullRequests, runs int64
 	if err := pool.QueryRow(ctx, `
@@ -207,8 +204,6 @@ func keywordFillCaughtUp(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-// settleNumbers moves each project's next issue number past every issue it holds, so the next
-// issue the server creates in it takes a number no loaded issue holds.
 func settleNumbers(ctx context.Context, pool *store.Pool, projects []string) error {
 	if _, err := pool.Exec(ctx, `
 		update projects p
@@ -220,8 +215,6 @@ func settleNumbers(ctx context.Context, pool *store.Pool, projects []string) err
 	return nil
 }
 
-// existingTables is those of tables the database holds in its search path, in the order tables
-// names them: what the load reads a database's head by.
 func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
 		select name from unnest($1::text[]) with ordinality as given(name, position)
@@ -241,7 +234,6 @@ func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]s
 	return held, rows.Err()
 }
 
-// count reads how many rows each of countedTables holds, those the database has.
 func count(ctx context.Context, pool *store.Pool) (Counts, error) {
 	held, err := existingTables(ctx, pool, countedTables)
 	if err != nil {
@@ -258,7 +250,6 @@ func count(ctx context.Context, pool *store.Pool) (Counts, error) {
 	return counts, nil
 }
 
-// Lines is the counts as one line a table, in countedTables' order.
 func (c Counts) Lines() []string {
 	var lines []string
 	for _, table := range countedTables {

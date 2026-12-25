@@ -8,12 +8,10 @@ export type RadioGroupProps<Value = string> = Omit<
   BaseRadioGroup.Props<Value>,
   "aria-label" | "aria-labelledby" | "children" | "className" | "render" | "style"
 > & {
-  /** The group's name, drawn above its radios as a field's label is. */
   readonly label: string;
   readonly children: ReactNode;
 };
 
-/** Its label above one Tab stop for its radios, which the arrow keys move between, in one row. */
 export function RadioGroup<Value = string>({ label, children, ...props }: RadioGroupProps<Value>) {
   const labelId = useId();
   return (
@@ -35,8 +33,6 @@ export type RadioProps<Value = string> = Omit<
   readonly label: string;
 };
 
-/** Under forced colours the checked dot is drawn in the text's colour, as its background is
- *  dropped. */
 export function Radio<Value = string>({ label, id, onKeyDown, ...props }: RadioProps<Value>) {
   const ownId = useId();
   const controlId = id ?? ownId;

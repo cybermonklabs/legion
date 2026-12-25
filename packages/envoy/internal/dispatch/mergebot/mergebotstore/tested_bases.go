@@ -6,9 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TestedBases reads GitHub's recorded bases for the requested merge-group heads, including
-// destroyed historical groups. The queue reader's current-branch fallback has an empty head_ref
-// and proves no base. A head absent from the result has no recorded tested base.
 func (s *Store) TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	if len(heads) == 0 {
 		return nil, nil

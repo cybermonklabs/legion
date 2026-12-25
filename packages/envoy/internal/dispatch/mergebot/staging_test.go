@@ -3,11 +3,13 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,18 +47,22 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	mu        sync.Mutex
-	builder   *stagingBuilder
-	jobs      map[int64][]mergebot.RunJob
-	failures  map[int64]mergebot.RunFailures
-	executed  map[int64][]mergebot.ExecutedTarget
-	started   map[int64]time.Time
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns    bool                  // the run listing shows no run
-	keepHeads bool
-	onJobs    func(int64)
-	pull      map[int]mergebot.PullRequestState
-	pullErr   error
+	mu              sync.Mutex
+	builder         *stagingBuilder
+	jobs            map[int64][]mergebot.RunJob
+	failures        map[int64]mergebot.RunFailures
+	runs            []mergebot.StagingRun
+	noRuns          bool
+	keepHeads       bool
+	onJobs          func(int64)
+	pull            map[int]mergebot.PullRequestState
+	pullErr         error
+	pullErrs        map[int]error
+	baseRuns        map[int64]mergebot.GroupRun
+	mainBaseSHA     string
+	mainRuns        []mergebot.StagingRun
+	mainInputs      map[int64]json.RawMessage
+	attemptFailures map[int]map[int64]mergebot.RunFailures
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
@@ -108,7 +114,15 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
 // which exist and whether each ended; a run it marks completed without a conclusion ends as
 // GitHub ends it from its jobs.
-func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+func (g *stagingReads) EventRuns(_ context.Context, _, sha, event string) ([]mergebot.StagingRun, error) {
+	if event == "workflow_dispatch" {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if sha != g.mainBaseSHA {
+			return nil, nil
+		}
+		return slices.Clone(g.mainRuns), nil
+	}
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -149,13 +163,49 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 	return runs, nil
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
-	if run.Attempt != 1 {
-		return mergebot.RunFailures{}, errors.New("read another attempt")
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if run.Attempt != 1 {
+		if failures, ok := g.attemptFailures[run.Attempt][run.ID]; ok {
+			return failures, nil
+		}
+		return mergebot.RunFailures{}, errors.New("read another attempt")
+	}
 	return g.failures[run.ID], nil
 }
+func (g *stagingReads) RunState(_ context.Context, _, _ string, run int64) (mergebot.GroupRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, ok := g.baseRuns[run]
+	if !ok {
+		return mergebot.GroupRun{}, fmt.Errorf("no base run %d", run)
+	}
+	return state, nil
+}
+
+func (g *stagingReads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, "workflow_dispatch")
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	for _, run := range runs {
+		if run.Branch == "main" {
+			out = append(out, run.GroupRun)
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) MainRunInputs(_ context.Context, _, sha string, run int64) (json.RawMessage, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if sha != g.mainBaseSHA {
+		return nil, fmt.Errorf("read event fields at another base %s", sha)
+	}
+	return g.mainInputs[run], nil
+}
+
 func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
 	p := fmt.Sprintf("other/%d.go", n)
 	if n == 2 {
@@ -163,21 +213,10 @@ func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (me
 	}
 	return mergebot.MemberChange{Number: n, Files: []string{p}}, nil
 }
-func (g *stagingReads) ExecutedTargets(_ context.Context, _ string, run int64) ([]mergebot.ExecutedTarget, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.executed[run], nil
-}
-func (g *stagingReads) AttemptStarted(_ context.Context, _ string, run int64, attempt int) (time.Time, error) {
-	if attempt != 1 {
-		return time.Time{}, errors.New("not attempt 1")
-	}
-	if at, ok := g.started[run]; ok {
-		return at, nil
-	}
-	return time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC), nil
-}
 func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot.PullRequestState, error) {
+	if err := g.pullErrs[n]; err != nil {
+		return mergebot.PullRequestState{}, err
+	}
 	return g.pull[n], g.pullErr
 }
 
@@ -236,10 +275,14 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err error
+	onAccess func()
+	err      error
 }
 
 func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	if g.onAccess != nil {
+		g.onAccess()
+	}
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
@@ -268,7 +311,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	p := storetest.Open(t).Pool
 	s := mergebotstore.New(p)
 	builder := &stagingBuilder{}
-	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
+	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
 	d := &stagingPushRuns{}
 	builder.runs = d
@@ -285,7 +328,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	if r.readiness.Evaluation.InputFingerprint == "" {
 		r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	}
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, stagingRepo, r.readiness.Evaluation.InputFingerprint); err != nil {
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, r.group.Repo, r.readiness.Evaluation.InputFingerprint); err != nil {
 		t.Fatal(err)
 	}
 	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
@@ -309,8 +352,18 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.recordWindowDecision(t, r.group.Repo, r.readiness.Evaluation.InputFingerprint, now, r.group.Judgement)
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
+	}
+}
+
+func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now time.Time, judgement int64) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement) values ($1,$2,$3,$4)
+		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement`,
+		repo, input, now, judgement); err != nil {
+		t.Fatal(err)
 	}
 }
 func (r *stagingRig) step(t *testing.T) {
@@ -541,24 +594,103 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
+	denied  int
 }
 
-func (g refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
 	g.builder.mu.Lock()
 	pushed := len(g.builder.sent) > 0
 	g.builder.mu.Unlock()
 	if pushed {
+		g.denied++
 		return mergebot.MemberChange{}, errors.New("changes unavailable")
 	}
 	return g.stagingReads.Changes(ctx, repo, n, head)
 }
-func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
+
+func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = refusingStagingChanges{stagingReads: r.g, builder: r.builder}
-	r.step(t)
-	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
-		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())
+	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
+	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
+{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
+	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
+	for _, row := range []struct {
+		name, artifact, wantLabel string
+		oneJob, single, counted   bool
+		wantVerdict               mergebot.StagingVerdict
+	}{
+		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
+		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
+		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with labels only", oneJob: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "legacy graph needs member files", artifact: graph},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.g.jobs[100] = redStagingJobs()
+			if row.single {
+				r.group.Members = r.group.Members[:1]
+				r.recordGroup(t)
+			}
+			if row.oneJob {
+				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+				if err != nil || file == nil {
+					t.Fatalf("failed Bazel summary = %v, %v", file, err)
+				}
+				if row.counted {
+					file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+				}
+				r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{
+					Name: mergebot.CICheck, Evidence: mergebot.FailedTargetEvidence{File: file},
+				}}}
+			}
+			if row.artifact != "" {
+				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries([]byte(row.artifact))}
+			}
+			reads := &refusingStagingChanges{stagingReads: r.g, builder: r.builder}
+			r.b.StagingGitHub = reads
+			r.step(t)
+			if s := r.first(t); s.Verdict != row.wantVerdict {
+				t.Fatalf("staging verdict = %q, want %q with member file reads unavailable; %s", s.Verdict, row.wantVerdict, r.logs.String())
+			}
+			if wantRefusal := row.wantVerdict == ""; (reads.denied > 0) != wantRefusal {
+				t.Fatalf("refused %d member-file reads, want any = %t", reads.denied, wantRefusal)
+			}
+			if row.wantVerdict == "" {
+				return
+			}
+			var verdict string
+			var named []int
+			var tests []string
+			if err := r.p.QueryRow(t.Context(), `select verdict,named,tests from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict, &named, &tests); err != nil {
+				t.Fatal(err)
+			}
+			wantRecord := "unknown"
+			var wantTests []string
+			if row.wantLabel != "" {
+				if row.counted {
+					wantRecord = "splits"
+				}
+				wantTests = []string{row.wantLabel}
+			}
+			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {
+				t.Fatalf("run cause = %q, named=%v tests=%v; want %q, no names and tests=%v", verdict, named, tests, wantRecord, wantTests)
+			}
+			left := recoveryLeft(t, r)
+			if row.wantVerdict == mergebot.StagingLeaves {
+				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel {
+					t.Fatalf("singleton left = %+v, want failed alone with %s", left, row.wantLabel)
+				}
+			} else if len(left) != 0 {
+				t.Fatalf("unattributed failures left members: %+v", left)
+			}
+		})
 	}
 }

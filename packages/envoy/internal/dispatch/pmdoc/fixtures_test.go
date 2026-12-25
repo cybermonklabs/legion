@@ -63,8 +63,6 @@ func loadFixtureFile(t *testing.T, name string) []fixture {
 	return fixtures
 }
 
-// FromJSON decodes the ProseMirror JSON the TypeScript fixture generator emits
-// (the inverse of Node.JSON); only tests read documents in that shape.
 func FromJSON(b []byte) (*Node, error) {
 	var j jsonNode
 	if err := json.Unmarshal(b, &j); err != nil {

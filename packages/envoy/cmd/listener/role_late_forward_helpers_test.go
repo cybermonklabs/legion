@@ -22,19 +22,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// lateForwardMachine is the machine id of the crash rig's listener (newListenerDeliveryHarnessOn),
-// for which lateForwardHub renders the listener's grant.
 const lateForwardMachine = "test-machine"
 
-// lateForwardProcess is the process instance a row's previous holder claims the role under, so a
-// row can hand the role back with the release route (releaseRoleThrough).
 const lateForwardProcess = "process-of-the-previous-holder"
 
-// lateForwardHub is a server with JetStream whose one account holds two users: listener, held to
-// natsgrant.Listener(machine) exactly as a hub renders its static user - its publish allow and deny
-// lists and its subscribe list, queue groups included - and sessions, which may publish and
-// subscribe to every subject, as a row's session stand-ins, its session's connection and its own
-// reads do. It returns the server's URL as each user.
 func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL string) {
 	t.Helper()
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions }\n  ]\n}\n",
@@ -43,8 +34,6 @@ func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL stri
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
 
-// newLateForwardRig is a crash rig whose listener connects as lateForwardHub's listener user, and
-// the URL of that user, on which a row starts the listener again or another one (routesOf).
 func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	t.Helper()
 	listenerURL, sessionsURL := lateForwardHub(t, lateForwardMachine)
@@ -55,13 +44,6 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	return rig, listenerURL
 }
 
-// depsOn is another listener of the deployment over the server url names, connected as the
-// user it carries, as machine: a connection, caches, a session delivery and a route record of its
-// own, on the row's clock and with the rig's takeover seams, and with its session registry on the
-// rig's session clock, so it judges each session the rig's registry stamped as the rig's registry
-// does. Its takeover grant's answer is its own session delivery's, as main.go wires it. The rig
-// records no store of its forwards, so the listener reads the stream's own time for each
-// (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
@@ -86,17 +68,12 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
 }
 
-// routesOf is the /v1 routes of another listener over the server listenerURL names, as machine
-// (listenerOn).
 func (rig *crashRig) routesOf(listenerURL, machine string) *http.ServeMux {
 	rig.t.Helper()
 	_, routes := rig.listenerOn(listenerURL, machine)
 	return routes
 }
 
-// listenerOn is another listener over the server listenerURL names, as machine (depsOn), and its
-// /v1 routes. One under the rig's own machine id is the rig's listener started again, which
-// remembers nothing the rig's routes did; one under another is another listener of the deployment.
 func (rig *crashRig) listenerOn(listenerURL, machine string) (*listenerDeps, *http.ServeMux) {
 	rig.t.Helper()
 	deps := rig.depsOn(listenerURL, machine)
@@ -105,8 +82,6 @@ func (rig *crashRig) listenerOn(listenerURL, machine string) (*listenerDeps, *ht
 	return deps, routes
 }
 
-// keyedRoleMessage is the body of roleMessage under an idempotency key of its own, which a row's
-// retry sends again, so the retry is the same message under the same key.
 func keyedRoleMessage(t *testing.T, role, sender, message string) string {
 	t.Helper()
 	fields := roleMessage(role, sender, message)
@@ -118,10 +93,6 @@ func keyedRoleMessage(t *testing.T, role, sender, message string) string {
 	return string(body)
 }
 
-// lateWithdrawal is a row's withdrawn late forward: the publish's body, which the row's retry
-// sends again under the same key, the forward's event id, its stream sequence on the previous
-// holder's own subject, and the stand-in of the session the role moved to (nil where it moved to
-// no one), which has received the message once, past the withdrawal, as heard.
 type lateWithdrawal struct {
 	body    string
 	eventID string
@@ -130,17 +101,6 @@ type lateWithdrawal struct {
 	heard   relayedFrame
 }
 
-// withdrawLateForwardTo is each row's start. b, unless it is empty, registers through the rig's
-// own listener with a stand-in that answers each frame done. a holds role through the listener
-// that is gone, so no relay reads its subject. The publish of message resolves a, and its forward
-// waits inside the listener (holdForward) while the role moves - to b, or, where b is empty, to no
-// one, a handing it back - and the route's clock moves 56 minutes, past the fence. Released, the
-// stream stores the forward on a's own subject, and the route withdraws it, since the claim no
-// longer names a; the kept lane holds the forward's one withdrawal mark. The send then goes on past
-// the withdrawal (answeredLateForward): it forwards the frame to b, which receives it once under
-// the frame's event id, and answers 200 naming b; or, with no holder, keeps it for the role's next
-// holder and answers 202. It never answers 504. A row's retry is the sender's send again after it
-// lost that answer.
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
 	body, toB, first := heldLateForwardAnswer(t, rig, a, b, role, message, false)
@@ -163,11 +123,6 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	return lateWithdrawal{body: body, eventID: eventID, seq: forward.seq, toB: toB, heard: heard}
 }
 
-// heldLateForwardAnswer is withdrawLateForwardTo up to the held publish's answer, which it returns
-// unjudged with the publish's body and b's stand-in (nil where b is empty), for a row whose answer
-// past the withdrawal is its subject. With pastWindow, the forward stays held until the send's first
-// window (publishDeliveryWindow, from the request's arrival) has ended in real time, as it has for
-// any request whose forward the stream stored past its fence, 55 minutes after its arrival.
 func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message string, pastWindow bool) (string, *sessionStandIn, *httptest.ResponseRecorder) {
 	t.Helper()
 	var toB *sessionStandIn
@@ -189,8 +144,6 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 	} else {
 		rig.claim(rig.mux, b, role)
 	}
-	// The claim's own handover reads a's subject; once it has ended, nothing copies the forward
-	// before its withdrawal mark lands, so the mark lands first in every row.
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	if pastWindow {
@@ -203,8 +156,6 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 	return body, toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 }
 
-// withdrawalMarks is how many withdrawal marks of eventID role's kept lane holds (isWithdrawnFrame),
-// of every event where eventID is empty.
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
@@ -217,11 +168,6 @@ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	})
 }
 
-// comeBack has a, which held role through the listener that is gone, register through the rig's
-// own listener, and returns its stand-in. Its relay meets the forward at seq while another
-// session, or none, holds the role: it copies the frame to the kept lane, which the stream answers
-// a duplicate of the mark or the copy already there, and acknowledges it, so a receives nothing of
-// it. Only then does a claim the role, unless claim is false.
 func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, claim bool) *sessionStandIn {
 	t.Helper()
 	back := startSessionStandIn(t, rig.url, a, answerDone)
@@ -236,9 +182,6 @@ func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, 
 	return back
 }
 
-// crashDrain reads standIn's frames until none arrives for quiet. The late-forward rows of these
-// files read with it; no row of the crash rig's own files does since they read up to a marker
-// (crashRig.throughHandover), so it stands here beside its callers.
 func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
 	var got []relayedFrame
 	for {
@@ -251,7 +194,6 @@ func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
 	}
 }
 
-// framesOf is the frames of got that carry message.
 func framesOf(got []relayedFrame, message string) []relayedFrame {
 	var of []relayedFrame
 	for _, frame := range got {
@@ -262,8 +204,6 @@ func framesOf(got []relayedFrame, message string) []relayedFrame {
 	return of
 }
 
-// heardOnce waits for standIn to receive eventID's frame of message, then for quiet, and fails
-// t unless it received message exactly once, under eventID. It returns that frame.
 func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID string) relayedFrame {
 	t.Helper()
 	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
@@ -278,15 +218,6 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	return got[0]
 }
 
-// heardUnderItsEventID reads standIn's frames of message until quiet, after first, the frame of
-// it standIn was handed already, and fails t unless every further frame of message carries
-// first's event id, and there is at most one: the takeover copy a duplicate of a late frame stores,
-// which stands and which the lane's handover hands the role's holder (lateFrameWithdrawn), under
-// a dedupe key of its own and the message's one event id. A host's dedupe drops a frame whose
-// event id it already took (createDeliveryDedupe; envoy-client's delivery-dedupe.test.ts, "a
-// takeover's copy of a message the host already showed is a repeat by its event id, under its own
-// key"), so the host shows the message once. A further frame under another event id would be a
-// second message to the host, which this fails.
 func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message string, first relayedFrame) {
 	t.Helper()
 	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
@@ -296,7 +227,6 @@ func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message st
 	}
 }
 
-// requireAnswered fails t unless recorder is a 200 naming holder, and returns its answer.
 func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecorder, holder string) listenerwire.PublishResponse {
 	t.Helper()
 	var answer listenerwire.PublishResponse
@@ -306,16 +236,10 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 	return answer
 }
 
-// sendCost counts what the listener asks of the stream on the wire while a row watches: its
-// stored-message reads of a holder's agent subject and of a role's kept lane, and its publishes on
-// that lane.
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
 }
 
-// watchSendCost starts counting, as a session's connection, the stored-message reads of holder's
-// agent subject and the kept lane or kept prefix, which name the subject in their request
-// (bus.Client.NextStoredMessage), and the publishes on the default kept lane, until the row ends.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
@@ -346,7 +270,6 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	return cost
 }
 
-// counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
 	if err := rig.lane.Flush(); err != nil {
@@ -360,8 +283,6 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
-// pastForwards is how many messages the stream holds on subject under a Nats-Msg-Id past a
-// withdrawn frame (withdrawnForwardMsgID).
 func pastForwards(t *testing.T, rig *crashRig, subject string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, subject, func(stored bus.StoredMessage) bool {

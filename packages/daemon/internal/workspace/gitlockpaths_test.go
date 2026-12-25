@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// All 22 rows (P1–P13 and C1–C9) are adversarial synthetic inputs, not captured git or jj fixtures.
-
 func TestLockPathsReadEachCaptureOfAReport(t *testing.T) {
 	t.Parallel()
 	git := lockReport{"Unable to create '", "': File exists"}

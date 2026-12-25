@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A phase owner the project release asks in the middle of its assignment's turn answers the ask,
-// ends that turn, and the turn's result says it completed. The release takes the answer
-// (projectReleaser.Answer, the route's handler for an answer naming the running release's round),
-// which invalidates the assignment on the claim before it records the answer
-// (supervise.Machine.ReleaseAnswered), so the result certifies no completion, and the boot's level
-// resume of the owner — workflow's startStoppedClaim: the phase's resume task at the phases row's
-// entry, naming its step's plan task, marked ResumeTask, ResendEntry and RuleResume — gives it that
-// task again. Its control is
-// the same turn with no answer: its result certifies the assignment, and the outbox gives the
-// level resume no task (the start's read of the claim's phase completion), which is main's rule
-// for a session that completed its assignment.
 func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, answered := range []bool{true, false} {
@@ -59,8 +48,6 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 					certified, rig.claimOf(worker).CompletedPhase, !answered, answered)
 			}
 
-			// The boot's start names the plan task of the run's step (startRequest), which the
-			// completion the outbox reads is matched on.
 			planTask := roleEntryRun(t, rig.pool, podUpdateIssue, worker).Ref.Task().String()
 			resume := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1, Phase: phase.Implementing,
 				PlanTask: planTask, Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true, RuleResume: true}
@@ -82,10 +69,6 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 	}
 }
 
-// askingReleaser is a project release that runs, over rig's machines, and has asked role's claim
-// token on the one pod line it holds, as takePod leaves a release once its ask reached the role:
-// what projectReleaser.Answer reads of a release that takes an answer. It records its result into a
-// releaseRecord, which keeps nothing.
 func askingReleaser(rig *podUpdateRig, token claim.Token, role claim.Role) *projectReleaser {
 	run := &releaseRun{id: 1, asked: map[claim.Token]releaseAsk{token: {line: 0, reached: true}},
 		result: api.ProjectReleaseResult{Sandboxes: []api.ReleasedSandbox{{Issue: podUpdateIssue,

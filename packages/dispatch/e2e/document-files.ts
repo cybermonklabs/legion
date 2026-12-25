@@ -18,7 +18,6 @@ export function pasteFiles(
   return handFiles(target, files, { kind: "paste", html });
 }
 
-/** Coordinates in the viewport of the gap at `offset` in a seeded paragraph's text. */
 export async function pointInText(paragraph: Locator, offset: number): Promise<Point> {
   await paragraph.scrollIntoViewIfNeeded();
   return paragraph.evaluate((node, offset) => {
@@ -54,8 +53,6 @@ async function handFiles(
       }
       if (event.kind === "paste") {
         if (event.html !== undefined) data.setData("text/html", event.html);
-        // As in sends.ts, give the event the DataTransfer explicitly for browsers that ignore
-        // the clipboardData initializer of a programmatic ClipboardEvent.
         const paste = new Event("paste", { bubbles: true, cancelable: true });
         Object.defineProperty(paste, "clipboardData", { value: data });
         node.dispatchEvent(paste);
@@ -77,7 +74,6 @@ async function handFiles(
 
 type UploadAnswer = "pass" | "abort" | "lose answer" | Refusal;
 
-/** Hold each upload POST until its release. After a lost answer, leave all retries unheld. */
 export async function holdUploads(page: Page, path: string) {
   const attempts: { key: string | null; release: (answer: UploadAnswer) => void }[] = [];
   let passLater = false;
@@ -85,7 +81,6 @@ export async function holdUploads(page: Page, path: string) {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
     const gate = Promise.withResolvers<UploadAnswer>();
-    // The next action in the row starts only after the request and its key are both recorded.
     attempts.push({ key: await request.headerValue("idempotency-key"), release: gate.resolve });
     const answer = passLater ? "pass" : await gate.promise;
     if (answer === "pass") return route.fallback();

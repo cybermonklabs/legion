@@ -1,13 +1,3 @@
-// token_revocation_test.go drives the REAL compiled broker's RFC 7009 revocation route over HTTP,
-// on a real Postgres, against a local OpenID issuer standing in for the cluster's. An exchanged
-// access token — a pod's, the one kind no credential revocation can reach, since it carries no
-// credential id — is ended through POST /v1/oauth/revoke and stops introspecting at once, while
-// the pod's other token, issued by another exchange, goes on working; a machine login's own access
-// token is ended the same way and the login it belongs to still refreshes. Every way in that must
-// not work is refused: the introspection-only caller cannot end a token, nor can a caller naming
-// the wrong client, and a token the broker never issued is answered 200 having ended nothing.
-// Nothing here is a unit test — the binary is the one cmd/cipherd builds, the schema is a fresh one
-// on the test server, and every request crosses a socket.
 package main
 
 import (
@@ -32,31 +22,14 @@ import (
 )
 
 const (
-	// revokePath is the RFC 7009 revocation route this test drives.
-	revokePath = "/v1/oauth/revoke"
-	// deviceCodeGrantType and refreshGrantType are the two grants a machine login polls and then
-	// renews with, which the library spells in a package its users cannot import.
+	revokePath          = "/v1/oauth/revoke"
 	deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 	refreshGrantType    = "refresh_token"
-	// revocationSession is the session name the pod of this test writes under, its own so that
-	// nothing it revokes can disturb another test's claim on a name.
-	revocationSession = "example-revocation"
-	// revocationPodUID is the pod whose tokens this test ends, and revocationHost the machine
-	// whose login it ends one token of.
-	revocationPodUID = "pod-uid-revocation"
-	revocationHost   = "example-host-revocation"
+	revocationSession   = "example-revocation"
+	revocationPodUID    = "pod-uid-revocation"
+	revocationHost      = "example-host-revocation"
 )
 
-// TestTheBinaryRevokesOneOfItsOwnAccessTokens is the live proof that a token the broker issued can
-// be ended before its own expiry: the real binary on a fresh schema, a pod's token exchanged
-// twice, one of the two access tokens ended through POST /v1/oauth/revoke by the dispatch caller,
-// and introspection answering active false for that one and active true for the other from the
-// moment the revocation commits. The refusals around it are the point of the route's authority:
-// the caller listed for introspection alone is refused by the power check and the token stays
-// live, a revocation naming the wrong client is refused and the token stays live, and a token
-// nobody issued is answered 200 (RFC 7009 Section 2.2) having ended nothing. Ending a token
-// twice, and ending one under the optional access_token hint, are each answered 200 too. It
-// skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -75,8 +48,6 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, revocationPodUID), revocationSession, registrarToken)
 	podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, revocationPodUID)
-	// Two exchanges of the same standing pod token: two access tokens of two requests, so that
-	// what the revocation ends can be told from what it leaves alone.
 	ending := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	keeping := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	if ending == keeping {
@@ -135,14 +106,6 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 	})
 }
 
-// TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin is the proof that the same route
-// reaches the other kind of token the broker issues, and reaches no further: a person's machine
-// login, approved through the real binary, has its access token ended under its own client id and
-// stops introspecting at once, while the login itself still refreshes into a token that is live.
-// RFC 7009 Section 2.1 makes ending the refresh token beside an access token a MAY, and the broker
-// ends the family — and with it the launcher credential the family names — only for a caller that
-// presents that family's own refresh token, so revoking one token of a dev box session does not
-// log that machine out.
 func TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -174,16 +137,11 @@ func TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin(t *testing.T
 	live.requireActive(t, access, dispatchToken, false, "the refresh does not bring an ended token back")
 }
 
-// machineLogin logs one machine in through the real binary the way agent-secrets-helper does: a
-// device authorization naming the person, the dispatch caller looking the code up and approving it
-// as that person, and the device code polled with a DPoP proof of the machine's key. It answers the
-// access token and the refresh token the broker issued.
 func (l *liveBroker) machineLogin(t *testing.T, key *ecdsa.PrivateKey, bearer string) (access, refresh string) {
 	t.Helper()
 	return l.machineLoginAs(t, key, bearer, person, revocationHost)
 }
 
-// machineLoginAs is machineLogin for the machine host of the person who, the one who approves it.
 func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer, who, host string) (access, refresh string) {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -226,8 +184,6 @@ func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer,
 	return access, refresh
 }
 
-// exchanged exchanges form and answers the access token the broker minted, failing the test unless
-// it minted one: a step a test makes on the way to a revocation, not the thing it is proving.
 func (l *liveBroker) exchanged(t *testing.T, form url.Values) string {
 	t.Helper()
 	status, body := l.exchange(t, form)
@@ -238,12 +194,6 @@ func (l *liveBroker) exchanged(t *testing.T, form url.Values) string {
 	return token
 }
 
-// revoke ends one of the broker's own tokens the way Dispatch's server does: its own
-// ServiceAccount token on the Authorization header, no proof, and the RFC 7009 form — the token,
-// the client it was issued to, and the hint when one is given. An empty bearer sends no header. It
-// answers the status, the decoded body (nil when the answer carries none, which is what a
-// successful revocation answers) and the raw answer, so a caller can hold the route to RFC 7009's
-// own "200 and no body".
 func (l *liveBroker) revoke(t *testing.T, token, clientID, hint, bearer string) (int, map[string]any, []byte) {
 	t.Helper()
 	form := url.Values{"token": {token}, "client_id": {clientID}}
@@ -263,8 +213,6 @@ func (l *liveBroker) revoke(t *testing.T, token, clientID, hint, bearer string) 
 	return status, body, answer
 }
 
-// revoked ends token as the caller whose ServiceAccount token is bearer and fails the test unless
-// the broker answered RFC 7009's own 200 with no body.
 func (l *liveBroker) revoked(t *testing.T, token, clientID, bearer string) {
 	t.Helper()
 	status, body, answer := l.revoke(t, token, clientID, "", bearer)
@@ -273,8 +221,6 @@ func (l *liveBroker) revoked(t *testing.T, token, clientID, bearer string) {
 	}
 }
 
-// requireActive reads token back as the caller whose ServiceAccount token is bearer and fails the
-// test unless introspection answers the liveness want, saying why that is what it must answer.
 func (l *liveBroker) requireActive(t *testing.T, token, bearer string, want bool, because string) {
 	t.Helper()
 	status, answer, body := l.scalarAnswer(t, token, bearer)
@@ -283,7 +229,6 @@ func (l *liveBroker) requireActive(t *testing.T, token, bearer string, want bool
 	}
 }
 
-// scalarAnswer checks validity independently of identity comparisons and preserves error bodies.
 func (l *liveBroker) scalarAnswer(t *testing.T, token, bearer string) (int, oauthwire.Introspection, map[string]any) {
 	t.Helper()
 	sent := time.Now()
@@ -303,7 +248,6 @@ func (l *liveBroker) scalarAnswer(t *testing.T, token, bearer string) (int, oaut
 	return status, answer, body
 }
 
-// requireInactiveScalar requires the exact inactive body, with no identity or validity members.
 func (l *liveBroker) requireInactiveScalar(t *testing.T, token, bearer, because string) {
 	t.Helper()
 	status, _, body := l.scalarAnswer(t, token, bearer)
@@ -312,8 +256,6 @@ func (l *liveBroker) requireInactiveScalar(t *testing.T, token, bearer, because 
 	}
 }
 
-// stopBroker stops broker and waits for it to exit. A broker started next on the same database
-// asks Dispatch afresh about each person, rather than serving a hold answer this one cached.
 func stopBroker(t *testing.T, broker *brokerProcess) {
 	t.Helper()
 	broker.Terminate(t)
@@ -322,8 +264,6 @@ func stopBroker(t *testing.T, broker *brokerProcess) {
 	}
 }
 
-// requireBeforeDeadline fails t as late, not wrong, once the clock has reached deadline's whole
-// second: an observation that ended after it no longer shows a deadline still ahead.
 func requireBeforeDeadline(t *testing.T, deadline time.Time, observation string) {
 	t.Helper()
 	if now := time.Now(); !now.Before(time.Unix(deadline.Unix(), 0)) {
@@ -361,8 +301,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	token := live.exchanged(t, machineTrade(machine, "validity-session", ""))
 	_, deadlineToken := devBoxSession(t, broker.Addr, apiToken, deadlinePerson, "validity-dan")
 	_, uncheckableToken := devBoxSession(t, broker.Addr, apiToken, uncheckablePerson, "validity-lee")
-	// The reader pod proves a key of its own: key now holds ivy's launcher credential, and the
-	// broker binds no read token to such a key.
 	read := newLiveBroker(broker.Addr, proofKey(t)).exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, "pod-validity-reader"), ""))
 
 	beforeHold := make(map[string]oauthwire.Introspection)
@@ -389,7 +327,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 		t.Fatalf("the short-expiry token = %d %+v, want active, its stored exp and valid_for at most 5", status, answer)
 	}
 
-	// A live token with less than a second left after the skew margin has explicit zero validity.
 	zero := live.exchanged(t, machineTrade(machine, "validity-zero", ""))
 	_, zeroSignature, _ := strings.Cut(zero, ".")
 	zeroExpires := time.Now().Add(1900 * time.Millisecond)
@@ -405,7 +342,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 		t.Fatalf("the zero-validity token = %d %v, want active, its stored exp and explicit valid_for 0", zeroStatus, zeroBody)
 	}
 
-	// Expired and revoked tokens remain inactive, not active answers with zero validity.
 	endAccessTokens(t, conn, "signature = $1", signature, time.Now().Add(-time.Hour))
 	live.requireInactiveScalar(t, short, apiToken, "its stored expiry is past")
 	revoked := live.exchanged(t, machineTrade(machine, "validity-revoked", ""))
@@ -418,7 +354,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
@@ -446,7 +381,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	}
 	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when a deadline is required")
 
-	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, broker)
 	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
 	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})

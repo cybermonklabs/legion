@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loadedTasks is each task of the root as the workflow core's loader reads the committed record.
 func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 	t.Helper()
 	tasks := map[string]coreworkflow.Task{}
@@ -25,29 +24,16 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 	return tasks
 }
 
-// mergeOwnPullRequest is GitHub's merge of #42, m's own pull request on the issue's branch, at the
-// head the walk passed m's steps at, applied as the daemon applies it; its caller reads where it
-// left the issue.
 func mergeOwnPullRequest(rig *waitRig) {
 	rig.t.Helper()
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne})
 }
 
-// reportRetro is the report of the retro beside m's merge from claim, its agent's, on run
-// generation, as the completion route applies it (intake.RetroReport).
 func reportRetro(rig *waitRig, retroClaim claim.Token, generation uint64) intake.Result {
 	return rig.fact(intake.RetroReport{Issue: waitRoot, Claim: retroClaim, Generation: generation,
 		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
 }
 
-// walkedMergeBesideTasks walks the root's one task m, `implementer reviewer`, the task of version 1
-// of its plan, through real moves on a run that attests into merging (retroRig.walkTo, as
-// TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetroAsAReturn walks it): the merger starts
-// and the retro opens beside the merge, on the claim of m's implementation agent. It then writes
-// version 2 of the plan through the store, which adds others around m, each standing as given on a
-// branch of its own, with its run at step 1, open where it runs, and makes m need mNeeds; prs are
-// recorded after the branches, before those runs start. It answers the rig over the walk's store and
-// engine, the claim of the open retro's agent and the run's generation.
 func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, prs ...record.PullRequest) (*waitRig, claim.Token, uint64) {
 	t.Helper()
 	pool := attestationPool(t)

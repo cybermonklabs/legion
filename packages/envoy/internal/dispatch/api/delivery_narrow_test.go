@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// narrowFrom is the narrowing tests' window start: five past a UTC hour, so the next UTC midnight
-// falls inside the window.
 var narrowFrom = time.Date(2024, 3, 1, 5, 0, 0, 0, time.UTC)
 
 const narrowWindow = 7 * 24 * time.Hour
 
-// seedNarrowingFixture seeds a deploy repository's pull requests and deploy runs around
-// narrowFrom: #1 shipped before it; #2 and #3 still waiting at it, both shipped an hour after it by
-// run 301, whose head commit is before it; #4, #5, #6 and #7 merged inside it (#4 and #5 shipped
-// three hours in by run 302, #6 of another repository and never tracked, #7 four days in and never
-// shipped), a run that failed, and run 304, which ships nothing new. #5 and #6 name issues and
-// sessions, so their titles
-// leave with them.
 func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.DeliverySettings {
 	t.Helper()
 	ctx := t.Context()
@@ -73,18 +64,13 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		conclusion       delivery.DeliveryRunConclusion
 		jobs             []delivery.DeliveryRunJob
 	}{
-		// Ships #1 before from.
 		{id: 300, head: -60 * time.Hour, start: -59 * time.Hour, end: -58 * time.Hour, conclusion: success},
-		// Its head is before from; ships #3 an hour after from.
 		{id: 301, head: -12 * time.Hour, start: -11 * time.Hour, end: time.Hour, conclusion: success},
-		// Ships #5 at once.
 		{id: 302, head: 2 * time.Hour, start: 2 * time.Hour, end: 3 * time.Hour, conclusion: success},
-		// Fails its build; ships nothing.
 		{id: 303, head: 12 * time.Hour, start: 12 * time.Hour, end: 13 * time.Hour, conclusion: failure, jobs: []delivery.DeliveryRunJob{
 			{Name: "build", StartedAt: at(12 * time.Hour), CompletedAt: at(12*time.Hour + 20*time.Minute), Conclusion: &jobFailure},
 			{Name: "release / release", Conclusion: &jobSkipped},
 		}},
-		// Ships #4 two days in (its head after #4's merge).
 		{id: 304, head: 40 * time.Minute, start: 46 * time.Hour, end: 2 * day, conclusion: success},
 	} {
 		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
@@ -101,16 +87,14 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
-	// Each pull request's deploy, as the attribution step stores it over this linear main.
 	deliverytest.ShipAsALinearHistory(t, pool)
 	return settings
 }
 
-// asJSONTree is v as decoded JSON: what the routes answer, compared field for field.
 func asJSONTree(t *testing.T, v any) map[string]any {
 	t.Helper()
 	data, ok := v.([]byte)
@@ -228,6 +212,16 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	}
 	if _, named := late.SessionTitles["s2"]; named {
 		t.Fatalf("session_titles still names s2 after #6 left: %v", late.SessionTitles)
+	}
+}
+
+func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
+	t.Parallel()
+	merged := narrowFrom.Add(10 * time.Minute)
+	population := deliveryPopulation{prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
+	narrowed := population.narrowedTo(delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
+	if len(narrowed.waiting) != 1 || narrowed.waiting[0].Number != 8 {
+		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", narrowed.waiting)
 	}
 }
 

@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A failed input that an attester of the type review returns goes back to its implementation: c,
-// which needs a and implements nothing, runs the deployment's critic, a role of the type review,
-// and the critic's fail of a returns a to its implementation step, running, with one pass.
 func TestAReviewTypeAttestersFailOfAnInputReturnsTheInput(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"critic"}, agents: []claim.Agent{"critic-c"}, needs: []string{"a"}, state: record.TaskWaiting})
-	f.engine = withDeployment(f.engine)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
 		if _, err := tx.Exec(ctx, `update plan_steps set type = 'review' where issue = $1 and task = 'c'`, f.issue.Key); err != nil {

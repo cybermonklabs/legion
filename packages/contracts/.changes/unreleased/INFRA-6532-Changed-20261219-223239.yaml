@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Daemon API entry `20261219222820_failed-inputs-on-main-stand` records that failures naming only
+  work on main are taken, recorded as defects and allowed to advance, rather than refused with
+  `FAILED_INPUTS_ON_MAIN`.
+time: 2026-12-19T22:32:39Z
+custom:
+  Issue: INFRA-6532

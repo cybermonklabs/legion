@@ -1,31 +1,5 @@
 package main
 
-// loadgen loop-seed-write: sends the Verified Linux spec loop's planned seed (loopseed.go) to a
-// Dispatch deployment through its HTTP API - the project, one issue per proposal, each proposal's
-// part documents in order, the comment threads that anchor on their own quote rows in those
-// documents with their replies and their resolves, and each live proposal's review pages and
-// review index.
-//
-// Every created object is recorded in public.loadtest_loop_ids under the plan's identity the
-// moment it exists, as replay-seed records a logged id in public.loadtest_replay_ids
-// (replay_seed_ids.go), so a second run of the same plan against the same database creates
-// nothing again: the map is read whole at the start and every write whose logical path it
-// already holds is skipped. Every write also carries an idempotency key minted from the plan's
-// identity and that same path, so a retry of a write whose answer was lost adds no second
-// object either (api.go callRetryKeyed).
-//
-// A refusal is data, not a failure: a 413, a 400 CAP_EXCEEDED or any other non-2xx answer is
-// counted by route and error code, every object it left unwritable that the id map does not
-// already hold is counted as skipped, and the run goes on. A write that landed with no answer to
-// give (a 409 KEY_COMMITTED, or a replayed 2xx reading ANSWER_NOT_KEPT) is no refusal: what it
-// made is read back from Dispatch and recorded as written. Only a failure of the id map itself
-// stops a run, since without it a resume would write everything again.
-//
-// The writer never holds the whole seed. A worker takes one proposal at a time off a channel and
-// expands one part at a time (partDocument, partThreads), so what a run holds is one part's
-// markdown and one part's threads per worker, never the plan's 334,536 threads or its 564 MB of
-// bodies.
-
 import (
 	"context"
 	"encoding/json"
@@ -50,25 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// loopIDsDDL is the id map a run writes as it goes and a resumed run reads: one row per created
-// object, under the plan that minted it. The path names the object logically and carries its kind,
-// so (plan, path) is the key and kind is the column the check counts rows by.
-//
-// It is a table of public, the schema Dispatch's own tables live in, and not a schema of this
-// tool's own. A schema this tool created could be named as the database's login is - the
-// deployment's login is loadtest - and Postgres's default search_path is "$user", public, so
-// that schema would stand in front of public for every unqualified statement the server itself
-// runs afterwards, Dispatch's own create table if not exists among them: that is how one
-// deployment came to hold a second, empty copy of Dispatch's schema (dispatch://INFRA-988). A
-// tool that creates no schema at all can shadow none, and public is there before this tool
-// connects, so nothing of this map has to be created outside it.
 const loopIDsDDL = `create table if not exists public.loadtest_loop_ids (
   plan text not null, kind text not null, path text not null, local_id text not null,
   primary key (plan, path));
 create index if not exists loadtest_loop_ids_kind on public.loadtest_loop_ids (plan, kind)`
 
-// The kinds of public.loadtest_loop_ids, which are also the kinds loopseed.meta.json counts by,
-// in the order the seed writes them.
 const (
 	loopKindProject = "project"
 	loopKindIssue   = "issue"
@@ -83,23 +43,12 @@ const (
 var loopKinds = []string{loopKindProject, loopKindIssue, loopKindPart, loopKindThread,
 	loopKindReply, loopKindResolve, loopKindPage, loopKindIndex}
 
-// loopSeedActor is the session every write of the seed names in its body; the run sends the
-// deployment's agent bearer, as the rest of the harness does (api.go who).
 const loopSeedActor = "ses-loop-seed"
 
-// loopSeedActorBody is the actor every write of the seed names: one value, not one map per
-// record, since 464,602 comment rows would otherwise mint 464,602 identical maps. Nothing writes
-// to it - json.Marshal only reads - so the writers share it.
 var loopSeedActorBody = sessionActor(loopSeedActor)
 
-// loopProjectKeyPattern is a Dispatch project key (internal/dispatch/store/migrations/
-// 0001_init.up.sql: projects.key's check), so -project is refused before the first connection
-// rather than by a 400 after 891 issues have nowhere to go.
 var loopProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
-// The logical path of each object of the seed: what names it in the id map and in its idempotency
-// key, so one object has one path however many runs reach it. The widths are fixed so a path reads
-// the same for every proposal; a wider index simply makes a longer path.
 func loopIssuePath(proposal int) string { return fmt.Sprintf("%s.%04d", loopKindIssue, proposal) }
 
 func loopPartPath(proposal, part int) string {
@@ -124,23 +73,12 @@ func loopPagePath(proposal, page int) string {
 
 func loopIndexPath(proposal int) string { return fmt.Sprintf("%s.%04d", loopKindIndex, proposal) }
 
-// loopPlanID is the plan that minted a key or an id-map row: the checksum of the source file the
-// plan was counted from and the seed every size was drawn under, which together settle every byte
-// a run sends. Two plans that differ in either are different seeds, and neither resumes the other.
 func loopPlanID(p *loopPlan) string {
 	return p.SourceSHA256 + "." + strconv.FormatUint(p.Seed, 10)
 }
 
-// loopKey is one write's idempotency key: the plan's identity and the object's logical path, so
-// every retry of that one write carries the same key and Dispatch runs it once
-// (contracts.IdempotencyKeyHeader; api.go callRetryKeyed). The parts are joined with '.' and never
-// '/', which IdempotencyKeyPattern does not hold (internal/contracts/generated.go:270).
 func loopKey(planID, path string) string { return planID + "." + path }
 
-// loopKeyFits refuses a plan whose longest key would be over IdempotencyKeyMax, which Dispatch
-// answers 400 KEY_INVALID to: better to say so before the first write than to have every reply of
-// the largest proposal refused. The longest key is the longest path, which is a reply's, at the
-// plan's largest indexes.
 func loopKeyFits(p *loopPlan, planID string) error {
 	proposal, part, thread, reply := len(p.Proposals)-1, 0, 0, 0
 	for i := range p.Proposals {
@@ -157,31 +95,20 @@ func loopKeyFits(p *loopPlan, planID string) error {
 	return nil
 }
 
-// loopIDMap is the writer's resumable id map: the local id of every object of the plan this
-// database already holds. loopIDStore is the one a run uses; a test maps in memory.
 type loopIDMap interface {
-	// get is the local id recorded for a logical path.
 	get(path string) (string, bool)
-	// put records one created object, durably before it is cached, so a run killed between the
-	// two reads the row and not an empty map.
 	put(ctx context.Context, kind, path, local string) error
-	// held is what the map held when it was loaded, by kind: what a resume skips.
 	held() map[string]int
 }
 
-// loopIDStore is public.loadtest_loop_ids for one plan, read whole at the start and cached, as the
-// replay seed's idStore is (replay_seed_ids.go): 464,602 comment rows are 464,602 lookups, and one
-// query at the start costs less than one round trip per object.
 type loopIDStore struct {
-	pool *pgxpool.Pool
-	plan string
-	// loaded is what the map held at load time, by kind, which never changes afterwards.
+	pool   *pgxpool.Pool
+	plan   string
 	loaded map[string]int
 	mu     sync.Mutex
 	m      map[string]string
 }
 
-// loadLoopIDStore creates the id map's table if it is not there and reads the plan's rows whole.
 func loadLoopIDStore(ctx context.Context, pool *pgxpool.Pool, planID string) (*loopIDStore, error) {
 	if _, err := pool.Exec(ctx, loopIDsDDL); err != nil {
 		return nil, fmt.Errorf("create public.loadtest_loop_ids: %w", err)
@@ -227,36 +154,21 @@ func (s *loopIDStore) put(ctx context.Context, kind, path, local string) error {
 
 func (s *loopIDStore) held() map[string]int { return maps.Clone(s.loaded) }
 
-// --- what the seed sends -------------------------------------------------------------------
-
-// loopIssueTitle names one proposal's issue. The proposal's own name is the loop's, and the index
-// makes two proposals of one name two issues.
 func loopIssueTitle(pr *loopProposal) string {
 	return fmt.Sprintf("%s (proposal %04d)", pr.Name, pr.Index)
 }
 
-// loopIssueSpec is the issue's own primary document (spec.md, which every Dispatch issue is
-// created with): one line naming what the proposal holds. The plan does not count it - its
-// documents are the part documents, the review pages and the review indexes - so it stays one
-// line, far under every cap.
 func loopIssueSpec(pr *loopProposal) string {
 	return fmt.Sprintf("# %s\n\nProposal %04d of the Verified Linux spec loop holds %d requirement ids over %d part documents.\n",
 		pr.Name, pr.Index, pr.IDs, len(pr.Parts))
 }
 
-// loopPartName is a part document's file name; loopPageName a review page's and loopIndexName the
-// review index's. Each is short, so no name and no reference key <issue>/<slug> it gives reaches
-// the artifact name bound (POST /api/v1/issues/{key}/artifacts, 400 INVALID_ARTIFACT).
 func loopPartName(part int) string { return fmt.Sprintf("part-%03d.md", part+1) }
 
 func loopPageName(page int) string { return fmt.Sprintf("review-%04d.md", page+1) }
 
 const loopIndexName = "review-index.md"
 
-// loopFillText is the deterministic ASCII text of exactly n bytes that one planned size is
-// written as: head, which names the object so no two texts are equal, then loopFiller until the
-// size is met. A size shorter than head is head cut to it. The text is ASCII, so its bytes are
-// its UTF-16 units against loopBodyCap.
 func loopFillText(head string, n int) string {
 	if n <= len(head) {
 		return head[:max(n, 0)]
@@ -270,31 +182,16 @@ func loopFillText(head string, n int) string {
 	return b.String()
 }
 
-// loopCommentBody is the body of one comment row: the root of thread t when reply is 0, else its
-// reply number reply, of exactly the bytes the plan drew for it (loopThread.Bodies).
 func loopCommentBody(proposal, thread, reply int, n int64) string {
 	return loopFillText(fmt.Sprintf("REQ-%04d-%06d.%03d ", proposal, thread, reply), int(n))
 }
 
-// loopPageHead is the heading of review page page of proposal proposal: the line the page keeps
-// over every version of itself, since a verdict replaces the paragraph under it and never the
-// heading - a find that spanned both blocks would be refused 400 TARGET_SPANS_BLOCKS
-// (internal/dispatch/api/server.go:851-853).
 func loopPageHead(proposal, page int) string {
 	return fmt.Sprintf("# review page %04d of proposal %04d\n\n", page+1, proposal)
 }
 
-// loopPageGenerationPrefix opens a review page's paragraph and names the generation the paragraph
-// was drawn at, as a spec's revision token names its revision: it is what a run reads a page's
-// generation back out of when an edit of its own did not apply (loopPageGeneration,
-// (*writer).resyncPage).
 const loopPageGenerationPrefix = "generation g"
 
-// loopPageBody is the paragraph under that heading at one generation: the text a verdict replaces,
-// of the page's planned size n less its heading, so a page rewritten at any generation is the size
-// the plan drew for it. Generation 0 is what the seed writer wrote and each verdict writes the one
-// after, drawn afresh - the filler starts a generation further into itself - so no two generations
-// of a page read alike.
 func loopPageBody(proposal, page, generation int, n int64) string {
 	head := fmt.Sprintf("%s%d of review page %04d of proposal %04d. ",
 		loopPageGenerationPrefix, generation, page+1, proposal)
@@ -311,11 +208,6 @@ func loopPageBody(proposal, page, generation int, n int64) string {
 	return b.String()
 }
 
-// loopPageText is one review page's markdown at one generation, of exactly the bytes the plan drew
-// for it: the heading and the one paragraph under it. The seed writer writes generation 0 and a
-// verdict replaces the paragraph with the next generation's (events.go, case kindVerdict), so both
-// sides draw a page's text from this one function and the run reproduces a page without reading
-// it.
 func loopPageText(proposal, page, generation int, n int64) string {
 	head := loopPageHead(proposal, page)
 	if int(n) <= len(head) {
@@ -324,15 +216,10 @@ func loopPageText(proposal, page, generation int, n int64) string {
 	return head + loopPageBody(proposal, page, generation, n)
 }
 
-// loopPageGeneration reads the generation out of a review page's text, as currentRevision reads a
-// spec's revision token: the first one its paragraph names. A page whose text names none is one
-// this run did not write and cannot reproduce, which its reader reports rather than guesses at.
 func loopPageGeneration(text string) (int, bool) {
 	return firstNumberAfter(text, loopPageGenerationPrefix)
 }
 
-// loopIndexText is one live proposal's review index: the document loopReviewIndexBytes counts, its
-// title and one line per review page.
 func loopIndexText(proposal, pages int) string {
 	var b strings.Builder
 	b.Grow(int(loopReviewIndexBytes(proposal, pages)))
@@ -345,18 +232,11 @@ func loopIndexText(proposal, pages int) string {
 	return b.String()
 }
 
-// loopDocBody is the body that creates a document on an issue, or adds a version to the one of
-// that name (POST /api/v1/issues/{key}/artifacts {name, content, summary}).
 func loopDocBody(name, content, summary string) map[string]any {
 	return map[string]any{"name": name, "content": content, "summary": summary,
 		"actor": loopSeedActorBody}
 }
 
-// --- the writer ------------------------------------------------------------------------------
-
-// loopWritten is what one kind of object cost: how many were created, how many bytes of markdown
-// or body they carry, and how long their writes were in flight. The duration is summed over the
-// workers, so it is about workers times the run's wall clock.
 type loopWritten struct {
 	Kind       string `json:"kind"`
 	Objects    int    `json:"objects"`
@@ -364,8 +244,6 @@ type loopWritten struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
-// loopRefusal is one class of answer the seed could not use: a route, a status and the error code
-// that answer named, with how many writes met it and the logical path of the first.
 type loopRefusal struct {
 	Route   string `json:"route"`
 	Status  int    `json:"status"`
@@ -379,35 +257,25 @@ type loopRefusalKey struct {
 	status      int
 }
 
-// loopMeta is loopseed.meta.json: what one run of loop-seed-write wrote, what it was refused, and
-// what it found already written.
 type loopMeta struct {
-	Plan         string `json:"plan"`
-	Source       string `json:"source"`
-	SourceSHA256 string `json:"source_sha256"`
-	Seed         uint64 `json:"seed"`
-	PlanID       string `json:"plan_id"`
-	// Endpoint and Postgres are redacted as every recorded endpoint of this package is
-	// (guard.go redactURL, redactEndpoint).
-	Endpoint  string `json:"endpoint"`
-	Postgres  string `json:"postgres"`
-	Project   string `json:"project"`
-	Workers   int    `json:"workers"`
-	StartedAt string `json:"started_at"`
-	// DurationMS is the whole run's wall clock, and each Written row's that kind's.
-	DurationMS int64 `json:"duration_ms"`
-	// ResumedObjects is what the id map already held when the run started - what this run skipped
-	// without a request - and Resumed the same by kind.
+	Plan           string         `json:"plan"`
+	Source         string         `json:"source"`
+	SourceSHA256   string         `json:"source_sha256"`
+	Seed           uint64         `json:"seed"`
+	PlanID         string         `json:"plan_id"`
+	Endpoint       string         `json:"endpoint"`
+	Postgres       string         `json:"postgres"`
+	Project        string         `json:"project"`
+	Workers        int            `json:"workers"`
+	StartedAt      string         `json:"started_at"`
+	DurationMS     int64          `json:"duration_ms"`
 	ResumedObjects int            `json:"resumed_objects"`
 	Resumed        map[string]int `json:"resumed_by_kind"`
 	Written        []loopWritten  `json:"written"`
-	// Skipped counts, by kind, the objects a refusal left unwritable: the threads of a part
-	// document that was refused, the replies of a thread that was, and so on.
-	Skipped  map[string]int `json:"skipped_by_kind"`
-	Refusals []loopRefusal  `json:"refusals"`
+	Skipped        map[string]int `json:"skipped_by_kind"`
+	Refusals       []loopRefusal  `json:"refusals"`
 }
 
-// loopWriter sends one plan. Its counters are shared by every worker.
 type loopWriter struct {
 	plan    *loopPlan
 	planID  string
@@ -417,9 +285,6 @@ type loopWriter struct {
 	lg      *log.Logger
 	start   time.Time
 
-	// pages and indexes are each live proposal's review records, taken from the plan's flat
-	// slices once rather than searched for per proposal; the pages are a window into the plan's
-	// own slice and copy nothing.
 	pages   map[int][]loopReviewPage
 	indexes map[int]loopReviewIndex
 
@@ -453,47 +318,26 @@ func newLoopWriter(plan *loopPlan, a *api, ids loopIDMap, project string, lg *lo
 	return w
 }
 
-// loopSend is one write: the object it creates, the route that creates it, and how its answer
-// names the object's local id.
 type loopSend struct {
 	kind, path  string
 	route       string
 	method, url string
 	body        any
 	bytes       int64
-	// person is the person the write is made as, through the identity header; empty sends it as
-	// the seed's session under the stack's shared bearer, which is what every write but the
-	// project create does.
-	person string
-	// accept lists the statuses other than 2xx this write takes as the object existing.
-	accept  []int
-	localID func(body []byte) string
-	// match finds what the write made when it landed with no answer to give
-	// (callResult.landed): readBack's element whose field match holds what the write's body holds
-	// under match. Every title, name and body the seed writes is one object's own. An empty match is
-	// a write whose localID reads no answer at all (a resolve, the project).
-	match string
+	person      string
+	accept      []int
+	localID     func(body []byte) string
+	match       string
 }
 
-// loopLandedUnread is the code a write that landed is counted under when the read of what it
-// made finds no object the run can name: the object is there and unrecorded, so what hangs off it
-// is skipped, and a resume sends the write again under its key.
 const loopLandedUnread = "LANDED_UNREAD"
 
-// send writes one object the id map does not hold yet, under its idempotency key, and records it.
-// It answers the object's local id and whether the object exists now; a refusal is counted by
-// route and code and answers false, which leaves the caller to count what the object would have
-// held as skipped. A write that landed with no answer to give is recorded as written, with the id
-// readBack finds. The error it returns is the run's context or the id map's: nothing else stops
-// a run.
 func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error) {
 	if local, ok := w.ids.get(s.path); ok {
 		return local, true, nil
 	}
 	res := w.api.callRetryKeyed(ctx, s.method, s.url, who{person: s.person}, s.body, loopKey(w.planID, s.path))
 	if ctx.Err() != nil {
-		// The run is over (another worker's failure, or a signal): this answer says nothing
-		// about the write, so it is not counted as a refusal.
 		return "", false, ctx.Err()
 	}
 	landed := res.landed()
@@ -524,10 +368,6 @@ func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error)
 	return local, true, nil
 }
 
-// readBack finds what a landed write made in the list the GET of its own route answers - the
-// project's issues for an issue create, the issue's documents or comments for theirs, each of
-// which holds every object of its kind - as the element whose field s.match holds what s.body
-// holds under s.match: its key for an issue, else its id; "" when no element is.
 func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	path, id := s.url, "id"
 	if s.kind == loopKindIssue {
@@ -551,8 +391,6 @@ func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	return "", nil
 }
 
-// loopAnswerCode names an answer the seed could not use: the error code Dispatch's body names, the
-// class of a transport error that outlived every retry, or the status alone.
 func loopAnswerCode(res callResult) string {
 	if res.err != nil {
 		return errClass(res.err)
@@ -597,8 +435,6 @@ func (w *loopWriter) skip(kind string, n int) {
 	w.skipped[kind] += n
 }
 
-// localOfKey reads the key an issue create answers with; every other route names what it created
-// with an id, which idOf reads (replay_seed.go).
 func localOfKey(body []byte) string {
 	var created struct {
 		Key string `json:"key"`
@@ -607,9 +443,6 @@ func localOfKey(body []byte) string {
 	return created.Key
 }
 
-// run sends the whole plan: the project, then every proposal over workers goroutines. A proposal
-// is one job, so a worker holds one proposal's parts and one part's threads at a time and the
-// plan's own counts are all that is held for the rest.
 func (w *loopWriter) run(ctx context.Context, workers int) error {
 	if err := w.createProject(ctx); err != nil {
 		return err
@@ -641,7 +474,6 @@ func (w *loopWriter) run(ctx context.Context, workers int) error {
 	return g.Wait()
 }
 
-// loopProgressEvery is how many proposals a run logs its progress after.
 const loopProgressEvery = 25
 
 func (w *loopWriter) progress() {
@@ -662,13 +494,6 @@ func (w *loopWriter) progress() {
 	}
 }
 
-// createProject creates the project every issue is created in. A project that is already there
-// answers 409, which the existing seed takes the same way (seed.go:125-131): the project exists,
-// which is all this write wanted.
-//
-// It is the one write made as a person, seedPerson, so that the project names them as its
-// default assignee: the create takes the person creating it where the call names no login, and
-// the seed's session acts for nobody (internal/dispatch/api/projects.go).
 func (w *loopWriter) createProject(ctx context.Context) error {
 	_, _, err := w.send(ctx, loopSend{
 		kind: loopKindProject, path: loopKindProject, route: "POST /api/v1/projects",
@@ -680,7 +505,6 @@ func (w *loopWriter) createProject(ctx context.Context) error {
 	return err
 }
 
-// proposal writes one issue and everything on it.
 func (w *loopWriter) proposal(ctx context.Context, index int) error {
 	pr := &w.plan.Proposals[index]
 	key, ok, err := w.send(ctx, loopSend{
@@ -709,11 +533,6 @@ func (w *loopWriter) proposal(ctx context.Context, index int) error {
 	return w.review(ctx, key, index)
 }
 
-// skipProposal counts what an issue that was refused leaves unwritable: the objects of the
-// proposal the id map does not hold already. It expands the proposal's threads to count them one
-// at a time, as the write path does, because an object an earlier run wrote is written whatever
-// this run's issue write met: a skip of the whole proposal would say a seed lacks what it holds,
-// and a resumed run would report a plan as missing objects that are there (dispatch://INFRA-988).
 func (w *loopWriter) skipProposal(index int, pr *loopProposal) {
 	parts := 0
 	for part := range pr.Parts {
@@ -738,9 +557,6 @@ func (w *loopWriter) skipProposal(index int, pr *loopProposal) {
 	}
 }
 
-// part writes one part document and the threads that anchor in it. The threads are expanded
-// before the document is sent so that a document the deployment refuses can still say exactly
-// what it left unwritable, and dropped as soon as the part is done.
 func (w *loopWriter) part(ctx context.Context, key string, proposal, part int) error {
 	threads := w.plan.partThreads(proposal, part)
 	text := w.plan.partDocument(proposal, part)
@@ -769,8 +585,6 @@ func (w *loopWriter) part(ctx context.Context, key string, proposal, part int) e
 	return nil
 }
 
-// skipThreads counts the threads, replies and resolves a part document that was refused leaves
-// unwritable: of each thread, the objects the id map does not hold already.
 func (w *loopWriter) skipThreads(threads []loopThread) {
 	roots, replies, resolves := 0, 0, 0
 	for _, th := range threads {
@@ -782,9 +596,6 @@ func (w *loopWriter) skipThreads(threads []loopThread) {
 	w.skip(loopKindResolve, resolves)
 }
 
-// threadLeft is what one thread of a refused write leaves unwritable: its root, its replies and
-// its resolve, each counted only where the id map does not hold that object, since a refusal
-// keeps nothing that is already written from being written.
 func (w *loopWriter) threadLeft(th loopThread) (root, replies, resolves int) {
 	lacks := func(path string) int {
 		if _, ok := w.ids.get(path); ok {
@@ -802,8 +613,6 @@ func (w *loopWriter) threadLeft(th loopThread) (root, replies, resolves int) {
 	return root, replies, resolves
 }
 
-// thread writes one requirement id's thread: its root, anchored on its own quote row in the part
-// document it belongs to, then its replies, then its resolve when the id did not stay live.
 func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread) error {
 	body := loopCommentBody(th.Proposal, th.Index, 0, th.Bodies[0])
 	root, ok, err := w.send(ctx, loopSend{
@@ -820,8 +629,6 @@ func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread)
 		return err
 	}
 	if !ok {
-		// The root is the replies' and the resolve's parent, so a refused root leaves both
-		// unwritable - except any the id map already holds, which an earlier run wrote.
 		_, replies, resolves := w.threadLeft(th)
 		w.skip(loopKindReply, replies)
 		w.skip(loopKindResolve, resolves)
@@ -855,11 +662,8 @@ func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread)
 	return err
 }
 
-// review writes one live proposal's review pages and then its review index, which names them.
 func (w *loopWriter) review(ctx context.Context, key string, proposal int) error {
 	for _, page := range w.pages[proposal] {
-		// The seed writes a page's first generation; a verdict of a run writes the next of the
-		// same size over it (events.go, case kindVerdict).
 		text := loopPageText(proposal, page.Index, 0, page.Bytes)
 		if _, _, err := w.send(ctx, loopSend{
 			kind: loopKindPage, path: loopPagePath(proposal, page.Index),
@@ -892,8 +696,6 @@ func (w *loopWriter) review(ctx context.Context, key string, proposal int) error
 	return err
 }
 
-// meta is what the run wrote, for loopseed.meta.json. The kinds are in the order the seed writes
-// them, so a reader sees issues before the threads that hang off them.
 func (w *loopWriter) meta() loopMeta {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -903,8 +705,6 @@ func (w *loopWriter) meta() loopMeta {
 		StartedAt:  w.start.UTC().Format(time.RFC3339),
 		DurationMS: time.Since(w.start).Milliseconds(),
 		Resumed:    w.ids.held(), Skipped: maps.Clone(w.skipped),
-		// A run that created nothing and a run nothing refused each record an empty list rather
-		// than a null, so every field of this file reads the same whatever the run met.
 		Written:  []loopWritten{},
 		Refusals: []loopRefusal{},
 	}
@@ -931,11 +731,6 @@ func (w *loopWriter) meta() loopMeta {
 	return m
 }
 
-// --- the subcommand --------------------------------------------------------------------------
-
-// readLoopPlan reads a plan loop-seed-plan wrote and refuses one that names no source checksum or
-// holds no proposal: both the id map and every idempotency key are minted from the checksum, and a
-// plan without one would resume nothing.
 func readLoopPlan(path string) (*loopPlan, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -954,11 +749,6 @@ func readLoopPlan(path string) (*loopPlan, error) {
 	return &p, nil
 }
 
-// workerPool opens the Postgres pool a seed's workers write through (loop-seed-write's and
-// replay-seed's), holding one connection per worker. Each worker runs one statement at a time, and
-// nothing else of the seed uses the pool while the workers run, so no worker waits for a
-// connection. pgxpool.New's own size is max(4, runtime.NumCPU()): 288 connections on a large
-// machine and 4 on a small one for the same -workers.
 func workerPool(ctx context.Context, pgURL string, workers int) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(pgURL)
 	if err != nil {
@@ -968,9 +758,6 @@ func workerPool(ctx context.Context, pgURL string, workers int) (*pgxpool.Pool, 
 	return pgxpool.NewWithConfig(ctx, config)
 }
 
-// runLoopSeedWrite writes a whole planned seed to a Dispatch deployment, resumably. It does not
-// check the stack (guard.go checkStack): the seed goes to a Dispatch, which need not run an Envoy
-// listener, and its first write proves the endpoint answers.
 func runLoopSeedWrite(args []string) error {
 	fs := flag.NewFlagSet("loop-seed-write", flag.ExitOnError)
 	var ef endpointFlags
@@ -1048,10 +835,6 @@ func runLoopSeedWrite(args []string) error {
 	for _, k := range meta.Written {
 		wrote += k.Objects
 	}
-	// The refused writes, not the classes they fall into: 453 issues refused under one code are
-	// one refusal row and 453 objects nobody wrote, and a run that said "1 refusals" read as a
-	// run that wrote the plan (dispatch://INFRA-988). Unwritten is what those refusals left,
-	// which after this run is what the plan still lacks.
 	refused, unwritten := 0, 0
 	for _, r := range meta.Refusals {
 		refused += r.Count

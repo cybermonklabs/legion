@@ -7,18 +7,7 @@ import (
 	"testing"
 )
 
-// Under Bazel the walk for the jj rows stops at the root of the test's runfiles (TEST_SRCDIR):
-// above it, a test run outside the sandbox reaches the execroot's links into the live checkout,
-// whose manifest no target declares. The tree here holds a whole manifest at its top, where those
-// links would put one, and runfiles below it:
-//   - the control, with TEST_SRCDIR unset: the walk from the runfiles reaches that manifest, so the
-//     next case fails if the walk climbs past the runfiles;
-//   - the runfiles lack the excerpt: the walk refuses, naming TEST_SRCDIR;
-//   - the runfiles hold it: the walk finds it there;
-//   - a scratch tree outside the runfiles, with TEST_SRCDIR still set, as the models command runs a
-//     model's Go test: the walk reaches the tree's own manifest.
 func TestFindJJPinsStaysInsideTheRunfiles(t *testing.T) {
-	// Not parallel: it sets TEST_SRCDIR and changes the working directory.
 	top := t.TempDir()
 	write := func(path string) string {
 		t.Helper()

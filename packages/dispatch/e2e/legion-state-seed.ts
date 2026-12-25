@@ -1,41 +1,19 @@
-// One issue's Legion state, written into Postgres as Dispatch's sampler writes a read of the
-// issue's project's daemon (`packages/envoy/internal/dispatch/legion/sampler.go`): the project's
-// daemon setting, the fields of the issue and the project's admission block that moved, the read
-// itself, and the notification an open page's live view of the issue moves on. No daemon runs in
-// the suite, so this is the one way a row gives an issue a Legion state.
-//
-// acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
-/** The daemon's state address: a port nothing listens on, so the sampler's own reads, one a
- *  minute, fail at once and write no observation. */
 const NOTHING_ANSWERS = "http://127.0.0.1:9";
 
-/** How far ahead of the database's clock a seeded read is dated. The sampler records each of its
- *  own failed reads at its real time, once a minute, so a read dated this far ahead stays the
- *  project's newest read for as long as a row runs, and the block draws the read the row seeded. */
 const READ_AHEAD = "interval '1 hour'";
 
-/** The admission block of the issue's project, in the daemon's own names
- *  (`legion.Admission`, `packages/envoy/internal/dispatch/legion/state.go`). */
 export interface LegionAdmissionSeed {
-  /** The waiting line in its order: an issue's place is its index plus one. */
   readonly waiting?: readonly string[];
   readonly blocked?: readonly { readonly issue: string; readonly blockedBy: readonly string[] }[];
 }
 
 export interface LegionStateSeed {
-  /** Whether the issue's project names a daemon. False writes no setting, so the issue's read
-   *  answers `configured` false whatever else this holds; the project must name none yet. True
-   *  where left out. */
   readonly configured?: boolean;
   readonly phase: string | null;
   readonly slot?: number | null;
-  /** What the issue waits on from a person, the daemon's object as it stores it, in its own
-   *  names (`kind`, `ask`, `artifactId`, `gateVersion`, `since`, `answeredAt`, `answeredBy`), or
-   *  null (left out) for none. A member is written as given, markup and negative numbers
-   *  included. */
   readonly waitingOn?: Readonly<Record<string, unknown>> | null;
   readonly claims?: Readonly<Record<string, string>>;
   readonly admission?: LegionAdmissionSeed | null;

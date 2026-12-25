@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueSessionsBootProject is the project the boot template's Legion history is written under.
 const issueSessionsBootProject = "BOOT"
 
 var issueSessionsBootTemplate = storetest.Filled{
@@ -72,75 +71,59 @@ func (w issueSessionsLockWaiter) String() string {
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 
-	t.Run("waits for the fill before starting a reader", func(t *testing.T) {
-		t.Parallel()
+	ctx := testwait.Context(t)
+	database, wantPairs := openOwedFillDB(t)
+	databaseURL := databaseURLOf(t, database)
 
-		ctx := testwait.Context(t)
-		database, wantPairs := openOwedFillDB(t)
-		databaseURL := databaseURLOf(t, database)
-
-		// Hold ACCESS EXCLUSIVE on issue_sessions before the server starts so FillIssueSessions
-		// hits 55P03 on its nowait lock and retries while any reader taking ACCESS SHARE would
-		// queue in pg_locks.
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin helper transaction: %v", err)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin helper transaction: %v", err)
+	}
+	committed := false
+	t.Cleanup(func() {
+		if !committed {
+			_ = holder.Rollback(context.Background())
 		}
-		committed := false
-		t.Cleanup(func() {
-			if !committed {
-				_ = holder.Rollback(context.Background())
-			}
-		})
-		if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
-			t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
-		}
-
-		process := startDispatchProcess(t, databaseURL)
-
-		// The fill's own lock-wait line proves that migrations and earlier boot fills have
-		// finished, and that this boot cannot pass FillIssueSessions while we hold the lock.
-		process.awaitLog(t, issueSessionsWaitLine)
-		requireBootBlocked(t, ctx, database, process, 0)
-
-		// Observe a real reader queued behind our lock, then cancel and reap it: a reader seen
-		// waiting in pg_locks shows that requireBootBlocked's look can detect one while boot is blocked.
-		verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
-		requireBootBlocked(t, ctx, database, process, 0)
-
-		// Release the table lock by committing the helper transaction; the boot must finish the
-		// fill, become healthy, log the fill before the listening line, empty issue_sessions_fill
-		// and match main's group-by over events.
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("commit helper transaction: %v", err)
-		}
-		committed = true
-
-		process.awaitLog(t, issueSessionsFilledLine)
-		process.waitHealthy(t)
-
-		output := process.Output.String()
-		filledIdx := strings.Index(output, issueSessionsFilledLine)
-		listeningIdx := strings.Index(output, process.listeningLine())
-		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("boot output has %s at %d and %s at %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
-		}
-
-		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
-			t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
-		}
-
-		gotPairs := readIssueSessions(t, ctx, database.Pool)
-		requireSameIssueSessions(t, gotPairs, wantPairs)
-
-		t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening",
-			len(gotPairs))
 	})
+	if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
+	}
+
+	process := startDispatchProcess(t, databaseURL)
+
+	process.awaitLog(t, issueSessionsWaitLine)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit helper transaction: %v", err)
+	}
+	committed = true
+
+	process.awaitLog(t, issueSessionsFilledLine)
+	process.waitHealthy(t)
+
+	output := process.Output.String()
+	filledIdx := strings.Index(output, issueSessionsFilledLine)
+	listeningIdx := strings.Index(output, process.listeningLine())
+	if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
+		t.Fatalf("boot output has %s at %d and %s at %d; want filled before listening:\n%s",
+			issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
+	}
+
+	if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
+		t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
+	}
+
+	gotPairs := readIssueSessions(t, ctx, database.Pool)
+	requireSameIssueSessions(t, gotPairs, wantPairs)
+
+	t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening",
+		len(gotPairs))
 }
 
-// openOwedFillDB opens a clone of the boot template, whose issue_sessions is empty and whose fill
-// is owed, and answers the pairs main's group-by over events gives.
 func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -167,9 +150,6 @@ func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time)
 	return database, wantPairs
 }
 
-// issueSessionsLockWaiters returns every backend in the current database that is waiting
-// (`not granted`) for a lock on public.issue_sessions. Scoping by current_database() is required
-// because databases cloned with strategy file_copy share relation OIDs across parallel tests.
 func issueSessionsLockWaiters(t *testing.T, ctx context.Context, pool *store.Pool) []issueSessionsLockWaiter {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -229,10 +209,6 @@ func requireBootBlocked(t *testing.T, ctx context.Context, database *store.Store
 	return waiters
 }
 
-// verifyLockWaitPositiveControl runs a reader on a separate connection, waits for its
-// AccessShareLock waiter while boot is blocked, then cancels and reaps it and waits for its
-// backend to leave pg_locks. Each look (requireBootBlocked) also fails on any other backend that
-// waits on issue_sessions, such as a Dispatch reader.
 func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *store.Store, databaseURL string, process *dispatchProcess) {
 	t.Helper()
 	probeConn, err := pgx.Connect(ctx, databaseURL)
@@ -282,8 +258,6 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 	probeReaped = true
 	_ = probeConn.Close(context.Background())
 
-	// The control ends once the call is reaped and its lock entry is gone, so the next look
-	// (requireBootBlocked with no allowed pid) cannot take the probe for a Dispatch reader.
 	testwait.Until(t, "Postgres to clear the cancelled probe's lock entry", func() (withOutput[[]issueSessionsLockWaiter], bool) {
 		waiters := requireBootBlocked(t, ctx, database, process, probePID)
 		for _, w := range waiters {
@@ -326,8 +300,6 @@ func readIssueSessions(t *testing.T, ctx context.Context, pool *store.Pool) map[
 	return got
 }
 
-// readMainIssueSessions computes main's group-by answer directly from events under main's
-// sessionWrote predicate.
 func readMainIssueSessions(t *testing.T, ctx context.Context, pool *store.Pool) map[issueSessionPair]time.Time {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

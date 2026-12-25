@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestASessionTitleNamesARoleAndItsIssue is the title parsing every rule reads a Legion session
-// through (packages/pi-legion/src/session-title.ts). The role is one of Legion's six or a role the
-// deployment defines, a name of the role grammar but the controller's (legionclaim.IsRole): the
-// owner's acceptance step and a role with a "-" in it among them. A name outside the grammar is no
-// role, and so is no Legion session's title.
 func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, one := range []struct {
@@ -89,7 +84,6 @@ func TestWorkerTitleIsTheOneStatementOfTheWorkerRule(t *testing.T) {
 		if ok != one.ok || got != one.want {
 			t.Errorf("WorkerTitle(%q) = %+v, %t; want %+v, %t", one.title, got, ok, one.want, one.ok)
 		}
-		// A title WorkerTitle refuses works no issue either: the issue half asks it first.
 		if works := RoleSessionWorks(one.title, one.want.Issue); !one.ok && works {
 			t.Errorf("RoleSessionWorks(%q, %q) = true, want false: the title is no worker's", one.title, one.want.Issue)
 		}

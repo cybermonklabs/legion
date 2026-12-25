@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry holds the default lane to its claim retry
-// (TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed): a handover that finds another
-// walk's claim outstanding on the default lane pauses bus.KeptRoleClaimWindow and walks it again.
-// A keep-time lane whose copies are all finished holds nothing for the holder, and its subject
-// stays on the stream for the stream's whole retention, so it must not take that retry from the
-// default lane.
 func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -30,7 +24,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	)
 	ctx := testwait.Context(t)
 
-	// A copy Dispatch kept for 3 hours, which a walk has already finished.
 	finished := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-3h")
 	if _, err := keepRoleMessage(harness.config, role, finished, bus.Keep{For: 3 * time.Hour, Key: finished.DedupeKey}); err != nil {
 		t.Fatalf("keep the 3-hour copy; the listener log says why:\n%s", harness.logs.String())
@@ -43,7 +36,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 		t.Fatalf("finish role %s's 3-hour lane: %v", role, err)
 	}
 
-	// The default lane: one copy, claimed by a walk that was killed before its forward.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-00")
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
@@ -75,12 +67,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	}
 }
 
-// TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane holds a handover to the rule "no copy holds
-// back another": the default lane, whose cursor holds a body no reader decodes, is retried while the
-// role's claim names a holder, and that retry must not keep the handover from the role's other
-// lanes. The role's holder is gone, so a 30-minute copy past its end is the walk's to end with an
-// expiry notice. The handover runs on a clock that no row moves, so a pause it waits on lasts
-// until its context ends.
 func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -139,7 +125,6 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 
-	// The sweep discovers lanes again only after a takeover pass tries to store a copy.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 	ack, err := client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), item, "")
 	if err != nil {
@@ -195,7 +180,6 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	// The pass starts at record.Next and needs no stream info. The first request is discovery.
 	relay.Arm(1)
 	done := make(chan struct{})
 	go func() {

@@ -14,7 +14,7 @@ import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
-import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
+import { type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
@@ -77,7 +77,6 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
   try {
     const view = render(<NamedBox />);
     try {
-      // A body's scrollers are named in the microtask after the commit that draws it.
       await act(async () => {});
       expect(readScroller(view.container.querySelector("[data-code]"))).toEqual({
         kept: false,
@@ -85,7 +84,6 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
         role: "region",
         tabIndex: null,
       });
-      // A <table> keeps its native table role and takes only the name.
       expect(readScroller(view.container.querySelector("[data-table]"))).toEqual({
         kept: false,
         label: SCROLLER_LABELS.table,
@@ -105,7 +103,6 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
         tabIndex: null,
       });
 
-      // Content comes to fit when resized: every name and role goes back.
       restore();
       restore = () => {};
       const box = view.container.firstElementChild;
@@ -220,12 +217,9 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
-    // Unfocused outline row: useOutOfTabOrder takes both out of tab order and leaves both unnamed;
-    // MarkdownBody must not override that with a name or role.
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
 
-    // Focused outline row: useOutOfTabOrder keeps and names both with data-kept-scroller.
     view.rerender(
       wrap(
         <div data-node-words="">
@@ -246,7 +240,6 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
       tabIndex: "0",
     });
 
-    // Losing focus restores unnamed + tabindex="-1".
     view.rerender(
       wrap(
         <div data-node-words="">
@@ -263,10 +256,6 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
   }
 });
 
-/** A box that `useOutOfTabOrder` manages around a `MarkdownBody` that names its own scrollers
- *  (`namesScrollers` at its default), so two watchers hold the same subtree: the arrangement of
- *  a row's words wherever a block body is drawn inside a box the row manages, as `NodeOptions` and
- *  `AnswerChoices` (`NodeRow.tsx`) draw their options. */
 function ManagedBody({
   markdown,
   rowFocus,
@@ -303,9 +292,6 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
-    // The body's own watcher runs in a microtask after it paints, and the highlighter colours the
-    // `code` inside the block's own `pre` when it answers: wait for both, so a body that took a
-    // scroller from the box would show here.
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
@@ -376,17 +362,13 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
     await waitFor(() => {
       expect(view.container.querySelector("[data-dispatch-ask-footer] pre")).not.toBeNull();
     });
-    // The outer watcher must never write attributes into ProseMirror-managed DOM.
     expect(readScroller(view.container.querySelector("[data-pm-table]"))).toEqual({
       kept: false,
       label: null,
       role: null,
       tabIndex: null,
     });
-    // The MarkdownBody portaled into the ask footer names its own overflowing code block.
     const footerPre = view.container.querySelector("[data-dispatch-ask-footer] pre");
-    // The body's scrollers are named in the microtask after the commit or the mutation that
-    // draws them.
     await act(async () => {});
     expect(readScroller(footerPre)).toEqual({
       kept: false,
@@ -398,140 +380,5 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
     view.unmount();
     restore();
     sheet.remove();
-  }
-});
-
-/** Whether `element` carries the mark of a scroller held out of the tab order for its row's keys
- *  (`PARKED_SCROLLER`). */
-function isParked(element: Element | null): boolean {
-  if (element === null) throw new Error("expected scroller element to exist");
-  return element.hasAttribute(PARKED_SCROLLER);
-}
-
-// A scroller a row holds out of the tab order while the row's keys can give it back (the row
-// passes its focus to its text, and the scroller becomes a kept stop once the row holds it) is
-// marked, so a reader of the page can tell it from a scroller nothing brings back. The mark goes
-// where the scroller is kept, and where its watcher ends.
-test("a scroller held out for a row that does not hold the focus is marked parked, until the row holds the focus or the watcher ends", async () => {
-  const sheet = wordsScrollSheet();
-  document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
-  const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
-  const tree = displayTree(markdown);
-  const draw = (focused: boolean, tabStops = false): ReactNode =>
-    wrap(
-      <div data-node-words="">
-        <RowText focused={focused} markdown={markdown} tabStops={tabStops} tree={tree} />
-      </div>
-    );
-  const view = render(draw(false));
-  try {
-    await waitFor(() => {
-      expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
-    });
-    await codeHighlightsSettled(view.container);
-    const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
-    const parked = () => [isParked(pre), isParked(table)];
-    expect(parked(), "a row that holds no focus does not park its scrollers").toEqual([true, true]);
-    expect(readScroller(pre).tabIndex).toBe("-1");
-
-    // The row takes the focus: both are kept, and no longer parked.
-    view.rerender(draw(true));
-    expect(readScroller(pre).kept).toBe(true);
-    expect(readScroller(table).kept).toBe(true);
-    expect(parked(), "a kept scroller stays parked").toEqual([false, false]);
-
-    view.rerender(draw(false));
-    expect(parked(), "a scroller the row gave back is not parked again").toEqual([true, true]);
-
-    // The text is drawn with tab stops: the watcher that held its scrollers out ends.
-    view.rerender(draw(false, true));
-    await act(async () => {});
-    expect(parked(), "the watcher that ended left its mark").toEqual([false, false]);
-
-    view.rerender(draw(false));
-    expect(parked()).toEqual([true, true]);
-    view.unmount();
-    expect(parked(), "the unmounted watcher left its mark").toEqual([false, false]);
-  } finally {
-    view.unmount();
-    restore();
-    sheet.remove();
-  }
-});
-
-// A text drawn with no row focus wired to it has no keys that bring a scroller back: its scrollers
-// are out of the tab order and carry no mark, whether it is a `RowText` or the hook alone.
-test("a text drawn with no row focus wired to it takes its scrollers out of the tab order and parks none", async () => {
-  const sheet = wordsScrollSheet();
-  document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-bare] pre");
-  const markdown = "```sh\nlong command\n```\n";
-  const tree = displayTree(markdown);
-  function BareBox(): ReactNode {
-    const box = useRef<HTMLDivElement>(null);
-    useOutOfTabOrder(box, true);
-    return (
-      <div data-bare="" ref={box}>
-        <pre style={{ overflowX: "auto" }}>wide code</pre>
-      </div>
-    );
-  }
-  const view = render(
-    wrap(
-      <>
-        <div data-node-words="">
-          <RowText markdown={markdown} tabStops={false} tree={tree} />
-        </div>
-        <BareBox />
-      </>
-    )
-  );
-  try {
-    await waitFor(() => {
-      expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
-    });
-    await codeHighlightsSettled(view.container);
-    for (const selector of ["[data-node-words] pre", "[data-bare] pre"]) {
-      const pre = view.container.querySelector(selector);
-      expect(readScroller(pre), selector).toEqual({
-        kept: false,
-        label: null,
-        role: null,
-        tabIndex: "-1",
-      });
-      expect(isParked(pre), `${selector} is parked`).toBe(false);
-    }
-  } finally {
-    view.unmount();
-    restore();
-    sheet.remove();
-  }
-});
-
-test("a parked scroller loses the mark where it stops scrolling", async () => {
-  function ParkedPre({ scrolls, text }: { scrolls: boolean; text: string }): ReactNode {
-    const box = useRef<HTMLDivElement>(null);
-    useOutOfTabOrder(box, true, { rowFocus: "elsewhere" });
-    return (
-      <div ref={box}>
-        <pre data-code="" style={{ overflowX: scrolls ? "auto" : "visible" }}>
-          {text}
-        </pre>
-      </div>
-    );
-  }
-  const restore = overflowing("[data-code]");
-  const view = render(<ParkedPre scrolls text="wide code" />);
-  try {
-    const pre = view.container.querySelector("[data-code]");
-    expect(isParked(pre)).toBe(true);
-    // The words change, which the watcher reads as a pass; the box no longer scrolls.
-    view.rerender(<ParkedPre scrolls={false} text="short" />);
-    await waitFor(() => expect(isParked(pre)).toBe(false));
-  } finally {
-    view.unmount();
-    restore();
   }
 });

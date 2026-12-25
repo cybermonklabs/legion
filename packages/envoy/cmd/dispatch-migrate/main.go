@@ -1,12 +1,3 @@
-// Command dispatch-migrate applies Dispatch migrations without starting the server. It prints
-// newly recorded versions in order, one per line. It reads the embedded migrations unless
-// --migrations-dir names a directory containing migration files from another tree.
-// It applies all migrations in that set unless --versions-file lists specific versions.
-// The versions file takes one integer per line. Blank lines are ignored.
-//
-// Usage:
-//
-//	go run ./cmd/dispatch-migrate --database-url <url> [--migrations-dir <dir>] [--versions-file <path>]
 package main
 
 import (
@@ -27,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
 func main() {
@@ -39,14 +30,13 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
-	// The flag package quotes refused values, which can hold database passwords.
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
 	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-migrate: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
+			fmt.Fprintf(stderr, "dispatch-migrate: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
@@ -56,7 +46,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
+	if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
 		return 2
 	}
@@ -89,7 +79,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func readVersions(path string) ([]int, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		// A flag value can be a database URL passed as the wrong argument.
 		if pathErr, ok := err.(*os.PathError); ok {
 			err = pathErr.Err
 		}
@@ -97,7 +86,6 @@ func readVersions(path string) ([]int, error) {
 	}
 	defer file.Close()
 
-	// A non-nil empty list selects no migrations. Only an omitted flag selects all.
 	versions := []int{}
 	scanner := bufio.NewScanner(file)
 	line := 0
@@ -134,7 +122,6 @@ func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, version
 		return err
 	}
 	err = database.MigrateVersions(ctx, migrationFS, versions)
-	// A failed migration does not roll back earlier versions. Report those too.
 	return errors.Join(err, printNewVersions(ctx, database, before, out))
 }
 
@@ -145,7 +132,7 @@ func recordedVersions(ctx context.Context, database *store.Store) ([]int, error)
 		versions, err = pgx.CollectRows(rows, pgx.RowTo[int])
 	}
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" { // undefined_table on an empty database
+	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
 		return nil, nil
 	}
 	if err != nil {

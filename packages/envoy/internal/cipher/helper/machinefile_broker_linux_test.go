@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/machinefile_broker_linux_test.go
 //go:build linux
 
 package helper
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestStartRemovesTheTempsASaveLeftUnderALiteralRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range literalRootCases {

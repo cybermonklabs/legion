@@ -23,8 +23,7 @@ go_test(
         "lock_order_test.go",
         "treelock_test.go",
     ],
-    # Its tests take the barrier and the tree keys in a database of their own, on the PostgreSQL
-    # server this target starts.
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/treelock/treelock_test.tsv",
     services = ["postgres"],
     deps = [
         ":treelock",

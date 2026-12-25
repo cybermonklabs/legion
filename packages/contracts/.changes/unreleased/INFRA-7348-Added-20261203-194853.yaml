@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The envelope takes an optional `holder_epoch`, a positive whole number: the holder epoch of the
+  role claim whose holder a role message was forwarded to. The listener writes it on each role
+  message it stores for a holder on the holder's own agent subject, and leaves it out of every
+  other envelope. A reader that does not know the field drops it and reads every other field as
+  before.
+time: 2026-12-03T19:48:53Z
+custom:
+    Issue: INFRA-7348

@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestTheWorkersCommitRuleIsTheSharedOne: the worker spells the commit rule itself, since it
-// depends on the standard library alone, and the spelling is packages/contracts' COMMIT_ID_PATTERN
-// (contracts.CommitIDPattern), the rule every Dispatch route and the client's tools hold.
 func TestTheWorkersCommitRuleIsTheSharedOne(t *testing.T) {
 	t.Parallel()
 	if shaRule.String() != contracts.CommitIDPattern {
@@ -17,10 +14,6 @@ func TestTheWorkersCommitRuleIsTheSharedOne(t *testing.T) {
 	}
 }
 
-// TestTheWorkerTakesACommitOfEitherObjectForm: a question names its commits in its repository's
-// object format, 40 hex digits in a SHA-1 repository and 64 in a SHA-256 one, and the worker takes
-// either, reading the clone's format off the first whole commit id it fetches (objectFormatOf);
-// any other length, and upper case, it refuses naming the field.
 func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 	t.Parallel()
 	for sha, format := range map[string]string{

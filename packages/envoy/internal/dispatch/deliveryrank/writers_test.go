@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestEveryRankInputAdvancesItsRevision walks every column of the tables the load reads
-// (deliveryrank.WalkRankColumns), then makes the writes that change no rank input through
-// Dispatch's own writers: a title, a claim, a comment and a task. Each must move none of the
-// load's inputs and advance no revision. A board rank written through the same writer must move
-// the inputs and advance one, so the second half can see a revision move.
 func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	t.Run("columns", func(t *testing.T) { deliveryrank.WalkRankColumns(t, storetest.Open(t)) })
 	t.Run("statuses", func(t *testing.T) { deliveryrank.WalkStatuses(t, storetest.Open(t)) })
@@ -100,7 +95,6 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 				t.Errorf("unrelated write assertion: the %s write through Dispatch's writer advanced the revisions of %v", write.name, advanced)
 			}
 		}
-		// Each write took: a test whose writes were refused or lost would pass the loop above.
 		var title string
 		var claimed bool
 		var tasksDone *int
@@ -124,8 +118,6 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	})
 }
 
-// serveDispatch is Dispatch's API on db, as a deployment registers it, for alice and the shared
-// agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
@@ -155,7 +147,6 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	return mux
 }
 
-// send serves one JSON request: from the shared agent token when agent, else from alice.
 func send(t *testing.T, handler http.Handler, method, target string, body any, agent bool) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -174,7 +165,6 @@ func send(t *testing.T, handler http.Handler, method, target string, body any, a
 	return response
 }
 
-// documentToken is the token a document's text read carries, which an upload replacing it names.
 func documentToken(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
 	response := send(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, false)

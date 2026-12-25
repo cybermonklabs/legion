@@ -1,4 +1,3 @@
-// Package testrank supplies Dispatch's default ranking to in-process admission rigs.
 package testrank
 
 import (
@@ -17,15 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Issue is the rank input a fixture supplies for one candidate.
 type Issue struct {
 	Key, Rank string
 	Priority  record.Priority
 	Seq       int64
 }
 
-// PriorityDecision returns the default fixture decision with JSON arrays for both parts
-// of each band, as Dispatch does. Tests of borrowed rank use real Dispatch.
 func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.RankDecision {
 	d := Decision(ask, record.PriorityFirst, time.Now(), issue)
 	if d.Bands == nil {
@@ -42,10 +38,6 @@ func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.Rank
 	return d
 }
 
-// Decision orders the exact request by the fixture's setting. It keeps the order of returns
-// within each band and sorts starts by board rank, then by key. First is the first of the ask's
-// waiting keys in that line, and the decision keeps the ask's waiting keys as the daemon stores
-// them.
 func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
 	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
 		Waiting: slices.Clone(ask.Waiting),
@@ -123,8 +115,6 @@ func fixtureRanksAbove(a, b Issue, setting record.RankSetting) bool {
 	return a.Rank < b.Rank
 }
 
-// Read models the board from the fixture's recorded issues, in a snapshot separate from
-// the rank fact. It is only for rigs with no Dispatch board of their own.
 func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.RankDecision, error) {
 	return store.ReadOnly(ctx, pool, "read fixture delivery rank", func(ctx context.Context, tx pgx.Tx) (*record.RankDecision, error) {
 		keys := slices.Concat(ask.Returned, ask.Starting, ask.Holding)
@@ -145,14 +135,11 @@ func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.R
 	})
 }
 
-// RankAdmission is the admission handler's side of the rank reader.
 type RankAdmission interface {
 	TakeRankAsk() (intake.RankAsk, bool)
 	RankDecision() (uint64, *record.RankDecision)
 }
 
-// Drain answers the committed asks of the admission handler before a synchronous rig
-// inspects the result. The whole-daemon rigs instead run the real reader against their board.
 func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
 	for _, handler := range handlers {
@@ -166,15 +153,12 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	}
 }
 
-// DrainAdmission does the same fixture reads for a rig that reports errors from another goroutine.
 func DrainAdmission(ctx context.Context, pool store.TxPool, a RankAdmission, handlers ...intake.Handler) error {
 	return Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		return Read(ctx, pool, ask)
 	}, handlers...)
 }
 
-// Answer drains admission's asks through the supplied reader and applies each decision with
-// the complete handler chain.
 func Answer(ctx context.Context, pool store.TxPool, a RankAdmission, read func(context.Context, intake.RankAsk) (*record.RankDecision, error), handlers ...intake.Handler) error {
 	for {
 		ask, ok := a.TakeRankAsk()

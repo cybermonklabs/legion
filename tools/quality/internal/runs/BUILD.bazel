@@ -16,8 +16,9 @@ go_library(
 
 go_test(
     name = "runs_test",
+    size = "small",  # keep
     srcs = ["cancellation_linux_test.go"],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":runs"],
     deps = select({
         "@rules_go//go/platform:android": [

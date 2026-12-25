@@ -7,10 +7,6 @@ import {
   takenMessagesDirectory,
 } from "../src/taken-messages"
 
-/** Every take the marker directory of `sessionId` under `stateDirectory` holds, read as an
- *  answers reader reads a candidate's marker (`readTakenMessages`), with every name the directory
- *  lists as a candidate: a name that is no marker of a message id fails, and so does a marker that
- *  is not an empty private file. A session with no directory holds none. */
 export async function recordedTakes(
   stateDirectory: string,
   sessionId: string,

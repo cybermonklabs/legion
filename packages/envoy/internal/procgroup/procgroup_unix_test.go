@@ -13,13 +13,6 @@ import (
 	"testing"
 )
 
-// TestCancelOfAGroupGoneAlreadyAnswersProcessDone: the kill at the end of a child's context
-// (Prepare) answers os.ErrProcessDone where the kernel says the group is gone already (ESRCH), as
-// exec.Cmd's own kill does for a process that is done, so a child that ended by itself keeps its
-// own exit status; any other answer is returned as it came. signalGroup is replaced, so no signal
-// reaches any process: a real kill of a reaped child's pid could reach another process given that
-// pid since. The CLI's gcloud tests drive the real kill.
-//
 //nolint:paralleltest // it sets a package variable the package's other tests read (signalGroup).
 func TestCancelOfAGroupGoneAlreadyAnswersProcessDone(t *testing.T) {
 	restore := signalGroup
@@ -46,9 +39,6 @@ func TestCancelOfAGroupGoneAlreadyAnswersProcessDone(t *testing.T) {
 	}
 }
 
-// TestPrepareStartsTheChildInAGroupOfItsOwn: a child Prepare readies runs as the leader of a
-// process group of its own, so the group a kill names holds it and nothing of its parent's.
-// Control: the test process's own group is not the child's.
 func TestPrepareStartsTheChildInAGroupOfItsOwn(t *testing.T) {
 	t.Parallel()
 	cmd := exec.CommandContext(context.Background(), "sleep", "60")
@@ -72,10 +62,6 @@ func TestPrepareStartsTheChildInAGroupOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestLeadsSaysWhetherTheChildLeadsAGroupOfItsOwn: Leads answers what the kernel then shows, a
-// child whose group's id is its own pid, for each way a SysProcAttr starts a child: none and a
-// join of the test process's own group (Setpgid with that Pgid) start no group, Setpgid with no
-// Pgid and Setsid start one.
 func TestLeadsSaysWhetherTheChildLeadsAGroupOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

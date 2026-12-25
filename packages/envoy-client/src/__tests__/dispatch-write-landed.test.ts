@@ -2,10 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { writeMayHaveLanded } from "../dispatch-commands/failures";
 import { DispatchGatewayError, DispatchServiceError } from "../dispatch-http";
 
-// Whether a failed write may have taken effect follows the one rule for a status after which the
-// request may have reached the server (`mayHaveReachedServer`): a 5xx or a 408 leaves it possibly
-// applied, whether Dispatch or a gateway in its place answered, and any other status of a refusal
-// proves it was not.
 describe("writeMayHaveLanded", () => {
   test("a 5xx or a 408 in Dispatch's own shape may have landed, and its other refusals did not", () => {
     for (const [status, landed] of [

@@ -8,16 +8,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The rows the timeline reads for a window (ReadWindowRows): the pull requests merged in it and
-// the deploy runs on main of the deploy repository with the jobs a deploy is judged by. No read
-// decides by time which pull requests a deploy shipped: each pull request carries its stored
-// deploy (pull_request_deploys).
-
 // MergedRows is the timeline's rows of one window.
 type MergedRows struct {
-	// PullRequests is every population pull request merged in [from, to), as
-	// ListPullRequestsInWindow lists them, each with the deploy attributed to it
-	// (DeliveryPullRequest.Deploy).
 	PullRequests []DeliveryPullRequest
 	// ApplyRuns is the deploy runs on main of the deploy repository that GitHub created at or
 	// after from, oldest creation first, not cut at to: every one created up to the first
@@ -37,9 +29,6 @@ type ApplyRows struct {
 	Jobs map[int64][]DeliveryRunJob
 }
 
-// ReachedBound is whether the read of r's runs stopped at listRuns' bound (maxRunsPerWindow), so
-// runs created after its last one may be missing: a reader that must see every run refuses such
-// rows rather than answer for part of them.
 func (r ApplyRows) ReachedBound() bool { return len(r.Runs) >= maxRunsPerWindow }
 
 // ReadApplyRows reads the apply runs and their production jobs (the jobs a deploy is judged by)
@@ -84,8 +73,6 @@ func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySett
 	return rows, nil
 }
 
-// readWindowRuns reads ReadWindowRows' apply runs, each with its production jobs, and with
-// failedJobs its failed jobs too, in a read beside them.
 func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs bool) (RunsWithJobs, error) {
 	production := settings.Production()
 	applies, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to)

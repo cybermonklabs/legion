@@ -1,36 +1,10 @@
-/** Copies production issues into a running preview (README.md, "Copy"), through the routes a
- *  person or an agent writes through, never by SQL:
- *
- *    bun e2e/preview/preview-copy.ts --scope e2e/preview/scope.json --preview http://127.0.0.1:8766/
- *
- *  The preview address is the harness itself, reached by `kubectl port-forward` (README.md, "Run
- *  it"). Production is read with GETs alone, by `dispatch api`, which carries the caller's own
- *  credential; this program reads no token and sends none to the preview. Every preview read and
- *  write goes through the browser suite's client, e2e/api.ts. What it copies, for each issue of the
- *  scope, in the order production wrote it: the issue at its own key (the keys below it that the
- *  scope does not name are "Not in this copy" placeholders, closed), its spec and its Verification
- *  document at their newest text, its asks with their answers and resolutions, its comments with
- *  their replies, anchors and resolutions, its messages, and the results recorded on its checks. A
- *  comment or an ask on any other document, a child, a file and an image are left out and counted.
- *
- *  What it never copies, each checked before the write: an issue of a project that the scope's
- *  `public_projects` does not name (the run stops, and nothing of the issue is read), a deleted or
- *  author-visible item, and any write whose body or actor holds a credential's shape.
- *
- *  Who wrote what, in the preview: a person writes as that person, by the preview's dev sign-in;
- *  an agent writes as its own session over the harness's agent bearer, `e2e-token`
- *  (e2e/run-server.sh), a test token of the public repository. The last line is
- *  `PREVIEW-COPIED <json>`: per issue, what was copied, what was left out and what was refused. */
 import { parseArgs } from "node:util";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
 
 type Scope = { public_projects: string[]; issues: string[] };
-/** A writer as e2e/api.ts's calls take one: a person by dev sign-in, a session by the bearer. */
 type Writer = { login: string } | { as: "agent"; actor: Actor };
 
-/** The row type of a list read whose document also allows a page or a single row: the read the
- *  copy makes (no `limit`, no `id`) answers the whole list. */
 type Row<T> = Extract<T, readonly unknown[]>[number];
 type Issue = Result<"/api/v1/issues/{key}", "get">;
 type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
@@ -50,12 +24,8 @@ const LOADER: Writer = {
   },
   as: "agent",
 };
-/** The person the copy writes as where a write needs a person: a project, a P0 priority. */
 const PERSON: Writer = { login: "preview-copy" };
 const PLACEHOLDER_TITLE = "Not in this copy: the preview copies only the issues its scope names";
-/** The credential shapes packages/envoy/infra/scripts/operator-token-minters.sh refuses
- *  (Dispatch's own `dsp_` token among them), with Tailscale keys and private keys, each held to a
- *  left boundary so that a slug such as `task-…` is no `sk-` key. */
 const CREDENTIAL =
   /(?<![A-Za-z0-9])(?:(?:gh[pousr]_|github_pat_)[A-Za-z0-9._-]{20,}|(?:sk-|dsp_|ddsat_|ddpat_|ddapp_|ya29\.|xox[a-z]-|glpat-|npm_)[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,}|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|tskey-[a-z]+-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
@@ -67,16 +37,11 @@ const { values } = parseArgs({
 if (!values.scope || !values.preview)
   throw new Error("usage: bun preview-copy.ts --scope <scope.json> --preview <address>");
 const scope: Scope = await Bun.file(values.scope).json();
-// e2e/api.ts reads its server from PLAYWRIGHT_BASE_URL when it is first imported, so it is
-// imported only once that names the preview (local-instance.ts imports it after the harness
-// starts for the same reason).
 process.env.PLAYWRIGHT_BASE_URL = new URL(values.preview).origin;
-// A deployed run's E2E_AGENT_TOKEN would replace the harness's `e2e-token` in e2e/api.ts.
 delete process.env.E2E_AGENT_TOKEN;
 const api = await import("../api");
 
 const keyRule = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/;
-/** An issue key's project and number, or a refusal naming it. */
 function keyParts(key: string): { project: string; number: number } {
   const match = keyRule.exec(key);
   if (!match) throw new ScopeRefused(`${key} is no issue key`);
@@ -88,7 +53,6 @@ const log = (step: string, fields: Record<string, unknown> = {}) =>
     JSON.stringify({ step, s: Math.round((Date.now() - started) / 100) / 10, ...fields })
   );
 
-/** The project of each scoped key, refused before any read when the scope does not name it public. */
 function checkScope(): void {
   for (const key of scope.issues) {
     const { project } = keyParts(key);
@@ -100,9 +64,7 @@ function checkScope(): void {
   }
 }
 
-// ---------- production: GET only ----------
 async function prod<T>(path: string): Promise<T> {
-  // A read that names an issue names one of a public project: the reader itself refuses any other.
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
@@ -121,8 +83,6 @@ async function prod<T>(path: string): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-/** The writer a production actor becomes: a person signs in as that person, a session writes as
- *  itself over the agent bearer, and any other actor writes as the copy. */
 function writerOf(
   actor: { kind?: string; id?: string; origin?: object | null } | null | undefined
 ): Writer {
@@ -138,7 +98,6 @@ function writerOf(
   return LOADER;
 }
 
-// ---------- what each issue copied, left out and refused ----------
 type Tally = {
   copied: Record<string, number>;
   left_out: Record<string, number>;
@@ -156,8 +115,6 @@ function count(bucket: Record<string, number>, what: string): void {
   bucket[what] = (bucket[what] ?? 0) + 1;
 }
 
-/** Whether `item` may be copied: not withdrawn and not author-visible. Not every kind's document
- *  names both fields (an ask carries neither), so each is read where present. */
 function admitted(key: string, kind: string, item: object): boolean {
   const { deleted_at, visibility } = item as { deleted_at?: string | null; visibility?: string };
   if (deleted_at) count(tally(key).left_out, `${kind}: deleted`);
@@ -166,11 +123,6 @@ function admitted(key: string, kind: string, item: object): boolean {
   return false;
 }
 
-/** Every write of the copy: `send(body, writer)`, unless a string anywhere in the body or its
- *  actor holds a credential's shape, which is counted as `<kind>: credential shape` and sent
- *  nowhere. The walk reads every value of the write, so no field can skip the check, and it tests
- *  each string as written: JSON's escapes would put a letter (`\n`, `\t`) before a key that starts
- *  a line, and the pattern's left boundary would then miss it. */
 async function written<B extends object, T>(
   key: string,
   kind: string,
@@ -191,23 +143,19 @@ async function written<B extends object, T>(
   return send(body, writer);
 }
 
-/** A refusal's status and code alone: the rest of the answer can quote what was written. */
 function said(error: unknown): string {
   if (error instanceof api.ApiError) return `${error.status} ${error.code}`.trim();
   return error instanceof Error ? error.message : String(error);
 }
 
-// ---------- ids: production -> copy ----------
 const ids = new Map<string, string>();
 const itemRef =
   /dispatch:\/\/([A-Z][A-Z0-9]*-[0-9]+)\/(comment|ask|message)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g;
-/** `text` with each reference to a comment, ask or message the copy holds pointed at the copy's. */
 const rewrite = (text: string) =>
   text.replace(itemRef, (whole, key, kind, id) =>
     ids.has(id) ? `dispatch://${key}/${kind}/${ids.get(id)}` : whole
   );
 
-// ---------- the project and the keys ----------
 async function ensureProject(project: string): Promise<void> {
   const row = (await prod<Projects>("projects")).find((p) => p.key === project);
   const body = { default_assignee: "preview-copy", key: project, name: row?.name ?? project };
@@ -223,7 +171,6 @@ async function nextNumber(project: string): Promise<number> {
   return (await api.listIssues(project, LOADER)).length + 1;
 }
 
-/** Placeholders below `number`, closed, so the next issue made is `<project>-<number>`. */
 async function fillTo(project: string, number: number): Promise<void> {
   const next = await nextNumber(project);
   if (next > number)
@@ -233,7 +180,6 @@ async function fillTo(project: string, number: number): Promise<void> {
   const queue = Array.from({ length: number - next }, (_, i) => next + i);
   const worker = async () => {
     for (let n = queue.shift(); n !== undefined; n = queue.shift()) {
-      // `force`: the duplicate check refuses a title like one the project holds, which each is.
       const placeholder = { force: true, project, title: PLACEHOLDER_TITLE };
       const made = await written(project, "placeholder", placeholder, LOADER, (b, w) =>
         api.createIssue(b, w)
@@ -250,10 +196,6 @@ async function fillTo(project: string, number: number): Promise<void> {
   log("placeholders", { from: `${project}-${next}`, to: `${project}-${number - 1}` });
 }
 
-// ---------- one issue ----------
-/** The anchor of a copied comment on the copy's document, or undefined where production's newest
- *  text no longer holds its quote: production shows such a comment as orphaned, and the copy
- *  keeps it as a comment of the issue. */
 async function anchorOn(
   copyDocument: string,
   source: Comment,
@@ -269,7 +211,6 @@ async function anchorOn(
     places.push(at);
   if (places.length === 0) return undefined;
   if (places.length === 1) return { artifact: copyDocument, quote };
-  // The quote stands more than once: the occurrence on a line of the anchored block's kind.
   const blocks = await prod<Blocks>(`artifacts/${source.anchor?.artifact_id}/blocks`);
   const kind = blocks.find((block) => block.id === source.anchor?.block_id)?.type;
   const heading = (at: number) =>
@@ -296,7 +237,6 @@ async function copyIssue(key: string): Promise<void> {
   const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
     ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
     : [];
-  // The spec and the Verification document; every other document, file and image is left out.
   const documents = artifacts.filter(
     (a) =>
       a.kind === "doc" && [issue.primary_artifact_id, issue.verification_artifact_id].includes(a.id)
@@ -312,12 +252,10 @@ async function copyIssue(key: string): Promise<void> {
     );
   const copied = new Set(documents.map((doc) => doc.id));
 
-  // The issue, at its key.
   const { project, number } = keyParts(key);
   await ensureProject(project);
   await fillTo(project, number);
   const priority = issue.priority ?? null;
-  // A P0 create needs the p0 scope, which no session holds: a person sets P0 after the create.
   const create = {
     force: true,
     priority: priority === null ? undefined : Math.max(priority, 1),
@@ -339,7 +277,6 @@ async function copyIssue(key: string): Promise<void> {
   const copyOf = new Map<string, { id: string; slug: string }>();
   const skipped = new Set<string>();
 
-  // An ask opened by a block that the document's newest text still holds: the copy's upload opens it.
   const inBlock = (ask: Ask) =>
     Boolean(ask.block_id) &&
     copied.has(ask.block_artifact?.id ?? "") &&
@@ -348,7 +285,6 @@ async function copyIssue(key: string): Promise<void> {
     const writer = writerOf(doc.versions?.at(-1)?.authors?.[0] ?? doc.created_by);
     at(doc.created_at, `document ${doc.slug}`, async () => {
       if (!admitted(key, "document", doc)) return;
-      // spec.md exists from the issue's create: this upload is its next version, named by its token.
       const same = (await api.listIssueArtifacts(key, LOADER)).find((a) => a.name === doc.name);
       const token =
         same === undefined
@@ -366,7 +302,6 @@ async function copyIssue(key: string): Promise<void> {
       copyOf.set(doc.id, { id: uploaded.artifact.id, slug: uploaded.artifact.slug });
       count(t.copied, "document");
       const opened = asks.filter((ask) => inBlock(ask) && ask.block_artifact?.id === doc.id);
-      // The document settles after its write answers, so its block asks appear a moment later.
       for (const deadline = Date.now() + 30_000; opened.length > 0; ) {
         const now = await api.listIssueAsks(key, LOADER);
         const byBlock = new Map(
@@ -411,7 +346,6 @@ async function copyIssue(key: string): Promise<void> {
           const requested = await written(key, "ask", request, writer, (b, w) =>
             api.requestApproval(document, b, w)
           );
-          // A request for a version the copy already holds approved opens no ask.
           opened = requested?.ask?.id;
         } else {
           const question = {
@@ -449,8 +383,6 @@ async function copyIssue(key: string): Promise<void> {
         if (copy === undefined) throw new Error("the ask is not in the copy");
         const selected = answer.selected ?? [];
         const text = typeof answer.text === "string" ? rewrite(answer.text) : null;
-        // A document version that settles after the ask was read moves the ask (409 ASK_EDITED):
-        // the answer is sent again against the ask as it then reads.
         for (let attempt = 1; ; attempt++) {
           const now = (await api.getAsk(copy, LOADER)).ask;
           const body = {
@@ -567,7 +499,6 @@ async function copyIssue(key: string): Promise<void> {
         const inReplyTo = message.in_reply_to ? ids.get(message.in_reply_to) : undefined;
         if (message.in_reply_to && !inReplyTo)
           throw new Error("the message it answers is not in the copy");
-        // A root sent to an agent goes with the delivery mode production recorded for it.
         const delivery =
           message.in_reply_to || !message.target ? undefined : message.deliveries?.[0]?.delivery;
         if (!message.in_reply_to && message.target && !delivery)
@@ -591,7 +522,6 @@ async function copyIssue(key: string): Promise<void> {
     }
   }
 
-  // Each result recorded by this issue on its own checks, naming the check by its block reference.
   for (const check of checks) {
     for (const result of check.results ?? []) {
       if (result.check_issue_key !== key || result.issue_key !== key) {
@@ -630,8 +560,6 @@ async function copyIssue(key: string): Promise<void> {
       t.refused.push(`${event.what} (${event.at}): ${said(error)}`);
     }
   }
-  // The parent, where the scope copies it too: written last, so the issue's own spec is written
-  // while it is no child (a child's spec is refused a requirement its ancestor holds).
   const parent = issue.parent;
   if (parent && scope.issues.includes(parent)) {
     await written(key, "issue", { parent }, PERSON, (b, w) => api.patchIssue(key, b, w)).catch(
@@ -646,7 +574,6 @@ async function copyIssue(key: string): Promise<void> {
   log("issue", { key, ...t, refused: t.refused.length });
 }
 
-// ---------- main ----------
 try {
   checkScope();
   const order = [...scope.issues].sort((a, b) => keyParts(a).number - keyParts(b).number);

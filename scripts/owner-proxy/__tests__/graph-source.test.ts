@@ -53,7 +53,6 @@ function answerOf(answer: Answer | undefined): CtxResult {
 function run(stubs: {
   owner?: Answer;
   waiting_on?: Answer;
-  /** Each record's status, or its whole frontmatter. */
   show?: Record<string, string | Record<string, unknown> | null>;
 }): RunCtx {
   return async (args) => {

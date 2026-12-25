@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// BackendFor is the backend role runs on: the one `worker_backends` names, else Oh My Pi.
 func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	if backend, ok := c.WorkerBackends[role]; ok {
 		return backend
@@ -19,12 +18,8 @@ func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	return runtime.BackendOmp
 }
 
-// Backends are the backends the daemon launches agents on, each once, in the order of the first
-// role on it in IssueRoles (claim.Roles, the order of the default steps, then each role of
-// `roles`, in the file's order): every issue role's (BackendFor), then the controller's when the
-// daemon launches it. Boot resolves each one's launch (readTmux).
 func (c Config) Backends() []runtime.Backend {
-	roles := c.IssueRoles()
+	roles := slices.Clone(claim.Roles)
 	if c.ControllerLaunch == ControllerLaunchDaemon {
 		roles = append(roles, claim.RoleController)
 	}
@@ -37,17 +32,6 @@ func (c Config) Backends() []runtime.Backend {
 	return backends
 }
 
-// readWorkerBackends is `worker_backends`: a mapping of an issue role to the backend it runs on
-// (runtime.Backends). A name that fits neither the key grammar nor the role grammar (nameShape),
-// which a token's run (tokenShaped) fails, is refused by its line, and so is a backend of no key's
-// shape (shapelessWord), which no backend's name lacks; a role named twice, a backend there is no
-// entry for, and a backend that does not run a role a claim can be on (claim.IsRole) are each
-// refused naming the entry. Whether a name is an issue role, Legion's or one of `roles`, is
-// checkDeploymentRoleKeys', once both keys are read. It is the one refusal of a name no claim can
-// be on (claim.IsRole): the controller, the sub-owner and a key's name outside the role grammar
-// (`foo_bar`), so this reader asks no backend about such a name. A name a claim can be on that the
-// deployment does not define (`ghost`) is put to the backend first (runtime.BackendInfo.Runs): one
-// that runs it passes it to that check, and one that does not refuses it with its own reason.
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -61,7 +45,7 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be an issue role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
+			return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
 		}
 		if _, seen := backends[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)

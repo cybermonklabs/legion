@@ -5,6 +5,7 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
   issueCoverageQuery,
+  issueOpenAsksQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
@@ -23,19 +24,14 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
   readonly issueKey: string;
-  /** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as
-   *  its opening view. */
   readonly page: DashboardPage;
 }
 
-/** What the reads of the threads drawn answer, which Dashboard waits on before it asks for the
- *  names they cite: whether any is still out, and the texts each holds (`threadQuery`). One
- *  function for every render, so `useQueries` combines the answers again only when they change. */
 function threadReads(
   answers: readonly {
     readonly data: readonly string[] | undefined;
@@ -48,32 +44,16 @@ function threadReads(
   };
 }
 
-/**
- * Dashboard: one screen of where the
- * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
- * what waits on the reader, the four tiles and the agents at work - inside `NoTooltips`, so its
- * words and colours are the issue page's; on today's page it carries no `data-issue-page`, and on
- * the new page it is that page's opening view (`issue-page/slots/view-dashboard.tsx`). Its text
- * is drawn with `RowText`, and the names of what that text cites come from its own batched read,
- * which it publishes into the provider the app mounts (`useDashboardNames`). It is the default
- * export a `lazy` import loads, a chunk of its own that the browser fetches only when the reader
- * opens it.
- */
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
-  // The list counts and draws once each read its items come from has answered (`loaded`), so no
-  // item is drawn that leaves, and no count stands, as a read lands.
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
-  // The header's count walks this list, one press after the other: it
-  // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
-  // hands back the element that holds the list, whose items take the focus.
   const walkRoot = useWaitingWalk({
     active: page === "new",
     drawn,

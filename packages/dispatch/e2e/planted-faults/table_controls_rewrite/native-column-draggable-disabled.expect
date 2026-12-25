@@ -1,0 +1,12 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_206",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › k-keep: the project List keeps its grouping, columns, pager, layout and keys, and the Board its filters' disclosure and its keys › chromium › ",
+        "assertion": "the columns did not reorder"
+      }
+    ]
+  }
+]

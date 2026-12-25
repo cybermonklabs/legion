@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// mergedIntoIssueBaseVersion is the version that adds the persisted stacked merge decision.
 const mergedIntoIssueBaseVersion = 20261203030000
 
 func runTheMergedIntoIssueBaseWayBack(t *testing.T, conn *wayBackConn) {
@@ -16,9 +15,6 @@ func runTheMergedIntoIssueBaseWayBack(t *testing.T, conn *wayBackConn) {
 	}
 }
 
-// The database before the upgrade holds every lower migration, including
-// 20261202160500_branch_refusals. The rollback removes the stacked merge column and its
-// version row, and the roll forward backfills the same decisions again.
 func TestMergedIntoIssueBaseMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

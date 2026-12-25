@@ -10,22 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeItemBlocks is the last migration before comment and message blocks: 0142_item_blocks
-// through 0144_messages_item_blocks_trigger apply after it. itemBlockTables is 0142, which creates
-// the tables 0143 and 0144 attach their triggers to and seed.
 const (
 	beforeItemBlocks = 141
 	itemBlockTables  = 142
 )
 
-// itemBlockState is a comment's or message's row of its block state table.
 type itemBlockState struct {
 	found               bool
 	owedAt              *time.Time
 	revision, nextBlock int
 }
 
-// readItemBlockState reads the state row of a comment (revision and next_block too) or a message.
 func readItemBlockState(t *testing.T, store *Store, kind, id string) itemBlockState {
 	t.Helper()
 	var state itemBlockState
@@ -60,12 +55,6 @@ func assertItemOwed(t *testing.T, store *Store, what, kind, id string) itemBlock
 	return state
 }
 
-// A comment or message a build without the item block index writes, during the roll or after a
-// rollback, is owed an index that build cannot give it: a comment on insert and on an edit of its
-// body, a message (a direct one too) on insert. An edit of another column owes nothing, and an
-// edit of a comment already indexed moves only owed_at, keeping its revision and next block id. A
-// block-aware build's own index, in the write's transaction, leaves the item indexed, and the
-// reconciliation's owed reads are served by their partial indexes.
 func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -80,7 +69,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("an inserted comment: revision %d, next_block %d; want 0 and 1", state.revision, state.nextBlock)
 	}
 
-	// The index of a block-aware build settles it at revision 1 with blocks b1 and b2 minted.
 	if _, err := store.Pool.Exec(ctx, `
 		update comment_block_state set owed_at = null, revision = 1, next_block = 3 where comment_id = $1
 	`, comment); err != nil {
@@ -103,8 +91,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("resolving a comment owed it again at %v, want only a body edit to", *state.owedAt)
 	}
 
-	// An edit of a comment already owed moves its owed_at, so a drain that read the earlier time
-	// leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update comment_block_state set owed_at = $2 where comment_id = $1`, comment, past); err != nil {
 		t.Fatalf("age the owed comment: %v", err)
@@ -125,7 +111,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	assertItemOwed(t, store, "an issue message", "message", issueMessage)
 	assertItemOwed(t, store, "a direct message", "message", directMessage)
 
-	// A block-aware build inserts the comment and indexes it in one transaction.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -159,9 +144,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	}
 }
 
-// Every comment and message stored before the item block index is owed one by the migrations: a
-// comment or message written before 0142, and one written after 0142 and before the trigger that
-// owes its kind (an older build's write during the migrations), each gets an owed state row.
 func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

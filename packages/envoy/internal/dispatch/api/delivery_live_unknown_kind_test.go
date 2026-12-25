@@ -29,7 +29,6 @@ func TestAChangeOfAKindThisBuildDoesNotDeclareMarksNoView(t *testing.T) {
 			t.Errorf("a change of the undeclared kind %s touched the %s view", kind, name)
 		}
 	}
-	// The control: a declared kind the same view reads does mark it.
 	timeline := &deliveryView{spec: deliveryLiveSpec{kind: deliveryLiveTimeline, preset: 7}}
 	if !timeline.touchedBy(delivery.Change{Seq: 2, Kind: delivery.ChangeKindSettings}, now) {
 		t.Error("a settings change did not touch the timeline view")

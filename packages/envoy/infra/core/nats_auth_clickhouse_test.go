@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// withClickHouseUser is the placeholder authorization with the event store's reader as its last
-// user, keyed by a new user key.
 func withClickHouseUser(t *testing.T, change func(*core.User)) core.Authorization {
 	t.Helper()
 	pair, err := nkeys.CreateUser()
@@ -25,9 +23,6 @@ func withClickHouseUser(t *testing.T, change func(*core.User)) core.Authorizatio
 	return a
 }
 
-// A clickHouse user is rendered with ClickHousePermissions' rules, exactly as a user given those
-// rules by hand, in the block and in the start script, so a hub admits the reader with Legion's
-// one grant for it.
 func TestAClickHouseUserIsRenderedWithItsGrant(t *testing.T) {
 	t.Parallel()
 	a := withClickHouseUser(t, func(*core.User) {})
@@ -51,8 +46,6 @@ func TestAClickHouseUserIsRenderedWithItsGrant(t *testing.T) {
 	require.Equal(t, wantScript, script)
 }
 
-// A clickHouse user takes no rules of its own, which its grant would set aside, and needs an nkey,
-// without which it is never rendered: each refusal names that field of the user.
 func TestAClickHouseUserTakesNoRulesOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

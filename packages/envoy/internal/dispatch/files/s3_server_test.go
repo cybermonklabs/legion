@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"testing"
 
@@ -14,16 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/tests3"
 )
 
-// The store against a real S3-compatible server (tests3): the SDK's signing, its checksum
-// header, the server's own 404 and NoSuchKey shapes and its checksum validation on read, none of
-// which the loopback fake can vouch for. The backfill runs over it too, so a row's bytes make the
-// whole trip: Postgres, the bucket, back through the verifying reader, and the row cleared.
-//
 //nolint:paralleltest // it sets environment variables for the whole process (tests3.Start).
 func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
-	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
-		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
-	}
 	const bucket = "example-files-bucket"
 	tests3.Start(t, bucket)
 	t.Log("s3 test: tests3.Start returned")
@@ -36,7 +27,7 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 		t.Fatalf("Healthy: %v", err)
 	}
 
-	body := bytes.Repeat([]byte("seaweed "), 400_000) // 3.2 MB, past one TCP window and the SDK's buffers
+	body := bytes.Repeat([]byte("seaweed "), 400_000)
 	sha := files.SHA256(body)
 	if err := store.Put(ctx, sha, "application/octet-stream; charset=binary", body); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -56,12 +47,10 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	if _, err := store.Get(ctx, strings.Repeat("ab", 32)); !errors.Is(err, files.ErrNotFound) {
 		t.Fatalf("Get of an absent hash: %v, want ErrNotFound", err)
 	}
-	// The server refuses a body that does not hash to the checksum the store sends with it.
 	if err := store.Put(ctx, files.SHA256([]byte("other")), "text/plain", []byte("the bytes")); err == nil {
 		t.Fatal("the server stored a body under a hash that is not its own")
 	}
 
-	// A row seeded as an upload before the store existed makes the whole trip and ends cleared,
 	database := storetest.Open(t)
 	t.Log("s3 test: storetest.Open returned")
 	id := seedFileVersion(t, database, "trip", []byte("the whole trip"))

@@ -42,20 +42,12 @@ metadata:
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
-    # A run takes about 43 minutes on 8 CPUs and 32 GiB of an on-demand E2 machine, the first
-    # choice of the class default, which tries E2, then C4D, then other families: two builds, two
-    # loads at ten times the run volume, two catch-ups and two 10-minute drives. The cost is that
-    # time on a whole e2-standard-16, the node the class gives this pod, at E2's on-demand rate of
-    # about $0.54 an hour, rounded up to the next cent.
     ${LABEL_DOMAIN}/cost-usd: "0.39"
     ${LABEL_DOMAIN}/expected-cpu-hours: "6"
     ${LABEL_DOMAIN}/expected-memory-gib-hours: "23"
     ${LABEL_DOMAIN}/branch: "legion/INFRA-5577"
     ${LABEL_DOMAIN}/head: "${BENCH}"
 spec:
-  # A pod that ends before its verdict runs the measurement again from the start: it keeps nothing
-  # between pods. The Job's deadline counts across every pod, so it is the pod's own once per
-  # attempt: (backoffLimit + 1) x 14400 s.
   backoffLimit: 1
   podReplacementPolicy: Failed
   ttlSecondsAfterFinished: 86400
@@ -65,10 +57,6 @@ spec:
       labels:
         ${LABEL_DOMAIN}/kind: legion-r8-bench
         ${LABEL_DOMAIN}/omp-session: *omp-session
-        # A timed run: the two arms' recomputes are compared within this pod, which must not share
-        # its CPU. Without this label build-cpu-burst would set the CPU request from the kind's row
-        # in build-kind-sizes for this namespace and class where that is under the limit, or to
-        # under half the limit for a kind with no row, and the pod would share its CPU.
         ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: *omp-session-title
@@ -81,17 +69,10 @@ spec:
       nodeSelector:
         cloud.google.com/compute-class: default
       volumes:
-      # Everything the run writes: the clone and its worktrees, the Go and Bun caches, the builds,
-      # the Postgres data with its WAL (one database at ten times the run volume at a time: main's is
-      # dropped before this head's load) and the logs.
       - name: scratch
         emptyDir: {sizeLimit: 58Gi}
       containers:
       - name: r8
-        # The worker image of release 23.16.4, the multi-architecture index digest: Go 1.27.3, Bun,
-        # PostgreSQL 18, psql, git and gcloud. r8.sh builds the NATS server each arm's server runs
-        # on in packages/envoy, at the release its go.mod requires, so the run takes none from the
-        # image.
         image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
         env:
         - {name: HOME, value: /scratch/home}

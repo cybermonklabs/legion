@@ -1,6 +1,3 @@
-// Package sandboxcanary checks that sandboxed actions cannot reach the runner's network or its
-// sockets. One target checks the block-network tag; another checks the sandbox's default.
-// Without isolation, a test could read a job's servers and have that result served from cache.
 package sandboxcanary
 
 import (
@@ -13,8 +10,6 @@ import (
 	"time"
 )
 
-// The bound on each attempt to reach something outside: in the sandbox each fails at once, since
-// its namespace has no route, and a host whose firewall drops the packets fails no later than this.
 const reachTimeout = 5 * time.Second
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {
@@ -61,11 +56,6 @@ func TestNoAddressOutsideTheSandboxAnswers(t *testing.T) {
 	}
 }
 
-// The sandbox shows the host's files read-only, and a read-only mount stops no connect() on a
-// socket. Through these the test would reach past its network namespace: Docker's daemon runs
-// containers on the network, the system bus and systemd-resolved resolve names, and Postgres's
-// socket is a job's server. CI's sandbox options (.github/actions/setup-bazel/sandbox.bazelrc)
-// block each in the sandbox.
 func TestNoSocketOfTheHostAnswers(t *testing.T) {
 	for _, path := range []string{
 		"/run/docker.sock",
@@ -82,9 +72,6 @@ func TestNoSocketOfTheHostAnswers(t *testing.T) {
 	}
 }
 
-// A job's Postgres listens on the runner's 127.0.0.1:5432. In the sandbox's own namespace nothing
-// answers there until the test listens on that port itself, and then a connection reaches the
-// test's own listener, not the job's server.
 func TestTheLoopbackPortOfAJobsPostgresIsTheSandboxsOwn(t *testing.T) {
 	if conn, err := net.DialTimeout("tcp", "127.0.0.1:5432", reachTimeout); err == nil {
 		_ = conn.Close()

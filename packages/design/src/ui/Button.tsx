@@ -12,11 +12,9 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
 };
 
-// The compact action in an answer card keeps its transparent face and native focus outline.
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
 
-/** The look of a button of the package, square for one that holds only an icon. */
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }
@@ -26,10 +24,7 @@ export type PressProps = Omit<
   "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly variant?: StandardButtonVariant;
-  /** Why the button cannot be pressed. It keeps its label and its Tab stop, a press does
-   *  nothing, and the reason is its description. */
   readonly refused?: string;
-  /** A press in flight: the label and the focus stay, and another press does nothing. */
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
 };

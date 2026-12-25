@@ -25,8 +25,6 @@ let older = false;
 
 function serverAnswer(answer: Record<string, unknown>) {
   if (!older) return answer;
-  // Omit needs after routeAnswer has filled current-server defaults so the test exercises a real
-  // earlier server shape rather than a stub that still echoes needs.
   const legacy = { ...answer };
   delete legacy.needs;
   return legacy;
@@ -93,8 +91,6 @@ async function run(argv: readonly string[]) {
   return { code, stdout, stderr };
 }
 
-// `dispatch issue` is the one command that sends a dependency list: `issue-update` takes none, and
-// `issue blocker add` and `remove` send `needs_add` and `needs_remove` (issue-blocker.test.ts).
 const CREATE = ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"];
 const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 

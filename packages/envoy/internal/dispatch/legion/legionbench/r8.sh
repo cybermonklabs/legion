@@ -47,13 +47,9 @@ R8_MAIN=$(git -C "$source_dir" rev-parse "$R8_MAIN^{commit}")
 R8_HEAD=$(git -C "$source_dir" rev-parse "$R8_HEAD^{commit}")
 server_port=58111
 standin_port=13370
-# The port of the profiler of the server that runs, on 127.0.0.1, with R8_PROFILE=1.
 pprof_port=58112
-# The client port and the monitoring port of the arm's NATS server, on 127.0.0.1. One arm's NATS
-# runs at a time, each on a store of its own (start_nats).
 nats_port=58113
 nats_monitor_port=58114
-# The agent token of both servers, which the probe reads from $work/token: drawn for this run.
 token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 if [ -z "${PGBIN:-}" ]; then
   PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
@@ -62,8 +58,6 @@ mkdir -p "$work/bin" "$work/pglog" "$work/sock" "$work/out" "$work/web"
 printf '%s\n' "$token" >"$work/token"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
 
-# duration_seconds prints the Go duration $1, made of whole hours, minutes and seconds (10m,
-# 1h30m, 90s), in seconds, the unit of the profiler's `seconds`; it fails for any other form.
 duration_seconds() {
   local rest=$1 total=0
   [[ $rest =~ ^([0-9]+[hms])+$ ]] || return 1
@@ -79,8 +73,6 @@ duration_seconds() {
   echo "$total"
 }
 
-# With R8_PROFILE=1 every server this script starts serves its profiler, and each arm's profile
-# lasts as long as the drive appends events.
 pprof_env=()
 profile_seconds=0
 case "$profile" in
@@ -133,7 +125,6 @@ fi
 go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
 mark "built legionbench and natsd (nats-server $nats_version)"
 
-# The two trees. The probe is this head's (main's refuses a legion view), with its dependencies.
 tree_of() {
   local commit=$1 name=$2
   if [ "$(git -C "$source_dir" rev-parse HEAD)" = "$(git -C "$source_dir" rev-parse "$commit^{commit}")" ]; then
@@ -154,10 +145,6 @@ head_tree=$(tree_of "$R8_HEAD" head)
 }
 mark "installed the probe's dependencies at $R8_HEAD"
 
-# start_server boots arm's server on database url with its output in log, and waits for /healthz.
-# With a fourth argument, the URL of the arm's NATS server (start_nats), the server runs on it, as
-# the boot the drive measures does; without one it runs with NATS off, as the boot that only
-# migrates the database does, since no daemon is read before the load writes INFRA's setting.
 server_pid=""
 start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
@@ -189,10 +176,6 @@ start_server() {
   mark "server $server_pid serving after $((SECONDS - started)) s, logging to $log"
 }
 
-# start_nats starts arm name's NATS server with JetStream on 127.0.0.1, its store in a directory
-# of the arm's own ($work/nats-<name>), so the stream and the durables the head's server binds are
-# its own and none of main's. Wait for /healthz on the monitoring port and then for natsd to say
-# it has provisioned the stream. Its output goes to $work/nats-<name>.log.
 nats_pid=""
 start_nats() {
   local name=$1 log=$work/nats-$1.log
@@ -219,16 +202,12 @@ start_nats() {
   mark "natsd $nats_pid provisioned ENVOY_NOTIFICATIONS on nats://127.0.0.1:$nats_port after $((SECONDS - started)) s, its store $work/nats-$name, logging to $log"
 }
 
-# stop_pid stops a process with SIGTERM and waits for it.
 stop_pid() {
   local pid=$1
   kill -TERM "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
 
-# stop_arm stops the arm's server, then its stand-in and its NATS server, each that runs, and
-# forgets them, so the next arm binds their ports. arm calls it on every exit of arm_steps, an early
-# `return 1` included.
 standin_pid=""
 stop_arm() {
   local pid
@@ -253,8 +232,6 @@ profile_window() {
   curl -fsS -o "$work/out/$name.cpu.pprof" "http://127.0.0.1:$pprof_port/debug/pprof/profile?seconds=$profile_seconds"
 }
 
-# arm runs one build's arm (arm_steps), then stops every process the arm started (stop_arm),
-# whichever step the arm ended at, and answers the steps' exit status.
 arm() {
   local rc=0
   arm_steps "$@" || rc=$?

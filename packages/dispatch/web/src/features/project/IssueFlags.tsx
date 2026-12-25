@@ -6,9 +6,6 @@ import type { ControlSize } from "../../components/control-names";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssueFilters } from "./issue-filters";
 
-/** The flag chips both issue views share: Needs you and Unread, each toggling the URL-backed
- *  filter it names. The component reads `useIssueFilters` itself, so a view only places it, with
- *  its own size (`ControlSize`): the Board's comfortable, the List's compact. */
 export function IssueFlagChips({ size = "comfortable" }: { size?: ControlSize }): ReactNode {
   const filters = useIssueFilters();
   return (
@@ -31,8 +28,6 @@ export function IssueFlagChips({ size = "comfortable" }: { size?: ControlSize })
   );
 }
 
-/** Why the Unclaimed filter cannot tell which claims are takeable, said once for both views;
- *  nothing while `reason` is undefined - the list is current, loading, or the filter is off. */
 export function UnclaimedUnchecked({
   reason,
 }: {

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A merge event with no merged_at counts in the run. The head's last update is not its merge
-// time. The same accepted merge must remain eligible at a leave, also when it is linked rather
-// than the issue's own pull request and has no own merge snapshot.
 func TestALinkedMergeWithNoMergeTimeOpensItsCheckAtADone(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

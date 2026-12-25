@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,17 +18,11 @@ import (
 // pollEvery is how often the wait reads the server's state.
 const pollEvery = 5 * time.Second
 
-// readState is what one poll read: the newest read of the project's daemon, whether it was a good
-// one and when it was made.
 type readState struct {
 	ok bool
 	at *time.Time
 }
 
-// waitForRead polls until the server has recorded a good read of the project's daemon on two
-// polls in a row. Once timeout has passed, the first poll that finds no good read fails the wait
-// with what is owed and the bound (`<what is still owed> after <timeout>`), so a server that will
-// not read the daemon ends the arm rather than holding the Job to its deadline.
 func waitForRead(ctx context.Context, r *report, pool *store.Pool, project string, timeout time.Duration) error {
 	started := time.Now()
 	held := false
@@ -56,7 +50,6 @@ func waitForRead(ctx context.Context, r *report, pool *store.Pool, project strin
 	}
 }
 
-// readDaemonRead reads the newest read of the project's daemon.
 func readDaemonRead(ctx context.Context, pool *store.Pool, project string) (readState, error) {
 	var state readState
 	err := pool.QueryRow(ctx, `select ok, read_at from legion_reads where project = $1 order by read_at desc limit 1`, project).

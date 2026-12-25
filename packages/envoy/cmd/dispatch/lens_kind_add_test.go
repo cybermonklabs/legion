@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// `envoy-dispatch lens-kind-add`, run through the command table the binary dispatches on, adds one
-// kind to the catalogue - its lens_kind node with its words, the constraint holding its source and
-// reference, and the constrained_by tuple between them - and exits 0. Run again with the id it
-// added, or with an id the seed holds, it exits 1 naming the id and its address and writes
-// nothing; an id that is no slug exits 1 naming that id, an empty source exits 1 naming the
-// source, and a flag it does not take exits 2.
 func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -58,8 +52,6 @@ func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	}
 
 	nodes, tuples := count()
-	// Each refusal names what it refuses: the id the catalogue holds, by itself and by its address,
-	// the id that is no slug, the part that is empty.
 	for _, refused := range []struct {
 		name  string
 		args  []string

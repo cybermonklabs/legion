@@ -23,7 +23,6 @@ const COMMENT_COLUMNS = [
   "route_source",
   "mention_attempt_session_id",
 ] as const;
-/** receipts.tsv's columns, in order: the output contract of `tq receipts`. */
 const RECEIPT_COLUMNS = [
   "comment_id",
   "event_id",
@@ -57,7 +56,6 @@ const MENTION_STATES = ["", ...DELIVERY_ATTEMPT_STATES] as const;
 const MENTION_MODES = ["btw", "aside", "steer"] as const;
 const STATUSES = ["received", "not_received", "unknown"] as const;
 const UNKNOWN_REASONS = ["session_not_in_store", "role", "btw"] as const;
-/** Why a target was owed a comment, in the order a `not-addressed` cause names them. */
 const OWED_REASONS = ["claimant", "route", "follower", "asker", "mention"] as const;
 
 type Shape = (typeof SHAPES)[number];
@@ -90,8 +88,6 @@ interface RawRecord {
   readonly line: number;
 }
 
-/** RFC 4180 records, as psql --csv writes them: a quoted field may hold commas, `""` and
- *  newlines. `line` is the line the record starts on. */
 function csvRecords(text: string, file: string, problems: string[]): RawRecord[] {
   const records: RawRecord[] = [];
   let fields: string[] = [];
@@ -207,7 +203,6 @@ export function parseReceiptsTsv(text: string, problems: string[]): ReceiptRow[]
   return table(tsvRecords(text), RECEIPT_COLUMNS, "receipts.tsv", "\t", problems);
 }
 
-/** receipts-counts.txt's keys, one line each, in order: `tq receipts`' output contract. */
 export const COUNT_KEYS = [
   "from",
   "to",
@@ -228,7 +223,6 @@ export const COUNT_KEYS = [
 export type CountKey = (typeof COUNT_KEYS)[number];
 export type NumberKey = Exclude<CountKey, "from" | "to">;
 
-/** receipts-counts.txt: what `tq receipts` counted, by key. */
 export type ReceiptCounts = { readonly from: string; readonly to: string } & {
   readonly [K in NumberKey]: number;
 };
@@ -300,9 +294,6 @@ function attempts(value: string): string[] {
   return value === "" ? [] : value.split(",");
 }
 
-/** A row's mention attempts: its modes, and its envelope ids, one element per attempt. An
- *  attempt with no envelope id is an empty element, so both lists have one element per attempt;
- *  a single attempt with none is the empty string. */
 function mentionAttempts(row: CommentRow): { modes: string[]; envelopes: string[] } {
   const modes = attempts(row.mention_modes);
   const envelopes =
@@ -310,7 +301,6 @@ function mentionAttempts(row: CommentRow): { modes: string[]; envelopes: string[
   return { modes, envelopes };
 }
 
-/** One row of receipts.tsv. */
 export interface Receipt {
   readonly line: number;
   readonly commentId: string;
@@ -327,23 +317,16 @@ export interface Receipt {
   readonly targetStartedAt: string;
   readonly targetEndedAt: string;
   readonly startedUs: number | undefined;
-  /** Undefined while the session is still running, or when the store does not hold it. */
   readonly endedUs: number | undefined;
 }
 
-/** One (comment, target) pair of comments.csv, with its listed receipts.tsv row. */
 export interface Pair {
   readonly target: string;
-  /** Why it was owed the comment, in OWED_REASONS order; empty when only addressed. */
   readonly reasons: readonly OwedReason[];
   readonly addressed: boolean;
-  /** The session the newest attempt names; empty for none, as an attempt Dispatch published for
-   *  a role's first holder names none. */
   readonly mentionAttemptSessionId: string;
-  /** One element per attempt, by attempt; an element is empty for an attempt with none. */
   readonly mentionEnvelopeIds: readonly string[];
   readonly mentionBtwReplyId: string;
-  /** One element per attempt, by attempt, in the order of mentionEnvelopeIds. */
   readonly mentionModes: readonly MentionMode[];
   readonly mentionState: string;
   readonly mentionError: string;
@@ -491,7 +474,6 @@ export function commentsFrom(rows: readonly CommentRow[], problems: string[]): C
 }
 
 export function receiptsFrom(rows: readonly ReceiptRow[], problems: string[]): Receipt[] {
-  // `tq receipts` sorts the rows by comment_id, then listed (true first), then target.
   const unsorted = rows.find((row, index) => {
     const before = rows[index - 1];
     if (before === undefined) return false;

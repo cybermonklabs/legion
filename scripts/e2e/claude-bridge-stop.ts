@@ -17,15 +17,11 @@ import { claudeExecutable, readLines, record } from "./claude-bridge-stop-probe"
 const [work, pin, bunx, keyFile] = process.argv.slice(2);
 const probe = join(import.meta.dir, "claude-bridge-stop-probe.ts");
 const model = process.env.CLAUDE_BRIDGE_STOP_MODEL || "claude-haiku-4-5";
-// initialize's bound is 30 s; stop's is 3 s. The check allows 2 s, independently of
-// when this client gives up reading the answer. A complete long turn includes 30 s of Bash
-// and two model calls, so leave room for the provider before calling a control inconclusive.
 const startupMs = 30_000;
 const modelMs = 90_000;
 const stopAnswerMs = 5_000;
 const stopLimitMs = 2_000;
 const quietMs = 3_000;
-// slow.sh sleeps 30 times for 1 s between writing slow-started and slow-finished.
 const slowMs = 30_000;
 const interrupted = ["aborted_streaming", "aborted_tools", "stop_hook_prevented"];
 const long =
@@ -117,8 +113,6 @@ async function until<T>(read: () => T | undefined, ms: number, what: string): Pr
   throw new Error(`timed out waiting for ${what} (${ms} ms)`);
 }
 
-// A turns update wakes its waiter in the socket's read callback, without a filesystem poll
-// before sending the early stop. The same reader keeps all RPC and inbox answers for assertions.
 class Rows<T> {
   readonly values: T[] = [];
   readonly changed = new Set<() => void>();
@@ -244,7 +238,6 @@ class Bridge {
   #stop?: Promise<void>;
   #traceBytes = -1;
   #rows: TraceRow[] = [];
-  // Complete trace rows never change. null caches a Claude line with invalid JSON.
   #observations: (Observation | null | undefined)[] = [];
 
   constructor(
@@ -270,8 +263,6 @@ class Bridge {
         },
       })
     );
-    // Keep Argv's two plugin slots without loading its Dispatch hooks or giving the run a live
-    // listener. The only MCP server is the receiver above, launched by Claude Code itself.
     const plugins = join(this.dir, "plugins");
     for (const [path, name] of [
       [plugins, "bridge-proof"],
@@ -469,7 +460,6 @@ class Bridge {
 
   async idle(watch: Inbox, from: number) {
     await watch.rows.wait((row) => row.running === false, modelMs, "end of watched turn", from);
-    // This reply is ordered behind all earlier frames in the RPC pipe.
     assert(
       (await this.rpcRequest("get_state")).data?.isStreaming === false,
       "the shim does not see an idle turn"
@@ -486,8 +476,6 @@ class Bridge {
     const pid = this.proc.pid;
     if (pid !== undefined) {
       this.proc.stdin.end();
-      // After stdin EOF the bridge allows 7.1 s to end. Also kill its process group so a
-      // native child of bunx, an MCP server or a tool cannot survive a failed measurement.
       const exited = this.closed.promise.then(() => true);
       const closed = await Promise.race([exited, Bun.sleep(8_000).then(() => false)]);
       try {
@@ -556,8 +544,6 @@ function isInterrupt(row: Observation): boolean {
   );
 }
 
-// The state and start time (clock ticks after boot) in /proc/<pid>/stat: together they tell a
-// running process from one that exited (Z, X) and from a later process given the same PID.
 function procStat(pid: number): { state: string; started: string } | undefined {
   let stat: string;
   try {
@@ -640,8 +626,6 @@ function stopped(answer: Answer, measured: Timing) {
 }
 
 async function interruptedTranscript(bridge: Bridge, before: string, step: Step) {
-  // The pin may stop at prompt_check, before writing/echoing a user row. In that case the
-  // result names the check that aborted and the transcript must not contain the prompt.
   const promptCheck = step.result.frame.errors?.some((error) =>
     error.startsWith("prompt_check: the turn was stopped")
   );
@@ -804,7 +788,7 @@ async function early(mode: "fresh" | "resumed" | "later") {
             );
           }
         }
-        if (!measured.beforeInit) return false; // A late sample never counts, including on a control build.
+        if (!measured.beforeInit) return false;
         stopped(answer, measured);
         const accepted = await inbox.rows.wait(
           (row) => row.id === id,
@@ -863,7 +847,6 @@ async function toolStarted(bridge: Bridge, from: number): Promise<Shell> {
     "Claude's foreground Bash call"
   );
   const marker = join(bridge.session.cwd, "slow-started");
-  // The shell creates the file before printf writes its PID, so wait for the whole line.
   const line = await until(
     () => {
       if (!existsSync(marker)) return undefined;
@@ -892,14 +875,9 @@ async function toolStarted(bridge: Bridge, from: number): Promise<Shell> {
   return { pid, started: stat.started, seenAtMs };
 }
 
-// slow.sh writes slow-finished after its 30 sleeps of 1 s from slow-started. Look once that time,
-// and quietMs more for the script's forks, has passed: a tool still running then, in the
-// foreground or the background, has written slow-finished or still holds its PID.
 async function toolStopped(bridge: Bridge, shell: Shell, terminalReason: string) {
   const finished = join(bridge.session.cwd, "slow-finished");
   const end = shell.seenAtMs + slowMs + quietMs;
-  // null when the script's time passed without slow-finished. The read answers at `end`;
-  // stopAnswerMs is only slack past it.
   const finishedAfterMs = await until(
     () => {
       if (existsSync(finished)) return Date.now() - shell.seenAtMs;
@@ -910,7 +888,6 @@ async function toolStopped(bridge: Bridge, shell: Shell, terminalReason: string)
   );
   const afterMs = Date.now() - shell.seenAtMs;
   const stat = procStat(shell.pid);
-  // null when no process, or a later one, holds the PID.
   const state = stat?.started === shell.started ? stat.state : null;
   const running = state !== null && state !== "Z" && state !== "X";
   record(
@@ -994,8 +971,6 @@ async function stopDuringTool(queue: boolean) {
           inbox.rows.wait((row) => row.id === item.id, modelMs, `answer for queued ${item.id}`)
         )
       );
-      // In the no-withdrawal control the deliveries actually run. Let them finish so the
-      // negative verdict has the same stream and transcript evidence as the positive one.
       for (let i = 0; i < replies.length; i++) {
         if (replies[i].ok) await bridge.step(pending[i].content, from);
       }
@@ -1036,8 +1011,6 @@ async function stopDuringTool(queue: boolean) {
       );
     }
     stopped(answer, measured);
-    // The pin can end a turn stopped after slow.sh started aborted_streaming as well as
-    // aborted_tools, so the reason does not show that the tool stopped; toolStopped does.
     const reason = step.result.frame.terminal_reason;
     assert(
       reason === "aborted_streaming" || reason === "aborted_tools",
@@ -1091,8 +1064,6 @@ async function nothing() {
     );
     await bridge.idle(watch, warmFrom);
     assert(old.turn, "completed turn had no ID");
-    // Claude writes its turn's transcript at the end. Establish quiet before snapshotting,
-    // then keep observing for the full bridge stop bound after the idle request is answered.
     await Bun.sleep(quietMs);
     const snapshot = session.transcript();
     const from = bridge.rows().length;
@@ -1174,8 +1145,6 @@ async function sign(arm: Arm) {
     "sample",
     async (bridge) => {
       const inbox = await bridge.inbox("delivery");
-      // reply writes a kind-less delivery including the new `message` field. The base must
-      // ignore the field but still echo, answer and run that delivery exactly once.
       await reply(bridge, inbox, arm === "head" ? "HEADSIGNED" : "BASEACCEPTED");
       const init = bridge
         .stream()

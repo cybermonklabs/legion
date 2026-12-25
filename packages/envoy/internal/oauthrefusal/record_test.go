@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
-// TestRecorderKeepsTheBodyOfAnAnswerThatIsNoSuccessAlone pins what a Recorder keeps of an answer's
-// body: a 2xx answer's body - a token answer, which holds a person's tokens - is not kept, so no
-// copy of it stays in memory, while every other answer's body is kept for a reader that prints its
-// registered code (internal/redact, Answered). Whatever it keeps, it records the status, and a body
-// read whole leaves ReadErr nil.
 func TestRecorderKeepsTheBodyOfAnAnswerThatIsNoSuccessAlone(t *testing.T) {
 	const body = `{"access_token":"a-token","error":"invalid_grant"}`
 	for _, c := range []struct {

@@ -45,7 +45,7 @@ Check the head.
 			if !slices.Equal(got.Serves, wantServes) {
 				t.Errorf("CheckBlockOf Serves = %q, want %q", got.Serves, wantServes)
 			}
-			got.Serves = nil // Compared separately to identify a lost or reordered reference.
+			got.Serves = nil
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("CheckBlockOf without Serves = %+v, want %+v", got, want)
 			}

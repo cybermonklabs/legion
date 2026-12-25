@@ -71,15 +71,23 @@ test("the end of a list item closes a fence the item left open, so later text is
   expect(exitCode).toBe(1);
 });
 
+test("R1 skips sentences in a table row but reports the same sentences in a paragraph", async () => {
+  const sentences = "The command ran. The timer stopped.";
+  const table = await markdownFile(`| Step | Result |\n| --- | --- |\n| Run | ${sentences} |\n`);
+  const paragraph = await markdownFile(`${sentences}\n`);
+  const result = run([paragraph, table]);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(`${paragraph}:1: R1: ${sentences}\n`);
+});
+
 test("--write reads a table written without leading pipes as a table, which it does not re-lay out", async () => {
   const text =
     "Parts, in order:\n\nPart | Content\n--- | ---\n`Summary` | The change in the reader's terms\n`Problem` | What goes wrong. For whom\n";
   const result = await written(text);
   expect(result.text).toBe(text);
-  expect(result.stderr).toBe(
-    `${result.path}: refusing to write: line 6 would fail R1: \`Problem\` | What goes wrong. For whom\n`
-  );
-  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toBe("");
+  expect(result.exitCode).toBe(0);
 });
 
 test("--write does not join a paragraph's last line into the header row of a table below it", async () => {
@@ -178,11 +186,6 @@ test("R3 gives a nested item the same verdict whether a sibling follows it or no
   }
 });
 
-// Each file below passes the check, so --write leaves it as it is: a line break the writer put
-// after a clause stays, and a sentence over 160 characters is not cut after its colon. The
-// fixtures use the prose and list-item shapes of the guides in
-// docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md ("Read-only tokens")
-// and docs/site/src/content/docs/dispatch/server/ci-reconcile.md ("CI reconcile").
 for (const [shape, text] of [
   [
     "a sentence over 160 characters with a colon in it",
@@ -282,8 +285,6 @@ for (const [shape, opening, message] of [
   ],
 ] as const) {
   test(`--write locates a remaining R1 on its source line after joining ${shape}`, async () => {
-    // The original second line looks like a reference definition after its first sentence, so R1
-    // sees only the break before Next. Cutting there exposes another R1, still from source line 2.
     const text = `${opening}\nA sentence. [see lots more words around here. Next [a]: b`;
     const result = await written(text);
     expect(result.stderr).toBe(
@@ -307,8 +308,6 @@ test("the check accepts what --write writes, where it re-lays out a list item ne
   expect(checked.exitCode).toBe(0);
 });
 
-// --write re-lays out only a paragraph the check reports R1 in, so a test of a join guard gives
-// the paragraph two sentences on one line, as the two below do: the guards apply only there.
 test("--write does not join a 01. item into the paragraph above it: 01. starts at 1, so it interrupts", async () => {
   const result = await written("A paragraph line. More of it\n01. An item.\n");
   expect(result.text.split("\n")).toContain("01. An item.");
@@ -396,8 +395,6 @@ test("R1 reads no sentence start at a parenthesis that opens with a lowercase wo
 });
 
 test("--write refuses, writing nothing, a re-layout that would change how the file renders", async () => {
-  // R2's blank line before the nested item would make its `-` an empty item, not text: whitespace
-  // only, yet another rendering.
   const text = "- a\n  - -\n";
   const path = await markdownFile(text);
   const result = Bun.spawnSync(["bun", SCRIPT, "--write", path], { cwd: REPO_ROOT });
@@ -433,8 +430,6 @@ test("--write keeps the spaces of a code span that a line break follows", async 
   expect(result.text).toBe("Run `foo   bar \nbaz` now.\nThen stop.\n");
 });
 
-// Each paragraph below holds two sentences on one line, which --write would cut were the element
-// not verbatim.
 test("--write keeps the line break inside inline <pre> HTML", async () => {
   const text = "Output follows <pre>line one. Line two\nline three</pre> in the doc.\n";
   const result = await written(text);
@@ -443,7 +438,6 @@ test("--write keeps the line break inside inline <pre> HTML", async () => {
 });
 
 test("--write keeps the line break inside inline <code> HTML, which GitHub shows", async () => {
-  // github-markdown-css sets `code { white-space: break-spaces }`, so the break is visible.
   const text = "Type <code>a\nb</code> now. Then go.\n";
   const result = await written(text);
   expect(result.text).toBe(text);
@@ -519,8 +513,6 @@ test("a second --write changes nothing when a paragraph holds a tag alone on its
 });
 
 test("--write refuses a join inside a code span that it misreads as a link destination", async () => {
-  // The script reads up to `d)` as the link's destination, so the line break looks like prose;
-  // mdast reads the code span `c d) e \nf`, whose content the join would change.
   const text = "See [a](b `c d) e \nf` g. Then more.\n";
   const result = await written(text);
   expect(result.stderr).toContain(`${result.path}: refusing to write: the block at line 1`);
@@ -560,9 +552,6 @@ test("a second --write changes nothing when a paragraph holds a line of only -="
 });
 
 test("a second --write leaves a re-layout the check accepts, though re-laying out its paragraph again would join a line", async () => {
-  // `[see. Next [a]:` could open a link reference definition, so the line stays apart; the
-  // sentence break then moves `[a]:` to the next line. Re-laid out again, the paragraph would have
-  // `[see.` joined onto `Intro text`, but the check reports nothing in it, so --write leaves it.
   const once = await written("Intro text\n[see. Next [a]: b\n");
   expect(once.text).toBe("Intro text\n[see.\nNext [a]: b\n");
   expect(once.exitCode).toBe(0);
@@ -571,8 +560,6 @@ test("a second --write leaves a re-layout the check accepts, though re-laying ou
   expect(twice.exitCode).toBe(0);
 });
 
-// Each paragraph below holds two sentences on one line, which --write would cut were the element
-// not verbatim.
 test("--write leaves a <pre> element on a blockquote's lazy line as it is", async () => {
   const text = "> Quote <pre>\nline one. Line two\nline three</pre>\n";
   const result = await written(text);
@@ -630,7 +617,6 @@ test("--write leaves the block after the one that closes a <pre> as it is: close
 });
 
 test("a <code> named inside a code span opens no element, so later blocks are still checked", async () => {
-  // docs/kubernetes.md names `(<code>)` in a code span.
   const path = await markdownFile("Use `<code>` for code.\n\nLater one. Later two.\n");
   const { exitCode, stdout } = run([path]);
   expect(stdout).toContain(`${path}:3: R1:`);
@@ -665,16 +651,12 @@ test("an inner </pre> keeps the outer <pre> open into later paragraphs", async (
 });
 
 test("a <pre> in backticks inside an HTML block counts, so --write leaves the next block as it is", async () => {
-  // An HTML block's raw HTML is its whole text: a backtick there opens no code span.
   const text = "<span>\n`<pre>`\n</span>\n\nNext x. Then y.\n";
   const result = await written(text);
   expect(result.text).toBe(text);
   expect(result.exitCode).toBe(0);
 });
 
-// Each holds `<pre` somewhere in raw HTML that CommonMark and GitHub's HTML parser may read
-// differently: the block holding it and every block after it stay byte for byte, so --write
-// changes nothing and exits 0.
 for (const [shape, text] of [
   ["inside a processing instruction", "Use <?a > <pre> ?> b\n\nNext x. Then y.\n"],
   ["inside CDATA", "Use <![CDATA[ > <pre> ]]> b\n\nNext x. Then y.\n"],
@@ -693,8 +675,6 @@ for (const [shape, text] of [
 }
 
 test("the guard refuses a re-layout after a <pre> only micromark reads, in a blockquote", async () => {
-  // micromark reads an HTML block inside the quote; the block scanner reads the quote's text, where
-  // `<pre a=b"c>` is no valid tag, so it re-lays out the paragraph below.
   const text = '> <pre a=b"c>\n\nNext x. Then y.\n';
   const path = await markdownFile(text);
   const result = Bun.spawnSync(["bun", SCRIPT, "--write", path], { cwd: REPO_ROOT });
@@ -703,9 +683,6 @@ test("the guard refuses a re-layout after a <pre> only micromark reads, in a blo
   expect(await readFile(path, "utf8")).toBe(text);
 });
 
-// GitHub's cmark-gfm still reads `source` as an HTML block tag (CommonMark 0.31 and micromark do
-// not), so a line that starts with `<source` interrupts the paragraph and stays as it is. The
-// paragraph above it holds two sentences on one line, so --write re-lays it out.
 for (const [text, expected] of [
   [
     'Some words here. More words\n<source "x"> *a* more words.\n',
@@ -742,9 +719,6 @@ for (const name of ["prefix", "codex"]) {
   });
 }
 
-// GitHub's cmark-gfm reads a vertical tab and a form feed as spaces and a carriage return as a line
-// ending; --write refuses a file that holds one. Each input's first line is one the re-layout would
-// split, so a refusal that still wrote the file fails the last assertion.
 for (const [what, text] of [
   ["a form feed after <source", "Some words. More words.\n<source\fsrc=x> more words.\n"],
   ["a carriage return with no line feed", "Some words. More words.\n<source\rmore words.\n"],
@@ -837,7 +811,6 @@ test("a <code> in a code span or a fenced block warns nothing", async () => {
 });
 
 test("no rule reads a leading byte order mark as part of line 1", async () => {
-  // micromark and cmark-gfm drop the mark, so `<source` opens an HTML block that holds the list.
   const text = "\uFEFF<source src=x> Some words.\n- one. two\n- three\n";
   const result = await written(text);
   expect(result.text).toBe(text);
@@ -849,7 +822,6 @@ test("no rule reads a leading byte order mark as part of line 1", async () => {
 });
 
 test("--write refuses a file that starts with two byte order marks, leaving it as it is", async () => {
-  // GitHub reads the second mark as text on line 1; trim() and micromark would drop it.
   const text = "\uFEFF\uFEFF| a | b |\n|---|---|\n| 1 | 2 |\n2. item\n";
   const path = await markdownFile(text);
   const result = Bun.spawnSync(["bun", SCRIPT, "--write", path], { cwd: REPO_ROOT });
@@ -859,7 +831,6 @@ test("--write refuses a file that starts with two byte order marks, leaving it a
 });
 
 test("--write adds no byte order mark to a file whose first character shares its first byte", async () => {
-  // U+FF01 is EF BC 81 in UTF-8.
   const result = await written("\uFF01Some words. More words.\n");
   expect(result.text).toBe("\uFF01Some words.\nMore words.\n");
   expect(result.exitCode).toBe(0);

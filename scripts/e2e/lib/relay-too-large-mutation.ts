@@ -6,20 +6,12 @@ import {
 } from "./relay-too-large-fixtures";
 import { asObject, at, endedLines, type Path, reasonOf } from "./relay-too-large-formats";
 
-// A mutation of the committed fixtures: the changes a copy of them is made with, and whether the
-// fixture check fails that copy with the mutation's own diagnostic. The mutations themselves are
-// relay-too-large-mutations.ts's.
-
-/** A copy of the fixtures with one fault, which the check must fail with a diagnostic that holds
- *  EXPECT: fixed words, or words made from the manifest.json of the fixtures the copy was made of
- *  (mutationExpect). */
 export interface Mutation {
   name: string;
   expect: string | ((manifest: FixtureManifest) => string);
   apply: (files: Map<string, string>) => void;
 }
 
-/** What the check's diagnostic of MUTATION's copy of FILES must hold. */
 export function mutationExpect(files: ReadonlyMap<string, string>, mutation: Mutation): string {
   return typeof mutation.expect === "string" ? mutation.expect : mutation.expect(manifestOf(files));
 }
@@ -32,7 +24,6 @@ export function fixtureText(files: ReadonlyMap<string, string>, name: string): s
   return text;
 }
 
-/** CHANGE made to the fixture NAME of FILES, which it must change. */
 export function rewrite(files: Map<string, string>, name: string, change: Change): void {
   const before = fixtureText(files, name);
   const after = change(before);
@@ -40,7 +31,6 @@ export function rewrite(files: Map<string, string>, name: string, change: Change
   files.set(name, after);
 }
 
-/** The mutation NAME, which makes CHANGE to the fixture FILE and must fail with EXPECT. */
 export function edit(
   name: string,
   expect: Mutation["expect"],
@@ -50,7 +40,6 @@ export function edit(
   return { name, expect, apply: (copy) => rewrite(copy, file, change) };
 }
 
-/** TO in place of the first FROM, which the text must hold. */
 export function swap(from: string, to: string): Change {
   return (text) => {
     if (!text.includes(from)) throw new Error(`no '${from}' to change`);
@@ -58,7 +47,6 @@ export function swap(from: string, to: string): Change {
   };
 }
 
-/** TO in place of every FROM, which the text must hold. */
 export function swapAll(from: string, to: string): Change {
   return (text) => {
     if (!text.includes(from)) throw new Error(`no '${from}' to change`);
@@ -66,7 +54,6 @@ export function swapAll(from: string, to: string): Change {
   };
 }
 
-/** A change of the text's newline-ended lines. */
 export function relines(change: (lines: string[]) => string[]): Change {
   return (text) => `${change(endedLines(text)).join("\n")}\n`;
 }
@@ -87,8 +74,6 @@ export function exchange(a: number, b: number): Change {
   });
 }
 
-/** A change of a JSON file: the value at PATH, which must be there, made CHANGE of it; a change to
- *  undefined deletes it. */
 export function setJson(path: Path, change: (old: unknown) => unknown): Change {
   return (text) => {
     const root: unknown = JSON.parse(text);
@@ -111,7 +96,6 @@ export function manifestOf(files: ReadonlyMap<string, string>): FixtureManifest 
   return readFixtureManifest(JSON.parse(fixtureText(files, MANIFEST)));
 }
 
-/** ID with its last character changed. */
 export function other(id: string): string {
   return `${id.slice(0, -1)}${id.endsWith("0") ? "1" : "0"}`;
 }
@@ -124,8 +108,6 @@ export interface MutationOutcome {
   diagnostic: string;
 }
 
-/** Whether the check fails MUTATION's copy of FILES with its diagnostic, and that diagnostic or
- *  why not. */
 export function mutationOutcome(
   files: ReadonlyMap<string, string>,
   mutation: Mutation

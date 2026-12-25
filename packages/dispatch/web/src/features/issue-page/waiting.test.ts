@@ -18,25 +18,8 @@ import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./de
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
 import { nodesInOrder } from "./tree-keys";
 
-/**
- * What waits on the reader, read two ways from the same reads: the header's count, which is the
- * number of Dashboard's items (`features/dashboard/useWaitingItems.ts`'s `waitingItems`,
- * dispatch://INFRA-5702/spec#b-r-header-count), and the tree's own `waiting` on each node. Where
- * the tree reads no more than the count, the two must agree: else the count counts a node the tree
- * does not mark as waiting, or the tree marks one the count leaves out. The count reads no block of
- * the spec, so where the tree reads its blocks, it can place a Change by the block its anchor
- * names where the count places it by its quote: one case below pins that difference. Dashboard's
- * other kinds - a stale approval and a thread - are no node the tree marks, and
- * `features/dashboard/waiting-items.test.ts` reads them.
- *
- * An agent's decision is a `decision` block of the issue's spec (`decisionread`): the decisions
- * read names it by that block's address and answers its text as that one block, and a Change of
- * it is a comment anchored in the spec.
- */
-
 const KEY = "CORE-1";
 
-/** One open ask as the issue read carries it. */
 type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
 
 function issueDocument(id: string, slug: string, primary = false): Artifact {
@@ -58,7 +41,6 @@ function issueDocument(id: string, slug: string, primary = false): Artifact {
 
 const spec = issueDocument("artifact-spec", "spec", true);
 
-/** One open ask of the issue, waiting on the person `person`. */
 function openAsk(id: string, kind: "approval" | "question", person: string): OpenAsk {
   return {
     anchor: null,
@@ -153,14 +135,10 @@ const coverage: IssueCoverage = {
   spec_artifact_id: spec.id,
 };
 
-/** A decision's text as the decisions read answers it: its one `decision` block of the spec,
- *  `own` the block's content (`decisionread`'s words, the block rendered alone). */
 function decisionText(blockId: string, own: string): string {
   return `:::decision{#${blockId}}\n${own}\n:::\n`;
 }
 
-/** An agent's decision of the spec that waits for a person's review, tied to the statements
- *  `shaped`. */
 function waitingDecision(blockId: string, shaped: readonly string[]): Decision {
   return {
     asks: [],
@@ -198,10 +176,6 @@ function waitingDecision(blockId: string, shaped: readonly string[]): Decision {
   };
 }
 
-/** The entry the decisions read answers beside the agent's decision `decision` of the spec
- *  (`api/decisions.go`'s `decisionEntry`): the block node that holds it, the spec's block it
- *  stands at, and the members the read takes from that node, each null where an agent's decision
- *  holds none. */
 function entryOf(decision: Decision): DecisionEntry {
   const node = `${spec.ref_key}#${decision.block_id}`;
   return {
@@ -245,9 +219,6 @@ function entryOf(decision: Decision): DecisionEntry {
   };
 }
 
-/** The decisions read over `rows`, as this build's server answers it: an entry of the store for
- *  each (`entries`), which is all the count reads of it, so the old `decisions` member holds none
- *  of them, and no decisions document, which is retired. */
 function decisionsRead(rows: readonly Decision[]): IssueDecisions {
   return {
     decisions: [],
@@ -263,8 +234,6 @@ const decisions = decisionsRead([
   waitingDecision("changed", ["r1"]),
 ]);
 
-/** The Change a person asked of the decision `changed`, after its words last changed: anchored
- *  in the spec, in the decision's paragraph. */
 const change: Comment = {
   anchor: {
     artifact_id: spec.id,
@@ -296,10 +265,6 @@ const change: Comment = {
   turn: null,
 };
 
-/** What waits on the reader by Dashboard's rule, which the header's count counts
- *  (`waitingItems`): over the issue's open asks and the decisions, the coverage and the Changes
- *  the tree reads, with no blocks read, as the count reads none. Each item as `<kind>:<id>`, in
- *  the order of their names. */
 function waitingOf(
   viewer: string | undefined,
   over: IssueDetails,
@@ -320,7 +285,6 @@ function waitingOf(
     .sort();
 }
 
-/** The issue's plan, whose `requirement` blocks no coverage row holds, and the issue with it. */
 const plan = issueDocument("artifact-plan", "plan-md");
 const planned: IssueDetails = {
   ...issue,
@@ -328,7 +292,6 @@ const planned: IssueDetails = {
   plan_artifact_id: plan.id,
 };
 
-/** A `requirement` block of a document, as the blocks read answers it. */
 function requirementBlock(id: string): ArtifactBlock {
   return {
     attributes: [],
@@ -341,7 +304,6 @@ function requirementBlock(id: string): ArtifactBlock {
   };
 }
 
-/** The id of every node of `root` that waits on the reader. */
 function waitingIn(root: TreeNode): string[] {
   return [
     ...(root.waiting ? [root.id] : []),
@@ -349,12 +311,10 @@ function waitingIn(root: TreeNode): string[] {
   ];
 }
 
-/** The id of every decision of the spec among `ids`: the node of a block of the spec. */
 function specDecisions(ids: readonly string[]): string[] {
   return ids.filter((id) => id.startsWith("spec#b-"));
 }
 
-/** The id of each node of `root` that a placement of the node `id` sits under. */
 function parentsOf(root: TreeNode, id: string): string[] {
   return root.children.flatMap((child) => [
     ...(child.id === id ? [root.id] : []),
@@ -362,22 +322,18 @@ function parentsOf(root: TreeNode, id: string): string[] {
   ]);
 }
 
-/** A run of text of a reading (`Decision.text_tree`), as the server writes one. */
 function run(text: string): DisplayTree {
   return { text, type: "text" };
 }
 
-/** A paragraph of a reading, holding `text`. */
 function paragraph(text: string): DisplayTree {
   return { content: [run(text)], type: "paragraph" };
 }
 
-/** A heading of a reading, of level `level`, holding `text`. */
 function headingNode(level: number, text: string): DisplayTree {
   return { attrs: { level }, content: [run(text)], type: "heading" };
 }
 
-/** A bullet list of a reading, each item one paragraph holding its words. */
 function bulletList(items: readonly string[]): DisplayTree {
   return {
     content: items.map((item) => ({
@@ -389,14 +345,10 @@ function bulletList(items: readonly string[]): DisplayTree {
   };
 }
 
-/** A `decision` block of a reading, of id `blockId`, holding `content`. */
 function decisionNode(blockId: string, content: readonly DisplayTree[]): DisplayTree {
   return { attrs: { blockId }, content: [...content], type: "decision" };
 }
 
-/** A decision whose block's content is the heading `heading` and then `markdown`, with the
- *  server's reading of it (`text_tree`): its one `decision` block, holding the heading and then
- *  the blocks `body`. */
 function readDecision(
   blockId: string,
   heading: string,
@@ -414,7 +366,6 @@ function readDecision(
   };
 }
 
-/** The blocks of `row`'s own content, as its reading holds them inside its `decision` block. */
 function ownBlocks(row: Decision): DisplayTree[] {
   const reading = row.text_tree?.content;
   const block: DisplayTree | undefined = Array.isArray(reading) ? reading[0] : undefined;
@@ -422,14 +373,10 @@ function ownBlocks(row: Decision): DisplayTree[] {
   return Array.isArray(content) ? content : [];
 }
 
-/** The `decision` block `row` adds to the reading of the whole spec: its own block, holding the
- *  very nodes of its own reading, so `changePlaces` finds its first block among them. */
 function blockOf(row: Decision): DisplayTree {
   return decisionNode(row.block_id, ownBlocks(row));
 }
 
-/** The server's reading of the whole spec (`markdown_tree` of its text read): its title, the
- *  paragraph `intro` below it, then `nodes`. */
 function specReading(intro: string, nodes: readonly DisplayTree[]): DisplayTree {
   return {
     content: [headingNode(1, "Spec of CORE-1"), paragraph(intro), ...nodes],
@@ -437,21 +384,12 @@ function specReading(intro: string, nodes: readonly DisplayTree[]): DisplayTree 
   };
 }
 
-/** The first block of `row`'s own content that is no heading: the block a Change of it quotes. */
 function firstBlockOf(row: Decision): DisplayTree {
   const block = ownBlocks(row).find((node) => node.type !== "heading");
   if (block === undefined) throw new Error(`${row.block_id} holds no block but its headings`);
   return block;
 }
 
-/** Where the server puts a Change of each of `rows` written with the anchor `changeAnchor` gives
- *  it over `document`, the reading of the whole spec (`chosen`), and where that row's own first
- *  block that is no heading starts (`own`), both in the document's text as `pmdoc.FindQuote`
- *  reads it: the words of `document`. The server lists every match of the quote, overlapping
- *  ones included, and takes the one the occurrence names; an anchor with no occurrence chooses
- *  nothing here. A row's first block is a child of its `decision` block among `document`'s own
- *  top-level nodes (`blockOf`), and its words are the last of the document's words up to and
- *  including it. */
 function changePlaces(
   rows: readonly Decision[],
   document: DisplayTree
@@ -484,17 +422,11 @@ function changePlaces(
   return { chosen, own };
 }
 
-// R7, R13, R35: what waits on the reader is each open question whose
-// turn is theirs, each decision of the review list - an agent's decision that waits, that a tie
-// names a statement for, and that the reader has not asked to change since it changed - and each
-// open approval request whose turn is theirs. The tree marks the same question and the same
-// decision; an approval request is no node of it. While the login is not known, nothing waits.
 test("what waits on the reader is their open questions, the review list and their approval requests", () => {
   const counted = waitingOf("alice", issue, decisions, coverage, [change]);
   expect(counted).toEqual(["approval:approve-spec", "decision:listed", "question:mine"]);
 
   const root = buildIssueTree({ comments: [change], coverage, decisions, issue, viewer: "alice" });
-  // The decisions no question holds are drawn above the conversation (`ROOT_ORDER`).
   expect(waitingIn(root)).toEqual(["spec#b-listed", "mine"]);
 
   const unknown = waitingOf(undefined, issue, decisions, coverage, [change]);
@@ -502,10 +434,6 @@ test("what waits on the reader is their open questions, the review list and thei
   expect(waitingIn(buildIssueTree({ comments: [change], coverage, decisions, issue }))).toEqual([]);
 });
 
-// R7 and R13, and R3 of dispatch://INFRA-1523: a Change its author deleted asks nothing any
-// more, so the decision it was asked of is back on the review list and in the header's count,
-// in the tree as in the count. The deleted Change keeps its place under that decision, drawn as
-// the deleted line, and holds no word of what it asked.
 test("a Change its author deleted leaves its decision on the review list and in the count", () => {
   const deleted: Comment = {
     ...change,
@@ -531,12 +459,6 @@ test("a Change its author deleted leaves its decision on the review list and in 
   });
 });
 
-// The decisions read names the document each decision's block stands in
-// (`DecisionEntry.document`), and every reader takes it there, whether or not the issue read lists
-// the issue's documents yet: the Change of `changed` is placed under it, so the count counts
-// `listed` alone, the header and the Decisions filter read that document's comments or blocks, and
-// the tree reads the decision's words against it. An answered ask's entry names the document its
-// block stands in too, and takes no Change, though its words hold the Change's quote.
 test("a decision's document is the one the read names, before the issue read lists its documents", () => {
   const unlisted: IssueDetails = { ...issue, artifacts: [] };
   const asked: DecisionEntry = {
@@ -573,11 +495,6 @@ test("a decision's document is the one the read names, before the issue read lis
   expect(listed?.source).toEqual({ id: spec.id, issue: KEY, kind: "artifact" });
 });
 
-// A `decision` block whose `decided_by` names a person is that person's own decision, which the
-// Decisions tab lists under "Your decisions" (`isPersonDecision`): a person's comment on its words
-// is no Change of it. The tree draws the decision as no change asked of it, never as waiting on its
-// agent, and the comment stands as a turn of the conversation, not under the decision; the
-// Decisions filter, which reads `decisionChanges`, holds no change for it either.
 test("a person's comment on a decision block a person decided asks no change of it", () => {
   const decided: DecisionEntry = {
     ...entryOf(waitingDecision("changed", ["r1"])),
@@ -601,19 +518,6 @@ test("a person's comment on a decision block a person decided asks no change of 
   expect(parentsOf(root, change.id)).toEqual([root.id]);
 });
 
-// R3, R7 and R13: a Change belongs to the decision whose block of the spec holds the block the
-// person wrote it in (`Anchor.block_id`), though another decision holds its words too: the
-// server names the lowest block holding the quote that carries an id, the decision's paragraph
-// or, where that carries none, the decision's own block. Here the first decision holds the
-// second's words and is tied to no statement, so it is on no review list, and the Change is
-// written in the second's paragraph: the tree, which reads the spec's blocks, puts it under the
-// second, which then waits on its agent, and nothing waits on the reader there. Where the anchor
-// stores no block, or no blocks are read, the quote alone decides: the first decision whose words
-// hold it. A block no decision's block holds - the spec's own paragraph - belongs to no decision,
-// and a Change written there is none. The header's count reads no blocks
-// (dispatch://INFRA-5702/spec#b-r-header-count: a Change is matched by its anchor as
-// `decision-review.ts` matches it with no blocks read), so it counts the second as waiting, as the
-// tree does with no blocks read.
 test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
   const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({
     ...waitingDecision(blockId, shaped),
@@ -631,9 +535,6 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
     version: 3,
   };
   const moved: Comment = { ...change, anchor, id: "c-change" };
-  // The spec's blocks in their order, as the blocks read answers them: its own paragraph, then
-  // each decision's block, and inside each the heading and the paragraph it holds, whose markdown
-  // ranges lie inside the decision's.
   const placed = (id: string, type: string, from: number, to: number): ArtifactBlock => ({
     attributes: [],
     from,
@@ -700,12 +601,6 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
   expect(counted).toEqual(["decision:d2"]);
 });
 
-// R7, R13 and R35: a statement is a requirement the coverage read holds, as the header's count is
-// handed the statements. A decision tied only to a `requirement` block of the plan, which no
-// coverage row holds, is on no review list; nor is one tied to the spec's `r1` while the coverage
-// read has not answered, though the spec's blocks read has drawn that block already. The tree
-// marks neither and the count counts neither, and the decision tied to `r1` once the coverage
-// read holds it waits, in the tree as in the count.
 test("a tie to a requirement the coverage read does not hold puts no decision on the review list", () => {
   const documents: DocumentBlocks[] = [
     { artifactId: spec.id, blocks: [requirementBlock("r1")] },
@@ -733,7 +628,6 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
       )
     );
 
-  /** The decisions the count counts, under the coverage read `read`. */
   const countedDecisions = (read: IssueCoverage | undefined): string[] =>
     waitingOf("alice", planned, both, read, []).filter((one) => one.startsWith("decision:"));
 
@@ -744,14 +638,6 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
   expect(countedDecisions(undefined)).toEqual([]);
 });
 
-// R7, R13 and R35: the count and the tree read a tie by one rule for a statement
-// (`coverageStatements`), whatever address the tie writes. A tie to the spec's `r1`, which the
-// coverage read holds, puts its decision on the review list whether it writes the block short
-// (`spec#b-r1`) or by the spec's own slug. A tie to the spec's `r2` puts it on none: the spec's
-// blocks read drew `r2` as a `requirement` block, whose row is a statement as `r1`'s is, but the
-// coverage read does not hold it. Nor does a tie to another issue's `r1`, or one to a
-// `requirement` block of the plan. Each decision waits on the reader in the tree where the count
-// counts it, and nowhere else.
 test("the count and the tree read a tie by one rule for a statement, whatever address it writes", () => {
   const tiedTo = (blockId: string, block: string, documentId: string, ref: string): Decision => {
     const decision = waitingDecision(blockId, [block]);
@@ -802,18 +688,8 @@ test("the count and the tree read a tie by one rule for a statement, whatever ad
   }
 });
 
-/** An intro of the spec that holds none of the quotes below. */
 const PLAIN_INTRO = "The decisions this issue made.";
 
-// A Change is a comment anchored to the decision's first
-// block that is no heading, and the server refuses a quote that matches more than one place in
-// the spec unless the write names which one. Here the first and the third decision open with the
-// same sentence: each Change names the occurrence that is its own block's, counted over the whole
-// spec, and the server, choosing among the quote's matches as `pmdoc.FindQuote` does, puts each
-// Change on its own decision's block. Where the spec's intro quotes that sentence too, the
-// intro's match comes first and moves both decisions' occurrences up by one. An occurrence of 0
-// for every decision would put the third's Change on the first decision. A decision whose heading
-// is all it holds has no block to anchor a Change to.
 test("a Change of a decision whose first sentence another decision also opens with names its own occurrence", () => {
   const first = readDecision("d1", "Purity", "Keep the model pure.\n\nDraw it once.", [
     paragraph("Keep the model pure."),
@@ -847,12 +723,6 @@ test("a Change of a decision whose first sentence another decision also opens wi
   expect(changeAnchor(entryOf(headingOnly), specReading(PLAIN_INTRO, blocks))).toBeUndefined();
 });
 
-// The server counts a quote's places over the
-// whole spec, the text above its first decision included, which no row of the decisions read
-// holds. Here the intro quotes the first decision's opening sentence at the end of its own words:
-// that is the quote's first match, so the first decision's own block is its second, occurrence 1.
-// A count that began at the first decision's block would name 0, and the server would put the
-// Change on the intro, outside every decision.
 test("a Change counts the quote's match in the spec's intro above the first decision", () => {
   const first = readDecision("d1", "Purity", "Keep the model pure.", [
     paragraph("Keep the model pure."),
@@ -878,12 +748,6 @@ test("a Change counts the quote's match in the spec's intro above the first deci
   expect(places.chosen).toEqual(places.own);
 });
 
-// The server counts over the whole document, a replaced decision's block and a `#` section of
-// the spec included. Here "Purity" opens with "Keep the model pure." and holds a `### Why` of its
-// own; "Purity, first draft", replaced, opens with it too; a `#` section after it quotes it; and
-// "Purity again", after that section, opens with it as well. With the intro quoting it, the three
-// decisions name occurrences 1, 2 and 4, the `#` section's match being the fourth, and the server
-// puts each Change on its own decision's block.
 test("a Change counts the quote's matches in a replaced decision and in a # section", () => {
   const purity = readDecision("d1", "Purity", "Keep the model pure.\n\n### Why\n\nOne read.", [
     paragraph("Keep the model pure."),
@@ -919,14 +783,6 @@ test("a Change counts the quote's matches in a replaced decision and in a # sect
   expect(places.chosen).toEqual(places.own);
 });
 
-// The server's text holds one space between two list items
-// (`buildFlattenedText`), so a decision whose first block that is no heading is a list is quoted
-// by the list's words, its items one space apart, and the same words in an earlier decision's list
-// are a match above it. The second decision's list holds "Hold the deploy." and "Then ship.":
-// where the first decision's list holds only "Hold the deploy.", the quote matches nowhere in it;
-// where it holds both items, the quote matches there first and the occurrence is one more. An
-// intro quoting the list's words adds one more again. Either way the server puts the Change on
-// the second decision's list.
 test("a Change of a decision whose first block is a list counts the same words inside an earlier decision's list item", () => {
   const second = readDecision("d2", "Ship after the hold", "- Hold the deploy.\n- Then ship.", [
     bulletList(["Hold the deploy.", "Then ship."]),
@@ -956,13 +812,6 @@ test("a Change of a decision whose first block is a list counts the same words i
   }
 });
 
-// The server lists every match of a quote, overlapping ones
-// included (`findAll`), so a match that starts in a decision's heading and runs into its first
-// block is listed before the block's own. The second decision's heading ends with "go" and its
-// first paragraph is "go go go": its words, "Ready, set, go go go go", hold the quote where the
-// heading's "go" starts and again at the paragraph, and the first decision's "go go go go" holds
-// it twice more, overlapping. The paragraph's own match is the fourth, occurrence 3; in a spec
-// holding no decision above it, the second. An intro of "go go go" adds one match above each.
 test("a Change counts a match that starts in the decision's heading and runs into its first block", () => {
   const first = readDecision("d1", "Chant", "go go go go", [paragraph("go go go go")]);
   const second = readDecision("d2", "Ready, set, go", "go go go", [paragraph("go go go")]);
@@ -987,15 +836,6 @@ test("a Change counts a match that starts in the decision's heading and runs int
   }
 });
 
-// The occurrence is counted only where the spec's reading lines up with the decisions read: the
-// reading holds the decision's own `decision` block, found by its id wherever it stands, and that
-// block's first child that is no heading reads as the quote. Where the reading is not in hand, or
-// is of another version than the read - one that lacks the decision's block, or whose block opens
-// with other words - the anchor is the quote alone: the server anchors it where the quote stands
-// once and refuses it where the quote stands more than once, rather than land it on another
-// place. Since the block is found by its id, what else the reading holds or lacks moves nothing:
-// a decision whose block is there names its occurrence though another decision's is missing,
-// though its heading reads otherwise, and though a sub-heading stands above its first block.
 test("a Change names no occurrence where the spec's reading does not line up with the decisions read", () => {
   const first = readDecision("d1", "Purity", "Keep the model pure.", [
     paragraph("Keep the model pure."),
@@ -1072,8 +912,6 @@ test("a Change names no occurrence where the spec's reading does not line up wit
   expect(places.chosen).toEqual(places.own);
 });
 
-/** The reading of a spec whose intro quotes "Keep the model pure.", and whose decisions "Purity"
- *  and "Purity again" each open with it. */
 const PURITY_DOCUMENT = specReading("Keep the model pure.", [
   decisionNode("d1", [headingNode(2, "Purity"), paragraph("Keep the model pure.")]),
   decisionNode("d2", [
@@ -1083,14 +921,6 @@ const PURITY_DOCUMENT = specReading("Keep the model pure.", [
   ]),
 ]);
 
-// A Change's occurrence, from a pod of the build before during a rolling deploy, whose read sends
-// no reading of a decision's text: the decision is then read by the reading of its own stored
-// words (`storedReading`), its block's content with the lines that open and close it left out, so
-// the quote is the words of its first block that is no heading (`anchorQuote`), and the count
-// still comes from the spec's reading. The two decisions opening with the paragraph name its
-// places after the intro's. A paragraph whose markdown holds markup - `**` - quotes its words, not
-// its markdown, so the spec's reading lines up with it and its anchor names its occurrence, as a
-// read reading's would.
 test("a Change of a decision read with no reading is read by its stored text's reading, so its quote is its words and names its occurrence where a read reading's would", () => {
   const worded = (blockId: string, heading: string, own: string): Decision => ({
     ...waitingDecision(blockId, []),
@@ -1130,12 +960,6 @@ test("a Change of a decision read with no reading is read by its stored text's r
   });
 });
 
-// One rule reads a decision for a Change: a reading that holds no blocks - a `text_tree` with no
-// `content` - is no reading, so the decision is read by its stored words' reading
-// (`storedReading`). Its quote is then the words of its first paragraph, which the spec's reading
-// lines up with here, and a Change quoting its words is placed on it. Read as the blockless
-// reading's words, which are none, the decision would hold no block to quote, and a Change quoting
-// the first decision's words would be placed on none.
 test("a decision whose reading holds no blocks is read by its stored markdown", () => {
   const worded = (blockId: string, heading: string, own: string): Decision => ({
     ...waitingDecision(blockId, []),

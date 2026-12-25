@@ -1,19 +1,3 @@
-// packages/cipher-client/scripts/print-trade.ts
-// One trade, as a Dispatch or Envoy client makes it, for scripts/project-secrets-check.sh: it builds
-// the client brokerTokenClient builds from this process's environment (AGENT_SECRETS_URL, the
-// machine identity, a person's sign-in on this machine, AGENT_SECRETS_SESSION and
-// AGENT_SECRETS_PROJECTS), trades once, and asks the broker's introspection route
-// (/v1/oauth/introspect) what the token it got names, as Dispatch and the listener ask it.
-//
-// It prints one JSON line, {"active", "person", "service", "project_scope", "projects"}, and never
-// the token: what the check reads is which projects the broker put in the token and under which
-// scope, and the token itself stays in this process. Only an account the broker lists in
-// BROKER_API_ACCOUNTS may introspect, so the bearer is the token in the file
-// AGENT_SECRETS_ACCOUNT_TOKEN_FILE names (on dev-stack.sh, the caller "dispatch"'s).
-//
-// Exit codes: 2, the environment makes no client or names no account token, and nothing was
-// traded; 3, the broker refused the trade, its own words on standard error; 4, the trade was
-// answered and the introspection was not, its status and words on standard error.
 import { readFile } from "node:fs/promises";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenClient } from "../src/environment";

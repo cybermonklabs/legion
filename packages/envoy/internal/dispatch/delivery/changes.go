@@ -23,8 +23,8 @@ import (
 type Change struct {
 	Seq     int64
 	At      time.Time
-	Kind    string // one of the ChangeKind constants
-	RunKind string // "deploy" | "pr_checks" for a run or a job; "" for the rest
+	Kind    string
+	RunKind string
 	Repo    string
 	Ref     string
 	TOld    *time.Time
@@ -45,7 +45,6 @@ const (
 // ChangeKinds are the kinds this build writes to the delivery change log.
 var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings}
 
-// ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 
 // ChangesChannel is the Postgres notification channel a delivery change announces itself on: the
@@ -97,10 +96,8 @@ const ChangesChannel = "delivery_changes"
 // before it.
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
-// queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
-// statements queued after it run under it in the batch's one round trip.
 func queueLockChanges(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
 }
 
 // ChangesSince reads up to limit changes after seq, oldest first. Every seq is drawn under the
@@ -129,37 +126,18 @@ func ChangesSince(ctx context.Context, q store.Queryer, seq int64, limit int) ([
 	return changes, rows.Err()
 }
 
-// OldestChangeSeq is the oldest kept change's seq, or 0 when the log is empty: a reader whose
-// cursor is below it has missed changes PruneChanges removed.
 func OldestChangeSeq(ctx context.Context, q store.Queryer) (int64, error) {
 	var seq int64
 	err := q.QueryRow(ctx, `select coalesce(min(seq), 0) from delivery_changes`).Scan(&seq)
 	return seq, err
 }
 
-// ChangeCursor is where one reader of the change log stands in that log, and is a cursor of that
-// log alone: the seq of the last change it read (0 before it read any), when the log recorded that
-// change (At, nil where the reader holds none: a position no change held), and when the reader last
-// read the log to its end, by the reader's own clock (ReadAt). A page of the log moves it by one
-// rule (Through), and a move to the log's head (ChangesHead, on a first read or a lost cursor) is a
-// read of the log to its end too.
-//
-// A reader reads its clock afresh for each page, before that page's read: the one reading is the
-// now its lost-cursor check is judged at (CursorLost) and the ReadAt a read to the end stamps, so
-// a catch-up that runs for hours is judged at the moment of each page and not at its start.
 type ChangeCursor struct {
 	Seq    int64
 	At     *time.Time
 	ReadAt time.Time
 }
 
-// Through is c moved over changes, a page ChangesSince read after c.Seq with limit, where checked
-// is the reader's clock as it read it before that page (ChangeCursor). Seq and At move to the
-// page's last change, and an empty page leaves them where they stood. A page shorter than limit
-// found no change after the last one it took, a read of the log to its end, and stamps ReadAt
-// with checked; a full page carries the earlier ReadAt forward, since the reader has not seen the
-// log's end since. At points at a copy of the change's time, so the cursor keeps none of the page
-// alive.
 func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) ChangeCursor {
 	if n := len(changes); n > 0 {
 		at := changes[n-1].At
@@ -242,9 +220,6 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 	return head, nil
 }
 
-// PruneChanges deletes every change recorded more than ChangeRetention before the database's now(),
-// and answers how many it deleted. Each row's at is the database's clock too, so the cutoff and the
-// rows it compares share one clock whichever process prunes.
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, `delete from delivery_changes where at < now() - $1::interval`, ChangeRetention)
 	if err != nil {

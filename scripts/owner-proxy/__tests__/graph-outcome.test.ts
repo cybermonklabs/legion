@@ -155,8 +155,6 @@ test("the owner's own message gives ask before it and close after it", async () 
 test("of two answers in one closing commit, a verdict is scored against the outcome in force at its time", async () => {
   const beforeT1 = "2026-11-10T12:00:00.000Z";
   const outcomes = async (answers: Record<string, { ts: string; author: string }>) => {
-    // The commit cites slack:C1/2 first; the two cases date it after and before slack:C1/1, so
-    // neither the first-cited nor the last-cited answer is always the earlier one.
     const closing = version(T3, {
       status: "answered",
       owner: "Ada Lovelace",
@@ -175,22 +173,18 @@ test("of two answers in one closing commit, a verdict is scored against the outc
     };
   };
 
-  // The owner answered at T1 and Grace Hopper at T2.
   const ownerFirst = await outcomes({
     "slack:C1/1": { ts: T1, author: "ada" },
     "slack:C1/2": { ts: T2, author: "Grace Hopper" },
   });
   expect(ownerFirst.scored(T1plus)).toBe("close");
   expect(ownerFirst.scored(beforeT1)).toBe("ask");
-  // The mirror: Grace Hopper answered at T1, cited first, and the owner at T2, cited last.
   const otherFirst = await outcomes({
     "slack:C1/2": { ts: T1, author: "Grace Hopper" },
     "slack:C1/1": { ts: T2, author: "ada" },
   });
   expect(otherFirst.scored(T1plus)).toBe("close");
   expect(otherFirst.scored(beforeT1)).toBe("hand_on");
-  // No ask or hand_on case reaches past the first answer, so the backtest never judges a packet
-  // that holds that answer against an act no longer in force.
   for (const { events } of [ownerFirst, otherFirst]) {
     expect(
       events.filter((e) => e.outcome !== "close" && Date.parse(e.cut) >= Date.parse(T1))
@@ -214,7 +208,6 @@ test("a pull request merged before another person's answer settles the record fr
   const scored = (at: string) =>
     outcomeOf(shadowFinal("q/a.md", "close", at), events)?.outcome ?? null;
   expect(scored(T1plus)).toBe("close");
-  // Control: before the merge, the answer's hand_on is in force.
   expect(scored("2026-11-10T12:00:00.000Z")).toBe("hand_on");
 });
 
@@ -250,7 +243,6 @@ test("a version the proxy wrote is not an outcome", async () =>
           { ...closedCiting(T2, "slack:C1/2"), session: "owner-proxy.graph_items.e1" },
         ],
         WHO,
-        // A dated message, so only the proxy rule keeps the step from being an outcome.
         facts({ "slack:C1/2": { ts: T1, author: "ada" } })
       )
     ).events
@@ -272,7 +264,6 @@ test("an undatable settling source gives no event and is counted with the versio
   }));
 
 test("an ask or hand_on cut is never after the version that shows the outcome", async () => {
-  // ctx dates the source after the commit that cites it, as a calendar event's start can be.
   const r = await outcomeEvents(
     "q/a.md",
     [open("q/a.md", T0), closedCiting(T2, "slack:C1/1")],
@@ -311,7 +302,6 @@ test("a verdict whose record had an outcome with no date within 7 days counts as
     )
   );
   expect(reading).toMatchObject({ total: 0, none: 0, undated: 1 });
-  // Control: the same outcome shown more than 7 days after the verdict is no outcome within 7 days.
   const late = agreementOf(
     await verdictOutcomes(
       [shadowFinal("q/a.md", "close", T1plus)],
@@ -380,14 +370,9 @@ test("the agreement counts a record whose events cannot be read as unreadable, n
 interface FixtureCommit {
   at: string;
   message: string;
-  /** Each path's new text, or null to remove the path. */
   files: Record<string, string | null>;
 }
 
-/**
- * A repository of `commits`, made with one `git fast-import` so each commit has a fixed time;
- * returns each commit's sha in order.
- */
 function fixtureRepository(dir: string, home: string, commits: FixtureCommit[]): string[] {
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", ...versionControlEnvironment(home) };
   const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
@@ -421,7 +406,6 @@ function fixtureRepository(dir: string, home: string, commits: FixtureCommit[]):
   return commits.map((_, i) => shas.get(`:${i + 1}`) as string);
 }
 
-// Each git start goes through the operator's shims, which can take a second, so 30 s.
 test("gitHistory reads each version of a path, oldest first, with its time and Session line", async () => {
   const clone = directories("clone");
   const [first, , second] = fixtureRepository(clone, directories("home"), [
@@ -546,8 +530,6 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
     stderr: "error: the server did not answer",
     timedOut: false,
   });
-  // ctx prints its resolve envelope either way, and exits 1 when any result holds an error: a
-  // pointer it cannot find, a pointer it cannot parse, or a source that failed.
   const resolvedAs =
     (text: string | null, error: string | null): RunCtx =>
     async () => ({
@@ -601,8 +583,6 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
   expect(await datedFacts(failed, unanswered, none).answer(ASK)).toBeNull();
 
   await expect(datedFacts(failed, none, answering(403)).doneAt(PR)).rejects.toEqual(unreadable);
-  // GitHub answers 404 for a private repository the token cannot see, as for an item that does not
-  // exist, so its 404 is unreadable; Dispatch answers 404 only for an item that does not exist.
   await expect(datedFacts(failed, none, none).doneAt(PR)).rejects.toEqual(
     new Unreadable(
       "repos/acme/graph/issues/4 answered 404, which GitHub also answers for a private repository the token cannot see"
@@ -616,7 +596,6 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
   const todo = answering(200, { key: "ACME-3", status: "todo", closed_at: null });
   expect(await datedFacts(failed, todo, none).doneAt(ISSUE)).toBeNull();
 
-  // A read that fails stops the record's classification; it is never counted as undated.
   await expect(
     outcomeEvents(
       "q/a.md",

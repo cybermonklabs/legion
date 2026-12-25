@@ -1,31 +1,3 @@
-// Command interestload measures what each retention costs the notification stream's publishers
-// while session consumers are deleted, on a stream shaped like production's: a durable over every
-// subject but CI copies (the retention durable's shape) and a CI reader that acknowledges every CI
-// copy. It measures each retention of -retentions on the same servers, each on a stream of its
-// own, so a server build's interest retention can be held to limits retention's publish rate.
-//
-// With -servers it measures the running cluster those client URLs name, such as a cluster of the
-// server build under test, and -monitors names the same servers' monitoring URLs; without, it runs
-// three servers of the nats-server module it is built with, in a cluster in this process. Before it
-// measures, it names the build: for a running cluster, each server's name, version and git commit
-// from its /varz, since the git commit identifies a build whose fork keeps upstream's version
-// string, and it refuses to measure when the server it connects to, or any server that holds a copy
-// of the measured stream (its leader and each replica), is not among those /varz names, so the
-// builds it prints are the builds it measures; for the servers in this process, the nats-server
-// module and version it is built with (their /varz would give this program's own git commit, which
-// nats-server takes from the binary's build information). The servers in this process listen at a
-// loopback address of their own (testport.LoopbackIP). It keeps three copies of the stream as
-// production does, fills it with -stored messages of -payload bytes, and makes
-// -consumers session-like consumers, each over one subject of its own. Each session consumer's ack
-// floor lies -lag messages behind the stream's last message, drawn log-uniformly between 100 and
-// -stored (so about 0.68 of them lie within the 100,000 messages a nats-server checks under the
-// stream's write lock on a consumer delete of an interest stream, in the cleanupNoInterestMessages
-// of its server/consumer.go). The first -active of them receive one publish in ten and acknowledge
-// each one they get. For each rate of -rates it then publishes at that rate for -for, one in ten a
-// CI copy and one in ten to an active session, while it deletes an idle session consumer every
-// -delete-every and makes it again at the stream's end, as a session stop and a new session do. It
-// prints, for each retention and rate, the publishes made, the publish acknowledgement times, the
-// session acknowledgement times, the delete times, and the slowest deletes with their lag.
 package main
 
 import (
@@ -144,9 +116,6 @@ func main() {
 	}
 }
 
-// measure makes the stream at retention, fills it, makes the session consumers, runs each rate,
-// and deletes the stream. With builds, the /varz of a running cluster, it first refuses a stream
-// whose leader or any replica is a server builds does not name.
 func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolicy, builds []build) {
 	cfg := &nats.StreamConfig{Name: stream, Subjects: []string{"load.>"}, MaxAge: 72 * time.Hour, Replicas: 3, Retention: retention}
 	retry("create the stream", func() error { _, err := js.AddStream(cfg); return err })
@@ -159,8 +128,6 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 			fail("%v", err)
 		}
 	}
-	// The CI reader and the retention durable's shape exist before any message, so interest
-	// retention stores what they cover.
 	add(js, &nats.ConsumerConfig{Durable: "ci-reader", FilterSubject: "load.github.ci.>", AckPolicy: nats.AckExplicitPolicy})
 	add(js, &nats.ConsumerConfig{Durable: "keep", FilterSubjects: []string{"load.other.>", "load.agent.>"}, AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1})
 	began := time.Now()
@@ -212,7 +179,6 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 	}
 }
 
-// session is session consumer i, its ack floor at start-1.
 func session(i int, start uint64) *nats.ConsumerConfig {
 	return &nats.ConsumerConfig{
 		Durable: "s-" + strconv.Itoa(i), FilterSubject: "load.agent." + strconv.Itoa(i),
@@ -234,7 +200,6 @@ type samples struct {
 func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64, s settings, floors []uint64, rng *rand.Rand) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.length)
 	defer cancel()
-	// The delete loop draws from a source of its own: a rand.Rand is not safe for two goroutines.
 	pick := rand.New(rand.NewPCG(s.seed, uint64(rate*10)))
 	var got samples
 	var wg sync.WaitGroup
@@ -264,8 +229,6 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 	}
 	wg.Go(func() { pull("ci-reader", "load.github.ci.>") })
 	wg.Go(func() {
-		// -delete-every 0 deletes nothing: the control that tells a delete's stall from the cost
-		// of the publishes and acknowledgements alone.
 		if s.deleteEvery <= 0 {
 			return
 		}
@@ -340,9 +303,6 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 	}
 }
 
-// startCluster starts n servers of one cluster in this process, each with its JetStream store
-// under root, at a loopback address of their own (testport.LoopbackIP), and returns them with their
-// client URLs once the cluster answers.
 func startCluster(n int, root string) ([]*natsserver.Server, []string) {
 	host := testport.LoopbackIP().String()
 	ports := make([]int, n)
@@ -388,8 +348,6 @@ func startCluster(n int, root string) ([]*natsserver.Server, []string) {
 	return servers, urls
 }
 
-// printModule prints the nats-server module, and any replacement of it, that this program's
-// in-process servers run.
 func printModule() {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -409,7 +367,6 @@ func printModule() {
 	fail("this program's build information names no github.com/nats-io/nats-server/v2 module")
 }
 
-// build is what a server's /varz says of it.
 type build struct {
 	Monitor   string `json:"-"`
 	Name      string `json:"server_name"`
@@ -417,11 +374,6 @@ type build struct {
 	GitCommit string `json:"git_commit"`
 }
 
-// String is the line the program prints for b. nats-server's git commit is the release's
-// `-X github.com/nats-io/nats-server/v2/server.gitCommit=…` link flag (server/const.go:38-39,
-// .goreleaser.yml:20 in v2.15.4), or the vcs.revision of the binary's build information, which
-// overrides the flag when present (server/const.go:55-63). An empty one means the binary had
-// neither, and the line says so.
 func (b build) String() string {
 	commit := b.GitCommit
 	if commit == "" {
@@ -430,7 +382,6 @@ func (b build) String() string {
 	return fmt.Sprintf("server %s at %s: nats-server %s, git commit %s", b.Name, b.Monitor, b.Version, commit)
 }
 
-// readBuild reads monitor's /varz.
 func readBuild(monitor string) (build, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -453,9 +404,6 @@ func readBuild(monitor string) (build, error) {
 	return b, nil
 }
 
-// measuredAmong refuses a measurement whose connected server, by its name, is none of the servers
-// whose /varz the program read: then the builds it printed describe other servers than the one it
-// measures.
 func measuredAmong(connected string, builds []build) error {
 	names := make([]string, 0, len(builds))
 	for _, b := range builds {
@@ -467,8 +415,6 @@ func measuredAmong(connected string, builds []build) error {
 	return fmt.Errorf("the server this program connected to, %q, is none of the servers -monitors names (%s): the builds printed above are not the build it would measure", connected, strings.Join(names, ", "))
 }
 
-// placed waits until the stream named name has its copies placed (hasCopies), and returns its
-// information, or an error after within.
 func placed(js nats.JetStreamContext, name string, replicas int, within time.Duration) (*nats.StreamInfo, error) {
 	until := time.Now().Add(within)
 	for {
@@ -483,14 +429,10 @@ func placed(js nats.JetStreamContext, name string, replicas int, within time.Dur
 	}
 }
 
-// hasCopies reports whether info names the stream's leader and replicas-1 replicas.
 func hasCopies(info *nats.StreamInfo, replicas int) bool {
 	return info != nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1
 }
 
-// placedAmong refuses a measurement whose stream has its leader or a replica on a server, by its
-// name, that none of builds names: those servers' builds were not printed, so the measurement could
-// run partly on a build the program did not name.
 func placedAmong(info *nats.StreamInfo, builds []build) error {
 	if info.Cluster == nil {
 		return fmt.Errorf("stream %s reports no cluster placement, so its servers cannot be held to the builds printed above", info.Config.Name)
@@ -522,7 +464,6 @@ func add(js nats.JetStreamContext, cfg *nats.ConsumerConfig) {
 	retry("create "+cfg.Durable, func() error { _, err := js.AddConsumer(stream, cfg); return err })
 }
 
-// retry calls f until it succeeds, for at most two minutes: a new cluster elects its leaders first.
 func retry(what string, f func() error) {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {

@@ -28,8 +28,6 @@ const run = {
   differences: [],
 };
 
-/** A day of one group and three runs: one with its members and a named cause, one whose failure
- *  names no member, and one whose members are unknown. */
 const report: MergeBotShadowV2 = {
   groups: [
     {
@@ -193,12 +191,6 @@ async function cli(argv: readonly string[], answer: MergeBotShadowV2) {
   return { code, output, requests };
 }
 
-// The command reads the one /api/v2 route and prints the day: each group with its members' ranks,
-// N, and each left-out pull request by its code (the lower pull request or the fact where
-// the code has one, never the check's name); each run with its members and outcomes, the bot's
-// group beside it, and its cause, a run whose failure names no member, a run whose members are
-// unknown; and the day's verdict. A command that printed the check's free text would print
-// "e2e private-name"; one that skipped unknown members would not say so.
 test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-group runs", async () => {
   const result = await cli(
     ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
@@ -231,8 +223,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
   expect(JSON.parse(json.output)).toEqual(report);
 });
 
-// A day that fails prints each reason with its detail in place of the line that it stands. A
-// command that printed "stands" whatever failures holds fails here.
+// If this test fails because it is brittle, delete it.
 test("dispatch merge-bot-shadow names each reason a day fails", async () => {
   const failing: MergeBotShadowV2 = {
     ...report,
@@ -261,7 +252,6 @@ test("dispatch merge-bot-shadow names each reason a day fails", async () => {
   expect(result.output).not.toContain("stands");
 });
 
-// A day of another form is refused before any request.
 test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => {
   const result = await cli(
     ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "yesterday"],

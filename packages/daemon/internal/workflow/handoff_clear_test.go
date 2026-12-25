@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffCompletionOf names each of row's handoff commit, handoff record and completion time that
-// row holds.
 func handoffCompletionOf(row record.PhaseRow) []string {
 	var held []string
 	if row.HandoffCommit != "" {
@@ -24,10 +22,6 @@ func handoffCompletionOf(row record.PhaseRow) []string {
 	return held
 }
 
-// The clear of a handoff (phaseHandoff{}.onto), which clearHandoff writes when a role starts a new
-// phase and stepRunRow writes for a step's first run, empties a row's handoff commit, its handoff
-// record and its completion time together, so the row it leaves holds no completion that lacks a
-// time. The same check sees all three on the row before the clear.
 func TestAClearedHandoffHoldsNoCompletion(t *testing.T) {
 	t.Parallel()
 	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepTask: "default", StepPlace: 3,

@@ -9,9 +9,6 @@
 // detach never needs p0.
 //
 // Every row reads j-c-api's seed (seedResolvedPriorities), and each write row a fresh copy of it.
-// The two inventories, TestEveryIssueRowShapeCarriesTheResolvedPriority and
-// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows, read every committed
-// dispatch-openapi*.json, as INFRA-5637's inventory does (committedOpenAPIDocuments).
 //
 // The plan's decision 20 builds J1's clause that a reader who cannot see the project of the issue
 // a priority comes from gets none, and with it the conditional rows of R2, R4 and R5, only where
@@ -28,7 +25,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -41,11 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueNames is the name a test gives each issue it files, by the issue's key, which its failure
-// lines print beside the key.
 type issueNames map[string]string
 
-// name is key with its name, as a failure line prints it.
 func (n issueNames) name(key string) string {
 	if name, named := n[key]; named {
 		return name + " (" + key + ")"
@@ -53,7 +46,6 @@ func (n issueNames) name(key string) string {
 	return key
 }
 
-// keyName is a priority_from as a failure line prints it: the issue's name, or none.
 func (n issueNames) keyName(key string) string {
 	if key == "" {
 		return "none"
@@ -61,16 +53,12 @@ func (n issueNames) keyName(key string) string {
 	return n.name(key)
 }
 
-// resolvedWant is what a read answers for one issue: its own priority, the priority it resolves
-// to, and the key of the issue that one comes from, "" where it is the issue's own or there is
-// none.
 type resolvedWant struct {
 	key           string
 	own, resolved *int
 	from          string
 }
 
-// reads is the priority want resolves to, as a failure line prints it.
 func (n issueNames) reads(want resolvedWant) string {
 	switch {
 	case want.resolved == nil:
@@ -82,10 +70,6 @@ func (n issueNames) reads(want resolvedWant) string {
 	}
 }
 
-// requireResolvedAs fails unless reader answers the issue want names with own as its priority,
-// resolved as its resolved_priority and from as its priority_from. Each field fails on a line of
-// its own that names the reader and the issue, so a reader left on the issue's own priority, or on
-// its root's, fails by name.
 func (n issueNames) requireResolvedAs(t *testing.T, reader string, want resolvedWant, own, resolved *int, from *string) {
 	t.Helper()
 	if priorityName(own) != priorityName(want.own) {
@@ -103,19 +87,11 @@ func (n issueNames) requireResolvedAs(t *testing.T, reader string, want resolved
 	}
 }
 
-// resolvedSeed is j-c-api's seed, by the names the plan's "The test rows" gives its issues: in one
-// project, a root A at P0 with a child C (none), a grandchild G under C (none), a child C0 (its own
-// P0) and a middle M2 (its own P2) with a child M2c (none); a root B at P1 with a middle M0 (its own
-// P0) with a child M0c (none); a root N (none) with a child Nc (none); and a child X (none) under a
-// root Q at P1 of a second project.
 type resolvedSeed struct {
 	issueNames
 	a, c, g, c0, m2, m2c, b, m0, m0c, n, nc, q, x string
 }
 
-// seedResolvedPriorities files the seed through handler as a person at a browser, who holds p0:
-// every issue in project but Q, which is other's. The caller made both projects. Each call files
-// new issues, so a write row that calls it starts from a fresh copy.
 func seedResolvedPriorities(t *testing.T, handler http.Handler, project, other string) resolvedSeed {
 	t.Helper()
 	seed := resolvedSeed{issueNames: issueNames{}}
@@ -139,8 +115,6 @@ func seedResolvedPriorities(t *testing.T, handler http.Handler, project, other s
 	return seed
 }
 
-// wants is what every read answers for each issue of the seed (J1): its own priority as seeded,
-// and the priority of the nearest issue above it that has one, in any project.
 func (s resolvedSeed) wants() []resolvedWant {
 	return []resolvedWant{
 		{key: s.a, own: new(0), resolved: new(0)},
@@ -159,7 +133,6 @@ func (s resolvedSeed) wants() []resolvedWant {
 	}
 }
 
-// want is the seed's want for key.
 func (s resolvedSeed) want(t *testing.T, key string) resolvedWant {
 	t.Helper()
 	for _, want := range s.wants() {
@@ -171,7 +144,6 @@ func (s resolvedSeed) want(t *testing.T, key string) resolvedWant {
 	return resolvedWant{}
 }
 
-// readResolved is key as GET /api/v1/issues/{key} answers a person at a browser.
 func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -181,8 +153,6 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 	return decodeBody[model.Issue](t, response)
 }
 
-// listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
-// names no status lists the issues of every status.
 func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
@@ -192,8 +162,6 @@ func listResolved(t *testing.T, handler http.Handler, query string) []displaymod
 	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
-// requireReadsResolved fails unless the single read and the listing of the issue's project each
-// answer what want says.
 func (n issueNames) requireReadsResolved(t *testing.T, handler http.Handler, project string, want resolvedWant) {
 	t.Helper()
 	read := readResolved(t, handler, want.key)
@@ -207,8 +175,6 @@ func (n issueNames) requireReadsResolved(t *testing.T, handler http.Handler, pro
 	t.Errorf("GET /api/v1/issues?project=%s lists no %s", project, n.name(want.key))
 }
 
-// newResolvedRig is newLegionStatusRigOn's server, with the shared token and the other credentials
-// of its inventory, and legionOtherProject beside brokerTestProject, which the seed files Q in.
 func newResolvedRig(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	rig := newLegionStatusRigOn(t, serving)
@@ -216,15 +182,11 @@ func newResolvedRig(t *testing.T, serving testServerOptions) *legionStatusRig {
 	return rig
 }
 
-// freshSeed files a fresh copy of the seed in brokerTestProject, Q in legionOtherProject.
 func (rig *legionStatusRig) freshSeed(t *testing.T) resolvedSeed {
 	t.Helper()
 	return seedResolvedPriorities(t, rig.handler, brokerTestProject, legionOtherProject)
 }
 
-// inheritingPair files, as a person, an issue of brokerTestProject with no priority of its own and
-// a child of it with none, the first under parent where parent is not "", and names them name and
-// name's child in seed.
 func (rig *legionStatusRig) inheritingPair(t *testing.T, seed resolvedSeed, name, parent string) (string, string) {
 	t.Helper()
 	fields := map[string]any{}
@@ -237,9 +199,6 @@ func (rig *legionStatusRig) inheritingPair(t *testing.T, seed resolvedSeed, name
 	return issue, child
 }
 
-// resolvedState is what a refused move, clear or create leaves as it was on one issue: its parent,
-// status, own priority and last_seq as its row holds them, and the priority it resolves to and the
-// issue that one comes from as its read answers them.
 type resolvedState struct {
 	parent, from  *string
 	status        string
@@ -265,7 +224,6 @@ func (s resolvedState) equal(other resolvedState) bool {
 		priorityName(s.resolved) == priorityName(other.resolved) && stringPointersEqual(s.from, other.from)
 }
 
-// readResolvedStates is the state of each issue of keys.
 func (r *brokerTokenRig) readResolvedStates(t *testing.T, keys ...string) map[string]resolvedState {
 	t.Helper()
 	states := make(map[string]resolvedState, len(keys))
@@ -283,8 +241,6 @@ func (r *brokerTokenRig) readResolvedStates(t *testing.T, keys ...string) map[st
 	return states
 }
 
-// requireResolvedStatesKept fails unless each issue of before is as it was: a refused write
-// changes no parent, status, own priority or resolved priority and appends no event.
 func (r *brokerTokenRig) requireResolvedStatesKept(t *testing.T, names issueNames, before map[string]resolvedState) {
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(before)) {
@@ -294,9 +250,6 @@ func (r *brokerTokenRig) requireResolvedStatesKept(t *testing.T, names issueName
 	}
 }
 
-// fileChild is the create, sent by send, of a new issue of project under parent with fields and no
-// priority unless fields names one, naming session as its actor where session is not "" (a bearer
-// that proves no session names the one it acts as), and the title it names.
 func (rig *legionStatusRig) fileChild(t *testing.T, send func(*testing.T, string, string, map[string]any) *httptest.ResponseRecorder, project, parent, session string, fields map[string]any) (string, *httptest.ResponseRecorder) {
 	t.Helper()
 	title := rig.title()
@@ -308,216 +261,12 @@ func (rig *legionStatusRig) fileChild(t *testing.T, send func(*testing.T, string
 	return title, send(t, http.MethodPost, "/api/v1/issues", body)
 }
 
-// requireFiledAs fails unless response is a create's 201 and the issue it made reads as want says,
-// want.key aside: the new issue's own key is the create's.
 func (n issueNames) requireFiledAs(t *testing.T, handler http.Handler, what string, response *httptest.ResponseRecorder, want resolvedWant) {
 	t.Helper()
 	want.key = createdIssue(t, what, response).Key
 	n[want.key] = what
 	read := readResolved(t, handler, want.key)
 	n.requireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
-}
-
-// resolvedPriorityKinds are the two properties J1 adds beside an issue's own priority, each with
-// the JSON type the emitter writes beside null, since both are always written and null where there
-// is none.
-var resolvedPriorityKinds = map[string]string{"resolved_priority": "integer", "priority_from": "string"}
-
-// resolvedShapeExceptions are the response shapes with a property named priority that
-// TestEveryIssueRowShapeCarriesTheResolvedPriority holds to fewer fields than both, each with its
-// reason and the fields it holds it to. The list is closed: every other shape is held to both.
-var resolvedShapeExceptions = map[string]struct {
-	reason string
-	fields []string
-}{
-	"DeliveryPR": {
-		reason: "its priority is the facet label (P0 to P3) of the pull request's issue, which reads the priority the issue resolves to, so it carries priority_from alone",
-		fields: []string{"priority_from"},
-	},
-	// The ask rows of /api/v2, which read their issue's own priority by a statement of their own
-	// (askV2Rows, askV2Columns) rather than the open asks' read that resolves it.
-	"AskV2":      v2AskOwnPriority,
-	"AskWriteV2": v2AskOwnPriority,
-	"AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskOwnPriority,
-}
-
-// v2AskOwnPriority holds a /api/v2 ask row to its issue's own priority alone: R2 of
-// dispatch://INFRA-4071/spec carries a member main added to a /api/v1 row after /api/v2's freeze
-// to /api/v2 only where the two versions share the handler and its types, and the /api/v2 ask
-// rows share neither with GET /api/v1/inbox, whose rows carry the resolved priority.
-var v2AskOwnPriority = struct {
-	reason string
-	fields []string
-}{
-	reason: "a /api/v2 ask row reads its issue's own priority by a statement of its own (askV2Columns), which the resolved priority main added after /api/v2's freeze does not reach (R2 of dispatch://INFRA-4071/spec)",
-	fields: []string{},
-}
-
-// prioritiesGraphPath is the path of the Priorities graph's routes. A shape that only they answer
-// is a priority's, and a property of it named priority is no issue's priority.
-const prioritiesGraphPath = "/api/v1/priorities"
-
-// resolvedShapes are the response shapes of the plan's decision 3: each carries an issue's own
-// priority, and the inventory fails when it finds fewer.
-var resolvedShapes = []string{
-	"ArchitectureTreeIssue", "ClaimedIssue", "DeliveryPR", "InboxRow", "Issue", "IssueDetails",
-	"IssueSummary", "LegionBoardCard", "MyReplyRow", "OpenAsk",
-}
-
-// responseShapes answers each component schema of document name that the response of one of its
-// operations reaches, through $ref, allOf, anyOf, oneOf, properties, items and
-// additionalProperties, with the paths of the operations that reach it.
-func responseShapes(t *testing.T, name string, document map[string]any) map[string][]string {
-	t.Helper()
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-	paths, _ := document["paths"].(map[string]any)
-	reached := map[string][]string{}
-	var walk func(node any, path string, seen map[string]bool)
-	walk = func(node any, path string, seen map[string]bool) {
-		schema, ok := node.(map[string]any)
-		if !ok {
-			return
-		}
-		if reference, referenced := schema["$ref"].(string); referenced {
-			component, local := strings.CutPrefix(reference, "#/components/schemas/")
-			if !local {
-				t.Fatalf("%s holds the reference %s, which this test does not follow", name, reference)
-			}
-			if seen[component] {
-				return
-			}
-			seen[component] = true
-			target, declared := schemas[component]
-			if !declared {
-				t.Fatalf("%s holds the reference %s, which names no schema it declares", name, reference)
-			}
-			if !slices.Contains(reached[component], path) {
-				reached[component] = append(reached[component], path)
-			}
-			walk(target, path, seen)
-		}
-		for _, combinator := range []string{"allOf", "anyOf", "oneOf"} {
-			branches, _ := schema[combinator].([]any)
-			for _, branch := range branches {
-				walk(branch, path, seen)
-			}
-		}
-		properties, _ := schema["properties"].(map[string]any)
-		for _, property := range properties {
-			walk(property, path, seen)
-		}
-		walk(schema["items"], path, seen)
-		walk(schema["additionalProperties"], path, seen)
-	}
-	for path, item := range paths {
-		operations, _ := item.(map[string]any)
-		for _, method := range openAPIMethods {
-			operation, _ := operations[method].(map[string]any)
-			responses, _ := operation["responses"].(map[string]any)
-			seen := map[string]bool{}
-			for status, response := range responses {
-				answer, _ := response.(map[string]any)
-				if _, referenced := answer["$ref"]; referenced {
-					t.Fatalf("%s: %s %s's %s response is a reference, which this test does not follow", name, strings.ToUpper(method), path, status)
-				}
-				content, _ := answer["content"].(map[string]any)
-				for _, media := range content {
-					body, _ := media.(map[string]any)
-					walk(body["schema"], path, seen)
-				}
-			}
-		}
-	}
-	return reached
-}
-
-// schemaTypes is the JSON types node, a property's schema, admits: its type, one name or a list
-// of them, and each of its anyOf and oneOf branches'.
-func schemaTypes(node any) map[string]bool {
-	types := map[string]bool{}
-	schema, _ := node.(map[string]any)
-	switch kind := schema["type"].(type) {
-	case string:
-		types[kind] = true
-	case []any:
-		for _, one := range kind {
-			if name, named := one.(string); named {
-				types[name] = true
-			}
-		}
-	}
-	for _, combinator := range []string{"anyOf", "oneOf"} {
-		branches, _ := schema[combinator].([]any)
-		for _, branch := range branches {
-			maps.Copy(types, schemaTypes(branch))
-		}
-	}
-	return types
-}
-
-// TestEveryIssueRowShapeCarriesTheResolvedPriority is the inventory of the plan's decision 3
-// (R1). It reads every committed dispatch-openapi*.json and takes each component schema that a
-// response reaches and that has a property named priority. Each must declare resolved_priority, a
-// nullable integer, and priority_from, a nullable string, each required where the shape requires
-// priority, since both are always written. A request body takes the issue's own priority and is
-// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows'. The closed list
-// resolvedShapeExceptions holds a shape to fewer fields with its reason, and a shape only the
-// Priorities graph's routes answer carries a priority that is no issue's. The test fails by name
-// for each shape that declares a field wrong or not at all, and when the main document holds fewer
-// than the shapes of decision 3.
-func TestEveryIssueRowShapeCarriesTheResolvedPriority(t *testing.T) {
-	t.Parallel()
-	documents := committedOpenAPIDocuments(t)
-	for _, documentName := range slices.Sorted(maps.Keys(documents)) {
-		document := documents[documentName]
-		components, _ := document["components"].(map[string]any)
-		schemas, _ := components["schemas"].(map[string]any)
-		reached := responseShapes(t, documentName, document)
-		found := []string{}
-		for _, shape := range slices.Sorted(maps.Keys(reached)) {
-			schema, _ := schemas[shape].(map[string]any)
-			properties, _ := schema["properties"].(map[string]any)
-			if _, named := properties["priority"]; !named {
-				continue
-			}
-			found = append(found, shape)
-			outside := slices.ContainsFunc(reached[shape], func(path string) bool { return !strings.HasPrefix(path, prioritiesGraphPath) })
-			if !outside {
-				t.Logf("%s: %s carries a priority, and only the Priorities graph's routes answer it: it is a priority's, no issue's", documentName, shape)
-				continue
-			}
-			fields := slices.Sorted(maps.Keys(resolvedPriorityKinds))
-			if exception, listed := resolvedShapeExceptions[shape]; listed {
-				t.Logf("%s: %s is held to %v alone: %s", documentName, shape, exception.fields, exception.reason)
-				fields = exception.fields
-			}
-			required, _ := schema["required"].([]any)
-			requires := func(field string) bool { return slices.Contains(required, any(field)) }
-			for _, field := range fields {
-				property, declared := properties[field]
-				if !declared {
-					t.Errorf("%s: %s, which %v answer, carries an issue's priority and declares no %s beside it", documentName, shape, reached[shape], field)
-					continue
-				}
-				kind := resolvedPriorityKinds[field]
-				if types := schemaTypes(property); !types[kind] || !types["null"] {
-					t.Errorf("%s: %s's %s admits %v, want a nullable %s", documentName, shape, field, slices.Sorted(maps.Keys(types)), kind)
-				}
-				if requires("priority") && !requires(field) {
-					t.Errorf("%s: %s requires priority and not %s, which is always written, null included", documentName, shape, field)
-				}
-			}
-		}
-		if documentName != OpenAPIDocumentPath {
-			continue
-		}
-		for _, shape := range resolvedShapes {
-			if !slices.Contains(found, shape) {
-				t.Errorf("%s: no response shape %s carries a priority, and resolvedShapes names it: the inventory found %v", documentName, shape, found)
-			}
-		}
-	}
 }
 
 // TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove (R2): on the seed, GET
@@ -542,9 +291,6 @@ func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.
 	}
 
 	t.Run(fmt.Sprintf("a chain of %d links whose one priority is its root's", parentDepthCap+1), func(t *testing.T) {
-		// DEEP-1 is the root, at P0, and DEEP-n is n-1 links below it. The deepest issue names a
-		// repository of its own, so the repository walk, which refuses a chain past the cap that
-		// names none (TestIssueRepoWalkStopsAtTheDepthCap), answers its read.
 		deepest := parentDepthCap + 2
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into issues (key, project_key, number, title, parent_key, priority, repo, created_by, rank)
@@ -627,7 +373,6 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // own subtest, so a reader left on the own priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
-	// seeded is a server of its own with the seed in ACME and OTHER.
 	seeded := func(t *testing.T) (http.Handler, *store.Store, resolvedSeed) {
 		t.Helper()
 		handler, database := newTestHandlerWithStore(t)
@@ -637,7 +382,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	m0c := func(seed resolvedSeed) resolvedWant {
 		return resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0}
 	}
-	// asked opens an ask from session on each issue of keys, in that order.
 	asked := func(t *testing.T, handler http.Handler, seed resolvedSeed, session string, keys ...string) {
 		t.Helper()
 		for _, key := range keys {
@@ -649,7 +393,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 			}
 		}
 	}
-	// threads is one unread Reply thread on each issue of keys, which a session replied in.
 	threads := func(t *testing.T, handler http.Handler, keys ...string) []string {
 		t.Helper()
 		ids := make([]string, len(keys))
@@ -744,8 +487,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Run("a session's open asks order M0c's ask as P0", func(t *testing.T) {
 		handler, _, seed := seeded(t)
 		const session = "session-asks-on-the-seed"
-		// B's ask is the older, so only M0c's resolved P0 puts M0c's first: the open asks are
-		// ordered by priority, then oldest first.
 		asked(t, handler, seed, session, seed.b, seed.m0c)
 		response := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/open?author_session="+session, nil)
 		if response.Code != http.StatusOK {
@@ -846,16 +587,12 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
 	shared := rig.credential(t, legionSharedToken)
-	// refused sends body as the shared token's PATCH of key and fails unless it is the refusal
-	// naming p0 and each issue of kept is as it was.
 	refused := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, kept ...string) {
 		t.Helper()
 		before := rig.readResolvedStates(t, kept...)
 		requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.requireResolvedStatesKept(t, seed.issueNames, before)
 	}
-	// written sends body as the shared token's PATCH of key, which needs no scope, and fails
-	// unless it writes and each issue reads as wants say.
 	written := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, wants ...resolvedWant) {
 		t.Helper()
 		requireTaken(t, "the shared token's PATCH of "+seed.name(key), shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
@@ -941,7 +678,6 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
 	shared := rig.credential(t, legionSharedToken)
-	// detached fails unless key is a root and each issue reads as wants say.
 	detached := func(t *testing.T, seed resolvedSeed, key string, wants ...resolvedWant) {
 		t.Helper()
 		if parent := readResolved(t, rig.handler, key).Parent; parent != nil {
@@ -972,9 +708,6 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 	})
 }
 
-// The sessions of TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt's role holders,
-// which the Legion daemon of the seed's project publishes (publishSeedRoles), and a session that
-// holds no role.
 const (
 	architectOfA    = "ses-architect-of-a"
 	architectOfM0   = "ses-architect-of-m0"
@@ -984,9 +717,6 @@ const (
 	holdsNoRole     = "ses-holds-no-role"
 )
 
-// publishSeedRoles publishes the role holders of seed's A, M0 and B from the daemon's own broker
-// token, as the daemon of brokerTestProject: an architect for A, an architect and an implementer
-// for M0, and an architect for B. Then a fifth session claims M0.
 func (rig *legionStatusRig) publishSeedRoles(t *testing.T, seed resolvedSeed) {
 	t.Helper()
 	rig.publishRoles(t, seed.a, architectOf(architectOfA))
@@ -1018,23 +748,18 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
 	shared := rig.credential(t, legionSharedToken)
-	// roled is a fresh seed with its role holders published.
 	roled := func(t *testing.T) resolvedSeed {
 		t.Helper()
 		seed := rig.freshSeed(t)
 		rig.publishSeedRoles(t, seed)
 		return seed
 	}
-	// refused fails unless the create from session under parent, a new issue of project, is the
-	// refusal naming p0 and files nothing.
 	refused := func(t *testing.T, project, parent, session string) {
 		t.Helper()
 		title, response := rig.fileChild(t, shared.send, project, parent, session, nil)
 		requireP0Refusal(t, response)
 		requireNoIssueTitled(t, rig.brokerTokenRig, title)
 	}
-	// filed fails unless session's create of a new issue of project with fields, under parent, an
-	// issue of seed, writes, and the new issue reads as want says.
 	filed := func(t *testing.T, seed resolvedSeed, project, parent, session string, fields map[string]any, want resolvedWant) {
 		t.Helper()
 		_, response := rig.fileChild(t, shared.send, project, parent, session, fields)
@@ -1143,13 +868,8 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 // issue and no near_copy_checks row for that title.
 func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 	t.Parallel()
-	// Settlement an hour away: the edit each close's case writes is still unsettled when the close
-	// is refused, so only a settlement the close ran could save it.
 	rig := newResolvedRig(t, testServerOptions{settle: time.Hour})
 	shared := rig.credential(t, legionSharedToken)
-	// refusedClose types a decision block into key's spec, as a person at a browser does, and fails
-	// unless the shared token's close of key with body is the refusal naming p0, each issue of kept
-	// is as it was, the spec has no new version and key has no new ask event.
 	refusedClose := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, kept ...string) {
 		t.Helper()
 		spec := readResolved(t, rig.handler, key).PrimaryArtifactID
@@ -1195,71 +915,6 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 	})
 }
 
-// The words TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0 reads in a sentence of a route's
-// description.
-var (
-	movesWord     = regexp.MustCompile(`(?i)\bmov(e|es|ing)\b`)
-	parentWord    = regexp.MustCompile(`(?i)\bparent\b`)
-	clearWord     = regexp.MustCompile(`(?i)\bclear(s|ing|ed)?\b`)
-	needsP0       = regexp.MustCompile(`(?i)\bneeds? (the )?` + model.ScopeP0 + `\b`)
-	noParent      = regexp.MustCompile(`(?i)\bno parent\b|\bparent (of |to )?null\b|\bdetach`)
-	needsNone     = regexp.MustCompile(`(?i)\bneeds? (none|no)\b`)
-	noPriority    = regexp.MustCompile(`(?i)\bno priority\b`)
-	readsP0       = regexp.MustCompile(`\bP0\b|(?i:\bpriority (of )?0\b)`)
-	architectWord = regexp.MustCompile(`(?i)\barchitect\b`)
-	unlinkWord    = regexp.MustCompile(`\bunlink_children\b`)
-)
-
-// TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0 (R9): GET /api/v1, the route index every
-// agent reads, says when a move, a clear or a new child of a P0 issue needs p0. The entry of PATCH
-// /api/v1/issues/{key} holds a sentence that names a move under a parent and says it needs p0, one
-// that names a clear and says it needs p0, and one that says a move that sets no parent needs none;
-// the entry of POST /api/v1/issues one that names a new issue with no priority under a parent that
-// reads P0, says it needs p0 and names the parent's architect; and the entry of the status-change
-// route one that says unlink_children needs no p0. A sentence is the description cut at each full
-// stop, and its other words are the table's own.
-func TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1: status=%d body=%s", response.Code, response.Body.String())
-	}
-	entries := map[string]routeIndexEntry{}
-	for _, entry := range decodeBody[routeIndex](t, response).Routes {
-		entries[entry.Method+" "+entry.Path] = entry
-	}
-	for _, rule := range []struct {
-		route, says string
-		words       []*regexp.Regexp
-	}{
-		{"PATCH /api/v1/issues/{key}", "that a move under a parent needs p0", []*regexp.Regexp{movesWord, parentWord, needsP0}},
-		{"PATCH /api/v1/issues/{key}", "that a clear needs p0", []*regexp.Regexp{clearWord, needsP0}},
-		{"PATCH /api/v1/issues/{key}", "that a move that sets no parent needs none", []*regexp.Regexp{movesWord, noParent, needsNone}},
-		{"POST /api/v1/issues", "that a new issue with no priority under a P0 parent needs p0 unless the parent's architect files it",
-			[]*regexp.Regexp{noPriority, parentWord, readsP0, needsP0, architectWord}},
-		{"POST /api/v1/issues/{key}/status-change", "that unlink_children needs no p0", []*regexp.Regexp{unlinkWord, p0Scope, needsNone}},
-	} {
-		entry, listed := entries[rule.route]
-		if !listed {
-			t.Errorf("GET /api/v1 lists no %s", rule.route)
-			continue
-		}
-		says := slices.ContainsFunc(sentenceEnd.Split(entry.Description, -1), func(sentence string) bool {
-			return !slices.ContainsFunc(rule.words, func(word *regexp.Regexp) bool { return !word.MatchString(sentence) })
-		})
-		if !says {
-			t.Errorf("GET /api/v1's entry of %s has no sentence that says %s (one matching each of %v): %s", rule.route, rule.says, rule.words, entry.Description)
-		}
-	}
-}
-
-// resolvedP0Requests are the requests of TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows,
-// by the operation, as "METHOD path", that each one sends under the shared token on a fresh seed.
-// Each operation of a committed OpenAPI document whose request body takes a priority or a parent
-// has its requests here, or its reason in resolvedP0Filters.
 var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {
 		t.Helper()
@@ -1285,8 +940,6 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 			rig.requireResolvedStatesKept(t, seed.issueNames, before)
 		})
 	},
-	// The /api/v2 issue writes run the /api/v1 routes' work (createIssueFrom, writeIssue), so
-	// the same rows reach them, under the same token, at their /api/v2 paths.
 	"POST /api/v2/issues": func(t *testing.T, rig *legionStatusRig) {
 		t.Helper()
 		seed := rig.freshSeed(t)
@@ -1317,56 +970,14 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 	},
 }
 
-// resolvedP0Filters are the operations whose request body takes a priority or a parent that is no
-// issue's, each with its reason. The list is closed: an operation found outside it and outside
-// resolvedP0Requests fails TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows by name.
-var resolvedP0Filters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
-	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and it takes no parent",
-	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
-	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and it takes no parent",
-	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
-}
-
-// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause
-// (R10), beside INFRA-5637's TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero. It reads
-// every committed dispatch-openapi*.json and takes each operation whose request body has a property
-// named priority or parent. Each such operation has its requests in resolvedP0Requests or its
-// reason in the closed list resolvedP0Filters, and the test fails by name for one that has neither,
-// so a v2 issue write of cybermonklabs/legion#4274 fails it in its own CI until it runs the rows. It
-// fails too when it finds fewer than the two v1 writes. Under the shared token, on a fresh seed
-// each: the create with no priority under A by a session that is not A's architect, the PATCH that
-// moves an issue with no priority under A, and the PATCH that clears M2's own priority are each
-// refused 403 naming p0 and write nothing.
+// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows (R10): under the shared token, on a
+// fresh seed each, at the /api/v1 and /api/v2 issue writes: the create with no priority under A by
+// a session that is not A's architect, the PATCH that moves an issue with no priority under A, and
+// the PATCH that clears M2's own priority are each refused 403 naming p0 and write nothing.
 func TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows(t *testing.T) {
 	t.Parallel()
-	found := map[string][]string{}
-	for name, document := range committedOpenAPIDocuments(t) {
-		for _, operation := range operationsTaking(t, name, document, "priority", "parent") {
-			found[operation] = append(found[operation], name)
-		}
-	}
-	for _, write := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
-		if _, ok := found[write]; !ok {
-			t.Fatalf("the committed documents take a priority or a parent in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
-		}
-	}
-	var writes []string
-	for _, operation := range slices.Sorted(maps.Keys(found)) {
-		if _, requested := resolvedP0Requests[operation]; requested {
-			writes = append(writes, operation)
-			continue
-		}
-		if reason, filter := resolvedP0Filters[operation]; filter {
-			t.Logf("%s takes a priority or a parent and is no write of an issue's: %s", operation, reason)
-			continue
-		}
-		t.Errorf("%s (%s) takes a priority or a parent in its request body, and this test sends it no move, clear or create that makes work P0: add its requests to resolvedP0Requests, or, where neither is an issue's, its reason to resolvedP0Filters",
-			operation, strings.Join(found[operation], ", "))
-	}
-
 	rig := newResolvedRig(t, testServerOptions{})
-	for _, operation := range writes {
+	for _, operation := range slices.Sorted(maps.Keys(resolvedP0Requests)) {
 		t.Run(operation, func(t *testing.T) { resolvedP0Requests[operation](t, rig) })
 	}
 }

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:prefix github.com/cybermonklabs/legion/packages/daemon/stockgit
+
+go_library(
+    name = "stockgit",
+    srcs = ["stockgit.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/stockgit",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "stockgit_test",
+    srcs = ["stockgit_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/stockgit/stockgit_test.tsv",
+    embed = [":stockgit"],
+    tags = ["x86_64"],
+)
+
+# keep
+exports_files(
+    ["go.mod"],
+    visibility = [
+        "//:__pkg__",
+    ],
+)

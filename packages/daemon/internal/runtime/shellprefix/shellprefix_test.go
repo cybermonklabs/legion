@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The exact bytes, the opening reset and then the PATH steps: Oh My Pi runs the prefix verbatim
-// before every command, so a change in the opening reset, in quoting, in the closing `hash -r` or
-// in the trailing `&&` is a change in what every agent's shell does.
 func TestForResetsTheShellThenPutsTheDirectoriesFirst(t *testing.T) {
 	got := For("/legion/worker-bin", "/opt/legion/bin")
 	want := `set +e +u +o pipefail; __legion_path=:${PATH//:/::}: && ` +
@@ -27,8 +24,6 @@ func TestForResetsTheShellThenPutsTheDirectoriesFirst(t *testing.T) {
 	}
 }
 
-// runPrefix runs prefix in bash under each PATH given, then prints the PATH it left and whether
-// the helper variable is gone.
 func runPrefix(t *testing.T, prefix string, paths ...string) []string {
 	t.Helper()
 	var script strings.Builder
@@ -42,10 +37,6 @@ func runPrefix(t *testing.T, prefix string, paths ...string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 }
 
-// Wherever the rc left the directories, and however many times, the prefix leaves each first and
-// once, in order, and every other entry in its own order, empty entries (the working directory)
-// included. The devbox's ~/.bashrc puts its dotfiles shims first, ahead of a worker-bin the pane
-// already had.
 func TestForPutsEachDirectoryFirstAndOnceWhereverTheRcLeftIt(t *testing.T) {
 	const workerBin, bin = "/state/worker bin", "/state/it's bin"
 	prefix := For(workerBin, bin)
@@ -67,9 +58,6 @@ func TestForPutsEachDirectoryFirstAndOnceWhereverTheRcLeftIt(t *testing.T) {
 	}
 }
 
-// Oh My Pi's bash tool sources the operator's rc file and replays the PATH it leaves, so an rc that
-// prepends its own directories lands them ahead of the agent's. Run before a command, the prefix
-// puts the given directories back in front, and running it again leaves PATH exactly as it was.
 func TestThePrefixResolvesItsDirectoriesAheadOfAnRcsAndIsStable(t *testing.T) {
 	first, second, rc := filepath.Join(t.TempDir(), "worker bin"), filepath.Join(t.TempDir(), "it's bin"), t.TempDir()
 	for dir, name := range map[string]string{first: "gh", second: "legion"} {
@@ -99,10 +87,6 @@ func TestThePrefixResolvesItsDirectoriesAheadOfAnRcsAndIsStable(t *testing.T) {
 	}
 }
 
-// runCalls runs calls in one persistent bash, with no profile and no rc so the test is hermetic,
-// reading `<prefix> <call>` lines from its stdin, one line a call: a stand-in for the one shell
-// Oh My Pi's bash tool keeps. It returns what the calls printed on stdout and on stderr; bash
-// exiting non-zero is no failure here, since a setting that cuts a call can end the shell.
 func runCalls(t *testing.T, prefix string, calls ...string) (stdout, stderr string) {
 	t.Helper()
 	var script strings.Builder
@@ -120,11 +104,6 @@ func runCalls(t *testing.T, prefix string, calls ...string) (stdout, stderr stri
 	return out.String(), errOut.String()
 }
 
-// Oh My Pi runs every call in one persistent shell, so a `set -e`, `set -u` or `set -o pipefail`
-// one call makes stays on for the next. The prefix's opening reset turns each off again, so the
-// next call runs to its end. The same two calls under the prefix as it was before the reset, its
-// PATH steps alone, are cut: `-e` ends the shell at the failing command, `-u` at the unset
-// variable, and under `pipefail` a pipe whose first command fails exits 1.
 func TestThePrefixTurnsOffWhatAnEarlierCallSet(t *testing.T) {
 	prefix := For("/opt/legion/bin")
 	pathSteps, reset := strings.CutPrefix(prefix, "set +e +u +o pipefail; ")
@@ -145,8 +124,6 @@ func TestThePrefixTurnsOffWhatAnEarlierCallSet(t *testing.T) {
 	}
 }
 
-// Word leaves a word of the safe set bare and single-quotes anything else, closing and
-// reopening the quote around a `'` (runtime.ts:327-329).
 func TestWord(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"/usr/local/bin/omp", "/usr/local/bin/omp"},

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
-// A review round's obligation request (workflow.EffectRound) sends nothing: the runner neither
-// carries it nor keeps it, so an approval waiting on GitHub stays quiet. Main's engine sends no
-// such message, and no obligation is opened on it.
 func TestARoundIsNotSentAtOnce(t *testing.T) {
 	t.Parallel()
 	round := workflow.Effect{ID: 7, Kind: workflow.EffectRound, Message: workflow.Message{To: "LEG-7/reviewer", Role: workflow.Reviewer, Body: "b"}}
@@ -19,9 +16,6 @@ func TestARoundIsNotSentAtOnce(t *testing.T) {
 	}
 }
 
-// An effect kind the runner has no rule for is not lost: the runner's view carries it, and its
-// carry refuses it with an error that names the kind, so the apply fails. The round above is the
-// control: a kind the runner drops by name stays uncarried.
 func TestAnEffectKindWithNoRuleFailsItsCarry(t *testing.T) {
 	t.Parallel()
 	unlisted := workflow.Effect{ID: 9, Kind: "unlisted"}

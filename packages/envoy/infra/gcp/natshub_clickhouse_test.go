@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A clickHouse user, the event store's NATS reader, is rendered by both hubs, with and without the
-// auth service's callout, as an nkey user holding exactly the reader's grant: natsgrant.ClickHouse's
-// publish allow list, the reply inboxes as its one subscribe, and no deny list. Beside the callout
-// its key is in auth_users with every other user's, so the reader connects by its seed and never
-// reaches the auth service.
 func TestBothHubsRenderAClickHouseUserWithTheReadersGrant(t *testing.T) {
 	t.Parallel()
 	_, readerKey := testnats.User(t)
@@ -56,8 +51,6 @@ func TestBothHubsRenderAClickHouseUserWithTheReadersGrant(t *testing.T) {
 	}
 }
 
-// renderedRulesOf returns the publish and subscribe rules of the user of key nkey in a rendered
-// authorization.
 func renderedRulesOf(t *testing.T, conf, nkey string) (publish, subscribe core.Rules) {
 	t.Helper()
 	for _, line := range strings.Split(conf, "\n") {
@@ -73,8 +66,6 @@ func renderedRulesOf(t *testing.T, conf, nkey string) (publish, subscribe core.R
 	return core.Rules{}, core.Rules{}
 }
 
-// The reader's user is a client whose seed the reader stores, so privateProjects refuses it named
-// as the auth service's user, as it refuses every kind but permissions, on both hubs.
 func TestPrivateProjectsRefuseAClickHouseUserAsTheAuthServicesUser(t *testing.T) {
 	t.Parallel()
 	row := privateProjectsRefusal{

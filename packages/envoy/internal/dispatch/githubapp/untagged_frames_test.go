@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 )
 
-// The REST client wraps the Counter's transport in closures that function-typed transports run
-// (buildREST), and an untagged read through it logs a github_call_untagged line whose frames are
-// the client's own and its caller's: none is a RoundTrip, a closure buildREST made, or net/http's,
-// so the line's frames reach the code that made the call.
 func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 	counter := githubrate.NewCounter()
 	var out bytes.Buffer
@@ -28,7 +24,6 @@ func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 		t.Fatalf("read with no caller: status %d, %v", status, err)
 	}
-	// The fake's URL has a path of its own (githubtest.Serve), which the read's path starts with.
 	fake, err := url.Parse(client.base)
 	if err != nil {
 		t.Fatalf("parse the fake GitHub's URL: %v", err)

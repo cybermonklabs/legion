@@ -10,33 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// EventsOweObjectPass answers whether an event with an id in (after, through] leaves the store
-// what the object pass cures: the create of an issue, a document, an ask or a message whose row
-// the backfill's marker does not mark (unmarked, unmarkedDocument), which WriteOwedObjectNodes
-// writes the node of, or the removal of a document whose node stands orphaned behind no row
-// (orphanedDocumentNode), which StateOrphanedGone states gone, or a lens that is not gone and is
-// stale (refs.StaleSQL) on the document node at the address an artifact.removed or an
-// artifact.created names, whatever the state of that node, which StateStaleLensesGone states gone.
-// Docs' block-index tick reads it over the events it moves its cursor past, on every tick, and owes
-// the pass where it answers true.
-//
-// A build before this one may serve a whole roll while no tick of this build runs, since the two
-// share one block-index lease and a process whose ticks come first in each period takes every
-// period, so none of the roll's triggers holds on this build's next tick. What that build did
-// meanwhile is in the event log: each create of these kinds appends its kind's create event in
-// the transaction that writes the row - issue.created for an issue and its spec, which names the
-// issue and no document, artifact.created for a document, whose payload carries the artifact,
-// ask.opened for an ask, whose payload is the ask, and message.created for a message, or
-// message.answered for a reply to one, a session's reply included, whose payload is the message -
-// and its removal of a document appends artifact.removed, whose payload carries the removed
-// artifact and its address. A conversation's file is created with no event, so only a pass started
-// for another reason reaches it: the pass reads the four tables whole.
-//
-// The read collects the ids the events name, kind by kind, and reads only those rows and their
-// nodes, through each row's unique key and the node's, so a tick whose events name only rows that
-// hold their nodes, and removals whose node is gone or whose row still stands - this build's
-// removal states the node gone, and a build of the marked delete kept the row, marked it deleted
-// and appended artifact.removed - reads no table whole and writes nothing.
 func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through int64) (bool, error) {
 	var owed bool
 	if err := q.QueryRow(ctx, eventsOweObjectPass, after, through).Scan(&owed); err != nil {
@@ -45,14 +18,6 @@ func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through in
 	return owed, nil
 }
 
-// eventsOweObjectPass is EventsOweObjectPass's read: the ids each kind's events in ($1, $2] name,
-// as one row of arrays, so each kind's rows are read by `= any` on their key, and of those the
-// rows the marker does not mark, a document past the store's bound left out as the backfill leaves
-// it (objectKinds), the removed documents' nodes that stand orphaned, and the stale lenses on the
-// node at each address a removal or a create names: the removed artifact's own, and the created
-// one's, as its event's payload carries it and as the row the event names holds it, each read
-// into the node through graph_tuples_as_of_in (refs.StaleLensesOnSQL). Read per event instead, the
-// planner hashes each kind's rows and nodes whole.
 var eventsOweObjectPass = `
 	with named as (
 		select coalesce(array_agg(e.issue_key) filter (where e.type = 'issue.created'), '{}') as issues,

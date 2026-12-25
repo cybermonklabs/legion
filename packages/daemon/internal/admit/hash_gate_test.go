@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The re-admission reads the gate by Dispatch's verdict (dispatch://INFRA-6065, R5).
-//
-// keepStaleApproval keeps the person's approval a re-admitted root's gate holds for its next
-// architect start only where that approval does not stand, by the gate's own rule
-// (record.GateOpen), and not where its version is merely below the latest: an approval of 7 that
-// Dispatch reports current for 8 keeps nothing, while one Dispatch reports not current for 8, or
-// one whose version 8 still owes its digest (a fill window, where the gate reads closed), is kept
-// and named with both versions. An approval of the latest version that does not stand keeps
-// nothing either, so no pair ever names a latest version at or below the approved one, which
-// readmitted_approvals' check refuses. A step open on an ancestor's approval is read on the
-// person's own approval it keeps apart, with the root's own verdict (dispatch://INFRA-3320, R2),
-// which is the root's own from the step's entry into hash mode on, an entry on a version of the
-// root's own document included (classify.ApplyGateFact).
-//
-// carriedGate gives the copy it writes onto a handed-over child the old root's verdict, the digest
-// of the approval and the standing last told, and marks it a copy (record.DesignGate.Carried).
 func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 	t.Parallel()
 	m10 := record.EventMark{Seq: 10, At: fixedNow.Add(-2 * time.Hour)}
@@ -52,17 +36,12 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 			gate.Verdict, gate.ToldOpen = verdict(4, current), new(true)
 			return gate
 		}
-		// enteredOnVersion is the step open on the basis in version mode as it takes a replayed
-		// artifact.version of 4 with digest_owed false, which enters hash mode
-		// (classify.ApplyGateFact) and raises nothing: its entry verdict is the root's own, false,
-		// since the person approved 2 and only the basis opened 4.
 		enteredOnVersion := classify.ApplyGateFact(record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root",
 			LatestVersion: 4, ApprovedVersion: new(2), ApprovedMark: m10}, basis),
 			classify.GateFact{Kind: classify.DesignGateVersion, Version: 4, DigestOwed: new(false)}).Gate
 		for _, tc := range []struct {
-			name string
-			gate record.DesignGate
-			// approved and latest are the pair the re-admission keeps, zeros for none.
+			name             string
+			gate             record.DesignGate
 			approved, latest int
 		}{
 			{"an approval of 7 that Dispatch reports current for 8 keeps nothing", hash(8, 7, verdict(8, true), true), 0, 0},

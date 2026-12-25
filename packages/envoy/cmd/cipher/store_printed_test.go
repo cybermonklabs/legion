@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/store_printed_test.go
-//
-// What the secret forms print of the store's own answer and of the broker's settings. A store's
-// refusal carries a message the store writes what it likes in, an echo of what the call sent among
-// it: AWS's ValidationException quotes the field it refused, and Secret Manager's status message
-// is the server's text. The broker's settings are text whoever answered AGENT_SECRETS_URL wrote,
-// and beside an address that carries a credential that text can repeat it. So a refusal names the
-// call and the code the store answered, and a settings field prints as the broker's address lets
-// its answer print (cipheraddr.Address.Words).
 package main
 
 import (
@@ -33,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// echoingList is a Secrets Manager whose ListSecrets refuses with code and message, which
-// whoever answers at the store's address writes.
 type echoingList struct {
 	*awstest.Local
 	code, message string
@@ -137,9 +126,6 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.says}, forbidden...)
 		})
 	}
-	// A create's cleanup deletes the empty secret it made (deleteOutright's DeleteSecret), which
-	// needs secretmanager.secrets.delete: its refusal names that permission, through the
-	// interceptor every Secret Manager call goes through.
 	t.Run("GCP Secret Manager, a refused DeleteSecret", func(t *testing.T) {
 		refused := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			return status.Error(codes.PermissionDenied, "Permission 'secretmanager.secrets.delete' denied on resource 'projects/100000000001/secrets/x'; echo: "+planted)
@@ -153,11 +139,6 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 	})
 }
 
-// TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem: a settings answer from an
-// AGENT_SECRETS_URL that carries a credential prints none of its fields - an unknown store, an
-// invalid KMS key ARN, a project that does not match its prefix - since whoever answers there can
-// repeat the credential in any of them. Control: from a clean address each field prints, so the
-// check sees the field.
 func TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:184); it signals the test process or changes its signal handling (main.runSecret, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecret, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "settings-" + "0d3a"
@@ -200,17 +181,12 @@ func TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem(t *testing.T) {
 	}
 }
 
-// TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt: memory_secrets_file is a field of the
-// broker's settings, so beside an AGENT_SECRETS_URL that carries a credential no line prints it:
-// not the line that names the store the form writes, nor a refusal of a file that is missing or is
-// no memory secrets file, which each name the file as cipheraddr.WordsNotPrinted. Control: beside a
-// clean address each prints the file, so the check sees it.
 func TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:233); it signals the test process or changes its signal handling (main.runSecret, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecret, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "memoryfile-" + "5c2e"
 	for _, row := range []struct {
 		name    string
-		content string // "" leaves the file missing
+		content string
 		exit    int
 	}{
 		{"a file that exists", `{"secrets": []}`, 0},
@@ -249,10 +225,6 @@ func TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	}
 }
 
-// TestTheBrokersRereadAnswerPrintsOnlyAsItsAddressLetsIt: the reason a broker's reread refuses a
-// secret for, and the type it says it serves the secret as, are text of its answer, so beside an
-// AGENT_SECRETS_URL that carries a credential neither prints: the write's lines name them as
-// cipheraddr.WordsNotPrinted. Control: beside a clean address both print as the broker wrote them.
 func TestTheBrokersRereadAnswerPrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:277); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	planted := "hunter2pw-" + "reread-" + "7e5b"
@@ -297,8 +269,6 @@ func TestTheBrokersRereadAnswerPrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	}
 }
 
-// brokerURLFromEnv is the AGENT_SECRETS_URL startSecretBrokerWith set, which must be a plain
-// http URL the test can add a user and password to.
 func brokerURLFromEnv(t *testing.T) string {
 	t.Helper()
 	raw := brokerBaseURL().Raw()

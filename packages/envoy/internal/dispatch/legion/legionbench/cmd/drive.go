@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -196,7 +196,6 @@ func drive(args []string) error {
 	}
 	windowStart := time.Now()
 	events := appendEvents(ctx, r, o, token, order, total, windowStart)
-	// A context that ends during the grace ends it early.
 	_ = clock.Real().Sleep(ctx, o.grace)
 	windowEnd := time.Now()
 	logEnd, err := fileSize(o.serverLog)
@@ -338,7 +337,6 @@ func waitForSnapshot(ctx context.Context, probe *probeProcess, path string, time
 	}
 }
 
-// frame is one line the probe wrote: when it arrived and its type.
 type frame struct {
 	At      time.Time `json:"-"`
 	RawAt   string    `json:"at"`

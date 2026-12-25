@@ -12,54 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lossCutBefore is how many messages a loss cut's stream holds when the session consumer is
-// created (N), all on a subject the consumer does not follow, so the consumer starts at N + 1.
 const lossCutBefore = 20
 
-// The three conditions of ackFloor's OptStartSeq - 1 term, by the names a loss cut pins them by. No
-// cut pins deliveredPastStart: the reconciled consumer it guards, both floors at 0, is a state
-// nats-server v2.15.1 does not persist (ackFloor), so a cut can only require it to hold.
 const (
 	noStreamFloor      = "AckFloor.Stream == 0"
 	noConsumerFloor    = "AckFloor.Consumer == 0"
 	deliveredPastStart = "Delivered.Stream >= OptStartSeq - 1"
 )
 
-// lossCut is one loss of a one-copy stream's data under a session consumer, which runLossCut makes.
 type lossCut struct {
-	// session is the session whose consumer the cut is made under.
 	session string
-	// acked is how many messages the consumer is delivered and acks before the loss (M).
-	acked int
-	// whole cuts the stream's first message block to nothing, so the stream keeps no message (L =
-	// 0); otherwise the block is cut to half its size plus one byte, and the stream keeps 1 to N - 2.
-	whole bool
-	// pending is how many messages the stream stores after the loss and the consumer holds unacked
-	// when it is restarted (K), given the stream's last sequence after the loss (L).
+	acked   int
+	whole   bool
 	pending func(lost uint64) int
-	// pins is the one condition of ackFloor's OptStartSeq - 1 term that the consumer, with those
-	// messages awaiting an ack, fails, so it alone keeps a restart from starting past them.
-	pins string
+	pins    string
 }
 
-// runLossCut makes cut: it creates a session consumer at N + 1 on a one-copy stream holding N
-// messages, has it deliver and ack M messages, cuts the stream's data with the server stopped, as
-// TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgain does, and requires
-// nats-server v2.15.1 to reconcile the consumer to the stream's last sequence L. The stream then
-// stores K messages, which take L + 1 to L + K and which the consumer delivers and holds unacked.
-// With them awaiting an ack, the consumer must fail the one condition of ackFloor's
-// OptStartSeq - 1 term the cut pins and meet the other two, and a restart at its floor
-// (RestartAtFloor) must create it again at L + 1, after the ack floor the server reports, so all K
-// are delivered again in stream order.
-//
-// Each call on the session consumers is made under the shared wait's context (testwait.Context),
-// not under the bound the code under it arms for a caller with no deadline, and a call that sent
-// nothing because the session consumers' client read its connection down (connForRequest) is made
-// again once the connection is back (madeAgainOnceBack), as the listener makes it: the client
-// reads its connection within ConnLockWait before each request, which a loaded runner can read
-// down for a connection that is up, the more so right after the cut's reconnect. A restart made
-// again after its create sent nothing creates the consumer at the pending start the first one left
-// (RestartAtFloor), the start the cut requires.
 func runLossCut(t *testing.T, cut lossCut) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
@@ -93,8 +61,6 @@ func runLossCut(t *testing.T, cut lossCut) {
 		}
 		pull.Stop()
 	}
-	// nats-server v2.15.1 reports the floor of a consumer that has acked nothing as the sequence
-	// before its start, N.
 	waitForAckFloor(t, consumers, cut.session, uint64(before+cut.acked))
 	waitForAckPending(t, consumers, cut.session, 0)
 
@@ -178,13 +144,7 @@ func runLossCut(t *testing.T, cut lossCut) {
 	}
 }
 
-// A consumer that had delivered and acked M = 4 messages before its one-copy stream lost every
-// message (L = 0) is reconciled with a stream floor of 0 and a consumer floor of 4, the consumer
-// sequence it had delivered. Delivered N + 5 messages since the loss, from sequence 1 up to and
-// past the sequence before its start, and holding them all unacked, it meets ackFloor's conditions
-// AckFloor.Stream == 0 and Delivered.Stream >= OptStartSeq - 1, as the nats-server v2.10.29
-// consumer the term is for does, and fails only AckFloor.Consumer == 0. That condition pins it: a
-// term without it reads the floor as N and restarts the consumer past the N messages from 1 to N.
+// If this test fails because it is brittle, delete it.
 func TestRestartAtFloorAfterEveryMessageWasLostRedeliversPastTheStartWhenTheConsumerHadDelivered(t *testing.T) {
 	t.Parallel()
 	runLossCut(t, lossCut{
@@ -196,13 +156,7 @@ func TestRestartAtFloorAfterEveryMessageWasLostRedeliversPastTheStartWhenTheCons
 	})
 }
 
-// A consumer that had delivered nothing (M = 0) before its one-copy stream lost the end of its data
-// (L >= 1) is reconciled with a stream floor of L and a consumer floor of 0. Delivered N - L + 5
-// messages since the loss, from L + 1 up to and past the sequence before its start, and holding
-// them all unacked, it meets ackFloor's conditions AckFloor.Consumer == 0 and
-// Delivered.Stream >= OptStartSeq - 1 and fails only AckFloor.Stream == 0. That condition pins it:
-// a term without it reads the floor as N and restarts the consumer past the messages from L + 1 to
-// N.
+// If this test fails because it is brittle, delete it.
 func TestRestartAtFloorAfterTheEndWasLostRedeliversPastTheStartWhenTheConsumerHadDeliveredNothing(t *testing.T) {
 	t.Parallel()
 	runLossCut(t, lossCut{

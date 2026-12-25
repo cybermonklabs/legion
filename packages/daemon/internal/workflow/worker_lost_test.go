@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The workflow core handles a phase worker's failure (worker_lost) once per claim attempt.
-// A repeated report has its own fact ID but names the same start row, as when boot replays a
-// failure. It changes nothing and sends no second notice. A failure of the next attempt sends
-// a new notice.
 func TestARepeatReportOfOneFailedAttemptTellsNoOneAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

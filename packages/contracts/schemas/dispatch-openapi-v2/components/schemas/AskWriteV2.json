@@ -141,6 +141,12 @@
         "null"
       ]
     },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "priority": {
       "type": [
         "null",

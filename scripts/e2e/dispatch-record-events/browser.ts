@@ -1,21 +1,9 @@
-// run.sh's browser mode: alice opens the project list and the board in Chromium and reads the
-// unread dot of two issues she read (acc.ts browser-seed): one that got only the Legion daemon's
-// record writes since, and one that got bob's message. Then a step write and a message land while
-// her board is open. --expect records-dark (the default) is the rule of a build whose records never
-// move last_seq: the issue with record writes only shows no dot, before and after the live step
-// write, and bob's live message lights it without a reload. --expect records-lit is the rule of a
-// build whose records move last_seq, which the negative control's server and web build show.
-//
-//   bun browser.ts --dispatch <url> --nats <url> --bus <bus.jsonl> --state <state.json> \
-//     --expect records-dark|records-lit --evidence <dir>
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
 
 import type { BrowserType } from "@playwright/test";
 
-// Playwright is the dashboard package's dependency, so it resolves from there
-// (issue-create-clients.ts loads it the same way).
 const { chromium }: { chromium: BrowserType } = createRequire(
   new URL("../../../packages/dispatch/package.json", import.meta.url)
 )("@playwright/test");
@@ -48,7 +36,6 @@ function check(name: string, ok: boolean, detail: unknown): void {
   if (!ok) failures++;
 }
 
-// phase runs one of acc.ts's browser phases against the same server and state.
 async function phase(name: string): Promise<boolean> {
   const child = Bun.spawn(
     [

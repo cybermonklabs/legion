@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
-// parseDay reads a YYYY-MM-DD flag as midnight UTC; a value of another shape is a usage error.
 func parseDay(flag, value string) (time.Time, error) {
 	day, err := time.Parse(time.DateOnly, value)
 	if err != nil {

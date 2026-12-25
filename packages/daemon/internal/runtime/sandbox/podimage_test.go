@@ -10,29 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// podImageNames are the three answers of IssuePodImage as a failure prints them.
 var podImageNames = map[runtime.PodImage]string{
 	runtime.PodImageUnread:     "unread",
 	runtime.PodImageConfigured: "configured",
 	runtime.PodImageOther:      "other",
 }
 
-// The idle release reads an issue pod's image (IssuePodImage) before it releases the pod, and the
-// read answers one of three. A pod that the issue's Sandbox owns and that has not ended answers
-// the configured image when every container of it, init containers included, runs the image the
-// runtime launches with, and another image when one container runs any other. The release takes
-// a pod of either answer once it is idle. Every read that sees no image answers unread, which
-// holds the pod, and each of its six cases is one row here: no Sandbox, no pod, a foreign pod, an
-// ended pod, a key no Sandbox name can be built from, and a failed store read.
-//
-// Each row is a fresh rig with the worker of testTree launched on the configured image, changed in
-// one way, and it waits until the runtime's informer stores hold that change before it reads.
-// In the row of no Sandbox and the row of the undecodable Sandbox the pod stays in the store, on
-// the configured image, so a read that looked at the pod alone would answer configured there.
-//
-// The store answers the read through storedSandbox, whose error is the store's GetByKey's or the
-// Sandbox's decode's. The informer's store never answers GetByKey with an error, so a test cannot
-// make that failure; a Sandbox that the daemon cannot decode is the failed read this test can make.
 func TestTheImageReadAnswersThreeWays(t *testing.T) {
 	t.Parallel()
 	images := func(init, own string) func(*corev1.Pod) {
@@ -64,11 +47,8 @@ func TestTheImageReadAnswersThreeWays(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// issue is the key the read asks for: testTree where it is empty.
-		issue string
-		// change is what the row does to the launched pod or its Sandbox, named name, and waits
-		// for in the runtime's stores; nil leaves both as the launch made them.
+		name   string
+		issue  string
 		change func(t *testing.T, g *rig, name string)
 		want   runtime.PodImage
 	}{
@@ -184,5 +164,35 @@ func TestTheImageReadAnswersThreeWays(t *testing.T) {
 				t.Fatalf("IssuePodImage(%q) = %s, want %s", issue, podImageNames[got], podImageNames[tc.want])
 			}
 		})
+	}
+}
+
+func TestWorkerImageReferenceIsTheRunningPodImage(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	var reader runtime.WorkerImageReader = g.r
+	name := loc.Sandbox.Name
+	g.update(g.pod(name), func(p *corev1.Pod) {
+		for i := range p.Spec.Containers {
+			if p.Spec.Containers[i].Name == runtime.IssuePodContainer {
+				p.Spec.Containers[i].Image = nextImage
+			}
+		}
+	})
+	g.eventually("the worker image to change", func() bool {
+		p := g.r.storedPod(name)
+		for _, c := range p.Spec.Containers {
+			if c.Name == runtime.IssuePodContainer {
+				return c.Image == nextImage
+			}
+		}
+		return false
+	})
+	if image, ok := reader.WorkerImageReference(testTree); !ok || image != nextImage {
+		t.Fatalf("worker image = %q, %v; want running image %q", image, ok, nextImage)
+	}
+	if image, ok := reader.WorkerImageReference("NO-SUCH-1"); ok || image != "" {
+		t.Fatalf("missing pod image = %q, %v; want no image", image, ok)
 	}
 }

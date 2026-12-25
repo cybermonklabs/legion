@@ -75,24 +75,16 @@ import type {
 import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
 import { readUntilSilent } from "./silence-read";
 
-/** The frames `GET /ws/live` sends: a delivery view's own, the freshness verdict, a refusal and
- * the heartbeat. */
 type DeliveryServerFrame = Extract<
   LiveServerFrame,
   { readonly type: "snapshot" | "delta" | "freshness" | "error" | "heartbeat" }
 >;
 
-/** A delta's changes to one list: the ids of the items it upserts, whole, and of those that left. */
 export interface ProbeListChanges {
   readonly upsert: readonly (string | number)[];
   readonly remove: readonly string[];
 }
 
-/** One frame Dispatch sent: when it arrived and its size on the wire in UTF-8 bytes. A snapshot
- *  counts what it holds: its lists' items, each map's keys, and each count map's values by facet.
- *  A delta names what it changes: each list's upserted and removed ids, each map's keys, each
- *  count map's values by facet, and the fields `set` replaces whole. A section the frame does not
- *  carry is null; an error frame adds its code and message, a freshness frame the verdict. */
 export interface ProbeFrameLine {
   readonly at: string;
   readonly type: DeliveryServerFrame["type"];
@@ -113,17 +105,12 @@ export interface ProbeFrameLine {
   readonly stale?: readonly string[];
 }
 
-/** A connection opening, and the change it resumes from (null on the first subscribe). */
 export interface ProbeOpenLine {
   readonly at: string;
   readonly type: "open";
   readonly resume: string | null;
 }
 
-/** A connection closing, by Dispatch or by the probe replacing a silent socket. `wait_ms` is the
- *  wait the probe computed before it reopens, null on a close it answers with no timer: the
- *  rotation it reopens at once after, a silent socket's replacement, and the refused first
- *  connection, which ends the watch. */
 export interface ProbeCloseLine {
   readonly at: string;
   readonly type: "close";
@@ -132,14 +119,11 @@ export interface ProbeCloseLine {
   readonly wait_ms: number | null;
 }
 
-/** The watch's end once `--minutes` has passed since the first open, by the clock that open's
- *  line reads. No other end of the watch writes it. */
 export interface ProbeEndLine {
   readonly at: string;
   readonly type: "end";
 }
 
-/** The ids a GET answer holds that the probe's body lacks (`missing`), and the reverse (`extra`). */
 export interface ProbeIdsComparison {
   readonly equal: boolean;
   readonly missing: readonly string[];
@@ -169,7 +153,6 @@ export type ProbeLine =
   | ProbeEndLine
   | ProbeCompareLine;
 
-/** What `--body-file` holds: the last change the probe applied, the body and its revisions. */
 export interface ProbeHeld {
   readonly seq: string;
   readonly changed_at: string | null;
@@ -180,22 +163,10 @@ export interface ProbeHeld {
 const USAGE =
   "usage: bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> --view <json> --minutes <n> [--open-within <seconds>] [--read-within <seconds>] [--compare] [--body-file <file>] [--reconnect-spread-ms <n>]";
 
-/** The probe's one subscription. */
 const SUB = "probe";
-/** The largest delay `setTimeout` keeps, 2^31-1 ms: a longer one does not fit its 32-bit signed
- *  field, and Bun sets it to 1 ms instead. So the probe refuses a duration flag (`--minutes`,
- *  `--open-within`, `--read-within`) longer than this, whose wait would then end at once, and a
- *  `--reconnect-spread-ms` above it, whose draws could pass it and make the probe reopen at once:
- *  the option honoured as its own opposite. */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
-/** Dispatch closes every socket with this code when it shuts down; the page reconnects within the
- *  first attempt's spread (`reconnectDelayMs(0)`). */
 const SERVICE_RESTART = 1012;
-/** The code the page closes a silent socket with before it opens another (api/live-socket.ts). */
 const REPLACED = 4000;
-/** The error codes that refuse what the probe sent: its view or its frame. Waiting cannot change
- *  either answer, so the watch ends; any other code (DELIVERY_NOT_CONFIGURED) is answered again
- *  once Dispatch can, and the watch goes on. */
 const REFUSALS: Readonly<Record<string, true>> = { INVALID_FRAME: true, INVALID_QUERY: true };
 
 const MAPS = [
@@ -214,7 +185,6 @@ const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = 
   snapshot: true,
 };
 
-// Bun's WebSocket client accepts request headers; the repository's DOM WebSocket type does not.
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string> }
@@ -226,15 +196,11 @@ interface Options {
   readonly url: URL;
   readonly tokenFile: string;
   readonly view: DeliveryLiveView;
-  /** How long the watch runs from its first open, in milliseconds. */
   readonly minutesMs: number;
-  /** How long the first dial has to open, in milliseconds. */
   readonly openWithinMs: number;
-  /** How long each `--compare` read may receive nothing, in milliseconds. */
   readonly readWithinMs: number;
   readonly compare: boolean;
   readonly bodyFile: string | undefined;
-  /** The window the first reconnect attempt's wait is drawn from, the page's own by default. */
   readonly reconnectSpreadMs: number;
 }
 
@@ -265,17 +231,6 @@ function mapValues<V, W>(
   return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, fn(value)]));
 }
 
-/** The wait before reconnect attempt `attempt`, with the first attempt's spread set to
- *  `spreadMs`: `reconnectDelayMs` draws that attempt's wait as `random() × RECONNECT_SPREAD_MS`,
- *  so dividing the draw by that window makes the first attempt's spread `spreadMs` without this
- *  file restating the backoff's arithmetic. It is the first attempt's spread alone, as
- *  `--reconnect-spread-ms` says: a later attempt takes the function's own source, so its backoff
- *  and jitter stay the page's whatever the option is set to.
- *
- *  It enforces no bound of its own. `parseOptions` is what refuses a `spreadMs` above
- *  `MAX_TIMER_DELAY_MS`, because a `setTimeout` delay above that is clamped to 1 ms and the probe
- *  would reopen at once, the option honoured as its opposite; a caller that reaches this function
- *  another way gets that defect back with nothing between it and the timer. */
 export function reconnectWaitMs(
   attempt: number,
   spreadMs: number,
@@ -313,7 +268,6 @@ function required(value: string | undefined, flag: string): string {
   return value;
 }
 
-/** `raw`, a number of `unit`, in milliseconds: above 0 and no longer than `MAX_TIMER_DELAY_MS`. */
 function duration(flag: string, raw: string, unit: "minutes" | "seconds"): number {
   const unitMs = unit === "minutes" ? 60_000 : 1_000;
   const ms = Number(raw) * unitMs;
@@ -321,7 +275,6 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
     throw new UsageError(`${flag} is a number of ${unit} above 0, not ${raw}`);
   }
   if (ms > MAX_TIMER_DELAY_MS) {
-    // Rounded down to six decimals, so the value named is one the flag takes.
     const largest = Math.floor((MAX_TIMER_DELAY_MS / unitMs) * 1e6) / 1e6;
     throw new UsageError(
       `${flag} is at most ${largest} ${unit}, the longest delay a timer keeps, not ${raw}`
@@ -365,7 +318,6 @@ function parseView(text: string): DeliveryLiveView {
   } else {
     throw new UsageError(`--view's "kind" is timeline or legion, not ${String(kind)}`);
   }
-  // Checked above as far as the probe reads it; Dispatch refuses the rest of a malformed view.
   const view = value as DeliveryLiveView;
   return view;
 }
@@ -439,8 +391,6 @@ function listChanges(
   return { remove: [...changes.remove], upsert: changes.upsert.map((item) => item.id) };
 }
 
-/** What a snapshot's body holds, counted. A timeline body has lists, maps and counts; no other
- *  body has any. */
 function holds(body: DeliveryLiveBody): Sections {
   const none: Sections = {
     counts: null,
@@ -466,7 +416,6 @@ function holds(body: DeliveryLiveBody): Sections {
   };
 }
 
-/** What a delta changes, by id and key. */
 function changes(delta: DeliveryLiveDelta): Sections {
   return {
     counts: mapValues(delta.counts, (facets) =>
@@ -508,10 +457,6 @@ function frameLine(frame: DeliveryServerFrame, bytes: number): ProbeFrameLine {
   }
 }
 
-/** Watches `options.view` until `--minutes` pass from its socket's first open, or a Ctrl-C or
- *  SIGTERM, and resolves with the body the probe holds then, or null when no snapshot arrived.
- *  Rejects when the first connection is refused or does not open within `--open-within`,
- *  Dispatch refuses the view, or a frame breaks the contract. */
 async function watch(options: Options, token: string): Promise<ProbeHeld | null> {
   const liveUrl = new URL("/ws/live", options.url);
   liveUrl.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
@@ -520,18 +465,11 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   let attempt = 0;
   let lastFrameAt = 0;
   let cancelReconnect: (() => void) | undefined;
-  // Armed at the first dial for `--open-within`, which fails the watch; the first open arms it
-  // again for `--minutes` from then, which ends the watch cleanly.
   let timer: Timer | undefined;
-  // Whether the first open has come; the time `--minutes` counts from goes to `timeUp` as its
-  // argument.
   let opened = false;
-  // Settles once, with why the watch ended early, or with nothing once its time is up.
   const ended = Promise.withResolvers<Error | undefined>();
   const fail = (reason: string) => ended.resolve(new Error(reason));
   const stop = () => ended.resolve(undefined);
-  // `--minutes` is up only once that much of this clock has passed since the first open, at
-  // `from`; a timer that fires early is armed again for what is left.
   const timeUp = (from: number) => {
     const at = Date.now();
     const left = from + options.minutesMs - at;
@@ -608,7 +546,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     lastFrameAt = Date.now();
     const next = new BunWebSocket(liveUrl.href, { headers: { Authorization: `Bearer ${token}` } });
     socket = next;
-    // Each listener ignores a socket the probe has already let go, whose events still arrive.
     next.addEventListener("open", () => {
       if (socket !== next) return;
       const at = Date.now();
@@ -631,9 +568,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
 
   const lost = (code: number, reason: string) => {
     socket = null;
-    // The close line carries the wait the probe computed before it would open again, so a reader
-    // sees what `--reconnect-spread-ms` and the backoff came to; a close answered with no timer
-    // reports none.
     const closed = (waitMs: number | null) =>
       write({ at: now(), code, reason, type: "close", wait_ms: waitMs });
     if (!opened) {
@@ -646,8 +580,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
       open();
       return;
     }
-    // As the page does: Dispatch's restart close starts the backoff over, so the next attempt
-    // waits within the first attempt's spread, which `--reconnect-spread-ms` sets.
     if (code === SERVICE_RESTART) attempt = 0;
     const delayMs = reconnectWaitMs(attempt, options.reconnectSpreadMs);
     closed(delayMs);
@@ -656,8 +588,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     cancelReconnect = () => clearTimeout(handle);
   };
 
-  // After the first open, a socket that carried no frame for three heartbeats is dead without
-  // knowing it: replace it. Before the first open, `--open-within` judges the dial.
   const silence = setInterval(() => {
     if (!opened || socket === null || Date.now() - lastFrameAt <= LIVE_SOCKET_SILENT_MS) {
       return;
@@ -705,7 +635,6 @@ interface Read {
 }
 
 function read<A>(route: string, check: (answer: A) => Checked): Read {
-  // The route answers its own body, as its contract types it; the check reads the fields it names.
   return { check: (answer) => check(answer as A), route };
 }
 
@@ -762,7 +691,6 @@ export function compareLegionBoards(
   return { differ, equal: differ.length === 0 };
 }
 
-/** The GET routes that answer the figures `body` holds, for the window it last applied. */
 function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
   const query = (base: string, window: DeliveryTimelineResponse["window"]) => {
     const params = new URLSearchParams(base);
@@ -806,9 +734,6 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
   }
 }
 
-/** One route read and compared. Dispatch has `withinMs` to send something, as the page gives a
- *  GET: `readUntilSilent` starts the time over as the headers arrive and as each piece of the body
- *  does, so a body that keeps coming is read however slowly, and one that stops fails the read. */
 async function compareRead(
   base: URL,
   token: string,
@@ -864,7 +789,6 @@ async function compareRead(
   };
 }
 
-/** Reads each GET route for `held`'s window and writes its comparison; true when all are equal. */
 async function compare(options: Options, token: string, held: ProbeHeld): Promise<boolean> {
   let equal = true;
   for (const route of readsFor(options.view, held.body)) {
@@ -903,8 +827,6 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-// The test imports `reconnectWaitMs` and `MAX_TIMER_DELAY_MS` from this file: the command line
-// runs only when bun runs the probe itself.
 if (import.meta.main) {
   process.exit(await main(Bun.argv.slice(2)));
 }

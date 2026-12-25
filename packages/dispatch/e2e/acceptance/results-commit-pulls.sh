@@ -1,91 +1,4 @@
 #!/usr/bin/env bash
-# Drives the GitHub reads of Dispatch's results read end to end as an operator reads them: the
-# real envoy-dispatch processes' commit-pulls requests (GET /repos/{o}/{r}/commits/{sha}/pulls)
-# for each result commit, across two processes over one database and a restart, while a real
-# signed `pull_request` delivery through the real listener and intake moves a head, and the GitHub
-# reads of a repeated deploy record. It starts, each on a port the kernel or the OS chooses:
-#
-#   - the two fakes run-server.sh needs, e2e/fake-envoy.ts and e2e/fake-github.ts, the GitHub
-#     stand-in that counts each request by route and key (GET /__fixture/requests);
-#   - packages/envoy's natsd, a NATS server with JetStream (lib-processes.sh's start_nats);
-#   - the real envoy-listener over that NATS (start_ci_listener), healthy before it takes a signed
-#     delivery (post_github_webhook);
-#   - this head's envoy-dispatch (or DISPATCH_E2E_SERVER_BIN's) through run-server.sh, with that
-#     NATS, so its intake applies what the listener publishes: process A, then process B over the
-#     same database, and after both stop, process C.
-#
-# Setup, in order:
-#
-#   1. the fakes, natsd and the listener;
-#   2. the fake GitHub holds acme/widgets, with pull requests #97 (open, head Y, the issue KEY's),
-#      #96 (open, head Y6, of the base repository upstream/widgets), #98 (closed, head X1) and #99
-#      (open, head X2, KEY's), whose deliveries the rows post, GitHub naming #97 for X1-X5, nothing
-#      for N1 and #96 for P1, and the bare commits G1, D1 and D2; and acme/forked, a fork, with #95
-#      (open, head F9), GitHub naming nothing for F1 and #95 for F2. Every commit is the sha1 of the
-#      run's tag and its name;
-#   3. process A migrates the run's empty database;
-#   4. through A: the projects RCP (default repository acme/widgets) and RCF (acme/forked), the
-#      issues KEY in RCP and FORK in RCF, each with a verification.md of one before_merge check k1,
-#      and a pass of k1 on KEY at X1-X5, N1, G1 and P1 and on FORK at F1 and F2;
-#   5. a signed `pull_request` `opened` delivery of #97 at Y, once A's intake has bound its
-#      durable; setup waits (at most 30 s) until pull_request_heads holds #97 at Y for KEY and
-#      applied_deliveries holds a `pull_request_head` effect, or fails: the real listener and
-#      intake recorded the evidence that this deployment hears GitHub's pull_request events;
-#   6. G1 becomes a commit GitHub no longer holds, and the fake's counts are cleared, so the reads
-#      recording a result made are not counted;
-#   7. process B.
-#
-# Each row prints `== <row>`, then `ok <row>`, or `FAIL <row> at <assertion>` with a line for each
-# assertion that failed. Every row runs, whatever an earlier row did, and the driver exits 1 after
-# the last row where any row failed. "Asks of S" is the fake's count of commit-pulls requests for
-# S (`.routes.commit_pulls["<repo>@<S>"].requests`), and "reads of D" its count of commits
-# requests for D (`.routes.commit["acme/widgets@<D>"].requests`). A pair's span is not_before -
-# now() of its commit_pull_reads row: "held" is a span of 11 h 50 min to 24 h, and "ended" is no
-# row. A result's standing is its commit_stands.answer in GET /api/v1/issues/<KEY>/results.
-#
-#   first-read-holds                A reads KEY's results, then FORK's (t0 is when both answered):
-#                                   asks of X1-X5, N1, G1, P1, F1 and F2 are 1 each (asked-once);
-#                                   X1-X5, N1 and G1 are held (held); F2's span is 55 to 65 min
-#                                   and F1's 4 to 6 min (unheard-spans). P1's unrelated pull
-#                                   request is stored nowhere and keeps only the 4 to 6 min claim
-#                                   (unrelated-base). Each of KEY's eight results stands
-#                                   other_commit (answers).
-#   other-process-asks-nothing      B reads KEY's results: every ask unchanged (no-asks)
-#   no-pull-request-past-the-claim  at t0 + 310 s, A and then B read KEY's results: asks of N1 and
-#                                   G1 still 1 (held-past-claim); G1's result stands other_commit,
-#                                   not unknown (gone-answer)
-#   fork-keeps-the-span             A reads FORK's results: asks of F1 2 and of F2 1 (re-asked),
-#                                   the control that the driver sees a re-ask where a span is kept
-#   head-write-ends-the-hold        signed `opened` and `closed` (not merged) deliveries of #98 at
-#                                   X1, naming no issue; once its row is closed at X1, X1 has no row
-#                                   (ended); B and then A read KEY's results: asks of X1 2 after B's
-#                                   read and still 2 after A's (asked-once-more); X1 held again
-#                                   (held-again)
-#   head-at-commit-is-a-basis       a signed `opened` delivery of #99 at X2, naming KEY; once its
-#                                   row is stored, X2 has no row (ended); A reads KEY's results: X2's
-#                                   result stands at_basis (basis); asks of X2 still 1 (no-ask)
-#   restart-asks-nothing            A and B stopped, C booted: C reads KEY's results: asks of X3,
-#                                   X4, X5, N1 and G1 unchanged (no-asks-after-restart)
-#   deploy-repeat                   C records the deploy of e2e-held at D1 twice, then at D2 with
-#                                   generation 3 twice: 201 then 200, and reads of D1 1 (plain);
-#                                   201 then 200, and reads of D2 1 (generation)
-#
-# Inputs: DATABASE_URL (an empty database on this machine that the run created and may drop; the
-# server migrates it and this driver reads and writes its rows), and optionally
-# DISPATCH_E2E_SERVER_BIN (the envoy-dispatch every process serves, default
-# $TMPDIR/bin/envoy-dispatch, this head's build; the fakes, natsd and the listener are always this
-# tree's), DEV_SIGNIN_LOGIN (the person the dev sign-in route signs in to be the projects' default
-# assignee, default alice) and RESULTS_COMMIT_PULLS_EVIDENCE_DIR, which gets commits.txt (each
-# commit's name and sha), `requests-<row>.json` (the fake's GET /__fixture/requests after each
-# row), `holds-<row>.txt` (commit_pull_reads with each pair's span, after each row),
-# `metrics-<process>-<row>.txt` (the envoy_dispatch_github_requests_total lines of each live
-# process's GET /metrics after each row, which no row asserts), and process-a.log, process-b.log,
-# process-c.log, listener.log and nats.log. Each unmet input is exit 2. The servers accept the
-# bearer `e2e-token` (run-server.sh). It stops every process it started when it exits, so the run
-# can drop its database.
-#
-# acceptance/README.md ("results-commit-pulls.sh") names the negative controls, each of which fails
-# at named rows, and the one that passes every row.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -118,28 +31,20 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-# A held answer stands 12 to 24 hours; read some minutes after its claim, its span is at least
-# 11 h 50 min. An unheard answer keeps the settle's hour or the claim's five minutes.
 readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
 
-# The commits of the run, by name: the sha1 of the run's tag and the name, as ci-check.sh makes
-# them, so no two runs share one.
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
   sha[$name]="$(printf '%s %s' "$stamp" "$name" | sha1sum | cut -c1-40)"
 done
 readonly -A sha
-# The commits KEY's results are at, and FORK's.
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
-# Every process signs its cookies with one key, which boot_server hands each of them: a server
-# refuses to start beside a live process that signs with a key it does not hold.
 baseline_signin_key="$(openssl rand -hex 32)"
 
-# Each server the driver started, by process name, and the live ones in the order they started.
 declare -A pid_of=() base_of=()
 live=()
 
@@ -161,8 +66,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# boot NAME: boots process NAME (boot_server) with the run's NATS, which run-server.sh hands it as
-# NATS_URLS, so its intake applies the deliveries the listener publishes.
 boot() {
   DISPATCH_E2E_NATS_URLS="$nats_url" boot_server setup "process-$1" "$server_bin"
   pid_of[$1]="$server_pid"
@@ -170,7 +73,6 @@ boot() {
   live+=("$1")
 }
 
-# stop NAME: stops process NAME and drops it from the live ones.
 stop() {
   local kept=() name
   baseline_stop_pid "${pid_of[$1]}"
@@ -181,21 +83,17 @@ stop() {
   live=("${kept[@]}")
 }
 
-# on NAME METHOD PATH [JSON]: the agent bearer's request to process NAME (lib.sh's send).
 on() {
   base="${base_of[$1]}"
   shift
   send "$@"
 }
 
-# sql_value SQL: the one value SQL reads, or `psql failed: <why>`; it never stops the driver.
 sql_value() {
   env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql -X "$database_url" -Atqc "$1" 2>"$work/psql" ||
     printf 'psql failed: %s' "$(<"$work/psql")"
 }
 
-# wait_value LIMIT SQL WANT: reads SQL each second, for at most LIMIT seconds, until it reads WANT,
-# and fails where it never did; $answer holds the last value read.
 wait_value() {
   local waited=0
   until answer="$(sql_value "$2")" && [[ "$answer" == "$3" ]]; do
@@ -205,12 +103,8 @@ wait_value() {
   done
 }
 
-# uuid: a fresh delivery id, as GitHub gives each delivery.
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
-# pull_request_event ACTION NUMBER HEAD STATE BODY: the body of GitHub's `pull_request` delivery of
-# acme/widgets#NUMBER, recorded/pull_request-opened.json with the run's repository, the head HEAD
-# in acme/widgets itself, the state STATE (never merged), the body BODY and the time now.
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
     --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
@@ -224,33 +118,25 @@ pull_request_event() {
         | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
 }
 
-# deliver ACTION NUMBER HEAD STATE BODY: posts that delivery, signed, through the real listener
-# (post_github_webhook, which stops the driver where the listener refuses it).
 deliver() {
   post_github_webhook pull_request "$(uuid)" "$(pull_request_event "$@")"
 }
 
-# row_deliver ACTION NUMBER HEAD STATE BODY: deliver, in a subshell, so a refusal fails the row's
-# assertion `delivered` and the rows after it still run.
 row_deliver() {
   (deliver "$@") || miss delivered "the listener did not take the $1 delivery of #$2"
 }
 
-# head_of NUMBER: acme/widgets#NUMBER's row as `<state>|<head_sha>|<issue_key>`, the SQL a wait
-# reads.
 head_of() {
   printf "select coalesce((select state || '|' || head_sha || '|' || coalesce(issue_key, '') from pull_request_heads where lower(repo) = '%s' and number = %s), 'absent')" \
     "$repo" "$1"
 }
 
-# --- the rows' bookkeeping ----------------------------------------------------------------------
 
 failed_rows=()
 rows=0
 row=""
 row_failure=""
 
-# begin ROW: prints the row's line and starts its assertions.
 begin() {
   row="$1"
   rows=$((rows + 1))
@@ -258,14 +144,11 @@ begin() {
   printf '== %s\n' "$row"
 }
 
-# miss ASSERTION OBSERVED: records that ASSERTION of the row failed, the first one naming the row.
 miss() {
   [[ -n "$row_failure" ]] || row_failure="$1"
   printf '  %s: %s\n' "$1" "$2"
 }
 
-# finish: prints the row's verdict and keeps the evidence of it: the fake's counts, the
-# commit_pull_reads rows and each live process's GitHub request counters.
 finish() {
   local name
   if [[ -n "$row_failure" ]]; then
@@ -287,9 +170,6 @@ finish() {
   done
 }
 
-# read_requests: the fake's GET /__fixture/requests, in $work/requests.json. Where the fake does
-# not answer 200 with its counts, the file holds no `routes`, so every count read from it is
-# `unread`, never 0.
 read_requests() {
   local status
   status="$(curl -sS --max-time 10 -o "$work/requests.json" -w '%{http_code}' \
@@ -299,9 +179,6 @@ read_requests() {
   fi
 }
 
-# fake_github WHAT METHOD PATH [BODY]: one request to the fake GitHub's /__fixture/PATH, with the
-# JSON BODY where it is given (`@FILE` for a file's), which stops the driver at setup step WHAT
-# where it does not answer 200.
 fake_github() {
   local what="$1" method="$2" path="$3" data=()
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
@@ -310,22 +187,17 @@ fake_github() {
   [[ "$status" == 200 ]] || fail setup "$what" "the fake GitHub answered $status: $(body)"
 }
 
-# count_in FILE ROUTE KEY: the requests of ROUTE for KEY in FILE, a read_requests answer, or
-# `unread` where FILE holds no counts.
 count_in() {
   jq -r --arg route "$2" --arg key "$3" \
     'if (.routes | type) == "object" then (.routes[$route][$key].requests // 0 | tostring) else "unread" end' "$1"
 }
 
-# asks NAME: the commit-pulls requests for commit NAME, of acme/forked for F1 and F2 and of
-# acme/widgets for every other, in the last read_requests.
 asks() {
   local of="$repo"
   [[ "$1" != F* ]] || of="$fork_repo"
   count_in "$work/requests.json" commit_pulls "$of@${sha[$1]}"
 }
 
-# want_asks ASSERTION COUNT NAME...: each commit NAME has COUNT asks in the last read_requests.
 want_asks() {
   local assertion="$1" want="$2" name got
   shift 2
@@ -335,8 +207,6 @@ want_asks() {
   done
 }
 
-# span NAME: the seconds from now to not_before of commit NAME's commit_pull_reads row, the latest
-# where spellings of its repository hold several; `none` where it has no row.
 span() {
   local of="$repo"
   [[ "$1" != F* ]] || of="$fork_repo"
@@ -344,7 +214,6 @@ span() {
     from commit_pull_reads where lower(repo) = '$of' and sha = '${sha[$1]}'"
 }
 
-# want_span ASSERTION LEAST MOST NAME...: each commit NAME's span is LEAST to MOST seconds.
 want_span() {
   local assertion="$1" least="$2" most="$3" name got
   shift 3
@@ -356,15 +225,12 @@ want_span() {
   done
 }
 
-# want_ended ASSERTION NAME: commit NAME has no commit_pull_reads row.
 want_ended() {
   local got
   got="$(span "$2")"
   [[ "$got" == none ]] || miss "$1" "$2 still has a row, its span $got s"
 }
 
-# results NAME KEY: process NAME reads KEY's results into $work/results.json; a read that does not
-# answer 200 fails ASSERTION `read`.
 results() {
   on "$1" GET "/api/v1/issues/$2/results"
   if [[ "$status" == 200 ]]; then
@@ -375,23 +241,17 @@ results() {
   fi
 }
 
-# standing NAME: the commit_stands answer of the result recorded at commit NAME, in the last
-# results read; `absent` where that read holds no such result.
 standing() {
   jq -r --arg id "${result_id[$1]}" \
     'first(.checks[]?.results[]? | select(.id == $id) | .commit_stands.answer // "none") // "absent"' \
     "$work/results.json" 2>/dev/null || printf 'unreadable'
 }
 
-# --- setup --------------------------------------------------------------------------------------
 
-# 1. The fakes, the bus and the listener.
 start_fakes
 start_nats
 start_ci_listener
 
-# 2. The fake GitHub. widgets_pulls KEY is acme/widgets' pull requests, #97's and #99's bodies
-# naming KEY where it is given; the issue does not exist before process A writes it.
 widgets_pulls() {
   jq -cn --arg key "$1" --arg y "${sha[Y]}" --arg y6 "${sha[Y6]}" --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" '
     def names: if $key == "" then "" else "Dispatch: \($key)" end;
@@ -423,10 +283,8 @@ if [[ -n "$evidence" ]]; then
   for name in "${!sha[@]}"; do printf '%s %s\n' "$name" "${sha[$name]}"; done | sort >"$evidence/commits.txt"
 fi
 
-# 3. Process A migrates the run's empty database as it boots.
 boot a
 
-# 4. The projects, the issues, their checks and the results, through A.
 base="${base_of[a]}"
 sign_in setup "$login" ", the projects' default assignee"
 for pair in "RCP $repo" "RCF $fork_repo"; do
@@ -434,13 +292,10 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
-  on a PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" --argjson a "$(actor)" \
-    '{repo: $r, actor: $a}')"
+  person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
   pass setup "created the project $project, whose default repository is $project_repo"
 done
-# checked PROJECT: an issue of PROJECT whose verification.md holds the before_merge check k1, in
-# $checked.
 checked() {
   on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
@@ -455,11 +310,9 @@ checked RCP
 readonly key="$checked"
 checked RCF
 readonly fork_key="$checked"
-# #97's and #99's bodies name KEY from here on, as GitHub answers them.
 fake_github "name $key in the bodies of #97 and #99" PATCH "repos/$repo" \
   "$(jq -cn --argjson pulls "$(widgets_pulls "$key")" '{pulls: $pulls}')"
 declare -A result_id=()
-# record ISSUE NAME: a pass of k1 on ISSUE at commit NAME, its id in result_id[NAME].
 record() {
   on a POST "/api/v1/issues/$1/results" "$(jq -cn --arg c "${sha[$2]}" --argjson a "$(actor)" \
     '{check: "k1", verdict: "pass", commit: $c, negative_control: "Broke the check and saw it fail.", actor: $a}')"
@@ -470,8 +323,6 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
-# 5. #97 opened at Y, delivered once A's intake has bound its durable, which takes new messages
-# only.
 await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
   'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
@@ -481,16 +332,13 @@ wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text fr
     "after 30 s the row and the count of pull_request_head effects read: $answer"
 pass setup "the intake wrote #97 open at Y for $key and recorded its pull_request_head effect"
 
-# 6. G1 gone, and every count cleared.
 fake_github "make G1 a commit GitHub no longer holds" PATCH "repos/$repo" \
   "$(jq -cn --arg g1 "${sha[G1]}" '{gone_commits: [$g1]}')"
 fake_github "clear the fake GitHub's counts" PUT requests
 pass setup "G1 is gone from $repo, and the fake's counts are cleared"
 
-# 7. Process B, over the same database.
 boot b
 
-# --- rows ---------------------------------------------------------------------------------------
 
 begin first-read-holds
 results a "$key"
@@ -588,8 +436,6 @@ done
 finish
 
 begin deploy-repeat
-# deploy WHAT COMMIT [GENERATION]: process C records the deploy of e2e-held at COMMIT twice; the
-# first answers 201 and the repeat 200, and the fake counts one read of COMMIT.
 deploy() {
   local deployed first
   deployed="$(jq -cn --arg r "$repo" --arg c "${sha[$2]}" --arg g "${3:-}" \

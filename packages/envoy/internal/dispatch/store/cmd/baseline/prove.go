@@ -97,12 +97,13 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 }
 
 type proof struct {
-	log     io.Writer
-	server  string
-	repo    string
-	head    headSet
-	scratch string
-	sources *sourceBuilds
+	log       io.Writer
+	server    string
+	repo      string
+	head      headSet
+	scratch   string
+	sources   *sourceBuilds
+	toolchain string // empty selects Go's automatic toolchain; the Bazel fixture uses its local SDK
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -153,7 +154,7 @@ func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, er
 		return built, nil
 	}
 	began := time.Now()
-	driver, err := buildSourceDriver(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit))
+	driver, err := buildDriverMain(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit), sourceDriverMain, p.toolchain)
 	if err != nil {
 		return sourceBuild{}, err
 	}
@@ -203,7 +204,7 @@ func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgm
 
 func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
 	began := time.Now()
-	driver, err := buildDriver(ctx, p.repo, commit, dir)
+	driver, err := buildDriverMain(ctx, p.repo, commit, dir, driverMain, p.toolchain)
 	if err != nil {
 		return "", err
 	}

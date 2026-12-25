@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueSeed is one issue a test writes directly: the reads below look only at priority, status
-// and parent_key.
 type issueSeed struct {
 	key      string
 	priority *int
@@ -19,9 +17,6 @@ type issueSeed struct {
 	parent   string
 }
 
-// seedIssues replaces project's issues with issues, in order, each parent written before its child.
-// A test may seed one project twice. One delete statement clears its issues, so a parent chain or
-// a cycle the earlier seed wrote is removed whole.
 func seedIssues(t *testing.T, ctx context.Context, pool *store.Pool, project string, issues []issueSeed) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `delete from issues where project_key = $1`, project); err != nil {
@@ -96,9 +91,6 @@ func TestIssueAncestorsReturnsEveryAncestor(t *testing.T) {
 	}
 }
 
-// The walk stops at maxDepth links up: a chain longer than the cap returns the ancestors within
-// it, and a cycle, which the API refuses to write but a raced reparent could commit, ends at the
-// cap too. In a cycle a key is its own ancestor, so it is in the answer.
 func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -125,9 +117,6 @@ func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 		{key: "LIVED-3", parent: "LIVED-2"},
 	})
 	setParent(t, ctx, pool, "LIVED-1", "LIVED-3")
-	// The walk runs on testwait.Context(t), so one that did not stop at its cap would go round the
-	// cycle until testwait's margin before the test binary's deadline and fail here by name, while
-	// one that is merely slow on a loaded machine still answers.
 	bounded := testwait.Context(t)
 	for _, maxDepth := range []int{1, 2, 32} {
 		ancestors, err := IssueAncestors(bounded, pool, []string{"LIVED-2"}, maxDepth)
@@ -141,11 +130,6 @@ func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 	}
 }
 
-// IssueAncestors answers the issues whose component choice a key can inherit, and a key inherits
-// only from ancestors of its own project: the walk ends at the first ancestor of another project
-// as at a root. BETA-1 under ALPHA-1 has none, BETA-3 under ALPHA-2 under BETA-4 has none, and
-// ALPHA-2 under BETA-4 has none, while BETA-2 under BETA-1 has BETA-1 and ALPHA-5 under ALPHA-1
-// has ALPHA-1. Keys of two projects read together each keep to their own.
 func TestIssueAncestorsStopsAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

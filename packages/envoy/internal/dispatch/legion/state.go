@@ -157,8 +157,8 @@ type Issue struct {
 	Key        string `json:"key"`
 	Phase      string `json:"phase"`
 	Generation int64  `json:"generation,omitempty"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
-	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
+	// StepRole is the built-in or plan-defined role that runs the issue's step, including
+	// while held from that step. It is absent elsewhere and from daemons before the field.
 	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
 	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.

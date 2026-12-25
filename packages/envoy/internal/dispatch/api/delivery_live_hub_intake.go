@@ -49,8 +49,6 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case taken := <-g.feeds:
-			// The overflowed or ended subscription is cancelled only once the new one stands, so
-			// the relay's generation runs on between the two.
 			if held {
 				feed.cancel()
 			}
@@ -123,9 +121,6 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	})
 }
 
-// applyFeed takes the feed seedEvents stood up and marks every view dirty: a view computed before
-// it read the database at a moment the hub cannot place against the feed's head, so it may have
-// missed an event at or below it, which no feed will carry.
 func (h *deliveryHub) applyFeed(g *hubGeneration, feed relaySubscription) {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -134,8 +129,6 @@ func (h *deliveryHub) applyFeed(g *hubGeneration, feed relaySubscription) {
 	h.note(deliveryHubNote{what: "events seeded", eventID: feed.head})
 }
 
-// readChangeCursor moves the cursor to the head of the delivery change log, a read of the log to
-// its end, whose ReadAt is the hub's clock as it stood before the read.
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	checked := h.clock.Now()
 	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
@@ -152,9 +145,6 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	return true
 }
 
-// catchUp catches the change log up; a read that fails is tried again eventRelayRetry later, the
-// event stream relay's own retry after a failed read, on a wake of the intake's own loop rather
-// than a wait of its own, so the intake goes on serving its feed meanwhile.
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
@@ -210,9 +200,6 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	}
 }
 
-// receive applies one event of the relay's feed. The relay publishes every committed event once,
-// in id order, so the hub keeps no cursor of the event log: a gap in what it receives is a feed
-// that closed, which intake answers.
 func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -244,8 +231,6 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		// An issue event's payload is the JSON the log holds (readEventRows), the issue
-		// (model.Issue) after its write.
 		var issue struct {
 			Key string `json:"key"`
 		}
@@ -263,10 +248,6 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
 		if origin == nil || origin.SessionTitle == "" {
-			// The name delivery.ResolveSessionTitles reads is the newest title the session
-			// stamped, which a write carrying none does not take away. So such a write is no
-			// retitle: it marks no view, and nothing is recorded for the session, which
-			// recheckHeardLocked would replay as one.
 			return
 		}
 		title := origin.SessionTitle
@@ -298,9 +279,6 @@ func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, now time.Ti
 	}
 }
 
-// recheckHeardLocked marks view dirty when an event heard since its read took its change position
-// touches the answer recompute has just installed, by the rules applyEventLocked marks with, and
-// clears the record.
 func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
 	for key := range view.heardIssues {
 		if view.showsIssue(key) {
@@ -317,16 +295,12 @@ func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
 }
 
-// showsIssue is whether a write to the issue key can move the view's answer: the view's
-// population, or its ancestors, names the issue. A Legion board names its own issues; a
-// legion_issue view names no issue, so no issue write reaches it.
 func (view *deliveryView) showsIssue(key string) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
 	return named || ancestor
 }
 
-// showsSessionRetitled is whether the view shows session under another title than title.
 func (view *deliveryView) showsSessionRetitled(session, title string) bool {
 	shown, ok := view.sessions[session]
 	return ok && shown != title
@@ -338,9 +312,6 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 	}
 }
 
-// markChangesLocked marks, for each change, the views it can touch (touchedBy) whose answer does
-// not already hold it: a change at or before a view's last answer, or the position of the read
-// under way, marks nothing.
 func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
 	for _, change := range changes {
 		for _, view := range g.views {
@@ -351,10 +322,6 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 	}
 }
 
-// markDirtyLocked marks view for a recompute and wakes g's worker, counting the mark by what made
-// it (countMark): a subscribe (deliveryCauseSubscribe), whose mark waits for no quiet and is the
-// recompute's cause, or a change of any kind (a delivery change's kind or a deliveryMark), whose
-// cause is deliveryCauseChange.
 func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
 	cause := deliveryCauseChange
 	if mark == deliveryCauseSubscribe {
@@ -371,8 +338,6 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 	signal(g.wakeWork)
 }
 
-// countMark counts one mark of the view by what made it, for the recompute whose read takes the
-// view's marks over (deliveryHub.read).
 func (view *deliveryView) countMark(mark string) {
 	if view.marks == nil {
 		view.marks = map[string]int{}
@@ -399,37 +364,20 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	}
 }
 
-// touchedByDeliveryRow is whether a change of a delivery row can move the answer of a timeline
-// view. The view's window is the one its last answer resolved, a preset's end the present; a
-// change whose rows carry no time at all (a pull request never merged, a job of a run not stored)
-// is taken as touching it. The timeline reads no PR-checks run. A run of no kind it knows is taken
-// as touching it.
 func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
 	case delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
 		return true
 	case delivery.ChangeKindPullRequest:
-		// The timeline's waiting line reads merges before the window, so every merge before the
-		// window's end can move it.
 		_, to := view.window(now)
 		before := func(t *time.Time) bool { return t != nil && t.Before(to) }
 		return (change.TOld == nil && change.TNew == nil) || before(change.TOld) || before(change.TNew)
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
-		// A change of a deploy run or of one of its jobs can move the deploy
-		// delivery.RecordProductionDeploys records of the run, whenever GitHub created it: a new
-		// row, which the attribution step may then store as pull requests' deploy (each store
-		// logs a change of its pull request, which the arm above takes), or a new deployed_at of
-		// the row it holds. A deploys row logs no change of its own, so the run's change, dated by
-		// the run, is all a view is told of it. Each pull request attributed to that deploy reads
-		// its ship time from the row: the timeline's waiting line at the window's start holds a
-		// pull request merged before the window until then, whenever its deploy's run was created.
 		return change.RunKind != string(delivery.DeliveryRunKindPRChecks)
 	}
 	return true
 }
 
-// window is the view's window as its last answer resolved it: a custom range as named, and a
-// preset from its last start (or its length before now, before its first answer) to the present.
 func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	switch {
 	case view.spec.preset > 0:
@@ -442,7 +390,6 @@ func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	}
 }
 
-// days is a preset's length.
 func (spec deliveryLiveSpec) days() time.Duration {
 	return time.Duration(spec.preset) * 24 * time.Hour
 }

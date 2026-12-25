@@ -11,18 +11,11 @@ import (
 
 const resultFormsResult = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// resultFormsOwedRows is every row of the result forms queue as "kind id", with its enqueued_at.
 func resultFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_result_forms_owed")
 }
 
-// This build indexed a document that cites a result: its refs row and its block's edge. The
-// previous release then rewrites the document: it keeps the refs row, deletes the block's result
-// edge and settles every forms queue it knows. It also settles a comment it indexed without the
-// result edge. Only the result queue keeps the document and the comment owed. One tick restores
-// the comment's edge and the document's block edge, keeps the document's edge, and leaves every
-// queue empty.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -31,8 +24,6 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	comment := createRawComment(t, database, "The result: "+address+".")
 	notes := createIndexedNotes(t, database, service, "The result: "+address+".\n")
 	holder := holderOf(t, service, notes, address)
-	// This build's index of the document: its result edge, its block's result edge, and the settle
-	// of every forms queue it is in, the relayed queues in a statement after the first delete.
 	for _, statement := range []struct {
 		sql  string
 		args []any
@@ -54,8 +45,6 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 			t.Fatalf("%s owes the document after this build indexed it, want it settled", queue)
 		}
 	}
-	// The previous release's index of the document keeps its refs row and deletes its block's
-	// result edge, which owes refs_forms_owed the document again.
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, notes); err != nil {
 		t.Fatalf("delete the document's block edges as the previous release does: %v", err)
 	}
@@ -88,7 +77,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	}
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
@@ -105,6 +94,8 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

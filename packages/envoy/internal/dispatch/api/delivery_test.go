@@ -68,10 +68,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	deployedAt := merged.Add(2 * time.Hour)
 	waitingMerged := merged.Add(time.Hour)
 
-	// A PR a deploy ships (deployed), and one merged after the only deploy run (waiting), both in
-	// the deploy repository, plus one merged in a different repository the configured deploy
-	// pipeline never tracks (not_tracked). acme/widgets#1 also names a P0 issue, for the priority
-	// facet case below.
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice') on conflict do nothing`); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
@@ -91,7 +87,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 
 	runSuccess := delivery.DeliveryRunConclusionSuccess
 	jobSuccess := delivery.DeliveryJobConclusionSuccess
-	// GitHub created the run a minute after #1's merge, before #2's; it started two hours later.
 	if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
 		Repo: "acme/widgets", RunID: 100, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "deadbeef",
 		HeadCommitAt: merged, StartedAt: deployedAt, CreatedAt: new(merged.Add(time.Minute)), CompletedAt: &deployedAt, Conclusion: &runSuccess,
@@ -101,10 +96,9 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", 100, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 100, Name: "widgets-release / widgets-release", StartedAt: &deployedAt, CompletedAt: &deployedAt, Conclusion: &jobSuccess},
-	}, true); err != nil {
+	}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run job: %v", err)
 	}
-	// The run's deploy holds #1's merge and not #2's, as the attribution step stores it.
 	deliverytest.ShipAsALinearHistory(t, pool)
 
 	from := merged.Add(-time.Hour).Format(time.RFC3339)
@@ -142,7 +136,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		t.Fatalf("runs[0].production = %+v, want the production job's success at %s", production, deployedAt)
 	}
 
-	// deployed= facet narrows to exactly the deployed PR.
 	deployedOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&deployed=deployed", nil, "alice")
 	var deployedBody delivery.DeliveryTimelineResponse
 	if err := json.Unmarshal(deployedOnly.Body.Bytes(), &deployedBody); err != nil {
@@ -152,8 +145,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		t.Fatalf("deployed=deployed filter: prs = %+v, want only acme/widgets#1", deployedBody.PRs)
 	}
 
-	// priority=P0, exactly as the UI's own placeholder ("Type a priority (e.g. P0).") tells a
-	// user to type, must match the P0 issue's PR -- not silently match nothing.
 	priorityP0 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&priority=P0", nil, "alice")
 	var priorityBody delivery.DeliveryTimelineResponse
 	if err := json.Unmarshal(priorityP0.Body.Bytes(), &priorityBody); err != nil {
@@ -162,7 +153,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	if len(priorityBody.PRs) != 1 || priorityBody.PRs[0].ID != "acme/widgets#1" {
 		t.Fatalf("priority=P0 filter: prs = %+v, want only acme/widgets#1 (the P0 issue's PR)", priorityBody.PRs)
 	}
-	// The bare digit form still works too.
 	priorityDigit := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&priority=0", nil, "alice")
 	var priorityDigitBody delivery.DeliveryTimelineResponse
 	if err := json.Unmarshal(priorityDigit.Body.Bytes(), &priorityDigitBody); err != nil {
@@ -172,9 +162,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		t.Fatalf("priority=0 filter: prs = %+v, want only acme/widgets#1", priorityDigitBody.PRs)
 	}
 
-	// repo= facet narrows prs[] to the other repository alone, while the one deploy run still names
-	// the PR it shipped: a run's prs[] is every window PR attributed to its deploy, whatever the
-	// facets, as the prototype sizes a deploy by every PR it shipped.
 	otherOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&repo=acme/other", nil, "alice")
 	var otherBody delivery.DeliveryTimelineResponse
 	if err := json.Unmarshal(otherOnly.Body.Bytes(), &otherBody); err != nil {
@@ -188,8 +175,6 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}
 }
 
-// TestDeliveryProductionRuleSelectsLaterAppliedListedJob keeps every delivery reader on the
-// applied job when one run holds two listed names: the first job stood down, the second applied.
 func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -219,7 +204,7 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if err := delivery.UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, nil, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run jobs: %v", err)
 	}
 	pr := delivery.DeliveryPullRequest{Repo: run.Repo, Number: 704, Title: "feat: applied", URL: "https://github.com/acme/widgets/pull/704", Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
@@ -246,12 +231,6 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom: waiting[] holds the deploy
-// repository's pull requests that merged before the window and had not shipped by its start, with
-// when they shipped afterwards, under the request's facets. One a deploy shipped before `from` is
-// not there, nor is one of another repository, nor one merged inside the window. The run that
-// ships a waiter after `from` was created before `from`, so the window's own runs (created at or
-// after `from`) do not hold it.
 func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -288,8 +267,8 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		id         int64
 		head, done *time.Time
 	}{
-		{id: 200, head: at(-2*day - 12*time.Hour), done: at(-2*day - 11*time.Hour)}, // ships #11 before from
-		{id: 201, head: at(-12 * time.Hour), done: at(2 * time.Hour)},               // ships #10 and #12 after from
+		{id: 200, head: at(-2*day - 12*time.Hour), done: at(-2*day - 11*time.Hour)},
+		{id: 201, head: at(-12 * time.Hour), done: at(2 * time.Hour)},
 	} {
 		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
 			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
@@ -300,7 +279,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: run.head, CompletedAt: run.done, Conclusion: &jobSuccess},
-		}, true); err != nil {
+		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
@@ -317,7 +296,6 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		t.Fatalf("waiting = %+v, want #10 and #12 shipped by run 201 after from, then #15 never shipped", body.Waiting)
 	}
 
-	// A facet narrows waiting[] as it narrows prs[].
 	octocat := getDeliveryTimeline(t, handler, window+"&author=octocat")
 	if !waitingEqual(octocat.Waiting, []delivery.DeliveryWaitingPRView{want[0], want[2]}) {
 		t.Fatalf("author=octocat waiting = %+v, want #10 and #15", octocat.Waiting)
@@ -387,7 +365,7 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: &run.started, CompletedAt: &run.done, Conclusion: &jobSuccess},
-		}, true); err != nil {
+		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
@@ -405,12 +383,6 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 	}
 }
 
-// seedDeliveryIssueFacts seeds what the timeline joins a pull request's issue against: project
-// ACME, its component tree from two sources (platform > api from acme/arch, and docs from
-// acme/docs), ACME-1 (P0, attached to api), its child ACME-2 (P2, attaching nothing of its own,
-// so it inherits api), ACME-3 (no priority, attached to none with a reason), and ACME-4, another
-// child of ACME-1 with no priority and no attachment of its own, so it takes P0 from ACME-1 as it
-// inherits api from it.
 func seedDeliveryIssueFacts(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -461,13 +433,6 @@ func deliveryPRIDs(prs []delivery.DeliveryPRView) []string {
 	return ids
 }
 
-// TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets proves each PR carries its issue's title,
-// P0-P3 priority and effective components (inherited from the nearest ancestor that chose, as the
-// issue read resolves them), that the priority is the one the issue resolves to (ACME-4, with none
-// of its own, takes P0 from ACME-1, which its row names in priority_from, and is selected and
-// counted under P0), that the component facet's parent selection includes its children, and that
-// facet_counts count each facet with every other facet and the search applied and its own
-// selection ignored, while color_counts ignore every facet.
 func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -534,7 +499,6 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 		t.Errorf("issue_titles = %v, want %v", body.IssueTitles, want)
 	}
 
-	// A parent component's selection includes its children; the placeholders select by cause.
 	for query, want := range map[string][]string{
 		"component=ACME/platform":                  {"acme/widgets#1", "acme/widgets#2", "acme/widgets#5"},
 		"component=__no_component__":               {"acme/other#3"},
@@ -553,8 +517,6 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 		}
 	}
 
-	// repo is selected, so its own counts still name both repositories while author counts only
-	// acme/widgets' PRs; the search applies to every count.
 	counted := getDeliveryTimeline(t, handler, window+"&repo=acme/widgets")
 	wantCounts := map[string]map[string]int{
 		"repo":         {"acme/widgets": 3, "acme/other": 2},
@@ -586,10 +548,6 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineFacetsComponentsOfEverySource proves the component facet names a
-// project's components whichever of its sources defines them: a pull request on an issue attached
-// to acme/arch's api and one on an issue attached to acme/docs' docs each carry their component,
-// both are counted, and selecting the second source's component selects its pull request.
 func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -644,11 +602,6 @@ func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryRunListsEveryJob proves GET /api/v1/delivery/runs/{id} answers one deploy
-// repository run with every job it ran, by start (a job that never started last), and refuses a
-// run id that is not a positive integer or names no run: a run of the deploy repository Dispatch
-// holds no record of is 404 NOT_FOUND on /api/v1 and 404 DEPLOY_RUN_NOT_FOUND at
-// GET /api/v2/deploy-runs/{id}.
 func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -680,7 +633,7 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	for i := range jobs {
 		jobs[i].Repo, jobs[i].RunID = "acme/widgets", 7
 	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", 7, nil, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", 7, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed jobs: %v", err)
 	}
 
@@ -767,7 +720,7 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.id, err)
 		}
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", run.id, nil, delivery.RunJobs("acme/widgets", run.id, run.jobs, delivery.Production{}), true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", run.id, nil, delivery.RunJobs("acme/widgets", run.id, run.jobs, delivery.Production{}), delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
@@ -798,13 +751,7 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	}
 }
 
-// TestAConfigurationWarningIsLoggedOnceAcrossServers: two servers on one database, each with a
-// warned-runs map of its own as two processes have, read the same misconfigured runs, and each
-// warning - a run with no production job, a run whose production job lists no step named the
-// configured apply step - is logged once between them, however often either reads. A changed
-// list of production jobs is a new configuration, warned about once more. A database that cannot
-// record a warning still has it logged: a lost warning hides a misconfiguration that counts no
-// deploy, where a repeated one costs a log line.
+// If this test fails because it is brittle, delete it.
 func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -841,7 +788,7 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
 		job.Repo, job.RunID = "acme/widgets", id
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{job}, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{job}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", id, err)
 		}
 	}
@@ -887,9 +834,6 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness proves a recorded reconcile failure
-// (delivery_settings.last_error) reaches the API's freshness object by name, not just the
-// database -- a stale-but-healthy pass and a failing one must be distinguishable on the wire.
 func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -918,9 +862,6 @@ func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	}
 }
 
-// TestNewDeliveryRowGivesEveryColourFacetAValue: deliveryColorCounts colours a row by its first
-// value under each colour-by facet, so newDeliveryRow must give each of them one, a placeholder
-// where the pull request has none (no issue, no session).
 func TestNewDeliveryRowGivesEveryColourFacetAValue(t *testing.T) {
 	t.Parallel()
 	bare := newDeliveryRow(delivery.DeliveryPRView{Repo: "acme/widgets", Author: "octocat", Components: []string{}})

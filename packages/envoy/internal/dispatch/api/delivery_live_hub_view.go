@@ -40,14 +40,11 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 	return spec, nil
 }
 
-// invalidLiveView is the error frame refusing a subscribed view.
 func invalidLiveView(code, message string) *LiveError {
 	refusal := liveRefusal("", code, message)
 	return &refusal
 }
 
-// parseDeliveryWindowView reads a timeline view: its window, and the query the matching GET route
-// reads everything but the window from.
 func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Window == nil {
 		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names its window")
@@ -60,7 +57,6 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 		}
 		spec.query = query
 	}
-	// The window names from and to; the query is everything else the GET route reads.
 	spec.query.Del("from")
 	spec.query.Del("to")
 	named, refusal := spec.readWindow(view.Window)
@@ -82,10 +78,6 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 		return invalidLiveView("INVALID_FRAME", "a legion view names its project")
 	}
 	project := strings.TrimSpace(*view.Project)
-	// A badly spelled key is refused with the code and the words the board route answers it with
-	// (legionProject), which are every project route's (INVALID_PROJECT, projectKeyProblem), so a
-	// person who meets the mistake at either door learns one name for it. A project that does not
-	// exist is the read's to refuse, as the route's is (readLegionBoardView, loadProject).
 	if !projectKeyPattern.MatchString(project) {
 		return invalidLiveView(apicode.InvalidProject.V1Name(), projectKeyProblem("project", project))
 	}
@@ -94,26 +86,10 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 	return nil
 }
 
-// parseLegionIssueLiveView reads a legion_issue view: it names the issue whose Legion state it
-// shows and nothing else, since that state has no window and the key is all
-// GET /api/v1/issues/{key}/legion reads. It is the one kind that reads an `issue` member, which
-// the decode holds raw whatever its JSON type (DeliveryLiveView.Issue): it reads it as a string,
-// and refuses one that is absent, null, empty or of another type INVALID_FRAME in this kind's own
-// words, where every other kind ignores the member (parseDeliveryLiveView). It refuses a project
-// itself too: the shared gate lets a project through to every kind that reads a project's daemon,
-// this one included, and this view's project is its key's, never one the frame names.
-//
-// The view's project is the key's prefix before its first "-" (legionProjectOf, the rule
-// legionDaemonSessionOf reads a key's project by): no route moves an issue to another project, so
-// the prefix is the issue row's project_key, and a read of that project's daemon, or a write of
-// its Legion setting, marks the view (dirtyLegionProject). The key is read as the route reads its
-// path, unchecked: one Dispatch holds no issue of is the read's to refuse, NOT_FOUND in the
-// route's words (readLegionIssueView).
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Project != nil || view.Window != nil || view.Query != nil {
 		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window or a query")
 	}
-	// A null member decodes as no string, and so as the empty key, which is refused with the rest.
 	var issue string
 	if len(view.Issue) == 0 || json.Unmarshal(view.Issue, &issue) != nil || issue == "" {
 		return invalidLiveView("INVALID_FRAME", "a legion_issue view names its issue, a non-empty string")
@@ -124,9 +100,6 @@ func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *Li
 	return nil
 }
 
-// readWindow reads a view's window into spec, as the GET routes read from and to, and answers how
-// the key names it: a preset by its days, whose end stays at the present, or a custom range by its
-// exact ends.
 func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *LiveError) {
 	refuse := func(code, message string) (string, *LiveError) {
 		refusal := liveRefusal("", code, message)

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { readOnce } from "@legion/pi-shared/read-once";
 
 const manifestSuffix = ".arms.json";
 
@@ -79,7 +81,6 @@ export class TrialPromptLineage {
       )
         return;
       const resolved = this.#resolve(request.sessionID);
-      // A different registered roster must not win the reply race with an empty answer.
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -186,7 +187,6 @@ export class TrialPromptLineage {
   }
 }
 
-// Agent Registry is process-wide, including nested Task sessions whose plugins load independently.
 const lineageKey = Symbol.for("@legion/pi-legion/authenticated-trial-prompts");
 const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
@@ -209,11 +209,15 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** A previously prepared Legion policy can survive in a provider prefix after process restart. */
+const journalData = readOnce((entry) => ({ data: Reflect.get(entry, "data") as unknown }));
+
+const trialJournal = grownWalk((entry) => {
+  const row = recordOf(entry);
+  return row?.type === "custom" && row.customType === "experiments" ? journalData(row) : undefined;
+});
+
 export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
-  return entries.some((entry) => {
-    const row = recordOf(entry);
-    if (row?.type !== "custom" || row.customType !== "experiments") return false;
+  return trialJournal(entries).some((row) => {
     const data = recordOf(row.data);
     const live = recordOf(data?.live);
     return (
@@ -228,14 +232,8 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
-/** Intent deduplicates only on the active branch that may retain the prepared policy. */
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
-  return entries.some((entry) => {
-    const row = recordOf(entry);
-    return (
-      row?.type === "custom" && row.customType === "experiments" && Bun.deepEquals(row.data, data)
-    );
-  });
+  return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }
 
 export function readLaunchTrialPrompt(

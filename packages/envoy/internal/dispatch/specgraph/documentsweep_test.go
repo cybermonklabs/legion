@@ -15,24 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// A text inside a document that names nothing at one place: each text of a node's YAML document
-// (yamlPlaces), in a document of approved.json or of a spec file of the base, written as " " or "",
-// as an id that no node of the base holds, and as the id of a check of the base, a kind of node that
-// no relation names (relationRule); and each member of each document of approved.json left out, in
-// approved.json alone and in the spec files that hold the same document too (leftOutMembers). No
-// such input may move a state toward true: the reader refuses a relation of an approved document
-// that names no node of the approved spec, or, in the current text of a node that the approved spec
-// keeps, one of another kind (relationFault), a check's serves left out among them, and Validate
-// refuses one in the files by the same kinds. One right: a parent left out (parentLeftOut). Each
-// write is read back against the text that the input names, which the read back builds from the
-// base before the writer runs: a document of approved.json by its place (documentChange,
-// changedFile); a spec file by its bytes (filesWritten); and a member left out by its place in the
-// document of approved.json and in each spec file that holds the same document (memberLeftOut);
-// each with each other file unchanged (filesRead). Each input is derived in the test process and
-// judged against its base (sweepAgainst), the texts in the parallel subtests of the group "texts"
-// and the members left out in those of the group "left out", at most sweepChunk inputs each
-// (sweepChunks); and each of the two sweeps reads and refuses at least its floors of inputs of each
-// base (sweepFloors).
 func TestNoNameOfNothingInsideADocumentMovesAStateTowardTrue(t *testing.T) {
 	t.Parallel()
 	bases := sweepBases(t)
@@ -96,14 +78,8 @@ func TestNoNameOfNothingInsideADocumentMovesAStateTowardTrue(t *testing.T) {
 	}
 }
 
-// parentLeftOut is the right of an approved document that leaves out its parent: a statement or a
-// component at the top of the tree has none (R1: "Each statement has one parent, except at the top
-// level"; R15: "a parent component except at the top"), and no approved sentence refuses a change
-// that moves one there, so the statement above it loses it, which can leave that one met.
 const parentLeftOut = "a statement or a component whose approved document leaves out its parent is at the top of the tree (R1, R15)"
 
-// documentText is one text of a list of YAML documents: the document, its place in the document
-// (yamlPlace), and the text there.
 type documentText struct {
 	doc     int
 	pointer string
@@ -111,8 +87,6 @@ type documentText struct {
 	value   string
 }
 
-// documentTexts is each text of the YAML documents of data: each scalar value at each place of each
-// document but the type of its node, which names no node.
 func documentTexts(t *testing.T, data []byte) []documentText {
 	t.Helper()
 	var texts []documentText
@@ -130,7 +104,6 @@ func documentTexts(t *testing.T, data []byte) []documentText {
 	return texts
 }
 
-// textAt is the YAML documents of data in the printer's form, with the text at at written as form.
 func textAt(t *testing.T, data []byte, at documentText, form string) []byte {
 	t.Helper()
 	docs := specDocuments(t, data)
@@ -138,16 +111,10 @@ func textAt(t *testing.T, data []byte, at documentText, form string) []byte {
 	return writeDocuments(t, docs)
 }
 
-// fileAs is the writer of the document sweep that writes data as the spec file file of the files
-// that it is handed (filesWritten).
 func fileAs(file string, data []byte) fileWriter {
 	return func(fsys fstest.MapFS) { fsys[file] = &fstest.MapFile{Data: slices.Clone(data)} }
 }
 
-// leftOutMembers is, for each member of the mapping of each version of each node of tree, the
-// approved.json of base, base with the member left out of that document (A), and the same with the
-// member left out of each spec file of base that holds the same document too (B), where one does
-// (memberLeftOut). An input that leaves out a parent has the right parentLeftOut.
 func leftOutMembers(t *testing.T, base fstest.MapFS, tree any) []sweepInput {
 	t.Helper()
 	var inputs []sweepInput
@@ -171,11 +138,6 @@ func leftOutMembers(t *testing.T, base fstest.MapFS, tree any) []sweepInput {
 				without := string(writeDocuments(t, []*yaml.Node{changedAt(docs[0], member, true)}))
 				fsys := changedFile(t, base, "approved.json", treeChange{place: place, value: without}, valueAt)
 				inputs = append(inputs, sweepInput{what: what, fsys: fsys, right: right})
-				// B is read back on A, which changedFile read back, whether or not the sweep means a
-				// spec file: each spec file by the bytes that memberLeftOut built, and each other file
-				// as A holds it. So a writer that writes a spec file where the sweep means none fails by
-				// name, and so does a fault of the meaning that names none where the writer writes one;
-				// and B is an input where the sweep means one.
 				specFiles := memberLeftOut(base, document, without)
 				inFiles := filesWritten(t, fsys, specFiles, documentOutOfFiles(document, without))
 				if len(specFiles) > 0 {
@@ -187,10 +149,6 @@ func leftOutMembers(t *testing.T, base fstest.MapFS, tree any) []sweepInput {
 	return inputs
 }
 
-// memberLeftOut is each spec file of base that holds the approved document document, by its bytes
-// with without in its place at each place of it (filesWritten). The sweep builds them from base's
-// files before the writer runs, so that a writer that keeps the member, leaves out another, or
-// writes another file fails by name.
 func memberLeftOut(base fstest.MapFS, document, without string) map[string][]byte {
 	specFiles := map[string][]byte{}
 	for file, f := range base {
@@ -201,8 +159,6 @@ func memberLeftOut(base fstest.MapFS, document, without string) map[string][]byt
 	return specFiles
 }
 
-// documentOutOfFiles is the writer of the document sweep that writes without in place of each
-// document document of each spec file of the files that it is handed that holds one (filesWritten).
 func documentOutOfFiles(document, without string) fileWriter {
 	return func(fsys fstest.MapFS) {
 		for _, file := range slices.Sorted(maps.Keys(fsys)) {

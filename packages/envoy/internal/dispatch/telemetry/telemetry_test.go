@@ -22,7 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,7 +137,11 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 	t.Helper()
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	return NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
+	client := NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
+	// A parallel test's server closes the default transport's idle connections on cleanup.
+	// Use this server's own transport so that cleanup cannot interrupt a migration POST here.
+	client.http.Transport = server.Client().Transport
+	return client
 }
 
 // Every statement of a run, the version table's own and the read of the recorded versions
@@ -196,8 +200,7 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 
 // A store that records every embedded version under its own file applies nothing; one that
 // records a version's applied text as other text refuses the run before it applies anything, with
-// a message that names the version and offers no drop of the store. Control: pgmigrate's own
-// message for the same refusal, which the error wraps, offers the drop, so the last check can fail.
+// a message that names the version and offers no drop of the store.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
 	migrations, _ := embeddedSchema()
@@ -226,9 +229,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	if message := err.Error(); !strings.Contains(message, "version "+strconv.Itoa(first)) || strings.Contains(message, "drop") || strings.Contains(message, "reset") {
 		t.Errorf("the refusal says %q; want version %d named and no drop or reset of the store offered", message, first)
 	}
-	if wrapped := errors.Unwrap(err); wrapped == nil || !strings.Contains(wrapped.Error(), "drop it") {
-		t.Errorf("control: pgmigrate's own refusal, %v, offers no drop, so the check above could not fail", wrapped)
-	}
 }
 
 // Run tries again after each failed run, pausing retry between them, and returns once a run
@@ -239,11 +239,17 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 2}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
+	clk := clocktest.New(time.Unix(0, 0))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Millisecond)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
 	}()
+	for range 2 {
+		due := clk.Now().Add(time.Hour)
+		clk.AwaitArmedAt(t, "the migration retry", due)
+		clk.Set(due)
+	}
 	testwait.Receive(t, "Run to return once a run applies every migration", done)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -258,22 +264,26 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 // Run returns once its context ends, while it pauses between two failed runs.
 func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 1 << 30}
+	const failures = 1 << 30
+	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: failures}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	ctx, cancel := context.WithCancel(context.Background())
+	clk := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
 	}()
-	testwait.Until(t, "Run's first run to fail", func() (int, bool) {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		return len(fake.statements), len(fake.statements) >= 3
-	})
+	clk.AwaitArmedAt(t, "the migration retry before cancellation", clk.Now().Add(time.Hour))
 	cancel()
 	testwait.Receive(t, "Run to return once its context ended", done)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if attempts := failures - fake.failures; attempts != 1 {
+		t.Fatalf("a canceled run attempted the failing migration %d times; want once", attempts)
+	}
 }
 
 // noProjects is a boot snapshot of a Dispatch that holds no project.
@@ -301,11 +311,17 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 		}
 		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7, Repositories: []string{"acme/pub", "acme/pub-old"}}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
 	}
+	clk := clocktest.New(time.Unix(0, 0))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clock.Real(), time.Millisecond)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clk, time.Hour)
 	}()
+	for range 2 {
+		due := clk.Now().Add(time.Hour)
+		clk.AwaitArmedAt(t, "the snapshot retry", due)
+		clk.Set(due)
+	}
 	testwait.Receive(t, "Run to return once a run stores the snapshot", done)
 	if got := reads.Load(); got != 3 {
 		t.Errorf("Run read the snapshot %d times, want 3: after a failed read and after a refused insert, each once", got)

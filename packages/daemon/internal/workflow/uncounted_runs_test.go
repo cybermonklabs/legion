@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -14,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A run no start of this release counted is open only where this release's own end rule holds it
-// open (runOver) and its generation started a run (generationStarted): the boot gives no row to
-// any other, and the settle of a fact records none. Three runs that are not open:
-//   - a member of a lingering tree that awaits no merge: the root's linger is over it. The control
-//     is the same member under a running root, whose run the boot opens;
-//   - a root a hand-over carried in, waiting for the promotion that opens its tree, with no slot
-//     or with the row it carried from the tree it left: its carried phase starts its run at its
-//     promotion, so its generation started none. The control is the same root promoted, holding
-//     the slot its own tree granted it, whose run the boot opens;
-//   - a member of a tree admitted again, whose root waits for the promotion that opens the tree
-//     again: the re-admission cleared the linger that ended the member's run, and the promotion
-//     starts the member again. The control is the same root holding its slot, whose member's run
-//     the boot opens.
-//
-// A fact that writes the issue — the member's rank, the person's park of the root or of the
-// member — writes no record of the run that was not open.
 func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) {
 	t.Parallel()
 	t.Run("a member of a lingering tree", func(t *testing.T) {
@@ -46,7 +31,6 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
 			countedNone(t, pool, "LEGION-208", "LEGION-209")
 			engine := stepEngine(nil)
-			// The running root's own run of implementing is open too; the lingering root runs none.
 			want, member := 2, 1
 			if lingers {
 				want, member = 0, 0
@@ -69,9 +53,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 	})
 	t.Run("a carried root waiting for the promotion that opens its tree", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			// slotted gives the root a slot row; promoted is the promotion's write of the root: its
-			// status in_progress and the hand-over's mark gone.
+			name              string
 			slotted, promoted bool
 			want              int
 		}{
@@ -119,8 +101,6 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 	t.Run("a member of a tree admitted again, waiting for its promotion", func(t *testing.T) {
 		for _, slotted := range []bool{false, true} {
 			pool := migratedPool(t)
-			// The re-admission put the root back at admitted in todo at its next generation, with
-			// its linger cleared, and left the lifecycle of the run that ended standing.
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
 			seedTreeLifecycle(t, pool, "LEGION-208")
@@ -155,7 +135,6 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 	})
 }
 
-// countStepStarts is how many rows of step_starts issue has.
 func countStepStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var count int
@@ -165,30 +144,15 @@ func countStepStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return count
 }
 
-// countedNone deletes every run of keys, as the release before this one left the store, which
-// counted no start: the seed of an issue in a step (seedAt) writes the runs this release's starts
-// write, an ended run of each place before the one it stands at and an open run there, and these
-// cases are of runs no start of this release counted.
 func countedNone(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 	t.Helper()
 	execSQL(t, pool, `delete from step_starts where issue = any($1)`, keys)
 }
 
-// A run that no start of this release counted — one the release before this one started, with no
-// row, or one an earlier release started after a rollback, whose row the roll forward marked
-// uncounted — gets an open row at the daemon's boot (OpenUncountedRuns): at the count its end
-// would have taken, with the agent and the moment its start would have named, and with no record
-// queued. A second boot opens nothing. A child in accepting, whose step's start no entry records,
-// gets the owner of its acceptance, its own architect (record.OwnerClaim), though that architect
-// has no claim, and no moment. An issue in a phase that runs no step, and one in a tree
-// the operator holds, get no row. The run's end is then the settle's end of an open run, written
-// once, under that count's id.
 func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// uncounted marks the tester's counted row uncounted, as the roll forward of a rollback
-		// does, where false deletes it, as the release before left the store.
+		name      string
 		uncounted bool
 		count     int64
 	}{
@@ -201,13 +165,9 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			raised := stepClock.Add(30 * time.Minute)
 			if tc.uncounted {
-				// An earlier release running after a rollback raises the worker's entry and its
-				// moment on phases, leaving step_starts as the roll forward marked it (uncounted).
 				releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 2, raised)
 				execSQL(t, pool, `update step_starts set run = 'uncounted' where issue = 'LEGION-208'`)
 			} else {
-				// The release before raised the tester's entry on its row, before the runs held
-				// entries, and kept no run of it.
 				releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 1, raised)
 				countedNone(t, pool, "LEGION-208")
 			}
@@ -273,8 +233,6 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 	}
 }
 
-// openUncountedRuns runs the boot's pass in a transaction of its own and answers how many runs it
-// opened.
 func openUncountedRuns(t *testing.T, pool *pgxpool.Pool, engine *Engine) int {
 	t.Helper()
 	var opened int
@@ -288,8 +246,6 @@ func openUncountedRuns(t *testing.T, pool *pgxpool.Pool, engine *Engine) int {
 	return opened
 }
 
-// stepStartRow is what step_starts holds of the latest run of one place: its count, the claim and
-// the moment of its start, its mark, and the id and the generation of the record that start kept.
 type stepStartRow struct {
 	starts     int64
 	agent      string
@@ -299,7 +255,6 @@ type stepStartRow struct {
 	generation uint64
 }
 
-// readStepStartRow is the latest run of place on issue.
 func readStepStartRow(t *testing.T, pool *pgxpool.Pool, issue string, place record.StepPlace) stepStartRow {
 	t.Helper()
 	var row stepStartRow

@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Numeric and cursor listings use the same origin check. Only rel="next" is checked.
 func TestNextLinkStaysOnTheAPIOrigin(t *testing.T) {
 	const base = "https://api.github.com"
 	client := pageTestClient(t, base)
@@ -24,8 +23,6 @@ func TestNextLinkStaysOnTheAPIOrigin(t *testing.T) {
 	}
 }
 
-// The length check bounds a next-page target; the refusal shows only the start
-// of a link past the bound and names its size.
 func TestANextLinkPastItsBoundIsRefusedAndShownToABound(t *testing.T) {
 	const base = "https://api.github.com"
 	client := pageTestClient(t, base)

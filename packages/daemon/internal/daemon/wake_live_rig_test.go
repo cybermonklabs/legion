@@ -1,13 +1,5 @@
 package daemon
 
-// Harness for the booted kept-place proof, using newLiveProofOn, startDaemonLogging,
-// the private PostgreSQL/JetStream services and waveRuntime. The independent ledger
-// checks GET /legion/v1/state and the daemon's JSON log, never a production pacer.
-// With noWakeJitter set, every estimate identifies the exact release turn until a
-// join, leave or message mark moves the line. A machine's wake runs on the proof's
-// clock, but a catch-up's work is its row's publish, which reads the outbox's wall
-// clock, so the ledger holds that moment to wall-clock readings around its release.
-
 import (
 	"context"
 	"fmt"
@@ -33,18 +25,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The queues as a `supervise: wake ran` line names them: `message` for the first queue,
-// and `other` for the second.
 const (
 	pacingFirst  = "message"
 	pacingSecond = "other"
 )
 
-// pacingRunRule is the number of First let-outs before Second's turn while both wait.
 const pacingRunRule = 3
 
-// pacingKey is one paced wake as GET /legion/v1/state names it in wakesWaiting: the claim it wakes
-// and its kind. A catch-up names its issue's architect.
 type pacingKey struct {
 	claim claim.Token
 	kind  supervise.WakeKind
@@ -52,8 +39,6 @@ type pacingKey struct {
 
 func (k pacingKey) String() string { return string(k.claim) + " " + string(k.kind) }
 
-// pacingWake records a wake's queue, original join, latest First entry for the bound,
-// restored position, catch-up row and eventual let-out.
 type pacingWake struct {
 	key      pacingKey
 	name     string
@@ -68,10 +53,6 @@ type pacingWake struct {
 	out      *pacingTurn
 }
 
-// pacingTurn records the observed let-out and the independent queue-share decision. released and
-// seen bound, on the wall clock the outbox reads as a catch-up's row publishes, the moment the
-// let-out's work started: released is read before the let-out could come (before the clock moves
-// to the turn, or before the boot for the burst's), and seen once the work's line was first found.
 type pacingTurn struct {
 	index            int
 	at               time.Time
@@ -84,7 +65,6 @@ type pacingTurn struct {
 	released, seen   time.Time
 }
 
-// pacingLive is one booted daemon of a proof and the rig's account of its pacing.
 type pacingLive struct {
 	liveProof
 	logs   *syncBuffer
@@ -92,8 +72,6 @@ type pacingLive struct {
 	rt     *waveRuntime
 	o      overrides
 	origin time.Time
-	// booted is the wall clock's reading as the boot began: no publish of the outbox's starts
-	// earlier.
 	booted time.Time
 
 	turn      int
@@ -102,8 +80,6 @@ type pacingLive struct {
 	run       int
 	estimates map[pacingKey]time.Time
 
-	// lines is every `supervise: wake ran` line read so far, and parsed how many bytes of logs
-	// they were read from.
 	lines  []map[string]any
 	parsed int
 
@@ -112,27 +88,16 @@ type pacingLive struct {
 	apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
-// newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
-// still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
-// boot lingers closed a recorded issue the listing does not name — and whose outbox sweeps its lanes
-// every second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
-// seeded and nothing booted yet.
 func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.WorkerWakesPerMinute, proof.cfg.WorkerWakeBurst = testWakeRate, testWakeBurst
-	// No boot timeout, probe or registration deadline comes due while a proof drives the clock,
-	// as waveConfig has it: a launch the pacing let out waits for its agent as long as the proof
-	// reads.
 	proof.cfg.WorkerBootTimeout, proof.cfg.ProbeInterval = time.Hour, time.Hour
-	// Every seeded root keeps its admission slot, and the cap starts or stops none of them.
 	proof.cfg.AdmissionCap = 200
 	proof.board.lists = true
 	clock := &waveClock{now: start.UTC().Truncate(time.Millisecond)}
 	r := &pacingLive{liveProof: proof, logs: &syncBuffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
 		wakes: map[pacingKey]*pacingWake{}}
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets (fake.Runtime's InPod).
 	r.rt.fake().InPod = true
 	r.o = fakeRuntime(r.rt, &built{})
 	r.o.clock = clock
@@ -148,10 +113,8 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	return r
 }
 
-// key is the project's issue n.
 func (r *pacingLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cfg.Project, n) }
 
-// token is role's claim of issue.
 func (r *pacingLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -161,16 +124,10 @@ func (r *pacingLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// architectKey is the catch-up of issue as the state names it: its architect's wake.
 func (r *pacingLive) architectKey(issue string) pacingKey {
 	return pacingKey{claim: r.token(issue, claim.RoleArchitect), kind: supervise.WakeCatchUp}
 }
 
-// root seeds issue n as a root of its own tree in implementing, admitted with its lifecycle open
-// and its claims bound to it (seedWorkflowTreeIn), handed to Legion on Dispatch's board under the
-// issue it inherits its priority from (priority.from, "" for none) at priority, as Dispatch serves
-// it at its first sequence: the record keeps the same own and resolved priority, so the boot's
-// listing changes nothing of it. It answers the issue's key.
 func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...supervise.Claim) string {
 	r.t.Helper()
 	key := r.key(n)
@@ -188,9 +145,6 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 	return key
 }
 
-// unfinished is the implementer of issue as a daemon stopped mid-launch left it (unfinishedLaunch):
-// launching with no process, which the boot relaunches through the pacing, here with the session a
-// resume reads and this daemon's plugin contract.
 func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	c := unfinishedLaunch(r.t, n)
@@ -201,15 +155,11 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 	return c
 }
 
-// idle is the implementer of issue idle on a tmux pane of its own (idleRole), on contract: the
-// daemon's own, or an older one, which the boot's stale-plugin pass refreshes through the pacing.
 func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
 	r.t.Helper()
 	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
 }
 
-// idleRole is role's claim of issue in tree, idle on a tmux pane of its own (liveClaim) on
-// contract at serving generation 1, whose token is the one its session and locator name.
 func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contract int) supervise.Claim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -219,24 +169,17 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
-// stale is the implementer of issue idle on a plugin contract older than the daemon's, whose
-// plugin refresh the boot's stale-plugin pass raises through the pacing.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	return r.idle(n, issue, supervise.PodUpdateContract-1)
 }
 
-// owing is c holding a task of its phase that no turn has taken yet: work owed, so the death of
-// its process is charged and relaunched.
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
 	c.Pending = &supervise.Delivery{ID: "outbox:" + strconv.Itoa(n), Task: "Implement it.", Generation: 1,
 		Phase: phase.Implementing, QueuedAt: r.origin.Add(-time.Minute)}
 	return c
 }
 
-// marked is token's claim marked for an Envoy message before the boot, as a listener's report
-// marked it under the daemon before (store.MarkClaimMessage): its paced wake waits in the first
-// queue.
 func (r *pacingLive) marked(token claim.Token) {
 	r.t.Helper()
 	if _, err := store.MarkClaimMessage(context.Background(), r.st.Pool(), token, r.origin.Add(-time.Minute)); err != nil {
@@ -244,15 +187,11 @@ func (r *pacingLive) marked(token claim.Token) {
 	}
 }
 
-// catchUp writes issue's catch-up as a start's ready writes it while the pacing holds it
-// (pacedCatchUp at record.CatchUpHeldAt), held since a minute before the boot, and answers its row.
-// The boot restores every held row into the pacing in the order of their ids, before any relaunch.
 func (r *pacingLive) catchUp(issue string) int64 {
 	r.t.Helper()
 	return pacedCatchUp(r.t, r.st.Pool(), r.records, issue, 1, r.origin.Add(-time.Minute), record.CatchUpHeldAt)
 }
 
-// expect adds a wake at the current clock moment and turn.
 func (r *pacingLive) expect(name string, key pacingKey, issue, queue string, row int64) *pacingWake {
 	r.t.Helper()
 	if _, twice := r.wakes[key]; twice {
@@ -264,9 +203,6 @@ func (r *pacingLive) expect(name string, key pacingKey, issue, queue string, row
 	return w
 }
 
-// pacedWake seeds issue n as a root at priority (root) whose implementer claimOf builds, marked
-// for a waiting message where first, and adds the boot's wake in First where marked
-// and Second otherwise. Priority changes no part of the rig's turn model.
 func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority, first bool, kind supervise.WakeKind,
 	claimOf func(n int, issue string) supervise.Claim) *pacingWake {
 	r.t.Helper()
@@ -281,9 +217,6 @@ func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority
 	return r.expect(name, pacingKey{claim: c.Token, kind: kind}, issue, queue, 0)
 }
 
-// boot starts the daemon, its log written as JSON to logs beside the run's evidence file, and
-// returns once it serves and has handed the proof its supervisor (overrides.supervising). booted
-// is read right before the start.
 func (r *pacingLive) boot() {
 	r.t.Helper()
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
@@ -296,15 +229,12 @@ func (r *pacingLive) boot() {
 	})
 }
 
-// supervisor is the booted daemon's supervisor.
 func (r *pacingLive) supervisor() *supervisor {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.sup
 }
 
-// makeDue brings a released catch-up row due by the outbox's wall clock. Its recorded
-// let-out stays on the proof's clock, which can stand ahead of that clock.
 func (r *pacingLive) makeDue(row int64) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where id = $1 and next_at > now() and next_at < $2`,
@@ -313,7 +243,6 @@ func (r *pacingLive) makeDue(row int64) {
 	}
 }
 
-// waitingNow is the wakes GET /legion/v1/state names in wakesWaiting, by key.
 func (r *pacingLive) waitingNow() map[pacingKey]api.WakeWaiting {
 	r.t.Helper()
 	waiting := map[pacingKey]api.WakeWaiting{}
@@ -323,7 +252,6 @@ func (r *pacingLive) waitingNow() map[pacingKey]api.WakeWaiting {
 	return waiting
 }
 
-// waitingKeys is every wake the rig's account holds waiting, sorted.
 func (r *pacingLive) waitingKeys() []pacingKey {
 	var keys []pacingKey
 	for key, w := range r.wakes {
@@ -335,7 +263,6 @@ func (r *pacingLive) waitingKeys() []pacingKey {
 	return keys
 }
 
-// differs is how waiting, a reading of the state, differs from the rig's account, "" for none.
 func (r *pacingLive) differs(waiting map[pacingKey]api.WakeWaiting) string {
 	var missing, extra []string
 	for _, key := range r.waitingKeys() {
@@ -356,8 +283,6 @@ func (r *pacingLive) differs(waiting map[pacingKey]api.WakeWaiting) string {
 	return fmt.Sprintf("the state does not name waiting, with an estimate, %v; it names waiting %v, which the proof holds no wait of", missing, extra)
 }
 
-// checkpoint waits for exactly the ledger's waiting wakes and two identical readings
-// of their estimates. Each estimate must hold until a join, leave or mark moves the line.
 func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 	r.t.Helper()
 	type reading struct {
@@ -383,7 +308,6 @@ func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 	return observed.Due
 }
 
-// queued counts the ledger's waiting places in each queue.
 func (r *pacingLive) queued() (first, second int) {
 	for _, w := range r.wakes {
 		if !w.waiting {
@@ -398,7 +322,6 @@ func (r *pacingLive) queued() (first, second int) {
 	return first, second
 }
 
-// pacingShare gives First three turns in a row and Second the fourth while both wait.
 func pacingShare(first, second, run int) string {
 	if first > 0 && (second == 0 || run < pacingRunRule) {
 		return pacingFirst
@@ -406,8 +329,6 @@ func pacingShare(first, second, run int) string {
 	return pacingSecond
 }
 
-// burstOut records turn 0: the boot's first join, w, which the fresh bucket's burst let out at the
-// clock's moment of the boot, when it alone waited. Its work started after the boot began.
 func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 	r.t.Helper()
 	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue, released: r.booted}
@@ -421,12 +342,6 @@ func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 	return turn
 }
 
-// turnOut moves the clock to the pacing's next turn and answers the one wake that turn let out, as
-// the state shows it: the one waiting wake that no longer waits. The rig's account of the waiting
-// wakes is held to the state's before the turn, and what the share rules give the turn is computed
-// from that account; judge holds the turn's line to it. These hold the rate too: each turn is one
-// interval after the one before, it lets out exactly one place, and judge holds that place's
-// letOutAt to the turn's moment, so no minute holds more than the rate plus the burst.
 func (r *pacingLive) turnOut() *pacingTurn {
 	t := r.t
 	t.Helper()
@@ -466,15 +381,10 @@ func (r *pacingLive) turnOut() *pacingTurn {
 	turn := &pacingTurn{index: r.turn, at: at, wake: w, queue: w.queue, wantQueue: queue,
 		first: first, second: second, run: r.run, released: released}
 	r.letOut(turn)
-	// Wait for the work's line before another clock move, without judging its fields yet. This
-	// keeps ordering checks ahead of the log contract, fixes a machine's work at the turn's moment
-	// on the proof's clock, and bounds a catch-up's publish on the wall clock (lineOf's seen).
 	r.lineOf(turn)
 	return turn
 }
 
-// letOut removes the wake, checks its last unchanged estimate, counts the queue run,
-// and makes a released catch-up row due for the outbox's wall clock.
 func (r *pacingLive) letOut(turn *pacingTurn) {
 	r.t.Helper()
 	w := turn.wake
@@ -501,8 +411,6 @@ func (r *pacingLive) letOut(turn *pacingTurn) {
 	}
 }
 
-// wakeLinesNow is every `supervise: wake ran` line the daemon has written so far, each line of its
-// log decoded once (wakeLines over what was not read before).
 func (r *pacingLive) wakeLinesNow() []map[string]any {
 	r.t.Helper()
 	logged := r.logs.String()
@@ -514,7 +422,6 @@ func (r *pacingLive) wakeLinesNow() []map[string]any {
 	return r.lines
 }
 
-// linesOf is every wake line of key's claim and kind whose `paced` is paced.
 func (r *pacingLive) linesOf(key pacingKey, paced bool) []map[string]any {
 	var lines []map[string]any
 	for _, line := range r.wakeLinesNow() {
@@ -525,9 +432,6 @@ func (r *pacingLive) linesOf(key pacingKey, paced bool) []map[string]any {
 	return lines
 }
 
-// lineOf waits for the line turn's let-out wrote: the nth paced line of its wake's claim and kind.
-// A catch-up writes it where its row publishes. The first wait that finds the line reads seen,
-// the wall-clock moment by which that line's work had started.
 func (r *pacingLive) lineOf(turn *pacingTurn) map[string]any {
 	r.t.Helper()
 	w := turn.wake
@@ -544,7 +448,6 @@ func (r *pacingLive) lineOf(turn *pacingTurn) map[string]any {
 	return line
 }
 
-// pacingTime is field of line as a moment, failing where it is no RFC 3339 time.
 func pacingTime(t *testing.T, where string, line map[string]any, field string) time.Time {
 	t.Helper()
 	text, ok := line[field].(string)
@@ -558,10 +461,6 @@ func pacingTime(t *testing.T, where string, line map[string]any, field string) t
 	return at
 }
 
-// judge checks the queue share, original join diagnostics, restored-place marker and
-// the fields of every paced let-out. Ordering and bound checks run before this. A machine's
-// work runs at its turn on the proof's clock; a catch-up's publish reads the outbox's wall
-// clock, so its line's moment is held to the turn's wall-clock bounds instead.
 func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	t := r.t
 	t.Helper()
@@ -639,8 +538,6 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	return line
 }
 
-// publishedWithin fails unless work, the moment a catch-up's line puts its publish at (read from
-// the fields from names), lies on the wall clock between turn.released and turn.seen.
 func (r *pacingLive) publishedWithin(where string, turn *pacingTurn, line map[string]any, work time.Time, from string) {
 	r.t.Helper()
 	if work.Before(turn.released) || work.After(turn.seen) {
@@ -649,13 +546,6 @@ func (r *pacingLive) publishedWithin(where string, turn *pacingTurn, line map[st
 	}
 }
 
-// catchUpLate holds a catch-up line's turnLate to the production rule (supervise.WakeWait's
-// turnLate): the turn's own lateness, zero here because the pacer lets each place out at the very
-// moment it reserved — the proof moves its clock to exactly that turn, and the burst's join
-// reserves none — plus how long after the let-out at turn.at the publish started, named only past
-// one interval of the rate. work is the publish's moment the line's laterThanDue fixes, zero for a
-// catch-up that waited nothing: that line's turnLate, where named, is the one reading of the
-// moment, and where unnamed says the publish started within an interval of the let-out.
 func (r *pacingLive) catchUpLate(where string, turn *pacingTurn, line map[string]any, work time.Time) {
 	t := r.t
 	t.Helper()
@@ -689,8 +579,6 @@ func (r *pacingLive) catchUpLate(where string, turn *pacingTurn, line map[string
 	}
 }
 
-// pacingBound checks a First wake from its latest join, mark or kept-place return.
-// k counts First let-outs since that entry, restored places included.
 func (r *pacingLive) pacingBound(w *pacingWake) {
 	r.t.Helper()
 	if w.out == nil {
@@ -715,7 +603,6 @@ func (r *pacingLive) pacingBound(w *pacingWake) {
 		w.name, w.entry, w.out.index, waited, bound, k)
 }
 
-// before says whether w was let out before every one of later, each let out or still waiting.
 func (r *pacingLive) before(w *pacingWake, later ...*pacingWake) {
 	r.t.Helper()
 	if w.out == nil {
@@ -729,8 +616,6 @@ func (r *pacingLive) before(w *pacingWake, later ...*pacingWake) {
 	}
 }
 
-// deathWake uses the real fake-runtime observation stream. Waiting for the new wake after every
-// Emit preserves join order without reaching into a machine or a production pacer.
 func (r *pacingLive) deathWake(name string, c supervise.Claim, displaced bool) *pacingWake {
 	r.t.Helper()
 	r.rt.fake().Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: r.clock.Now(),
@@ -747,8 +632,6 @@ func (r *pacingLive) deathWake(name string, c supervise.Claim, displaced bool) *
 	return r.expect(name, key, c.Issue, queue, 0)
 }
 
-// message applies the listener-report fact the daemon's consumer decodes. Its commit posts
-// MessageMarked; the inbox fence waits for that notification even if the mark is ignored.
 func (r *pacingLive) message(w *pacingWake) {
 	r.t.Helper()
 	r.mu.Lock()
@@ -767,8 +650,6 @@ func (r *pacingLive) message(w *pacingWake) {
 	r.checkpoint("after the committed listener mark of " + w.name)
 }
 
-// catchUpFamily seeds a live tree with a running child's architect and planner.
-// Re-entering that child can run both start rows without launching another process.
 func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPriority) string {
 	r.t.Helper()
 	parent, child := r.key(parentN), r.key(childN)
@@ -799,9 +680,6 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 	return child
 }
 
-// laterCatchUp drives a person's todo through the booted daemon's intake handlers.
-// Admission starts the child's next run; its architect is already running, so the
-// outbox start applies the paced ready that writes and joins a held catch-up.
 func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	r.t.Helper()
 	r.board.place(issue, "todo", parent, false)
@@ -820,8 +698,6 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 		_, waits := r.waitingNow()[key]
 		return waits
 	})
-	// Only the row id is read: makeDue needs it to bridge the outbox's wall clock.
-	// Join order, release order and every diagnostic are judged from the API and log.
 	var row int64
 	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox
 		where issue = $1 and kind = 'notice' and payload->>'kind' = 'catch-up'`, issue).Scan(&row); err != nil {
@@ -832,8 +708,6 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	return w
 }
 
-// laterPluginRefresh ends a connected stale claim's held turn after the boot.
-// Its refresh must join before any old launch place is replaced.
 func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
 	r.t.Helper()
 	turn.endTurn()

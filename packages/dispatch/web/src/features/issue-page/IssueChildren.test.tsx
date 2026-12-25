@@ -10,15 +10,6 @@ import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 
-/**
- * What a child issue's row of the outline draws beside its title (the architect's ruling 5 on
- * R12): how it stands, what blocks it and who holds it, and its key as the tag. Two builds answer
- * one load balancer during a rollout (`e2e/two-builds.multiprocess.e2e.ts`), so this page can read
- * `GET /api/v1/issues/{key}` from a build whose `IssueChild` carries no `claim` at all, and a field
- * read as `null` alone would put every issue with children into the page's error boundary.
- */
-
-/** A child that waits on nothing and that nobody holds: the read leaves `needs` and `claim` out. */
 const child: IssueChild = {
   active_at: "2026-11-05T00:00:00Z",
   blockers: [],
@@ -54,8 +45,6 @@ test("a child that waits on nothing and that nobody holds says how it stands, an
   expect(screen.queryByTestId("issue-child-blocked-by")).toBeNull();
 });
 
-// A Dispatch older than this contract answers a child nobody holds with `claim: null`, and two
-// builds answer one load balancer during a rollout.
 test("a child an older build answered with a null claim draws its row", () => {
   drawChild({ ...child, claim: null } as unknown as IssueChild);
   expect(screen.getByText("In progress")).toBeTruthy();
@@ -70,8 +59,6 @@ test("a child holding a claim names who holds it", () => {
   expect(screen.getByText("Claimed by")).toBeTruthy();
 });
 
-// R5: a child's holder is named as the page names an author (`AgentName`'s `author`): a session
-// by its title, never by its id, in words with no link and not in the application's blue.
 test("a child held by a session is named as the page names an author, with no link", () => {
   drawChild({
     ...child,
@@ -97,8 +84,6 @@ test("a child held by a session is named as the page names an author, with no li
   ).toBeNull();
 });
 
-// R5: a session that neither the registry nor its claim names a title for reads as the page's
-// word for an agent nothing names, never as its id.
 test("a child held by a session nothing names reads as the page's word for an unnamed agent", () => {
   drawChild({
     ...child,
@@ -115,8 +100,6 @@ test("a child held by a session nothing names reads as the page's word for an un
   expect(facts?.textContent).not.toContain("0f8e2c4a");
 });
 
-// Two keys drawn with nothing between them read as one key: "Blocked by CORE-7CORE-8" names no
-// issue a reader can look up.
 test("a child waiting on two issues reads them as two keys", () => {
   drawChild({ ...child, needs: ["CORE-7", "CORE-8"] });
   const line = screen.getByTestId("issue-child-blocked-by");

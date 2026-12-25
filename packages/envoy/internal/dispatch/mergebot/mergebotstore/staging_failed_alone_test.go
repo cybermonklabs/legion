@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A unit that left failed_alone stays out as a whole while every layer is at its departed head,
-// and comes back whole once any layer has a new head: the failure was the unit's, and a changed
-// unit is other work. An own_failure departure stays keyed to its own head (the control). A bot
-// that keys failed_alone on each layer's head alone keeps the unchanged layers out.
 func TestFailedAloneExcludesTheUnitUntilALayerChanges(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

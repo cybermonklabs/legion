@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
 )
 
-// TestATLSAlertIsTheTLSClass: a request that met a real TLS alert over TCP - the server's own, or
-// the one the client sent on a record it could not take - is of the class "TLS failed", which
-// Go's TLS client returns as a *net.OpError and never as a tls.AlertError. Controls: QUIC's
-// tls.AlertError is still that class, and a refused dial is still "connection refused".
 func TestATLSAlertIsTheTLSClass(t *testing.T) {
 	for _, row := range []struct {
 		name string

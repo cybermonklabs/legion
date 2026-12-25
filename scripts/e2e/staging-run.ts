@@ -116,8 +116,6 @@ function configuration(): Target {
   return { mode, dispatch, project, repo, github };
 }
 
-// A single-node run's Dispatch is the rig's own loopback server, as a scratch run's is, while its
-// GitHub is the real test repository, as a staging run's is.
 function localDispatch(mode: string): boolean {
   return mode === "scratch" || mode === "single-node";
 }
@@ -126,8 +124,6 @@ function parsed<T>(text: string): T {
   return JSON.parse(text.trim() ? text : "null");
 }
 
-// The runner's environment less the rig's Dispatch token, which only the scratch CLI takes: gh and
-// the reader commands run with this.
 const toolEnv: NodeJS.ProcessEnv = { ...env };
 delete toolEnv.STAGING_RUN_SCRATCH_TOKEN;
 
@@ -158,7 +154,6 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
     DISPATCH_URL: target.dispatch,
     ENVOY_CONFIG_FILE: join(dir, ".no-default-envoy-config"),
   };
-  // The operator's own Dispatch credentials and broker routes (as lib/live-rig.sh drops them).
   for (const name of [
     "DISPATCH_TOKEN",
     "DISPATCH_TOKEN_FILE",
@@ -170,7 +165,6 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
     "DISPATCH_RESULTS_TOKEN",
   ])
     delete childEnv[name];
-  // A scratch or single-node CLI asks no broker; a staging CLI asks the one STAGING_RUN_BROKER_URL names.
   delete childEnv.AGENT_SECRETS_URL;
   if (localDispatch(target.mode)) {
     requireInput(
@@ -259,9 +253,6 @@ function same(target: Target, run: Manifest): boolean {
   );
 }
 
-// The branches a run's issue owns, as the daemon names them (claim/branch.go): its own branch, each
-// task's branch, a later give of a task's name (`legion/<issue>.<slug>.<give>`, give 2 and up), and
-// each of those with its join branch (`.join`), which the daemon makes to merge a task's inputs.
 export function ownsBranch(run: Manifest, branch: unknown): branch is string {
   const stem = `legion/${run.issue}`;
   return (
@@ -274,10 +265,6 @@ export function ownsBranch(run: Manifest, branch: unknown): branch is string {
   );
 }
 
-// requireUnusedProject refuses a project under which the test repository already holds a branch
-// (legion/<PROJECT>-…) or a pull request from one, or whose branches or pull requests cannot be
-// listed whole: a single-node run's cleanup closes and deletes what its issues own on the real test
-// repository, so its project must be its own. The pull requests are read page by page.
 export async function requireUnusedProject(
   target: Target,
   read: <T = Wire>(path: string) => Promise<T> = (path) => github(target, path)
@@ -342,15 +329,11 @@ const routeNames = {
   results: "results",
 };
 
-// The reads discover makes, which a test can stand in for.
 export type DiscoveryReads = {
   dispatch: <T = Wire>(target: Target, dir: string, path: string) => Promise<T>;
   github: <T = Wire>(target: Target, path: string) => Promise<T>;
 };
 
-// discover finds the run's owned branches and pull requests, and records them in the manifest only
-// once every read has answered: a read that fails throws and leaves the manifest as it was, so no
-// caller takes a part of the inventory for the whole.
 export async function discover(
   target: Target,
   dir: string,
@@ -488,8 +471,6 @@ async function capture(
     if (typeof id === "string" && idPattern.test(id))
       await get(`handoff-bodies/${id}.json`, () => api(`/api/v1/handoffs/${id}`));
   }
-  // The pull requests are read only from an inventory read whole: a judge takes prs.json for every
-  // pull request of the run.
   let pulls: Wire[] | undefined;
   if (inventory === undefined)
     errors["prs.json"] = "the run's pull requests were not discovered whole (inventory.json)";
@@ -646,9 +627,7 @@ async function main() {
           parent.title?.startsWith(titlePrefix),
         "parent must be a runner-created issue on the same target"
       );
-    }
-    // A child issue shares its parent's project, which the parent's create already checked.
-    else if (target.mode === "single-node") await requireUnusedProject(target);
+    } else if (target.mode === "single-node") await requireUnusedProject(target);
     await mkdir(dir, { mode: 0o700 });
     const title = `${titlePrefix}${v.case} ${randomUUID()}]`;
     const created = await cli(
@@ -865,7 +844,6 @@ async function main() {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
         if (!["done", "backlog"].includes(issue.status)) {
           if (localDispatch(target.mode)) {
-            // The scratch and single-node rigs' trusted operator is not an unrelated agent session.
             await localRequest(
               target.dispatch,
               path,

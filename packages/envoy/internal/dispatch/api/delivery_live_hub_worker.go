@@ -10,12 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// work recomputes g's dirty views and the expired ones, one at a time, and keeps the freshness
-// verdict on its threshold, until g ends. One timer, re-armed after every pass, wakes it at the
-// earliest moment a view is due or the reconciled sources cross their threshold; nothing else
-// wakes it but a mark.
 func (h *deliveryHub) work(g *hubGeneration) {
 	select {
 	case <-g.ctx.Done():
@@ -51,7 +48,6 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	}
 }
 
-// runDue recomputes, or narrows, the view that is due earliest, and is false when none is due.
 func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -76,9 +72,6 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	return true
 }
 
-// dueAt is when the view is next due, and why: a dirty view viewQuiet after its last mark or
-// viewMaxWait after its first, whichever is sooner (at once for a subscribe's), not before a
-// failed read's retry; a clean one with an answer at its expiry.
 func (view *deliveryView) dueAt() (time.Time, string, bool) {
 	if view.computing {
 		return time.Time{}, "", false
@@ -102,8 +95,6 @@ func (view *deliveryView) dueAt() (time.Time, string, bool) {
 	return time.Time{}, "", false
 }
 
-// nextWakeLocked is the earliest moment after now a view is due or g's verdict's reconciled
-// sources cross their threshold.
 func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time, bool) {
 	var next time.Time
 	consider := func(at time.Time) {
@@ -161,8 +152,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 
 	read, err := h.read(g, view, spec, epoch)
 	if err == nil {
-		// A read of a caller's projects that failed is a failed read: no sub is answered before
-		// its caller's projects are read, and the view is tried again.
 		err = h.recheckLegionSubs(g.readContext(), checks)
 	}
 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
@@ -178,7 +167,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
-		// Every sub left while it read, and the generation stopped if they were the last.
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		for sub := range view.subs {
@@ -192,8 +180,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
 		}
-		// A read that failed past its position took the marks over and is marked again here; one
-		// that failed before it took over nothing, and the view is still dirty from them.
 		if !view.dirty {
 			view.dirty, view.firstDirty, view.cause = true, now, cause
 		}
@@ -201,8 +187,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.countMark(deliveryMarkRetry)
 	default:
 		if g.epoch != epoch {
-			// The change log was reset while it read, so its position names nothing in the new
-			// one, and no change of the new log was recorded at it.
 			read.seq, read.changedAt = 0, nil
 		}
 		view.settings, view.pop, view.readFrom = read.settings, read.pop, read.from
@@ -217,18 +201,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 		read.times.diff = time.Since(sending)
 		if classes.reads != viewReadsDelivery {
-			// A view that reads no delivery row holds no delivery settings, so it judges no
-			// freshness: the verdict stays the one the delivery views' own reads set.
 			break
 		}
 		if !g.known {
-			// The first verdict is set silently from the read, whose body was just sent. The
-			// verdict's error is cut as a notification cuts it (freshnessError), while the body
-			// keeps the whole text, so a frame and a notification name one text. A freshness row
-			// heard since the recompute began (heard) is kept in place of the read's, which may be
-			// older: the notifications, in commit order, and the read after each LISTEN reach the
-			// newest row without it (readFreshness). The kept row is judged against the read's, so
-			// the subs the body answered are sent its verdict.
 			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
 				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
@@ -244,9 +219,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			h.judgeLocked(g, now)
 		}
 	}
-	// What the events heard since the read took its position touched is checked against the
-	// answer it installed, or the last one when it installed none (recheckHeardLocked), and the
-	// record is cleared.
 	h.recheckHeardLocked(g, view, now)
 	subscribers := len(view.subs)
 	h.mu.Unlock()
@@ -266,6 +238,18 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
+	if spec.reader != nil {
+		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
+			reader := *spec.reader
+			viewer, err := h.server.viewerOf(ctx, reader)
+			if err != nil {
+				return read, err
+			}
+			reader.Viewer = &viewer
+			spec.reader, spec.readerEpoch = &reader, current
+		}
+		ctx = model.WithSocketReader(ctx, *spec.reader)
+	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -275,17 +259,13 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
+	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
-		// The log has not been reset since the recompute began, so the position names the log the
-		// marks were made against and the reads that follow answer them. A reset leaves them:
-		// the position may name the old log, and the reset's own mark recomputes the view again.
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
 	}
 	h.mu.Unlock()
 	now := h.clock.Now()
-	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
-	// is its reads; the hub's lock and note between the position and the call time as neither.
 	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
@@ -298,12 +278,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	return read, err
 }
 
-// readLegionBoardView is a Legion board's read: the project's own daemon state as the Legion
-// intake recorded it, and the event store's numbers for the projects the view's subscribers see
-// (deliveryLiveSpec.visible), the moment the body is answered as of. It reads no delivery settings
-// — its own are the project's Legion setting, and a deployment that configured one and not the
-// other still shows the board. A project that does not exist is loadProject's refusal, as GET
-// /api/v1/projects/{key}/legion/board answers it.
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
@@ -313,8 +287,6 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 		return nil, err
 	}
 	computing := time.Now()
-	// Every issue the daemon reports, so an event about one marks the view (dirtyIssueLocked); the
-	// board shows no session, so it names none.
 	read.issues = board.issueKeys()
 	body := legionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
@@ -322,15 +294,6 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	return body, nil
 }
 
-// readLegionIssueView is a legion_issue view's read: GET /api/v1/issues/{key}/legion's body, through
-// the route's own readLegionIssue, so the view and the route answer one body. A key Dispatch holds
-// no issue of is that function's *apiError, NOT_FOUND in the route's words, which the hub refuses
-// the view's subscribers with once (viewReads.refusal). A project that names no daemon is the body
-// whose configured is false and never an error, so this view, unlike the board, is never refused
-// LEGION_NOT_CONFIGURED. It names no issue in read.issues: no Dispatch event moves the body, which
-// only its project's notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
-// It times no compute: the route's read builds the body inside its one transaction, so the whole
-// of it is the recompute's read stage.
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	answer, err := h.server.readLegionIssue(ctx, spec.issue, nil)
 	if err != nil {
@@ -339,8 +302,6 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	return answer, nil
 }
 
-// readDeliveryView is a timeline view's read: the delivery settings, the population of its window
-// and facets, and the ancestors of every issue it names.
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -385,10 +346,6 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	return body, nil
 }
 
-// expire answers a view whose preset window moved past something it holds, reading nothing: the
-// compute over the population as last read, narrowed to the window now, with the settings that
-// read held. The population and its read's start stay as read, and the next expiry comes from the
-// narrowed population.
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	started := time.Now()
 	h.mu.Lock()
@@ -455,22 +412,6 @@ type deliveryRecomputeTimes struct {
 	board                                 legionBoardReadTimes
 }
 
-// finishRecompute records one recompute's shared log line and test observation. The line carries
-// the recompute's elapsed time, its counts and then the time of each of its stages
-// (deliveryRecomputeTimes) as read_ms, compute_ms, encode_ms, revision_ms and diff_ms. The stages
-// come after every other field, since legionbench's drive reads the line only up to elapsed_ms
-// (recomputeLine), and they keep a tenth of a millisecond where elapsed_ms is whole: a stage that
-// ran, a delta for one subscriber or the whole compute of a small view, is routinely under a
-// millisecond, and a whole number would log it 0, as a stage that did not run is.
-//
-// After the stages come the parts of the read stage, to a tenth of a millisecond each, as
-// read_cards_ms, read_priority_ms, read_telemetry_ms and read_wait_ms (a Legion board's,
-// legionBoardReadTimes, 0.0 for every other kind and for a board read that did not reach them),
-// and read_other_ms, the read stage less a board's cards, priority and telemetry: the change
-// position, the project's own read (loadProject), and the whole of any other kind's reads.
-// read_wait_ms lies inside the other parts rather than beside them. Last comes marks, every mark
-// of the view the recompute took over (recomputeMarks), and expiry:1 for an expiry's, which
-// answers no mark.
 func (h *deliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, prs, runs, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 	board := times.board
@@ -483,10 +424,6 @@ func (h *deliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, start
 	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
 }
 
-// recomputeMarks is the marks field of a recompute's line: each kind of mark it took over, by
-// kind in order, with how many of it, as kind:n joined by commas, and none where it took over
-// none (a read that failed before its change position, or ran across a reset of the change log,
-// leaves the view's marks to the recompute after it).
 func recomputeMarks(marks map[string]int) string {
 	if len(marks) == 0 {
 		return "none"
@@ -513,12 +450,6 @@ func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 	return sent
 }
 
-// sendCheckedLocked answers the subs of view, a legion view, whose callers' projects this
-// recompute read (checks) and kept on view (holdLegionSubsLocked), and counts the frames it sent.
-// A sub that joined view while the recompute ran is answered nothing from it: its caller's projects
-// were read when it subscribed, and a change of them since then is one only the recompute's own
-// read could have caught. The view is marked again for it, as a subscribe marks a view, so the next
-// recompute reads its caller's projects before it answers it.
 func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, checks []legionSubCheck, now time.Time) int {
 	checked := make(map[*deliverySub]bool, len(checks))
 	for _, check := range checks {
@@ -537,9 +468,6 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 	return sent
 }
 
-// answerLocked sends sub what it needs to hold its view's body (answerBodyLocked) and, after its
-// first answer, the verdict the generation knows, when it knows one (Subscribe). It reports
-// whether it sent sub a snapshot or a delta.
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
@@ -551,8 +479,6 @@ func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	return sent
 }
 
-// answerBodyLocked sends sub the snapshot, when it holds none, or the delta against its
-// revisions, when anything differs.
 func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = false

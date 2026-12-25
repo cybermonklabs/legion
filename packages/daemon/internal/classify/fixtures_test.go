@@ -55,9 +55,6 @@ func TestFixturesReplayByteExactly(t *testing.T) {
 	}
 }
 
-// canonicalRecordJSON re-encodes raw in the records' canonical form, the one `jq -cjS .` prints:
-// object keys sorted, no whitespace, no trailing newline, numbers as written, and no HTML escaping.
-// The replay compares both of its sides in this form too.
 func canonicalRecordJSON(raw []byte) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -82,9 +79,6 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var files []string
 	for _, entry := range entries {
-		// A reduceGithubEvent record holds the shipped GitHub reducer's fix-attempt count, which no
-		// daemon counts since a CI result stopped moving an issue, so the Go classifier replays none
-		// of them.
 		if !entry.IsDir() || entry.Name() == "reduceGithubEvent" {
 			continue
 		}
@@ -169,9 +163,6 @@ func replayDispatchDecision(input json.RawMessage) ([]byte, error) {
 	return canonicalJSON(map[string]any{"gate": fixtureGateValue(after)})
 }
 
-// keptFixtureOutput is the part of a record's output the Go classifier answers for: the shipped
-// Dispatch reducer's gate, and of an effective outcome its failing checks, since the Go classifier
-// keeps no settlement verdict of its own.
 func keptFixtureOutput(function string, raw json.RawMessage) ([]byte, error) {
 	keys := map[string][]string{
 		"reduceDispatchEvent": {"gate"},
@@ -208,7 +199,6 @@ func decodeFixture(input json.RawMessage, target any) error {
 	return nil
 }
 
-// canonicalJSON is value encoded in the records' canonical form (canonicalRecordJSON).
 func canonicalJSON(value any) ([]byte, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -221,8 +211,6 @@ func canonicalOutcome(outcome CiOutcome) ([]byte, error) {
 	return canonicalJSON(map[string]any{"failing": outcome.Failing})
 }
 
-// fixtureCandidate is a record's settlement candidate as the shipped daemon wrote it, with the
-// verdict it derived from the same settlement, which the Go classifier keeps none of.
 type fixtureCandidate struct {
 	CheckRuns  []record.AttemptRun `json:"checkRuns"`
 	Generation int64               `json:"generation"`
@@ -236,15 +224,14 @@ func (c fixtureCandidate) candidate() SettlementCandidate {
 }
 
 type fixturePullRequest struct {
-	Key           string          `json:"key"`
-	Repo          string          `json:"repo"`
-	Number        int             `json:"number"`
-	Branch        string          `json:"branch"`
-	HeadSHA       string          `json:"headSha"`
-	HeadUpdatedAt json.RawMessage `json:"headUpdatedAt"`
-	Verdict       string          `json:"verdict"`
-	Failing       []string        `json:"failing"`
-	// ReviewDecision is the shipped state's; the Go record keeps it on the review round instead.
+	Key            string                 `json:"key"`
+	Repo           string                 `json:"repo"`
+	Number         int                    `json:"number"`
+	Branch         string                 `json:"branch"`
+	HeadSHA        string                 `json:"headSha"`
+	HeadUpdatedAt  json.RawMessage        `json:"headUpdatedAt"`
+	Verdict        string                 `json:"verdict"`
+	Failing        []string               `json:"failing"`
 	ReviewDecision string                 `json:"reviewDecision"`
 	CheckRuns      *[]record.AttemptRun   `json:"ciCheckRuns"`
 	Generation     *int64                 `json:"ciSettlementGeneration"`
@@ -265,21 +252,14 @@ func (fixture fixturePullRequest) record() record.PullRequest {
 	if fixture.Snapshot != nil {
 		snapshot = *fixture.Snapshot
 	}
-	// The shipped state holds one pending push; the Go record keeps every one.
 	var pushes []record.ClassifiedPush
 	if fixture.PendingPush != nil {
 		pending := *fixture.PendingPush
-		// The shipped daemon matched a head's pending push by its sha alone and read it as the push
-		// that replaced the recorded head, whatever before it named (none, from a listener that
-		// predated the field); the Go record judges a move by the chain of pushes from the recorded
-		// head, so the replay places the push there.
 		if pending.SHA != fixture.HeadSHA {
 			pending.Before = fixture.HeadSHA
 		}
 		pushes = []record.ClassifiedPush{pending}
 	}
-	// The shipped state's verdict is always its head's (a new head cleared it), and a state that
-	// records one has settled, so its head is the checked head.
 	checkedHead := ""
 	if fixture.Verdict != "" {
 		checkedHead = fixture.HeadSHA

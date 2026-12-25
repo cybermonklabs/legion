@@ -1,6 +1,3 @@
-// What check-shadow reads from the state directory of the judge runs, which no document holds:
-// its judge runs (judgements/), the entries.jsonl that places each run with its entry, and the
-// wake records (wakes.jsonl) that name the Dispatch actor each wake wrote as.
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { field, isStrings, stringField } from "../owner-proxy/graph/json.ts";
@@ -9,7 +6,6 @@ import { type Findings, message } from "./findings.ts";
 import type { Log } from "./records.ts";
 import { inside } from "./window.ts";
 
-/** The state directory's log, whose ids and times say which entry each judge run belongs to. */
 async function stateLog(state: string, findings: Findings): Promise<{ id: string; at: string }[]> {
   const file = join(state, "entries.jsonl");
   let text = "";
@@ -28,7 +24,6 @@ async function stateLog(state: string, findings: Findings): Promise<{ id: string
     try {
       raw = JSON.parse(line);
     } catch {
-      // A line that names no entry places no run; a run that no entry places is still checked.
       continue;
     }
     const id = field(raw, "id");
@@ -38,11 +33,6 @@ async function stateLog(state: string, findings: Findings): Promise<{ id: string
   return rows;
 }
 
-/**
- * Each judge run of the window, from the state directory's judgements/: a run that called a tool,
- * was offered one or whose offered tools cannot be read, or had an advisor beside it, could have
- * written. A run is named `<entry id>[-<6 characters>]-round-<n>.json`, after its packet.
- */
 export async function checkJudgeRuns(
   state: string,
   log: Log,
@@ -66,7 +56,6 @@ export async function checkJudgeRuns(
   let read = 0;
   let orphans = 0;
   let failedEarly = 0;
-  /** The entries of the window with a run that a model answered, as a final verdict needs. */
   const judged = new Set<string>();
   for (const name of names) {
     const stem = name.replace(/-round-\d+\.json$/, "");
@@ -94,12 +83,8 @@ export async function checkJudgeRuns(
       findings.unknown.push(`${file} holds no tools, offered tools and advisor count`);
       continue;
     }
-    // A run that no entry places may still be of the window, so it is checked, but it is no
-    // entry's judge.
     if (id === null) orphans += 1;
     else read += 1;
-    // A run that failed before any model call was offered nothing and answered nothing, and its
-    // answer was never used: it is a failed run, not a judge whose tools are unknown.
     const noModelAnswered = !isStrings(models) || models.length === 0;
     if (
       typeof failure === "string" &&
@@ -136,13 +121,6 @@ export async function checkJudgeRuns(
   findings.lines.push(`judge runs that name no entry: ${orphans}`);
 }
 
-/**
- * The Dispatch actors (`actorKey`) the wakes wrote as through the window, from the state
- * directory's `wakes.jsonl`: each wake from the last one that began at or before `since` to
- * `until`, since a wake that began before the window still writes in it. A wake of that span that
- * names no actor, a line that is no wake record, or no wake at all leaves the wakes' writes
- * unattributed.
- */
 export async function wakeActors(
   state: string,
   since: Date,

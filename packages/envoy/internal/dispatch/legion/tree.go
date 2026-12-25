@@ -33,9 +33,6 @@ type TreeNode struct {
 	Legion bool
 }
 
-// IsLegionIssue is TreeNode's Legion for key, from the two sets the rule reads: reported, the
-// issues the daemon reports (ReadCurrent's Reported), and phaseWork, the issues that carry Legion
-// phase work (PhaseWorkKeys, PhaseWorkOf). Each reader fills its TreeNode's Legion here.
 func IsLegionIssue(key string, reported map[string]string, phaseWork map[string]struct{}) bool {
 	if _, held := reported[key]; held {
 		return true
@@ -44,12 +41,6 @@ func IsLegionIssue(key string, reported map[string]string, phaseWork map[string]
 	return worked
 }
 
-// TreeRoot is the issue's tree root: the issue the walk below reaches last. Each step of that
-// walk is TreeAbove, and where the walk stops, which is what makes one issue the root and
-// another a child, is stated once in TreeChain's doc. Nothing here reads a slot: a slot holder
-// is not a root.
-//
-// lookup answers what the population holds for a key, and false for a key it does not hold.
 func TreeRoot(key string, lookup func(key string) (TreeNode, bool)) string {
 	chain := TreeChain(key, lookup)
 	return chain[len(chain)-1]
@@ -84,30 +75,6 @@ func TreeAbove(key string, node TreeNode) (above string, fromParent bool) {
 	return node.Parent, true
 }
 
-// TreeChain is the walk TreeRoot makes, kept: the issue itself, then every issue the walk climbs
-// through, ending at the tree root, which is why TreeRoot is its last entry. A reader that must
-// place something on the nearest issue above another — the Legion board counts an unstarted child
-// on the nearest issue of its tree that carries a card — reads the chain rather than stating the
-// climb a second time.
-//
-// Each step is TreeAbove, the one step every tree walk takes. Where this walk stops is this
-// walk's own rule, and the four stops below are the whole of it:
-//
-//  1. At an issue lookup does not hold. Nothing is known of what stands above such an issue.
-//  2. At an issue TreeAbove names nothing above, which is an issue with no `tree` and no parent,
-//     and an issue the daemon reports as its own tree.
-//  3. Below a parent that lookup does not hold or that is not a Legion issue, where the step
-//     answered that it took the parent link. This is the placement stop, and placement is what
-//     it is for: a chain that climbed through such a parent would place the issue in the tree
-//     of the tracking issues above Legion's work, and a board card and a metric's row would
-//     then name a root no Legion worker ever worked. A `tree` the daemon reported is taken
-//     whether or not the issue it names is a Legion issue, because the daemon named the top
-//     issue of its own tree and the placement stop has nothing to add to it.
-//  4. At a key the walk has already visited, so a parent chain that loops and a `tree` that
-//     points back into the chain both stop rather than running to a depth cap.
-//
-// A walk that states a scope rather than places an issue stops by another rule, which is
-// written in that walk's own doc.
 func TreeChain(key string, lookup func(key string) (TreeNode, bool)) []string {
 	chain := []string{key}
 	seen := map[string]bool{}
@@ -126,7 +93,6 @@ func TreeChain(key string, lookup func(key string) (TreeNode, bool)) []string {
 			return chain
 		}
 		if fromParent {
-			// The step took the parent link, so the placement stop reads the parent it named.
 			if up, known := lookup(above); !known || !up.Legion {
 				return chain
 			}
