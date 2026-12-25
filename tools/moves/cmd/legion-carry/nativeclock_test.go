@@ -1,0 +1,876 @@
+package main
+
+import (
+	"archive/tar"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bazelbuild/buildtools/build"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+)
+
+var nativeClockInputs = []struct{ name, variable string }{
+	{"bazel", "NATIVE_CLOCK_BAZEL"},
+	{"buildozer", outputBaseBuildozer},
+	{"buildifier", outputBaseBuildifier},
+	{"the fixture", "NATIVE_CLOCK_FIXTURE"},
+	{"the compatibility patch", "NATIVE_CLOCK_COMPATIBILITY"},
+	{"the repository cache", "NATIVE_CLOCK_REPOSITORY_CACHE"},
+	{"the Go SDK", "NATIVE_CLOCK_GO_SDK"},
+	{"the Go modules", "NATIVE_CLOCK_GO_MODULES"},
+}
+
+const (
+	nativeClockControl    = "NATIVE_CLOCK_CONTROL"
+	nativeClockCarriedOut = "NATIVE_CLOCK_CARRIED_OUT"
+	nativeClockResultsOut = "NATIVE_CLOCK_RESULTS_OUT"
+	nativeClockCarried    = "NATIVE_CLOCK_CARRIED"
+	nativeClockResults    = "NATIVE_CLOCK_RESULTS"
+	nativeClockTargets    = "NATIVE_CLOCK_TARGETS"
+	nativeClockLeftOut    = "NATIVE_CLOCK_LEFT_OUT"
+	nativeClockTagged     = "NATIVE_CLOCK_TAGGED"
+	nativeClockPatch      = "NATIVE_CLOCK_COMPATIBILITY_PATCH"
+	nativeClockPin        = "NATIVE_CLOCK_PIN"
+	nativeClockPinFiles   = "NATIVE_CLOCK_PIN_FILES"
+	nativeClockRepository = "@native_clock_carried"
+	nativeClockModel      = "packages/envoy/internal/dispatch/model"
+)
+
+var (
+	nativeClockOld    = []string{"packages/envoy/internal/clock", "packages/envoy/internal/clock/clocktest", "packages/envoy/internal/testwait", "packages/envoy/internal/logtest"}
+	nativeClockMoved  = []string{"internal/clock", "internal/clock/clocktest", "internal/testkit/testwait", "internal/testkit/logtest"}
+	nativeClockStages = []string{"source", "root-module", "clock-move"}
+)
+
+type nativeClockCommand struct {
+	Exit   int    `json:"exit"`
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+}
+
+type nativeClockResult struct {
+	Gazelle    map[string]nativeClockCommand `json:"gazelle"`
+	ModTidy    nativeClockCommand            `json:"mod_tidy"`
+	Rules      map[string]map[string]string  `json:"rules"`
+	Targets    []string                      `json:"targets"`
+	LeftOut    []string                      `json:"left_out"`
+	Derivation string                        `json:"derivation"`
+}
+
+// TestNativeClockCarry is NativeClockCarry, the build action of
+// //tools/moves/cmd/legion-carry:native_clock_carried (tools/moves/README.md, "Native clock proof"). On
+// the whole tree of cybermonklabs/legion#6877's head with its compatibility patch, with that tree's own
+// Bazel, which reads no network, the built CLI applies the root-module map and the move of the clock
+// closure. The action writes the trees it made and what that tree's own module graph says of them; the
+// small tests below read both.
+func TestNativeClockCarry(t *testing.T) {
+	runfiles, missing := map[string]string{}, []string{}
+	for _, input := range nativeClockInputs {
+		if value := os.Getenv(input.variable); value != "" && os.Getenv("TEST_SRCDIR") != "" {
+			runfiles[input.name] = filepath.Join(os.Getenv("TEST_SRCDIR"), value)
+		} else {
+			missing = append(missing, input.name)
+		}
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		missing = append(missing, "git")
+	}
+	if len(runfiles) == 0 && os.Getenv(nativeClockControl) == "" {
+		t.Skip("the action of //tools/moves/cmd/legion-carry:native_clock_carried runs this test, with its Bazel, fixture, compatibility patch, repository cache, Go SDK and modules, buildozer and buildifier")
+	}
+	carryOut, resultsOut := os.Getenv(nativeClockCarriedOut), os.Getenv(nativeClockResultsOut)
+	if carryOut == "" {
+		missing = append(missing, "the carried fixture's output")
+	}
+	if resultsOut == "" {
+		missing = append(missing, "the results' output")
+	}
+	for _, name := range missing {
+		t.Errorf("native clock requires %s", name)
+	}
+	if len(missing) > 0 || os.Getenv(nativeClockControl) != "" {
+		t.FailNow()
+	}
+	const cpus = "4"
+	start := time.Now()
+	logStage := func(name string) {
+		t.Logf("%s: %s after the carry's start", name, time.Since(start).Round(time.Second))
+	}
+
+	work := t.TempDir()
+	t.Cleanup(func() { nativeClockWritable(t, filepath.Join(work, "go-mod-cache")) })
+	declaredCache := filepath.Join(filepath.Dir(runfiles["the repository cache"]), "repository-cache")
+	sdk := filepath.Join(declaredCache, strings.TrimSpace(testrepo.Read(t, filepath.Dir(runfiles["the Go SDK"]), filepath.Base(runfiles["the Go SDK"]))))
+	if err := sealedbazel.Unpack(sdk, filepath.Join(work, "go-sdk")); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(work, "fixture")
+	if err := sealedbazel.Unpack(runfiles["the fixture"], fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(work, "go-sdk", "go", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GOROOT", "")
+	moduleTree := filepath.Join(filepath.Dir(runfiles["the Go modules"]), "modules")
+	cache := sealedbazel.Setup(t, work, sealedbazel.Inputs{
+		Bazel: runfiles["bazel"], Buildozer: runfiles["buildozer"], Buildifier: runfiles["buildifier"],
+		RepositoryCache: runfiles["the repository cache"], Modules: moduleTree, CPUs: cpus,
+	})
+	modules := "file://" + moduleTree
+	t.Setenv(bazelGraphSource, filepath.Join(fixture, "fixture.git"))
+	for name, value := range map[string]string{"GOPROXY": modules, "GOSUMDB": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
+		"GOFLAGS": "-modcacherw -p=" + cpus, "GOMAXPROCS": cpus, "GOMODCACHE": filepath.Join(work, "go-mod-cache"), "GOCACHE": filepath.Join(work, "go-cache")} {
+		t.Setenv(name, value)
+	}
+	cached := sealedbazel.Cached(t, cache)
+
+	c := newNative(t)
+	code, backend, stderr := c.bazel("info", "release", "repository_cache")
+	if code != 0 {
+		t.Fatalf("bazel info release repository_cache in the fixture: exit %d\n%s", code, tail(stderr))
+	}
+	pinned := strings.TrimSpace(testrepo.Read(t, c.dir, ".bazelversion"))
+	if !slices.Contains(strings.Split(backend, "\n"), "release: release "+pinned) {
+		t.Fatalf("the declared Bazel is not the fixture's .bazelversion %s:\n%s", pinned, backend)
+	}
+	if !strings.Contains(backend, "repository_cache: "+cache+"\n") {
+		t.Fatalf("the nested Bazel's repository cache is not the declared one, %s:\n%s", cache, backend)
+	}
+	if got := testrepo.Git(t, c.dir, "rev-parse", "HEAD", "HEAD^{tree}"); got != bazelGraph+"\nc087f3433b31a19255e02bfdd625106ca2c80292" {
+		t.Fatalf("fixture is not the complete pinned tree: %s", got)
+	}
+	patch, err := os.ReadFile(runfiles["the compatibility patch"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(patch) > 0 {
+		if code, stdout, stderr := nativeRun(c.dir, "git", "apply", "--index", runfiles["the compatibility patch"]); code != 0 {
+			t.Fatalf("git apply the compatibility patch: exit %d\n%s%s", code, stdout, stderr)
+		}
+		testrepo.Commit(t, c.dir, nil, nil, "compatibility patch")
+	}
+
+	result := nativeClockResult{Gazelle: map[string]nativeClockCommand{}, Rules: map[string]map[string]string{}}
+	gazelle := func(stage string) {
+		code, stdout, stderr := c.bazel("run", "//:gazelle", "--", "-mode=diff")
+		result.Gazelle[stage] = nativeClockCommand{Exit: code, Stdout: stdout, Stderr: tail(stderr)}
+		logStage("Gazelle's diff at the " + stage + " stage")
+	}
+	rules := func(stage string, pkgs ...string) {
+		printed := map[string]string{}
+		for _, pkg := range pkgs {
+			printed[pkg] = c.print(t, "//"+pkg+":all", "kind name visibility")
+		}
+		result.Rules[stage] = printed
+	}
+	gazelle("source")
+
+	root := c.rootModule(t, false)
+	prepared := testrepo.Git(t, c.dir, "rev-parse", "HEAD")
+	diffPath := manifest.RegistryDir + "/" + root.ID + "/" + root.Patches[0]
+	code, diff, stderr := nativeRun(c.dir, "git", "show", prepared+":"+diffPath)
+	if code != 0 {
+		t.Fatalf("read the recorded configuration diff: exit %d\n%s", code, stderr)
+	}
+	testrepo.Git(t, c.dir, "reset", "-q", "--hard", prepared+"^")
+	c.commitMap(t, root, map[string]string{diffPath: diff}, "composed root-module map")
+	sealedCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, root.ID)
+	rootOutput := testrepo.Commit(t, c.dir, nil, nil, "root module (legion-carry apply)")
+	if code, stat, stderr := nativeRun(c.dir, "git", "diff", "--stat", "--exit-code", prepared, rootOutput, "--", ".", ":(exclude)"+manifest.RegistryDir); code != 0 {
+		t.Fatalf("the composed CLI root differs from the kind output plus its recorded diff: exit %d\n%s%s", code, stat, stderr)
+	}
+	gazelle("root-module")
+	rules("base", append(slices.Clone(nativeClockOld), nativeClockModel)...)
+
+	m := manifest.Manifest{ID: "20261208160000-clock-closure", Kind: manifest.FileRename,
+		Sources: []string{nativeClockOld[0], nativeClockOld[2], nativeClockOld[3]}, Destinations: []string{nativeClockMoved[0], nativeClockMoved[2], nativeClockMoved[3]},
+		Reads: []string{"**/*.go"}, NonGoTargets: []string{"**/BUILD.bazel", "**/*.bzl"},
+		Writes: []string{"**/*.go", "**/BUILD.bazel", "**/*.bzl"}, BazelFormat: true}
+	c.commitMap(t, m, nil, "clock closure map")
+	base := testrepo.Git(t, c.dir, "rev-parse", "HEAD")
+	sealedCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, m.ID)
+	head := testrepo.Commit(t, c.dir, nil, nil, "clock closure output")
+	added, deleted := 0, 0
+	for line := range strings.Lines(testrepo.Git(t, c.dir, "diff", "--name-status", "--no-renames", base, head)) {
+		status, path, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		var roots []string
+		switch status {
+		case "A":
+			added++
+			roots = m.Destinations
+		case "D":
+			deleted++
+			roots = m.Sources
+		default:
+			continue
+		}
+		if !slices.ContainsFunc(roots, func(root string) bool { return strings.HasPrefix(path, root+"/") }) {
+			t.Errorf("clock map added or deleted a path outside its three roots: %s", line)
+		}
+	}
+	if added == 0 || deleted == 0 {
+		t.Fatal("clock map did not move the three roots")
+	}
+	for _, file := range strings.Fields(testrepo.Git(t, c.dir, "diff", "--name-only", "--no-renames", "--diff-filter=M", base, head, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl")) {
+		for line := range strings.Lines(testrepo.Git(t, c.dir, "diff", "-U0", base, head, "--", file)) {
+			if (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")) && !strings.HasPrefix(line, "+++") && !strings.HasPrefix(line, "---") && strings.Contains(line, "visibility") {
+				t.Errorf("visibility changed outside moved packages: %s: %s", file, line)
+			}
+		}
+	}
+	gazelle("clock-move")
+	rules("head", append(slices.Clone(nativeClockMoved), nativeClockModel)...)
+
+	code, _, stderr = c.bazel("mod", "tidy")
+	result.ModTidy = nativeClockCommand{Exit: code, Stdout: testrepo.Git(t, c.dir, "diff", "--", ":(glob)MODULE.bazel", ":(glob)**/*.MODULE.bazel"), Stderr: tail(stderr)}
+	testrepo.Git(t, c.dir, "restore", "--source="+head, "--worktree", "--", ".")
+	logStage("bazel mod tidy has run")
+
+	if result.Targets, err = nativeClockDerive(t, c, base, head); err != nil {
+		result.Derivation = err.Error()
+	} else if result.LeftOut, err = nativeClockLeavesOut(c.dir, result.Targets); err != nil {
+		result.Derivation = "the go_test_parts the build test leaves out: " + err.Error()
+	}
+	logStage("the Go targets the move reaches are derived")
+
+	for _, pkg := range nativeClockMoved {
+		if err := os.Remove(filepath.Join(c.dir, pkg, "BUILD.bazel")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, stdout, stderr := c.bazel(append([]string{"run", "//:gazelle", "--"}, nativeClockMoved...)...); code != 0 {
+		t.Fatalf("bazel run //:gazelle of the moved packages: exit %d\n%s\n%s", code, stdout, tail(stderr))
+	}
+	rules("fresh", nativeClockMoved...)
+	testrepo.Git(t, c.dir, append([]string{"restore", "--source=" + head, "--worktree", "--"}, nativeClockBuildFiles(nativeClockMoved)...)...)
+	logStage("fresh Gazelle has named the moved packages")
+
+	nativeClockWriteCarried(t, c, base, head, carryOut)
+	data, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeClockWrite(t, resultsOut, append(data, '\n'))
+	nativeClockRequireNoDownload(t, cache, cached)
+}
+
+func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]string, error) {
+	t.Helper()
+	dirs, err := nativeClockReverseDepPackages(c, nativeClockMoved)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range strings.Fields(testrepo.Git(t, c.dir, "diff", "--name-only", "--no-renames", base, head, "--", "*.go")) {
+		dir := filepath.ToSlash(filepath.Dir(file))
+		if info, err := os.Stat(filepath.Join(c.dir, dir)); err == nil && info.IsDir() {
+			dirs[dir] = true
+		} else if !os.IsNotExist(err) {
+			t.Fatalf("changed Go directory %s: %v", dir, err)
+		}
+	}
+	var importers []string
+	for dir := range dirs {
+		if !slices.Contains(nativeClockMoved, dir) {
+			importers = append(importers, dir)
+		}
+	}
+	if len(importers) == 0 {
+		return nil, errors.New("incomplete derivation: the native query found no importer package of the moved packages")
+	}
+	slices.Sort(importers)
+	var targets []string
+	for _, group := range []struct {
+		name           string
+		pkgs           []string
+		baseline       int
+		requireTargets bool
+	}{
+		{"moved-and-model", append(slices.Clone(nativeClockMoved), nativeClockModel), 10, true},
+		{"importers", importers, 300, false},
+	} {
+		out, err := nativeClockQuery(c, `kind("go_(library|test|binary) rule", set(`+strings.Join(nativeClockPatterns(group.pkgs), " ")+"))", "--output=label")
+		if err != nil {
+			return nil, err
+		}
+		found := strings.Fields(out)
+		if len(found) == 0 {
+			return nil, errors.New("incomplete derivation: the native query gave " + group.name + " no Go target")
+		}
+		byPackage := map[string]int{}
+		for _, label := range found {
+			pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+			byPackage[pkg]++
+		}
+		for _, pkg := range group.pkgs {
+			if group.requireTargets && byPackage[pkg] == 0 {
+				return nil, errors.New("incomplete derivation: " + pkg + " has no Go target")
+			}
+		}
+		t.Logf("%s: the carried tree derives %d Go targets of %d packages (the frozen clock proof's baseline: %d)", group.name, len(found), len(group.pkgs), group.baseline)
+		targets = append(targets, found...)
+	}
+	slices.Sort(targets)
+	return slices.Compact(targets), nil
+}
+
+// nativeClockPartRun names the attributes of a go_test_part call that leave its compile as its base's:
+// a part compiles its base's srcs, embed, embedsrcs and deps again with the base's gc_goopts, unless it
+// gives its own (the carried tree's bazel/go/defs.bzl, go_test_part and _PART_INHERITS), so building
+// the base checks what the part compiles. A part that sets any other attribute, such as gc_goopts or
+// gotags, compiles something of its own.
+var nativeClockPartRun = []string{"name", "of", "args", "data", "env", "env_inherit", "tags", "size", "timeout", "flaky", "shard_count", "deadline", "visibility", "testonly"}
+
+// nativeClockPartTakes names the attributes of a base that its parts compile with too. A base that
+// sets any other attribute, such as gotags, compiles differently from its parts.
+var nativeClockPartTakes = append([]string{"srcs", "embed", "embedsrcs", "deps", "gc_goopts", "x_defs"}, nativeClockPartRun...)
+
+// nativeClockLeavesOut gives the go_test_parts among targets that native_clock_build_test leaves out:
+// each part whose call in its package's BUILD.bazel under dir sets only nativeClockPartRun attributes,
+// whose base, of, is one of targets, which the build test builds, and whose base's call there sets
+// only nativeClockPartTakes attributes.
+func nativeClockLeavesOut(dir string, targets []string) ([]string, error) {
+	packages := map[string]bool{}
+	for _, target := range targets {
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(target, "//"), ":")
+		packages[pkg] = true
+	}
+	setsOnly := func(rule *build.Rule, attrs []string) bool {
+		return rule != nil && !slices.ContainsFunc(rule.Call.List, func(arg build.Expr) bool {
+			assign, ok := arg.(*build.AssignExpr)
+			if !ok {
+				return true
+			}
+			attr, ok := assign.LHS.(*build.Ident)
+			return !ok || !slices.Contains(attrs, attr.Name)
+		})
+	}
+	var left []string
+	for _, pkg := range slices.Sorted(maps.Keys(packages)) {
+		file := filepath.Join(dir, pkg, "BUILD.bazel")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		f, err := build.ParseBuild(file, data)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range f.Rules("go_test_part") {
+			of := strings.TrimPrefix(part.AttrString("of"), ":")
+			label, base := "//"+pkg+":"+part.Name(), "//"+pkg+":"+of
+			if slices.Contains(targets, label) && slices.Contains(targets, base) && setsOnly(part, nativeClockPartRun) && setsOnly(f.RuleNamed(of), nativeClockPartTakes) {
+				left = append(left, label)
+			}
+		}
+	}
+	slices.Sort(left)
+	return left, nil
+}
+
+// native_clock_build_test leaves out a go_test_part only where it compiles its base's archive again: a
+// part that sets only run attributes, whose base the build test builds and sets no compile attribute
+// that its parts do not take. A part with gc_goopts or gotags of its own, a part of a base that sets
+// gotags, and a part whose base is not built are built.
+func TestNativeClockLeftOutParts(t *testing.T) {
+	dir := t.TempDir()
+	testrepo.Write(t, dir, map[string]string{"pkg/BUILD.bazel": `go_test(name = "pkg_test", srcs = ["a_test.go"], embed = [":pkg"], deps = ["//dep"], gc_goopts = ["-N"], size = "small")
+
+go_test(name = "tagged_test", srcs = ["b_test.go"], gotags = ["integration"])
+
+go_test(name = "unbuilt_test", srcs = ["c_test.go"])
+
+go_test_part(name = "runs", of = "pkg_test", args = ["-test.run", "^TestA$"], data = ["//:tree"], env = {"A": "1"}, tags = ["exclusive"])
+
+go_test_part(name = "noinline", of = "pkg_test", args = ["-test.run", "^TestB$"], gc_goopts = ["-l"])
+
+go_test_part(name = "own_tags", of = "pkg_test", args = ["-test.run", "^TestC$"], gotags = ["slow"])
+
+go_test_part(name = "of_tagged", of = "tagged_test", args = ["-test.run", "^TestD$"])
+
+go_test_part(name = "other_base", of = "unbuilt_test", args = ["-test.run", "^TestE$"])
+
+go_test_part(name = "not_reached", of = "pkg_test", args = ["-test.run", "^TestF$"])
+`})
+	targets := []string{"//pkg:noinline", "//pkg:of_tagged", "//pkg:other_base", "//pkg:own_tags", "//pkg:pkg_test", "//pkg:runs", "//pkg:tagged_test"}
+	left, err := nativeClockLeavesOut(dir, targets)
+	if err != nil || !slices.Equal(left, []string{"//pkg:runs"}) {
+		t.Fatalf("nativeClockLeavesOut = %q (%v), want only //pkg:runs: a part with gc_goopts or gotags of its own, a part of a base with gotags and a part whose base is not built are built", left, err)
+	}
+}
+
+func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
+	t.Helper()
+	if added := slices.DeleteFunc(sealedbazel.Cached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
+		t.Fatalf("the nested Bazel downloaded into its repository cache: %q", added)
+	}
+	t.Logf("the nested Bazel downloaded nothing: its repository cache holds the %d files it was given", len(cached))
+}
+
+// Without each input, NativeClockCarry fails naming it.
+func TestNativeClockPrerequisites(t *testing.T) {
+	// Under a shard, the shard's variables would shard the child too, and its shard may not hold
+	// TestNativeClockCarry.
+	dropped := func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
+	}
+	for _, input := range nativeClockInputs {
+		cmd := exec.Command(os.Args[0], "-test.run", "^TestNativeClockCarry$", "-test.v")
+		cmd.Env = append(slices.DeleteFunc(os.Environ(), dropped), "TEST_SRCDIR="+t.TempDir(), nativeClockControl+"=1", nativeClockCarriedOut+"=carried.tar", nativeClockResultsOut+"=results.json")
+		for _, other := range nativeClockInputs {
+			if other != input {
+				cmd.Env = append(cmd.Env, other.variable+"=present")
+			}
+		}
+		output, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), "native clock requires "+input.name+"\n") {
+			t.Fatalf("without %s (%s) NativeClockCarry must fail naming it: %v\n%s", input.name, input.variable, err, output)
+		}
+	}
+}
+
+func nativeClockRunfile(t *testing.T, variable string) string {
+	t.Helper()
+	value := os.Getenv(variable)
+	if value == "" || os.Getenv("TEST_SRCDIR") == "" {
+		t.Skipf("%s is not set: run //tools/moves/cmd/legion-carry:native_clock_test, which gives this test the carried fixture, the action's results and the pinned carried tree", variable)
+	}
+	return filepath.Join(os.Getenv("TEST_SRCDIR"), value)
+}
+
+// The carried fixture's trees are the pinned carried commits' (fixtures/native-clock-carried-<n>),
+// whose head main's graph builds; when the carry's output changes, the test names the first path of
+// the output that differs from the pin.
+func TestNativeClockCarriedIsPinned(t *testing.T) {
+	carried, pin, files := nativeClockRunfile(t, nativeClockCarried), nativeClockRunfile(t, nativeClockPin), nativeClockRunfile(t, nativeClockPinFiles)
+	pinned := map[string]string{}
+	for line := range strings.Lines(testrepo.Read(t, filepath.Dir(pin), filepath.Base(pin))) {
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			pinned[key] = value
+		}
+	}
+	repo := nativeClockUnpack(t, carried)
+	if got := testrepo.Git(t, repo, "rev-parse", "refs/heads/base^{tree}"); got != pinned["base_tree"] {
+		t.Errorf("the carried fixture's map commit has tree %s, not the pinned %s (commit %s's parent): pin the new output with tools/moves/cmd/legion-carry/native-clock-pin.sh", got, pinned["base_tree"], pinned["commit"])
+	}
+	if got := testrepo.Git(t, repo, "rev-parse", "refs/heads/head^{tree}"); got != pinned["head_tree"] {
+		path := nativeClockFirstDifference(testrepo.Git(t, repo, "ls-tree", "-r", "--full-tree", "refs/heads/head"), testrepo.Read(t, filepath.Dir(files), filepath.Base(files)))
+		t.Errorf("the carried fixture's output has tree %s, not the pinned %s (commit %s); they first differ at %s: pin the new output with tools/moves/cmd/legion-carry/native-clock-pin.sh", got, pinned["head_tree"], pinned["commit"], path)
+	}
+}
+
+func nativeClockFirstDifference(lsTree, lsFiles string) string {
+	entries := func(listing string, fields func([]string) string) map[string]string {
+		out := map[string]string{}
+		for line := range strings.Lines(listing) {
+			meta, path, ok := strings.Cut(strings.TrimRight(line, "\n"), "\t")
+			if ok {
+				out[path] = fields(strings.Fields(meta))
+			}
+		}
+		return out
+	}
+	tree := entries(lsTree, func(f []string) string { return f[0] + " " + f[2] })
+	files := entries(lsFiles, func(f []string) string { return f[0] + " " + f[1] })
+	var paths []string
+	for path := range tree {
+		paths = append(paths, path)
+	}
+	for path := range files {
+		if _, ok := tree[path]; !ok {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		if tree[path] != files[path] {
+			return path
+		}
+	}
+	return "no path"
+}
+
+// What the carried tree's own module graph says of it, recorded by NativeClockCarry: Gazelle's diff of
+// the whole tree is empty at each stage; bazel mod tidy changes no module file (MODULE.bazel and the
+// module files it includes; the lock it rewrites too is not compared); each moved package keeps its
+// target names, its libraries take the root's internal visibility and a fresh Gazelle run gives it the
+// same names; untouched model keeps its rules; and the targets the move reaches, and the parts among
+// them that the build test leaves out (nativeClockLeavesOut), are the ones native_clock_targets.bzl lists.
+func TestNativeClockResults(t *testing.T) {
+	results, targets := nativeClockRunfile(t, nativeClockResults), nativeClockRunfile(t, nativeClockTargets)
+	var r nativeClockResult
+	if err := json.Unmarshal([]byte(testrepo.Read(t, filepath.Dir(results), filepath.Base(results))), &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range nativeClockStages {
+		g, ok := r.Gazelle[stage]
+		if !ok {
+			t.Errorf("NativeClockCarry recorded no Gazelle run at the %s stage", stage)
+		} else if g.Exit != 0 || g.Stdout != "" {
+			t.Errorf("bazel run //:gazelle -- -mode=diff of the whole tree at the %s stage: exit %d, first change %s\n%s", stage, g.Exit, nativeClockFirstChange(g.Stdout), g.Stderr)
+		}
+	}
+	if r.ModTidy.Exit != 0 || r.ModTidy.Stdout != "" {
+		t.Errorf("bazel mod tidy of the carried tree changes its module files (MODULE.bazel and the files it includes, not the lock): exit %d, first change %s\n%s", r.ModTidy.Exit, nativeClockFirstChange(r.ModTidy.Stdout), r.ModTidy.Stderr)
+	}
+	base, head, fresh := r.Rules["base"], r.Rules["head"], r.Rules["fresh"]
+	for i, old := range nativeClockOld {
+		moved := nativeClockMoved[i]
+		names := nativeClockKindNames(base[old], "")
+		if got := nativeClockKindNames(head[moved], ""); len(names) == 0 || !slices.Equal(got, names) {
+			t.Errorf("%s's targets are %q; %s's were %q", moved, got, old, names)
+		}
+		libraries := lines(head[moved], "go_library ")
+		if len(libraries) == 0 {
+			t.Errorf("%s has no go_library", moved)
+		}
+		for _, library := range libraries {
+			if !strings.HasSuffix(library, " [//:__subpackages__]") {
+				t.Errorf("%s: %s does not have the root's internal visibility [//:__subpackages__]", moved, library)
+			}
+		}
+		if got, want := nativeClockKindNames(fresh[moved], "go_"), nativeClockKindNames(base[old], "go_"); !slices.Equal(got, want) {
+			t.Errorf("fresh Gazelle gives %s the targets %q, not %q", moved, got, want)
+		}
+	}
+	if head[nativeClockModel] != base[nativeClockModel] || !strings.Contains(head[nativeClockModel], "go_library model [//packages/envoy:__subpackages__]") {
+		t.Errorf("untouched model's rules changed:\n%s\nwere:\n%s", head[nativeClockModel], base[nativeClockModel])
+	}
+	listed := strings.Fields(testrepo.Read(t, filepath.Dir(targets), filepath.Base(targets)))
+	if r.Derivation != "" {
+		t.Errorf("the carried tree's own query could not derive the targets the move reaches: %s", r.Derivation)
+	} else if len(r.Targets) == 0 {
+		t.Error("NativeClockCarry derived no target")
+	}
+	leftOut := nativeClockRunfile(t, nativeClockLeftOut)
+	for file, pinned := range map[string]struct {
+		listed, derived []string
+	}{
+		"native_clock_targets.bzl's NATIVE_CLOCK_TARGETS":  {listed, r.Targets},
+		"native_clock_targets.bzl's NATIVE_CLOCK_LEFT_OUT": {strings.Fields(testrepo.Read(t, filepath.Dir(leftOut), filepath.Base(leftOut))), r.LeftOut},
+	} {
+		for _, target := range pinned.derived {
+			if !slices.Contains(pinned.listed, nativeClockRepository+target) {
+				t.Errorf("NativeClockCarry derives %s%s, which %s does not list: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", nativeClockRepository, target, file)
+			}
+		}
+		for _, target := range pinned.listed {
+			if !slices.Contains(pinned.derived, strings.TrimPrefix(target, nativeClockRepository)) {
+				t.Errorf("%s lists %s, which NativeClockCarry does not derive: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", file, target)
+			}
+		}
+	}
+}
+
+// No target of the build test's closure carries no-sandbox, requires-network or local, which Bazel
+// copies into its actions (genquery :native_clock_tagged), so that build runs every carried action in
+// the sandbox with no network.
+func TestNativeClockBuildIsSandboxed(t *testing.T) {
+	tagged := nativeClockRunfile(t, nativeClockTagged)
+	for _, label := range strings.Fields(testrepo.Read(t, filepath.Dir(tagged), filepath.Base(tagged))) {
+		t.Errorf("%s, which the build test builds, is tagged no-sandbox, requires-network or local: remove the tag in native_clock_compatibility.diff and pin again", label)
+	}
+}
+
+// The compatibility patch changes no line that names a folded module's path or a carried label, no
+// module, replace or tool line of a module file, and no line of a BUILD or .bzl file that sets or
+// passes name, visibility or default_visibility; and it touches only BUILD, module, .bzl and Go files.
+func TestNativeClockCompatibilityPatch(t *testing.T) {
+	patch := nativeClockRunfile(t, nativeClockPatch)
+	for _, problem := range nativeClockPatchProblems(testrepo.Read(t, filepath.Dir(patch), filepath.Base(patch))) {
+		t.Errorf("native_clock_compatibility.diff: %s", problem)
+	}
+}
+
+var (
+	nativeClockFolded       = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
+	nativeClockCarriedLabel = regexp.MustCompile(`"(//|:)[^"]*"`)
+	nativeClockIdentity     = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
+)
+
+func nativeClockPatchProblems(diff string) []string {
+	var problems []string
+	file, kind, block := "", "", ""
+	for line := range strings.Lines(diff) {
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "@@"):
+			continue
+		case strings.HasPrefix(line, "+++ "):
+			file, block = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/"), ""
+			switch base := path.Base(file); {
+			case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl"):
+				kind = "build"
+			case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, base):
+				kind = "go-module"
+			case base == "MODULE.bazel":
+				kind = "module"
+			case strings.HasSuffix(base, ".go"):
+				kind = "go"
+			default:
+				kind = ""
+				problems = append(problems, file+" is not a BUILD, module, .bzl or Go file")
+			}
+			continue
+		case line == "" || file == "":
+			continue
+		}
+		changed, text := line[0] == '+' || line[0] == '-', strings.TrimSpace(line[1:])
+		if kind == "go-module" {
+			switch {
+			case text == ")":
+				block = ""
+			case strings.HasSuffix(text, "("):
+				block = strings.TrimSpace(strings.TrimSuffix(text, "("))
+			}
+		}
+		if !changed {
+			continue
+		}
+		switch {
+		case nativeClockFolded.MatchString(text):
+			problems = append(problems, file+" changes a line naming a folded module's path: "+text)
+		case (kind == "build" || kind == "module") && nativeClockCarriedLabel.MatchString(text):
+			problems = append(problems, file+" changes a line naming a carried label: "+text)
+		case kind == "build" && nativeClockIdentity.MatchString(text):
+			problems = append(problems, file+" changes a line that sets or passes a name or visibility: "+text)
+		case kind == "go-module" && (block == "replace" || block == "tool" || strings.HasPrefix(text, "module ") || strings.HasPrefix(text, "replace ") || strings.HasPrefix(text, "tool ")):
+			problems = append(problems, file+" changes a module, replace or tool line: "+text)
+		}
+	}
+	return problems
+}
+
+func nativeClockKindNames(printed, prefix string) []string {
+	var names []string
+	for _, line := range lines(printed, prefix) {
+		if fields := strings.Fields(line); len(fields) >= 2 {
+			names = append(names, fields[0]+" "+fields[1])
+		}
+	}
+	return names
+}
+
+func nativeClockFirstChange(diff string) string {
+	file := ""
+	for line := range strings.Lines(diff) {
+		line = strings.TrimRight(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "+++ "):
+			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
+		case strings.HasPrefix(line, "--- "):
+		case strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-"):
+			return file + ": " + line
+		}
+	}
+	return "none in the diff"
+}
+
+// The carried fixture of the same trees has the same bytes, and holds those trees as its map commit and
+// its output.
+func TestNativeClockCarriedFixture(t *testing.T) {
+	dir := testrepo.Init(t, map[string]string{"model/model.go": "package model\n", "clock/clock.go": "package clock\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	head := testrepo.Commit(t, dir, map[string]string{"internal/clock/clock.go": "package clock\n"}, []string{"clock/clock.go"}, "the move")
+	c := &nativeCheckout{dir: dir}
+	var digests []string
+	var carried string
+	for range 2 {
+		carried = filepath.Join(t.TempDir(), "carried.tar")
+		nativeClockWriteCarried(t, c, base, head, carried)
+		digests = append(digests, testrepo.Git(t, dir, "hash-object", carried))
+	}
+	if digests[0] != digests[1] {
+		t.Fatalf("two carried fixtures of the same trees differ: %s and %s", digests[0], digests[1])
+	}
+	repo := nativeClockUnpack(t, carried)
+	for ref, own := range map[string]string{"base": base, "head": head} {
+		if got, want := testrepo.Git(t, repo, "rev-parse", "refs/heads/"+ref+"^{tree}"), testrepo.Git(t, dir, "rev-parse", own+"^{tree}"); got != want {
+			t.Errorf("the carried fixture's %s has tree %s, not %s", ref, got, want)
+		}
+	}
+}
+
+func nativeClockWriteCarried(t *testing.T, c *nativeCheckout, base, head, out string) {
+	t.Helper()
+	commit := func(tree string, parents ...string) string {
+		args := []string{"-C", c.dir, "commit-tree", tree, "-m", "native clock carry"}
+		for _, p := range parents {
+			args = append(args, "-p", p)
+		}
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=native clock", "GIT_AUTHOR_EMAIL=native-clock@example.invalid", "GIT_AUTHOR_DATE=@0 +0000",
+			"GIT_COMMITTER_NAME=native clock", "GIT_COMMITTER_EMAIL=native-clock@example.invalid", "GIT_COMMITTER_DATE=@0 +0000")
+		id, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git commit-tree %s: %v", tree, err)
+		}
+		return strings.TrimSpace(string(id))
+	}
+	carriedBase := commit(base + "^{tree}")
+	carriedHead := commit(head+"^{tree}", carriedBase)
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "carried.git")
+	testrepo.Git(t, parent, "init", "-q", "--bare", "--template=", repo)
+	testrepo.Git(t, c.dir, "push", "-q", repo, carriedBase+":refs/heads/base", carriedHead+":refs/heads/head")
+	testrepo.Git(t, repo, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
+	nativeClockTar(t, parent, "carried.git", out)
+	t.Logf("the carried fixture holds the clock move's map commit %s and its output %s", carriedBase, carriedHead)
+}
+
+func nativeClockUnpack(t *testing.T, carried string) string {
+	t.Helper()
+	parent := t.TempDir()
+	if err := sealedbazel.Unpack(carried, parent); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(parent, "carried.git")
+}
+
+func nativeClockTar(t *testing.T, dir, name, out string) {
+	t.Helper()
+	file, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := tar.NewWriter(file)
+	err = filepath.WalkDir(filepath.Join(dir, name), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		header, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		header.Name, header.Uid, header.Gid, header.Uname, header.Gname = filepath.ToSlash(rel), 0, 0, "", ""
+		header.ModTime, header.AccessTime, header.ChangeTime = time.Time{}, time.Time{}, time.Time{}
+		header.Format = tar.FormatPAX
+		if d.IsDir() {
+			header.Name += "/"
+		}
+		if err := writer.WriteHeader(header); err != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		_, err = writer.Write(data)
+		return err
+	})
+	if err := errors.Join(err, writer.Close(), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nativeClockWritable(t *testing.T, dir string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o755)
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Error(err)
+	}
+}
+
+func nativeClockPatterns(pkgs []string) []string {
+	patterns := make([]string, len(pkgs))
+	for i, pkg := range pkgs {
+		patterns[i] = "//" + pkg + ":all"
+	}
+	return patterns
+}
+
+func nativeClockBuildFiles(pkgs []string) []string {
+	files := make([]string, len(pkgs))
+	for i, pkg := range pkgs {
+		files[i] = pkg + "/BUILD.bazel"
+	}
+	return files
+}
+
+func nativeClockQuery(c *nativeCheckout, expr string, flags ...string) (string, error) {
+	code, stdout, stderr := c.bazel(append([]string{"query", expr}, flags...)...)
+	if code != 0 {
+		return "", fmt.Errorf("native query %s: exit %d\n%s", expr, code, tail(stderr))
+	}
+	return stdout, nil
+}
+
+// nativeClockReverseDepPackages gives the packages of rdeps(//..., set(<pkg>:all ...), 1), read from
+// the rule inputs that a query of //... prints. rdeps would load the closure of //..., and @bun_deps
+// in it installs from the network, which the carry action does not have.
+func nativeClockReverseDepPackages(c *nativeCheckout, pkgs []string) (map[string]bool, error) {
+	out, err := nativeClockQuery(c, "//...", "--output=streamed_jsonproto", "--proto:output_rule_attrs=", "--noproto:default_values")
+	if err != nil {
+		return nil, err
+	}
+	inputs := map[string][]string{}
+	for dec := json.NewDecoder(strings.NewReader(out)); ; {
+		var target struct {
+			Rule struct {
+				Name      string   `json:"name"`
+				RuleInput []string `json:"ruleInput"`
+			} `json:"rule"`
+		}
+		if err := dec.Decode(&target); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("native query //...: %w", err)
+		}
+		inputs[target.Rule.Name] = target.Rule.RuleInput
+	}
+	pkgOf := func(label string) string {
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+		return pkg
+	}
+	moved := map[string]bool{}
+	for name := range inputs {
+		if slices.Contains(pkgs, pkgOf(name)) {
+			moved[name] = true
+		}
+	}
+	dirs := map[string]bool{}
+	for name, deps := range inputs {
+		if moved[name] || slices.ContainsFunc(deps, func(dep string) bool { return moved[dep] }) {
+			dirs[pkgOf(name)] = true
+		}
+	}
+	return dirs, nil
+}
+
+func nativeClockWrite(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
