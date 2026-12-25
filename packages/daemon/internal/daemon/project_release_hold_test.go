@@ -40,8 +40,8 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	pods.mu.Lock()
 	deleted := slices.Clone(pods.deleted)
 	pods.mu.Unlock()
-	if !slices.Equal(deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release deleted the pods of %v, want LEGION-208's", deleted)
+	if !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+		t.Fatalf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 	}
 	var holding bool
 	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from pod_holds where project = 'legion' and issue = 'LEGION-208' and not ended)`).

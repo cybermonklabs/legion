@@ -37,8 +37,8 @@ func TestProjectReleaseWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *te
 	if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209"); line.Outcome != api.ReleaseDeleted {
 		t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 	}
-	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
-		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
+	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-209"}) {
+		t.Errorf("the release deleted the Sandboxes %v, want LEGION-209's pod", deleted)
 	}
 }
 
@@ -86,8 +86,8 @@ func TestProjectReleaseHoldsAPodWhileARoleReportsBackgroundWork(t *testing.T) {
 			if line.Outcome != api.ReleaseDeleted {
 				t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 			}
-			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
-				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
+			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+				t.Errorf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 			}
 		})
 	}

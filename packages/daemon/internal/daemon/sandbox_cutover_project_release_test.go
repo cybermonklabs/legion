@@ -30,10 +30,10 @@ type cutoverReleasePods struct {
 	beforeDelete func(context.Context) error
 }
 
-func (p *cutoverReleasePods) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+func (p *cutoverReleasePods) SuspendIssueSandbox(ctx context.Context, name, issue, tree string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	var allowed bool
-	err := p.releasePods.SuspendIssue(ctx, issue, tree, func(ctx context.Context) (bool, error) {
+	err := p.releasePods.SuspendIssueSandbox(ctx, name, issue, tree, func(ctx context.Context) (bool, error) {
 		ok, err := authorize(ctx)
 		if err != nil || !ok {
 			return ok, err
