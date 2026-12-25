@@ -32,6 +32,7 @@ structure PersonAsk where
 
 inductive StopActor where
   | person (id : Nat) | controller | managingArchitect (id : Nat)
+  | architect (id : Nat)
   deriving DecidableEq, Repr
 
 structure IssueCustody where
@@ -44,6 +45,7 @@ def IssueCustody.authorizesStop (c : IssueCustody) : StopActor → Prop
   | .person id => id = c.person
   | .controller => True
   | .managingArchitect id => c.managingArchitect = some id
+  | .architect id => id = c.architect
 
 structure StopReceipt where
   stopped : EscalationKey

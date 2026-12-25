@@ -40,12 +40,18 @@ private def mixed : State := {
     dispatch := {
       issues := put (put (put (fun _ => none) 0 (some baseIssue)) 1 (some childIssue)) 2 (some baseIssue)
       parents := put (fun _ => none) 1 (some 0) }
-    daemon := { slots := [0, 2], attempts := put (fun _ => none) 2 (some ⟨⟨2, 0⟩, .worker, .running⟩) } } }
+    daemon := {
+      slots := [0, 2]
+      attempts := put (put (fun _ => none) 2 (some ⟨⟨2, 0⟩, .worker, .running⟩))
+        0 (some ⟨rootKey, .architect, .running⟩)
+      architectAuthority := put (fun _ => none) rootKey (some 0) } } }
 private def parentKey : ParentDutyKey := ⟨rootKey, childKey, .childOverdue, 0⟩
 private def notice : ParentDuty := ⟨4, 8⟩
 private def queued : State := { mixed with pending := put mixed.pending parentKey (some notice) }
 private def committed : State := { queued with owed := put queued.owed parentKey (some notice) }
-private def decided : State := { committed with decisions := put committed.decisions parentKey (some (.waitUntil 9)) }
+private def response : ParentChoice := ⟨0, 0, 0, .waitUntil 9⟩
+private def choice : State := { committed with parentChoices := put committed.parentChoices parentKey (some response) }
+private def decided : State := { choice with decisions := put choice.decisions parentKey (some (.waitUntil 9)) }
 private def rearmed : ParentDutyKey := { parentKey with episode := 1 }
 private def later : State := { decided with pending := put decided.pending rearmed (some ⟨9, 13⟩) }
 
@@ -59,13 +65,16 @@ theorem parentDutyMixedHolderAndRearms :
     mixed.world.blocked 2 = false ∧
     Step mixed .daemon (.enqueue parentKey) queued ∧
     Step queued .dispatch (.commit parentKey) committed ∧
-    Step committed .agent (.decide parentKey) decided ∧
+    Step committed .agent (.decide parentKey) choice ∧
+    Step choice .dispatch (.commitParentChoice parentKey) decided ∧
     Step decided .daemon (.engine .reboot) decided ∧
     Step decided .daemon (.enqueue rearmed) later ∧
     later.pending rearmed = some ⟨9, 13⟩ := by
   refine ⟨rfl, .overdueChild mixed parentKey 0 4 4 8 rfl (currentMixed 0) rfl (by decide) (by decide)
     (Or.inl rfl) rfl, .commitDuty queued parentKey notice rfl (currentMixed 0) rfl rfl,
-    .parentDecides committed parentKey notice 0 baseIssue (.waitUntil 9) rfl (currentMixed 0) rfl rfl rfl,
+    .parentDecides committed parentKey notice baseIssue response rfl (currentMixed 0) rfl rfl rfl ⟨rfl, rfl⟩ rfl,
+    .commitParentChoice choice parentKey response baseIssue rfl (currentMixed 0) rfl rfl rfl ⟨rfl, rfl⟩
+      rfl rfl (by decide),
     .engine decided .daemon .reboot mixed.world (.reboot _) rfl,
     .overdueChild decided rearmed 0 9 4 13 rfl (currentMixed 1) rfl (by decide) (by decide) ?_ rfl, rfl⟩
   exact Or.inr ⟨0, 9, rfl, rfl, Nat.le_refl _⟩

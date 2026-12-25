@@ -30,13 +30,11 @@ inductive TerminalCommit : TerminalRequest → World → World → Prop where
         issues := put s.dispatch.issues key.issue (some { x with
           row := x.row.edit .done true
           closed := some key }) } }
-  | stop (s : World) (key : EscalationKey) (actor : StopActor) (mode : Nat) (x : Issue)
+  | stop (s : World) (key : EscalationKey) (actor : StopActor) (mode : Nat) (session : SessionId) (x : Issue)
       (found : s.dispatch.issues key.issue = some x) (epoch : key = x.key key.issue)
-      (active : x.active) (authority : x.custody.authorizesStop actor) (currentMode : mode = x.modeEpoch) :
-      TerminalCommit (.stop key actor mode) s { s with dispatch := { s.dispatch with
-        issues := put s.dispatch.issues key.issue (some { x with
-          row := x.row.edit .backlog true
-          stopped := some ⟨key, actor, key.epoch + 1⟩ }) } }
+      (active : x.active) (authority : x.custody.authorizesStop actor) (currentMode : mode = x.modeEpoch)
+      (currentAuthority : ∀ a, actor = .architect a → s.currentArchitect key session) :
+      TerminalCommit (.stop key actor mode session) s (s.stopFamily key x actor)
 
 theorem TerminalCommit.worldMove {req : TerminalRequest} {s t : World}
     (commit : TerminalCommit req s t) : Move s .dispatch req.action t := by
@@ -46,13 +44,30 @@ theorem TerminalCommit.worldMove {req : TerminalRequest} {s t : World}
 
 theorem TerminalCommit.completed {req : TerminalRequest} {s t : World}
     (commit : TerminalCommit req s t) : req.completed t := by
-  cases commit <;> simp [TerminalRequest.completed, TerminalRequest.key, put]
+  cases commit
+  · simp [TerminalRequest.completed, TerminalRequest.key, put]
+  · simp [TerminalRequest.completed, TerminalRequest.key, World.stopFamily, Issue.withStop, put]
 
-theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor : StopActor} {mode : Nat}
-    (commit : TerminalCommit (.stop key actor mode) s t) :
+theorem TerminalCommit.wasReady {req : TerminalRequest} {s t : World}
+    (commit : TerminalCommit req s t) : req.ready s := by
+  cases commit
+  · exact ⟨_, by assumption, by assumption, by assumption, by assumption, by assumption,
+      by assumption, by assumption, by assumption⟩
+  · exact ⟨_, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩
+
+theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor : StopActor}
+    {mode session : Nat} (commit : TerminalCommit (.stop key actor mode session) s t) :
     ∃ x, t.dispatch.issues key.issue = some x ∧ x.stopped = some ⟨key, actor, key.epoch + 1⟩ := by
   cases commit
-  simp [put]
+  simp [World.stopFamily, Issue.withStop, put]
+
+theorem TerminalCommit.stopAlsoStopsChild {s t : World} {key : EscalationKey} {actor : StopActor}
+    {mode session : Nat} (commit : TerminalCommit (.stop key actor mode session) s t)
+    (i : IssueId) (child : Issue) (different : i ≠ key.issue) (linked : s.dispatch.parents i = some key.issue)
+    (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
+    t.dispatch.issues i = some (child.withStop (child.key i) actor) := by
+  cases commit
+  exact World.stopFamilyCommitsChild _ _ _ _ _ _ different linked found openChild
 
 theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.ready s) :
     ∃ t, TerminalCommit req s t := by
@@ -60,9 +75,9 @@ theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.rea
   | close key actor mode authority =>
     obtain ⟨x, found, epoch, active, custody, basis, stepless, currentMode, currentAuthority⟩ := ready
     exact ⟨_, .close s key actor mode authority x found epoch active custody basis stepless currentMode currentAuthority⟩
-  | stop key actor mode =>
-    obtain ⟨x, found, epoch, active, allowed, currentMode⟩ := ready
-    exact ⟨_, .stop s key actor mode x found epoch active allowed currentMode⟩
+  | stop key actor mode session =>
+    obtain ⟨x, found, epoch, active, allowed, currentMode, currentAuthority⟩ := ready
+    exact ⟨_, .stop s key actor mode session x found epoch active allowed currentMode currentAuthority⟩
 
 inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalState → Prop where
   | engine (s : TerminalState) (owner : Part) (action : Action) (next : State)
@@ -185,6 +200,20 @@ theorem authorizedTerminalAnswerCommitsExactPayload {s t : TerminalState} {p : P
     have same : payload = req := Option.some.inj (found.symm.trans sent)
     subst payload
     exact (show ¬ req.ready s.engine.world from by assumption) ready |>.elim
+
+theorem committedTerminalAnswerWasAuthorized {s t : TerminalState} {p : Part} {id : Nat}
+    {req : TerminalRequest} (answer : TerminalStep s p (.answer id) t)
+    (sent : s.outbox id = some req) (committed : t.replies id = some .committed) :
+    req.ready s.engine.world := by
+  cases answer
+  case accept =>
+    rename_i payload _ _ _ _
+    have found : s.outbox id = some payload := by assumption
+    have same : payload = req := Option.some.inj (found.symm.trans sent)
+    subst payload
+    exact TerminalCommit.wasReady (by assumption)
+  case refuse =>
+    simp [put] at committed
 
 theorem r9A_terminalRequestAnswered (run : TerminalRun) (id n : Nat) (req : TerminalRequest)
     (sent : (run.state n).outbox id = some req) (pending : (run.state n).replies id = none)

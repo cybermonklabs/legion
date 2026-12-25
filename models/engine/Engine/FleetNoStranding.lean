@@ -138,7 +138,7 @@ theorem tracksAttemptsPreserved {s t : State} {p : Part} {e : Event} (step : Ste
     rename_i target _ _ _ _ move
     exact nonStartTracks (e := .engine (.engine (.attemptEnded target))) move tracked (fun h => h)
   case beginRelease =>
-    rename_i episode _ _ move
+    rename_i episode _ _ _ move
     exact nonStartTracks (e := .releaseBegan episode) move tracked (fun h => h)
   case finishRelease =>
     rename_i episode _ _ _ move
@@ -244,7 +244,7 @@ theorem pendingUnansweredPreserved {s t : State} {p : Part} {e : Event} (step : 
     exact updatedResultPreservesPending move target _ (fun h => h) earlier
       (handlerNotPending move (Or.inr rfl))
   case beginRelease =>
-    rename_i episode _ _ move
+    rename_i episode _ _ _ move
     exact fun id a row phase => earlier id a (fleetPendingBefore (e := .releaseBegan episode) move (fun h => h) row phase) phase
   case finishRelease =>
     rename_i episode _ _ _ move

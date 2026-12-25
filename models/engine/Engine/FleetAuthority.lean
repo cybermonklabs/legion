@@ -8,16 +8,17 @@ inductive FleetFact where
   | core (fact : Fact)
   | eligibility | occupied | grantRequests | grantReplies
   | workRequests | workReplies | finalRequests | finalReplies | refusalActs
-  | release | parentPending | parentOwed | parentRefused | parentDecisions
+  | release | parentPending | parentOwed | parentRefused | parentDecisions | parentChoices | cancelledParentChoices
+  | parentEffects
   | retry | failures | eligibleSince | capacity
-  | time | limits | starts | startOutbox | startResults | releaseActor | deliveries
+  | time | limits | starts | startOutbox | startResults | releaseActor | deliveries | releasePolicy
   | refusalDuties | refusalDecisions
 
 def FleetFact.owner : FleetFact → Part
   | .core f => f.owner
   | .eligibility | .grantReplies | .workReplies | .finalReplies | .refusalActs
-  | .parentOwed | .parentRefused | .refusalDuties => .dispatch
-  | .finalRequests | .parentDecisions | .refusalDecisions => .agent
+  | .parentOwed | .parentRefused | .parentDecisions | .cancelledParentChoices | .parentEffects | .refusalDuties => .dispatch
+  | .finalRequests | .parentChoices | .refusalDecisions => .agent
   | _ => .daemon
 
 def FleetFact.Value : FleetFact → Type
@@ -47,6 +48,10 @@ def FleetFact.Value : FleetFact → Type
   | .deliveries => Table (ParentDutyKey × SessionId) Unit
   | .refusalDuties => Table Nat RefusalDuty
   | .refusalDecisions => Table Nat RefusalDecision
+  | .releasePolicy => Bool
+  | .parentChoices => Table ParentDutyKey ParentChoice
+  | .cancelledParentChoices => Table ParentDutyKey ParentCancellation
+  | .parentEffects => Table ParentDutyKey ParentDecision
 
 def State.read (s : State) : (f : FleetFact) → f.Value
   | .core f => s.fleet.engine.world.read f
@@ -77,6 +82,10 @@ def State.read (s : State) : (f : FleetFact) → f.Value
   | .deliveries => s.deliveries
   | .refusalDuties => s.refusalDuties
   | .refusalDecisions => s.refusalDecisions
+  | .releasePolicy => s.drainReleaseStarts
+  | .parentChoices => s.fleet.engine.parentChoices
+  | .cancelledParentChoices => s.fleet.engine.cancelledChoices
+  | .parentEffects => s.fleet.engine.parentEffects
 
 private theorem baseRefusalDutyFrame {s : State} {p : Part} {e : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step s.fleet p e next) (other : p ≠ .dispatch) :

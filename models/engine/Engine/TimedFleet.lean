@@ -42,6 +42,7 @@ structure State where
   deliveries : Table (ParentDutyKey × SessionId) Unit := fun _ => none
   refusalDuties : Table Nat RefusalDuty := fun _ => none
   refusalDecisions : Table Nat RefusalDecision := fun _ => none
+  drainReleaseStarts : Bool := true
 
 inductive Event where
   | base (event : Fleet.Action) | tick
@@ -96,6 +97,19 @@ def State.pending (s : State) (id : SessionId) (ticket : StartClock) : Prop :=
 
 def State.delegatedReleaseWait (s : State) : Prop :=
   ∃ episode actor, s.fleet.release = .active episode ∧ s.releaseActor = some actor
+
+-- After the first completed release, the daemon drains eligible starts
+-- before pausing again. Attempts already sent or obsolete are not owed.
+def State.unsentStartOwed (s : State) : Prop :=
+  (∃ id ticket, s.pending id ticket ∧ s.sent id = none ∧ s.current ticket.key) ∨
+  (∃ key, s.fleet.admission.wanted key ∧ ¬ LiveOrReplacing s.fleet.engine.world key ∧
+    ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now) ∨
+  (∃ key request work, s.current key ∧ s.fleet.hasAdmittedSlot key ∧
+    s.fleet.engine.world.dispatch.work key.issue request = some work ∧ request.runEpoch = key.epoch ∧
+    s.fleet.engine.world.daemon.attempts work.worker = none)
+
+def State.canPauseForRelease (s : State) : Prop :=
+  s.drainReleaseStarts = false ∨ s.fleet.release = .ready 0 ∨ ¬ s.unsentStartOwed
 
 def State.afterFailure (s : State) (id : SessionId) (ticket : StartClock)
     (why : FailureCause) : Fleet.State :=
@@ -200,6 +214,7 @@ inductive Step : State → Part → Event → State → Prop where
       Step s .daemon (.retire id) { s with
         fleet := next, results := put s.results id (some (.obsolete s.now)) }
   | beginRelease (s : State) (episode : Nat) (actor : ReleaseActor) (next : Fleet.State)
+      (drained : s.canPauseForRelease)
       (move : Fleet.Step s.fleet .daemon (.releaseBegan episode) next) :
       Step s .daemon (.beginRelease episode) { s with fleet := next, releaseActor := some actor }
   | finishRelease (s : State) (episode : Nat) (actor : ReleaseActor) (next : Fleet.State)
@@ -455,7 +470,7 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
   case retire target clock next pending obsolete move =>
     have other : id ≠ target := by intro same; subst target; simp [put] at still
     exact ⟨before.1, still, unchanged move (Ne.symm other)⟩
-  case beginRelease _ _ _ move => exact ⟨before.1, still, unchanged move (fun h => h)⟩
+  case beginRelease _ _ _ _ move => exact ⟨before.1, still, unchanged move (fun h => h)⟩
   case finishRelease _ _ _ _ move => exact ⟨before.1, still, unchanged move (fun h => h)⟩
 
 private theorem stepTimeMonotone {s t : State} {p : Part} {e : Event} (step : Step s p e t) :
