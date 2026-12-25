@@ -310,7 +310,7 @@ with_tools_test(
         "//bazel/go:test2json",
     ],
     services = ["postgres"],
-    shard_count = 12,
+    shard_count = 24,
     tags = [
         "cpu:2",
         "resources:memory:1700",
