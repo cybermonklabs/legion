@@ -6,6 +6,7 @@ import (
 
 	internal "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 type Rig = internal.Rig
@@ -35,4 +36,15 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
+}
+
+// Principal is the principal that Dispatch and the Envoy listener read off a broker session
+// token's introspection, which a listener's successors answer names for the session that
+// replaced another.
+func Principal(answer Introspection) (string, error) {
+	caller, err := ciphertoken.SessionCaller(answer)
+	if err != nil {
+		return "", err
+	}
+	return caller.Principal(), nil
 }

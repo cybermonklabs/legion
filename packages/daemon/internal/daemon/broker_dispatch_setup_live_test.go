@@ -11,6 +11,7 @@ import (
 
 type brokerDispatchSetup struct {
 	root, binary, brokerURL, accountTokenFile string
+	listener                                  *rigListener
 	ownOrigin                                 bool
 	log                                       io.Writer
 	extra                                     []string
@@ -23,7 +24,7 @@ func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispa
 	t.Cleanup(at.Close)
 	outside := httptest.NewServer(proxy.at("outside"))
 	t.Cleanup(outside.Close)
-	listener := httptest.NewServer(http.HandlerFunc(rigListener))
+	listener := httptest.NewServer(setup.listener)
 	t.Cleanup(listener.Close)
 	github := httptest.NewServer(http.HandlerFunc(rigGitHub))
 	t.Cleanup(github.Close)
