@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -681,6 +683,148 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			t.Fatalf("the refused registration applied %#v, want nothing recorded", got[before:])
 		}
 	})
+	checkGateRegistrationDispatchReads(t)
+}
+
+func checkGateRegistrationDispatchReads(t *testing.T) {
+	t.Helper()
+	const (
+		ancestor       = "ACME-1"
+		rootIssue      = "GET /api/v2/issues/LEGION-208?exclude=artifacts"
+		ancestorIssue  = "GET /api/v2/issues/ACME-1?exclude=artifacts"
+		rootApproval   = "GET /api/v1/artifacts/" + rSpec
+		basisApproval  = "GET /api/v1/artifacts/" + pSpec
+		rootReviews    = rootApproval + "/reviews"
+		basisReviews   = basisApproval + "/reviews"
+		basisBlocks    = basisApproval + "/versions/2?blocks=true"
+		rootBlocks     = rootApproval + "/versions/4?blocks=true"
+		criteriaBlocks = "GET /api/v1/artifacts/" + rVerification + "/versions/1?blocks=true"
+		artifactList   = "GET /api/v1/issues/LEGION-208/artifacts"
+		bodyMarker     = "SYNTHETIC-TEST-CREDENTIAL-review-body"
+		invalidID      = "SYNTHETIC-TEST-CREDENTIAL-document-id"
+		invalidParent  = "SYNTHETIC-TEST-CREDENTIAL-parent-key"
+	)
+	requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
+	checks := dispatchtest.VersionBlocksFixture(t, "checks-holding-lists.json")
+	const documents = `[{"id":"` + rSpec + `","kind":"doc","primary":true,"slug":"spec","versions":[{"number":4}]},` +
+		`{"id":"` + rVerification + `","kind":"doc","role":"verification","slug":"verification-md","versions":[{"number":1}]}]`
+	for _, row := range []struct {
+		name      string
+		onBasis   bool
+		failGET   string
+		override  map[string]string
+		requests  []string
+		diagnosis []string
+	}{
+		{
+			name:     "valid parent and document IDs record the view",
+			requests: []string{rootIssue, rootApproval, ancestorIssue, basisApproval, basisBlocks, artifactList, rootBlocks, criteriaBlocks},
+		},
+		{
+			name:    "root review list fails for the requested version",
+			failGET: rootReviews,
+			override: map[string]string{rootApproval: `{"issue_key":"LEGION-208","primary":true,"slug":"spec",` +
+				`"approval":{"state":"awaiting","latest_version":5,"version":3,"by":{"kind":"user","id":"alice"},"ask_id":"ask-r5","waiting_on":"human"}}`},
+			requests:  []string{rootIssue, rootApproval, rootReviews},
+			diagnosis: []string{regexp.QuoteMeta(rootReviews), `(?i)\bversion["=: ]+4\b`, `\b503\b`},
+		},
+		{
+			name:    "basis review list fails for the requested basis version",
+			onBasis: true,
+			failGET: basisReviews,
+			override: map[string]string{basisApproval: `{"issue_key":"ACME-1","primary":true,"slug":"spec",` +
+				`"approval":{"state":"awaiting","latest_version":2,"ask_id":"ask-p2","waiting_on":"human"}}`},
+			requests:  []string{rootIssue, rootApproval, rootReviews, basisApproval, ancestorIssue, basisReviews},
+			diagnosis: []string{regexp.QuoteMeta(basisReviews), `(?i)\b(basis_?)?version["=: ]+2\b`, `\b503\b`},
+		},
+		{
+			name:      "the artifact list supplies an invalid document ID",
+			override:  map[string]string{artifactList: strings.Replace(documents, rSpec, invalidID, 1)},
+			requests:  []string{rootIssue, rootApproval, ancestorIssue, basisApproval, basisBlocks, artifactList},
+			diagnosis: []string{regexp.QuoteMeta(artifactList), `(?i)\b((artifact|document)[ _-]+(id|identifier)|UUID)\b`, `(?i)\b(invalid|malformed|not)\b`},
+		},
+		{
+			name:      "an ancestor row supplies an invalid parent key",
+			override:  map[string]string{ancestorIssue: `{"key":"ACME-1","status":"in_progress","labels":["legion"],"parent":"` + invalidParent + `"}`},
+			requests:  []string{rootIssue, rootApproval, ancestorIssue},
+			diagnosis: []string{regexp.QuoteMeta(ancestorIssue), `(?i)\bparent\b`, `(?i)\b(invalid|malformed|not)\b`},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			bodies := map[string]string{
+				rootIssue:     `{"key":"LEGION-208","status":"in_progress","last_seq":453,"parent":"ACME-1","primary_artifact_id":"` + rSpec + `"}`,
+				ancestorIssue: `{"key":"ACME-1","status":"in_progress","labels":["legion"],"primary_artifact_id":"` + pSpec + `"}`,
+				rootApproval:  `{"issue_key":"LEGION-208","primary":true,"slug":"spec","approval":{"state":"draft","latest_version":4}}`,
+				basisApproval: `{"issue_key":"ACME-1","primary":true,"slug":"spec",` +
+					`"approval":{"state":"approved","latest_version":2,"version":2,"by":{"kind":"user","id":"alice"}}}`,
+				rootReviews:    `[]`,
+				basisBlocks:    string(requirements),
+				rootBlocks:     `{"number":4,"markdown":"","blocks":[]}`,
+				criteriaBlocks: string(checks),
+				artifactList:   documents,
+			}
+			for route, body := range row.override {
+				bodies[route] = body
+			}
+			var mu sync.Mutex
+			var requests []string
+			httpServer := registrationDispatchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				request := r.Method + " " + r.URL.RequestURI()
+				mu.Lock()
+				if strings.Contains(request, invalidID) || strings.Contains(request, invalidParent) {
+					requests = append(requests, "request followed the invalid identifier")
+				} else {
+					requests = append(requests, request)
+				}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if request == row.failGET {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"upstream fixture included a credential ` + bodyMarker + `"}`))
+				} else if body, ok := bodies[request]; ok {
+					_, _ = w.Write([]byte(body))
+				} else {
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			})
+			var logged lockedLog
+			log := slog.New(slog.NewTextHandler(&logged, nil))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			h, facts, _ := newArchitectHarnessGating(t, []record.DesignStep{record.DesignStepSpec}, nil, nil, func(opts *Options) {
+				opts.Dispatch, opts.Log = client, log
+			})
+			seedTree(t, h, basisR)
+			architect := newLiveClaim(t, h, basisR, claim.RoleArchitect)
+			body := map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
+			if row.onBasis {
+				body["basisArtifactId"], body["basisVersion"], body["reason"] = pSpec, 2, "The verification checks the ancestor's requirements."
+			}
+			answer := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil)
+			for _, marker := range []string{bodyMarker, invalidID, invalidParent} {
+				assertDispatchValueOmitted(t, answer, &logged, marker)
+			}
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(gotRequests, row.requests) {
+				t.Errorf("Dispatch requests = %q, want %q", gotRequests, row.requests)
+			}
+			got := facts.recorded()
+			if row.diagnosis != nil {
+				assertRegistrationReadFailure(t, answer, &logged, append([]string{`\bregister_gate\b`}, row.diagnosis...)...)
+				if len(got) != 0 {
+					t.Errorf("the registration applied %d facts, want none", len(got))
+				}
+				return
+			}
+			if answer.Code != http.StatusOK || len(got) != 1 {
+				t.Fatalf("gate registration = %d %s with %d facts, want 200 and one fact", answer.Code, answer.Body, len(got))
+			}
+			if fact, ok := got[0].(intake.GateRegistered); !ok || fact.ViewOf != ancestor {
+				t.Errorf("registration fact = %#v, want a view on %s", got[0], ancestor)
+			}
+		})
+	}
 }
 
 func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {

@@ -201,11 +201,27 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 }
 
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
+	issue, _, err := c.IssueRowWithPath(ctx, key)
+	return issue, err
+}
+
+func (c *HTTPClient) IssueRowWithPath(ctx context.Context, key string) (Issue, string, error) {
 	var response issueResponse
-	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {
-		return Issue{}, err
+	path, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response)
+	if err != nil {
+		return Issue{}, "", err
 	}
-	return response.issue(), nil
+	return response.issue(), path, nil
+}
+
+func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue, string, error) {
+	if reader, ok := client.(interface {
+		IssueRowWithPath(context.Context, string) (Issue, string, error)
+	}); ok {
+		return reader.IssueRowWithPath(ctx, key)
+	}
+	issue, err := client.IssueRow(ctx, key)
+	return issue, "", err
 }
 
 func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
@@ -507,9 +523,13 @@ func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey 
 	}, nil)
 }
 
+func IssueArtifactsPath(key string) string {
+	return "/api/v1/issues/" + url.PathEscape(key) + "/artifacts"
+}
+
 func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, error) {
 	var response []issueArtifactResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, IssueArtifactsPath(key), nil, &response); err != nil {
 		return nil, err
 	}
 	artifacts := make([]Artifact, len(response))
@@ -854,9 +874,13 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 	return response.Message.Body, nil
 }
 
+func ArtifactPath(id string) string {
+	return "/api/v1/artifacts/" + url.PathEscape(id)
+}
+
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID)
+	path := ArtifactPath(artifactID)
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return Approval{}, err
 	}
@@ -1187,6 +1211,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	bounded, cancel := withTimeout(ctx, c.timeout)
 	defer cancel()
+	var unreadBodyStatus int
 	if method == http.MethodGet {
 		defer func() {
 			if err == nil {
@@ -1195,6 +1220,12 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 			cause := safeReadCause(err)
 			if ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded) {
 				cause = fmt.Sprintf("context deadline exceeded after %s", c.timeout)
+			}
+			if unreadBodyStatus != 0 {
+				cause = "could not read the response body: " + cause
+				if unreadBodyStatus/100 != 2 {
+					cause = readHTTPStatus(unreadBodyStatus) + ", " + cause
+				}
 			}
 			err = failedRead(path, cause, err)
 		}()
@@ -1234,6 +1265,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
+		unreadBodyStatus = response.StatusCode
 		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
 	if response.StatusCode/100 != 2 {

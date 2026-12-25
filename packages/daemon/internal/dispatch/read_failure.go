@@ -24,10 +24,17 @@ func failedRead(path, cause string, err error) error {
 	return &readFailure{path: path, cause: cause, err: err}
 }
 
+func InvalidRead(path, cause string) error {
+	return failedRead(path, cause, errors.New(cause))
+}
+
 func ReadFailureDetail(err error) string {
 	var failure *readFailure
 	if errors.As(err, &failure) {
-		return "GET " + failure.path + ": " + failure.cause
+		if failure.path != "" {
+			return "GET " + failure.path + ": " + failure.cause
+		}
+		return failure.cause
 	}
 	return safeReadCause(err)
 }
@@ -39,7 +46,9 @@ func safeReadCause(err error) string {
 	var network net.Error
 	switch {
 	case errors.As(err, &response):
-		return strings.TrimSpace(fmt.Sprintf("HTTP %d %s", response.Status, http.StatusText(response.Status)))
+		return readHTTPStatus(response.Status)
+	case errors.Is(err, ErrStoredFile):
+		return ErrStoredFile.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded.Error()
 	case errors.Is(err, context.Canceled):
@@ -59,4 +68,8 @@ func safeReadCause(err error) string {
 	default:
 		return "no further detail is available"
 	}
+}
+
+func readHTTPStatus(status int) string {
+	return strings.TrimSpace(fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)))
 }

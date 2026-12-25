@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
@@ -98,7 +99,10 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 }
 
 func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error) {
-	detail := dispatch.ReadFailureDetail(err)
+	s.refuseDispatchReadDetail(w, r, what, operation, dispatch.ReadFailureDetail(err))
+}
+
+func (s *server) refuseDispatchReadDetail(w http.ResponseWriter, r *http.Request, what, operation, detail string) {
 	s.log.WarnContext(r.Context(), "api: Dispatch read failed", "operation", operation, "read", what, "cause", detail)
 	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%s); retry %s", what, detail, operation))
 }
@@ -108,7 +112,10 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 	for parent := root.Parent; parent != nil && *parent != "" && !seen[*parent]; {
 		key := *parent
 		seen[key] = true
-		above, err := s.dispatch.IssueRow(ctx, key)
+		above, path, err := dispatch.ReadIssueRowWithPath(ctx, s.dispatch, key)
+		if err == nil {
+			err = registrationIssueReadError(above, path)
+		}
 		if err != nil {
 			return &readFailure{what: key, err: err}
 		}
@@ -118,6 +125,28 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 		parent = above.Parent
 	}
 	return nil
+}
+
+func registrationIssueReadError(issue dispatch.Issue, path string) error {
+	switch {
+	case !claim.IsIssueKey(issue.Key):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid issue key")
+	case issue.Parent != nil && *issue.Parent != "" && !claim.IsIssueKey(*issue.Parent):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid parent issue key")
+	case issue.PrimaryArtifactID != "" && !validUUID(issue.PrimaryArtifactID):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid primary artifact ID")
+	case issue.VerificationArtifactID != "" && !validUUID(issue.VerificationArtifactID):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid verification artifact ID")
+	}
+	return nil
+}
+
+func (s *server) registrationApproval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
+	approval, err := s.dispatch.Approval(ctx, artifactID)
+	if err == nil && approval.IssueKey != "" && !claim.IsIssueKey(approval.IssueKey) {
+		return dispatch.Approval{}, dispatch.InvalidRead(dispatch.ArtifactPath(artifactID), "the approval contains an invalid issue key")
+	}
+	return approval, err
 }
 
 func stepDocumentOf(step record.DesignStep, issue dispatch.Issue) string {
@@ -194,7 +223,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 
 	basisID := strings.ToLower(req.BasisArtifactID)
-	shown, err := s.dispatch.Approval(ctx, basisID)
+	shown, err := s.registrationApproval(ctx, basisID)
 	switch {
 	case dispatch.Missing(err):
 		return refuse("BASIS_NOT_ON_CHAIN", "Dispatch has no document %s, so it belongs to no issue on %s's child_of chain", basisID, root.Key)
@@ -236,7 +265,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		if id == "" {
 			continue
 		}
-		approval, err := s.dispatch.Approval(ctx, id)
+		approval, err := s.registrationApproval(ctx, id)
 		if err != nil {
 			return failed(&readFailure{what: id, err: err})
 		}
@@ -300,7 +329,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		basisReviews, err := s.dispatch.Reviews(ctx, basisID)
 		if err != nil {
-			return failed(&readFailure{what: "the reviews of " + basisID, err: err})
+			return failed(&readFailure{what: fmt.Sprintf("the reviews of %s for basis version %d", basisID, req.BasisVersion), err: err})
 		}
 		for _, review := range basisReviews {
 			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
@@ -326,7 +355,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return refuse("BASIS_NO_REQUIREMENTS", "Dispatch shows no primary document of %s, so it marks no requirement block and no root is a view on it; request a person's approval of the issue's own %s",
 				ancestor.Key, step.Document())
 		}
-		latest, err := s.dispatch.Approval(ctx, primary)
+		latest, err := s.registrationApproval(ctx, primary)
 		if err != nil {
 			return failed(&readFailure{what: primary, err: err})
 		}
@@ -367,7 +396,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 		if above.PrimaryArtifactID == "" {
 			return false, nil
 		}
-		approval, err := s.dispatch.Approval(ctx, above.PrimaryArtifactID)
+		approval, err := s.registrationApproval(ctx, above.PrimaryArtifactID)
 		if err != nil {
 			return false, &readFailure{what: above.PrimaryArtifactID, err: err}
 		}
@@ -436,6 +465,10 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	for _, artifact := range artifacts {
 		if !artifact.Document() || artifact.LatestVersion < 1 {
 			continue
+		}
+		if !validUUID(artifact.ID) {
+			return nil, nil, &readFailure{what: "the documents of " + root,
+				err: dispatch.InvalidRead(dispatch.IssueArtifactsPath(root), "the artifact listing contains an invalid document ID")}
 		}
 		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
