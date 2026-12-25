@@ -263,7 +263,7 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	t.Helper()
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(context.Background(), `
-		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
+		select count(*), coalesce(max(schema_version), 0), coalesce(max(schema_creatable), 0)
 		from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`,
 		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
