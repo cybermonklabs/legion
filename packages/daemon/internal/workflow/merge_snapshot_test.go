@@ -21,7 +21,8 @@ var rootsMerge = record.Merge{Number: waitRootNumber, Head: headOne, SHA: waitRo
 
 func mergedRowOf(key string, merge record.Merge) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: waitRepo, Number: merge.Number, Branch: claim.IssueBranch(key),
-		Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}
+		Base: merge.Base, HeadSHA: merge.Head, HeadConfirmed: merge.HeadConfirmed,
+		MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}
 }
 
 func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row record.PullRequest, snapshot record.Merge) {
@@ -69,7 +70,8 @@ func (r *waitRig) githubAnswers(issue string, merged bool, branch string, merge 
 func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 	r.t.Helper()
 	got := r.issue(key)
-	if recordMergeOf(got) != recordMergeOf(record.Issue{Merge: want}) || !got.Merge.MergedAt.Equal(want.MergedAt) {
+	if recordMergeOf(got) != recordMergeOf(record.Issue{Merge: want}) || !got.Merge.MergedAt.Equal(want.MergedAt) ||
+		got.Merge.HeadConfirmed != want.HeadConfirmed {
 		r.t.Fatalf("%s's merge snapshot %s = %+v, want %+v", key, why, got.Merge, want)
 	}
 }
@@ -103,9 +105,12 @@ func TestAMergeOnlyRecordsAHeadConfirmedAtTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, readHead, wantHead, settledHead string
+		wantConfirmed                         bool
 	}{
 		{name: "missing final head"},
-		{name: "confirmed final head", readHead: headTwo, wantHead: headTwo},
+		{name: "confirmed final head", readHead: headTwo, wantHead: headTwo, wantConfirmed: true},
+		{name: "invalid final head", readHead: "not-a-commit", wantHead: "not-a-commit"},
+		{name: "zero final head", readHead: "0000000000000000000000000000000000000000", wantHead: "0000000000000000000000000000000000000000"},
 		{name: "late settlement after a merge without a final head", settledHead: headTwo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,11 +138,13 @@ func TestAMergeOnlyRecordsAHeadConfirmedAtTheMerge(t *testing.T) {
 			if !record.IssueMerged(pr) {
 				t.Fatalf("the pull request after the merge = %+v, want merged", pr)
 			}
-			if merge := pr.MergeSnapshot(); merge.SHA != waitRootMerge || merge.Head != tc.wantHead {
-				t.Errorf("pull request merge evidence has commit %q and head %q, want commit %q and head %q", merge.SHA, merge.Head, waitRootMerge, tc.wantHead)
+			if merge := pr.MergeSnapshot(); merge.SHA != waitRootMerge || merge.Head != tc.wantHead || merge.HeadConfirmed != tc.wantConfirmed {
+				t.Errorf("pull request merge evidence = %+v, want commit %q, head %q and head confirmed %t", merge, waitRootMerge, tc.wantHead, tc.wantConfirmed)
 			}
-			if merge := rig.issue(waitRoot).Merge; merge.Number != waitRootNumber || merge.SHA != waitRootMerge || merge.Head != tc.wantHead {
-				t.Errorf("issue merge evidence = %+v, want pull request #%d with commit %q and head %q", merge, waitRootNumber, waitRootMerge, tc.wantHead)
+			if merge := rig.issue(waitRoot).Merge; merge.Number != waitRootNumber || merge.SHA != waitRootMerge ||
+				merge.Head != tc.wantHead || merge.HeadConfirmed != tc.wantConfirmed {
+				t.Errorf("issue merge evidence = %+v, want pull request #%d with commit %q, head %q and head confirmed %t",
+					merge, waitRootNumber, waitRootMerge, tc.wantHead, tc.wantConfirmed)
 			}
 		})
 	}
@@ -191,10 +198,12 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 	t.Run("from the merged row at the entry", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
-		rig.seedRetroOnRow(mergedRowOf(waitRoot, rootsMerge), noHead)
+		confirmed := rootsMerge
+		confirmed.HeadConfirmed = true
+		rig.seedRetroOnRow(mergedRowOf(waitRoot, confirmed), noHead)
 		rig.retroCompletes()
 		rig.stands(waitRoot, phase.Verifying, "testing")
-		rig.snapshotIs(waitRoot, rootsMerge, "after the entry")
+		rig.snapshotIs(waitRoot, confirmed, "after the entry")
 		rig.read(waitRoot, atHead)
 		readsAtHead(t, rig)
 	})
@@ -211,7 +220,9 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 			t.Fatalf("the stored wait before GitHub's answer = %+v, want it unread: no head to read c-before at", stored)
 		}
 		rig.githubAnswers(waitRoot, true, claim.IssueBranch(waitRoot), rootsMerge)
-		rig.snapshotIs(waitRoot, rootsMerge, "after GitHub's answer")
+		confirmed := rootsMerge
+		confirmed.HeadConfirmed = true
+		rig.snapshotIs(waitRoot, confirmed, "after GitHub's answer")
 		rig.read(waitRoot, atHead)
 		readsAtHead(t, rig)
 	})
@@ -224,6 +235,10 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 	noBase.Base = ""
 	ontoOther := rootsMerge
 	ontoOther.Base = claim.IssueBranch(other)
+	confirmed := rootsMerge
+	confirmed.HeadConfirmed = true
+	confirmedOntoOther := ontoOther
+	confirmedOntoOther.HeadConfirmed = true
 	for _, tc := range []struct {
 		name               string
 		snapshot           record.Merge
@@ -232,7 +247,7 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 		level, field, said string
 	}{
 		{name: "control: GitHub answers the pull request merged from the issue's branch into main", snapshot: noBase,
-			answer: func(*intake.MergeSnapshotRead) {}, want: rootsMerge,
+			answer: func(*intake.MergeSnapshotRead) {}, want: confirmed,
 			level: "INFO", field: "msg", said: "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request"},
 		{name: "GitHub does not answer the pull request merged", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Merged = false }, want: noBase,
@@ -244,7 +259,7 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			answer: func(*intake.MergeSnapshotRead) {}, want: record.Merge{},
 			level: "INFO", field: "msg", said: "workflow: GitHub's answer is of another pull request than the incomplete merge snapshot names now; the snapshot stays as it stands"},
 		{name: "GitHub's base is the branch of another issue's pull request", snapshot: noBase,
-			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: ontoOther,
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: confirmedOntoOther,
 			level: "INFO", field: "msg", said: "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request"},
 		{name: "GitHub answers the pull request from another issue's branch", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Branch = claim.IssueBranch(other) }, want: noBase,
@@ -255,6 +270,16 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			}, want: rootsMerge},
 		{name: "the read began at another generation", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Generation = waitGeneration - 1 }, want: noBase},
+		{name: "GitHub confirms a different head on a complete legacy snapshot", snapshot: rootsMerge,
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Head = headTwo },
+			want:   record.Merge{Number: waitRootNumber, Head: headTwo, HeadConfirmed: true, SHA: waitRootMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}},
+		{name: "GitHub confirms a recorded merge on an old unlinked branch", snapshot: rootsMerge,
+			answer: func(read *intake.MergeSnapshotRead) { read.Branch, read.Merge.Head = "fix/old-delivery", headTwo },
+			want:   record.Merge{Number: waitRootNumber, Head: headTwo, HeadConfirmed: true, SHA: waitRootMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}},
+		{name: "an unlinked branch does not confirm a head without the recorded merge commit", snapshot: rootsMerge,
+			answer: func(read *intake.MergeSnapshotRead) { read.Branch, read.Merge.SHA = "fix/old-delivery", "" }, want: rootsMerge},
+		{name: "a commit-only answer cannot confirm the old head", snapshot: rootsMerge,
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Head = "" }, want: rootsMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

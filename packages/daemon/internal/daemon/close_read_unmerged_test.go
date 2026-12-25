@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,7 +107,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			if !merged {
 				return nil
 			}
-			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, SHA: mergeA, Base: "main",
+			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, HeadConfirmed: true, SHA: mergeA, Base: "main",
 				Repo: "acme/widgets", MergedAt: since}); err != nil {
 				return err
 			}
@@ -114,7 +115,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: "b",
-				Base: "main", HeadSHA: hb, MergeSHA: mergeB, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
+				Base: "main", HeadSHA: hb, HeadConfirmed: true, MergeSHA: mergeB, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
 		}); err != nil {
 			t.Fatalf("store the plan and merges of %s: %v", issue.Key, err)
 		}
@@ -224,11 +225,12 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 				}
 				if tc.snapshot {
 					_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Repo: issue.Repo, Number: number,
-						Base: tc.base, Head: tc.head, SHA: tc.merge, MergedAt: since})
+						Base: tc.base, Head: tc.head, HeadConfirmed: true, SHA: tc.merge, MergedAt: since})
 					return err
 				}
 				if tc.linkedNumber != 0 {
-					snapshot := record.Merge{Repo: issue.Repo, Number: 11, Base: "main", Head: primaryMerge, SHA: primaryMerge, MergedAt: since}
+					snapshot := record.Merge{Repo: issue.Repo, Number: 11, Base: "main", Head: primaryMerge,
+						HeadConfirmed: !tc.sharedSnapshot, SHA: primaryMerge, MergedAt: since}
 					if tc.sharedSnapshot {
 						snapshot.Number, snapshot.Head, snapshot.SHA = number, tc.head, ""
 					}
@@ -240,7 +242,7 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 					return err
 				}
 				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number,
-					Branch: tc.branch, Base: tc.base, HeadSHA: tc.head, MergeSHA: tc.merge,
+					Branch: tc.branch, Base: tc.base, HeadSHA: tc.head, HeadConfirmed: tc.linkedNumber == 0, MergeSHA: tc.merge,
 					State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
 			}); err != nil {
 				t.Fatal(err)
@@ -287,6 +289,222 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 				if snapshot.Head != authored || snapshot.SHA != protectedMerge {
 					t.Errorf("the issue's recorded merge commit/head = %s/%s, want %s/%s", snapshot.SHA, snapshot.Head, protectedMerge, authored)
 				}
+			}
+		})
+	}
+}
+
+func TestTheCloseReadConfirmsLegacyHeadsAtTheirMerge(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	stale := repo.Commit(t, "old-tip", map[string]string{"old.txt": "old work\n"}, "A branch tip never merged")
+	authored := repo.Commit(t, "work", map[string]string{"work.txt": "work\n"}, "The final authored head")
+	unrelated := repo.Commit(t, "other", map[string]string{"other.txt": "other work\n"}, "Unrelated work")
+	squash := repo.Commit(t, "main", map[string]string{"work.txt": "work\n"}, "Squash the final work onto main")
+	replacementSquash := repo.Commit(t, "main", map[string]string{"other.txt": "other work\n"}, "Squash the replacement onto main")
+	for _, tc := range []struct {
+		name                              string
+		snapshot, linked, held            bool
+		retryMissingHead, replaceSnapshot bool
+		passedAtStaleHead                 bool
+		checkRepository                   string
+	}{
+		{name: "issue merge snapshot", snapshot: true},
+		{name: "linked pull request", linked: true},
+		{name: "both records name the same pull request", snapshot: true, linked: true},
+		{name: "a held completion equals the stale recorded head", linked: true, held: true},
+		{name: "a missing final head leaves the close unread until retry", linked: true, retryMissingHead: true},
+		{name: "a late reply cannot cover work after the issue merge is replaced", snapshot: true, replaceSnapshot: true},
+		{name: "a before-merge pass does not confirm a legacy head", snapshot: true, passedAtStaleHead: true},
+		{name: "a scoped before-merge pass does not confirm a legacy head", linked: true, passedAtStaleHead: true, checkRepository: "acme/infra"},
+		{name: "a scoped check and task coverage share one GitHub read", linked: true, checkRepository: "acme/widgets"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			const number = 19
+			pullRepo := issue.Repo
+			if tc.checkRepository != "" {
+				pullRepo = tc.checkRepository
+			}
+			branch := claim.IssueBranch(issue.Key)
+			unrelatedPass := unmergedHeadEvidence{Task: "unrelated", Head: unrelated}
+			stalePass := unmergedHeadEvidence{Task: "stale", Head: stale}
+			passed := []unmergedHeadEvidence{
+				{Task: "authored", Head: authored},
+				{Task: "protected", Head: squash},
+				unrelatedPass,
+			}
+			if tc.held {
+				stalePass.Task = "authored"
+			} else {
+				passed = append(passed, stalePass)
+			}
+			if tc.passedAtStaleHead {
+				passed = nil
+			}
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+				ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: since}
+			var tasks []record.PlanTask
+			for _, head := range passed {
+				tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation,
+					Task: head.Task, PlanVersion: 1, BlockText: "Task " + head.Task + ".", State: record.TaskWaiting})
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if len(tasks) != 0 {
+					if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+						return err
+					}
+				}
+				for _, head := range passed {
+					if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, head.Task, head.Head); err != nil {
+						return err
+					}
+				}
+				if tc.held {
+					var err error
+					branch, err = records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "authored"))
+					if err != nil {
+						return err
+					}
+					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer,
+						Claim: "held-implementer", StepTask: "authored", StepPlace: 1, HandoffCommit: stale}); err != nil {
+						return err
+					}
+				}
+				if tc.snapshot {
+					if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Repo: issue.Repo,
+						Number: number, Base: "main", Head: stale, SHA: squash, MergedAt: since}); err != nil {
+						return err
+					}
+				}
+				if !tc.linked {
+					return nil
+				}
+				if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: pullRepo, Number: number}}); err != nil {
+					return err
+				}
+				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: pullRepo, Number: number,
+					Branch: branch, Base: "main", HeadSHA: stale, MergeSHA: squash, State: record.PullRequestMerged,
+					MergedAt: since, MergedAsOwn: tc.held, Failing: []string{}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			replacement := record.Merge{Repo: issue.Repo, Number: number + 1, Base: "main",
+				Head: unrelated, HeadConfirmed: true, SHA: replacementSquash, MergedAt: since.Add(time.Minute)}
+			var lookups atomic.Int32
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet && req.URL.Path == "/repos/"+pullRepo+"/pulls/19" {
+					lookup := lookups.Add(1)
+					if tc.replaceSnapshot {
+						var written bool
+						err := store.Transact(req.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+							var err error
+							written, err = records.PutMergeSnapshot(ctx, tx, issue.Key, replacement)
+							return err
+						})
+						if err != nil || !written {
+							t.Errorf("replace the issue merge during the GitHub read = %t, %v; want the replacement recorded", written, err)
+							http.Error(w, "could not record the replacement merge", http.StatusInternalServerError)
+							return
+						}
+					}
+					head := map[string]string{"ref": branch}
+					if !tc.passedAtStaleHead && (!tc.retryMissingHead || lookup > 1) {
+						head["sha"] = authored
+					}
+					if err := json.NewEncoder(w).Encode(map[string]any{
+						"number": number, "state": "closed", "merged": true, "merged_at": since, "merge_commit_sha": squash,
+						"head": head, "base": map[string]string{"ref": "main"},
+					}); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if !repo.Handler(w, req) {
+					githubtest.Unexpected(t, w, req)
+				}
+			}})
+			handler := &outboxFactHandler{}
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			capture := closeSnapshotCapture{outboxFactHandler: handler, engine: engine}
+			results := dispatch.IssueResults{Issue: issue.Key}
+			if tc.passedAtStaleHead || tc.checkRepository != "" {
+				pullNumber := number
+				basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Repo: tc.checkRepository,
+					Commit: stale, Merged: true, PullRequest: &pullNumber}
+				results.Checks = []dispatch.CheckBlock{{
+					BlockID: "verified", When: dispatch.CheckBeforeMerge, CIRepo: tc.checkRepository, ComparedWith: []dispatch.CheckBasis{basis},
+					PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes,
+						Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsYes}}},
+				}}
+			}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: results},
+				handlers: []intake.Handler{capture},
+				now:      func() time.Time { return since.Add(time.Hour) }}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
+			row.ID = 97
+			err := runner.execute(ctx, row)
+			if tc.retryMissingHead || tc.replaceSnapshot || tc.passedAtStaleHead {
+				facts := handler.facts()
+				if err == nil || len(facts) != 1 {
+					t.Fatalf("the first close read returned %v and carried %#v, want one failed read", err, facts)
+				}
+				fact, ok := facts[0].(intake.CloseChecksRead)
+				if !ok || fact.Answer != nil || fact.Failure == "" {
+					t.Fatalf("the first close read carried %+v, want an unread close with a failure", facts[0])
+				}
+				if got := lookups.Load(); got != 1 {
+					t.Fatalf("the first close read made %d GitHub lookups, want 1", got)
+				}
+				if tc.passedAtStaleHead {
+					return
+				}
+				if tc.replaceSnapshot {
+					got := storedIssueOf(t, ctx, pool, records, issue.Key)
+					if got.Generation != issue.Generation || got.Merge != replacement {
+						t.Fatalf("after GitHub returned the old merge, generation %d has %+v, want generation %d with %+v",
+							got.Generation, got.Merge, issue.Generation, replacement)
+					}
+					return
+				}
+				row.Attempts++
+				handler = &outboxFactHandler{}
+				capture.outboxFactHandler = handler
+				runner.handlers[0] = capture
+				err = runner.execute(ctx, row)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := capturedUnmergedHeads(t, handler), []unmergedHeadEvidence{stalePass, unrelatedPass}; !slices.Equal(got, want) {
+				t.Errorf("the unmerged heads = %+v, want %+v: the final authored head and squash commit are covered", got, want)
+			}
+			switch got := lookups.Load(); {
+			case tc.retryMissingHead:
+				if got != 2 {
+					t.Errorf("the close read and retry made %d GitHub lookups, want 2", got)
+				}
+				var mergeSHA, headSHA string
+				var confirmed bool
+				err := pool.QueryRow(ctx, `select merge_sha, head_sha, head_confirmed from pull_requests
+					where issue = $1 and repo = $2 and number = $3`, issue.Key, issue.Repo, number).Scan(&mergeSHA, &headSHA, &confirmed)
+				if err != nil || mergeSHA != squash || headSHA != authored || !confirmed {
+					t.Errorf("after retry the pull request stores merge %q, head %q, confirmed=%t, error %v; want %s and confirmed head %s",
+						mergeSHA, headSHA, confirmed, err, squash, authored)
+				}
+			case tc.snapshot && tc.linked, tc.checkRepository != "":
+				if got != 1 {
+					t.Errorf("the close read made %d GitHub lookups for the same pull request, want 1", got)
+				}
+			case got == 0:
+				t.Error("the close read did not ask GitHub for the final head of acme/widgets#19")
 			}
 		})
 	}
@@ -343,7 +561,7 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 14, Branch: branch,
-				Base: "main", HeadSHA: hm, MergeSHA: merge, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}})
+				Base: "main", HeadSHA: hm, HeadConfirmed: true, MergeSHA: merge, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}})
 		}); err != nil {
 			t.Fatalf("store the plan, the implementer's completion and the merge of %s: %v", issue.Key, err)
 		}
@@ -437,7 +655,7 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 						return err
 					}
 					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: numbers[id],
-						Branch: branch, Base: "main", HeadSHA: authored[id], MergeSHA: merged[id], State: record.PullRequestMerged,
+						Branch: branch, Base: "main", HeadSHA: authored[id], HeadConfirmed: true, MergeSHA: merged[id], State: record.PullRequestMerged,
 						MergedAt: since, MergedAsOwn: true, Failing: []string{}}); err != nil {
 						return err
 					}
@@ -483,10 +701,13 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 		name, mergedHead, passedHead              string
 		request, prove, stale, personClose, close bool
 		agentDone                                 bool
+		commitFromGitHub                          bool
 	}{
 		{name: "missing passed head remains a reason", mergedHead: missing},
 		{name: "merge containing the passed head allows close", mergedHead: included, close: true},
 		{name: "protected squash commit retires the carried head and allows close", mergedHead: included, passedHead: squashed, close: true},
+		{name: "a commit-only GitHub answer keeps the final head from the merge event", mergedHead: included,
+			passedHead: included, commitFromGitHub: true, close: true},
 		{name: "a request before the read takes the unproved head", mergedHead: missing, request: true},
 		{name: "agent and controller done do not retire the head", mergedHead: missing, request: true, agentDone: true},
 		{name: "a proved head is not checked again over a squashed base", mergedHead: included, request: true, prove: true, close: true},
@@ -519,7 +740,24 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			admission.UseClock(clock)
 			handlers := []intake.Handler{engine, admission}
 			board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}}
-			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: github,
+			api := github
+			if tc.commitFromGitHub {
+				api = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+					if req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/pulls/71" {
+						pull := githubPullRequest{Number: 71, State: "closed", Merged: true,
+							MergeCommitSHA: squashed, MergedAt: entered.Add(time.Minute)}
+						pull.Head.Ref, pull.Base.Ref = claim.IssueBranch(issue.Key), "main"
+						if err := json.NewEncoder(w).Encode(pull); err != nil {
+							t.Error(err)
+						}
+						return
+					}
+					if !repo.Handler(w, req) {
+						githubtest.Unexpected(t, w, req)
+					}
+				}})
+			}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
 				dispatch: board, handlers: handlers, now: clock}
 			merge := func(event string, number int, head, commit string) {
 				t.Helper()
@@ -551,7 +789,16 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			if tc.mergedHead == included {
 				mergeCommit = squashed
 			}
+			if tc.commitFromGitHub {
+				mergeCommit = ""
+			}
 			merge("first-merge", 71, tc.mergedHead, mergeCommit)
+			if tc.commitFromGitHub {
+				snapshot := storedIssueOf(t, ctx, pool, records, issue.Key).Merge
+				if snapshot.Number != 71 || snapshot.Head != included || snapshot.SHA != "" {
+					t.Fatalf("after the merge event the snapshot = %+v, want pull request #71 at final head %s with no merge commit", snapshot, included)
+				}
+			}
 			next := issue.Generation
 			if tc.request {
 				if tc.prove {
@@ -629,6 +876,10 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			}
 			read(93, next)
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if tc.commitFromGitHub && (got.Merge.Head != included || got.Merge.SHA != squashed) {
+				t.Errorf("after GitHub supplied only the merge commit the snapshot = %+v, want final head %s and merge commit %s",
+					got.Merge, included, squashed)
+			}
 			if tc.close {
 				if tc.passedHead != "" {
 					var proved bool

@@ -87,7 +87,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: since}))
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Number: 70, Head: mergeHead, SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+		_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Number: 70, Head: mergeHead, HeadConfirmed: true, SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
 			Base: "main", Repo: "acme/widgets", MergedAt: since})
 		return err
 	}); err != nil {
@@ -217,7 +217,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		{name: "missing tokens fails ordinarily", noTokens: true, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			merge := record.Merge{Number: 70 + index, Head: mergeHead, SHA: recordedMerge, Base: "main", Repo: "acme/widgets",
+			merge := record.Merge{Number: 70 + index, Head: mergeHead, HeadConfirmed: true, SHA: recordedMerge, Base: "main", Repo: "acme/widgets",
 				MergedAt: since.Add(time.Duration(index+1) * time.Minute)}
 			if tc.recordedRepo != "" {
 				merge.Repo = tc.recordedRepo
@@ -399,7 +399,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
+			answer, err := runner.readCloseChecks(t.Context(), record.OutboxRow{}, record.Issue{Key: results.Issue, Repo: "acme/widgets",
 				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, closeHeads{})
 			if err != nil {
 				t.Fatal(err)
