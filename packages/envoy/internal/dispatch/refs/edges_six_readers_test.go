@@ -26,6 +26,8 @@ var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
 var edgeHideReaders = []string{"the server", "user alice", "user carol"}
 
+var edgeNoProjectReaders = []string{"user frank"}
+
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
 		return "the server"
@@ -63,8 +65,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			on conflict (email) do update set member_kind = excluded.member_kind`},
 		{"create the projects", `insert into projects (key, name, default_assignee) values ('EDGE', 'EDGE', 'alice'), ('HIDE', 'HIDE', 'alice')`},
 		{"make HIDE private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`},
-		{"list carol on HIDE and frank on EDGE", `insert into project_access (project_key, principal_kind, principal, added_by) values
-			('HIDE', 'person', 'carol', '{"kind":"user","id":"alice"}'), ('EDGE', 'person', 'frank', '{"kind":"user","id":"alice"}')`},
+		{"list carol on HIDE", `insert into project_access (project_key, principal_kind, principal, added_by) values ('HIDE', 'person', 'carol', '{"kind":"user","id":"alice"}')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank) values
 			('EDGE-1', 'EDGE', 1, 'The target', '{"kind":"user","id":"alice"}', 'U'),
@@ -222,7 +223,11 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 					key, len(now), len(then), blockRefProbeBefore)
 			}
 			for side, answer := range map[string][]string{"the migrated view": now, blockRefProbeBefore: then} {
-				if len(carries(answer, []edgeSource{edgePublicSource})) == 0 {
+				public := carries(answer, []edgeSource{edgePublicSource})
+				switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
+				case readsNothing && len(public) > 0:
+					t.Errorf("the edges into %s through %s, read by a restricted member on no project's list, carry a link from %s", key, side, edgePublicSource.what)
+				case !readsNothing && len(public) == 0:
 					t.Errorf("the edges into %s through %s carry no link from %s, so the comparison reads no planted link", key, side, edgePublicSource.what)
 				}
 				if carried := carries(answer, []edgeSource{edgeUnheldSource}); len(carried) > 0 {
