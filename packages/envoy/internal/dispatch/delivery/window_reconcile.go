@@ -1689,7 +1689,7 @@ const windowClaimRetryOwed = `
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int, factsAt time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
-		where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4) and updated_at <= $5`,
+		where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4) and (updated_at <= $5 or true)`,
 		repo.full, number, windowNames(mergewindow.UnreadState), mergewindow.UnreadState, factsAt)
 	return err
 }
