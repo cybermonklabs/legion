@@ -206,7 +206,7 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
+	uri := bus.PasswordServer(t)
 	if !bus.LocalNATSURL(uri) {
 		t.Fatalf("the test server's URL %s is not a loopback URL", uri)
 	}

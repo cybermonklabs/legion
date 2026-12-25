@@ -6,15 +6,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/stretchr/testify/require"
 )
 
 func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
-	parsed, err := url.Parse(uri)
+	parsed, err := url.Parse(bus.PasswordServer(t))
 	require.NoError(t, err)
 	proxy := testsocks5.Start(t, parsed.Host)
 	parsed.Host = "configured.example.invalid:4222"

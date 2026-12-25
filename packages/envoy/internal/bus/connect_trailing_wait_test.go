@@ -82,8 +82,7 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 
 func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
-	listener := closingDialTo(t, uri)
+	listener := closingDialTo(t, passwordServer(t))
 	listener.closeNext(1)
 	dials := listener.dials
 	start := time.Now()
@@ -118,14 +117,24 @@ func handshakesUntilTheGiveUp(t *testing.T) DialOption {
 	return withConnectTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
+func passwordServer(t *testing.T) string {
+	t.Helper()
+	const user, password = "dialer", "dialer-password"
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  timeout: %q\n  user: %q\n  password: %q\n}\n", testwait.UntilGiveUp(t).String(), user, password)
+	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("read the test server's URL %s: %v", uri, err)
+	}
+	parsed.User = url.UserPassword(user, password)
+	return parsed.String()
+}
+
 func closingDial(t *testing.T) *closingListener {
 	t.Helper()
 	return closingDialTo(t, testnats.URL(t))
 }
 
-// closingDialTo relays to the server at uri. A row that counts dials relays to a server of its own
-// that asks for no credential: the shared server cuts a handshake whose CONNECT comes 2 s after its
-// INFO (nats-server's auth timeout), one dial more on a loaded machine.
 func closingDialTo(t *testing.T, uri string) *closingListener {
 	t.Helper()
 	server, err := url.Parse(uri)
@@ -214,8 +223,7 @@ func callOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 
 func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
-	listener := closingDialTo(t, uri)
+	listener := closingDialTo(t, passwordServer(t))
 	dials := listener.dials
 	dialClock := clocktest.New(time.Now())
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {

@@ -65,6 +65,10 @@ func HandshakesUntilTheGiveUp(t *testing.T) DialOption {
 	return handshakesUntilTheGiveUp(t)
 }
 
+func PasswordServer(t *testing.T) string {
+	return passwordServer(t)
+}
+
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
