@@ -139,6 +139,33 @@ test("an enabled project document offers recoverable delete", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 });
 
+test("a project document offers no Delete before its toolbar answers", () => {
+  const projectNotes = { ...notes, issue_key: null, ref_key: "CORE/notes" };
+  renderHeader(false, projectNotes, documentToolbar(projectNotes.id, undefined));
+  expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+});
+
+test("a project that stops allowing Delete refuses the open confirmation", async () => {
+  const user = userEvent.setup();
+  const projectNotes = { ...notes, issue_key: null, ref_key: "CORE/notes" };
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(false);
+  const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+  const view = renderHeader(false, projectNotes, documentToolbar(projectNotes.id, true));
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /\bproject does not allow deleting\b/i
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    remove.mockRestore();
+    read.mockRestore();
+  }
+});
+
 test("an explicit false text answer keeps permanent removal", async () => {
   const user = userEvent.setup();
   renderHeader(false, notes, documentToolbar(notes.id, false));
@@ -213,6 +240,36 @@ test.each([true, false])(
   }
 );
 
+test.each([
+  { kind: "an omitted mode", failure: null, problem: /could not check/i },
+  {
+    kind: "an already marked document",
+    failure: new ApiError(410, {
+      code: "ARTIFACT_DELETED",
+      error: "Already marked before Confirm",
+    }),
+    problem: /already marked before confirm/i,
+  },
+])("Confirm with $kind refuses the delete", async ({ failure, problem }) => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(undefined);
+  if (failure !== null) read.mockRejectedValue(failure);
+  const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+  const view = renderHeader(false, notes, documentToolbar(notes.id, true));
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(problem);
+    expect(dialog).toBeVisible();
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    remove.mockRestore();
+    read.mockRestore();
+  }
+});
+
 test("cancel during the confirmation read stops a late mode answer from sending Delete", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<boolean>();
@@ -262,6 +319,39 @@ test("a keyed retry rechecks the mode before it sends another Delete", async () 
     expect(dialog).toHaveTextContent(/\bfirst request may have reached Dispatch\b/i);
   } finally {
     view.unmount();
+    remove.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test.each([
+  { mode: "recoverable", enabled: true, status: 410, code: "ARTIFACT_DELETED" },
+  { mode: "permanent", enabled: false, status: 404, code: "ARTIFACT_NOT_FOUND" },
+])("a lost $mode delete answer can finish once the text confirms it is gone", async (row) => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getArtifactDeleteMode")
+    .mockResolvedValueOnce(row.enabled)
+    .mockRejectedValue(new ApiError(row.status, { code: row.code }));
+  const remove = spyOn(api, "deleteArtifact").mockRejectedValueOnce(
+    new NetworkError("/api/v1/artifacts/notes", new Error("no answer"))
+  );
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const refresh = spyOn(client, "invalidateQueries");
+  const view = renderHeader(false, notes, documentToolbar(notes.id, row.enabled), false, client);
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument(), { timeout: 1200 });
+    expect(refresh).toHaveBeenCalledWith({ queryKey: ["artifacts", notes.issue_key] });
+  } finally {
+    view.unmount();
+    writes.clear();
+    refresh.mockRestore();
     remove.mockRestore();
     read.mockRestore();
   }

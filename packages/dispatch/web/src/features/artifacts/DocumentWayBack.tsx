@@ -16,6 +16,7 @@ import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import {
   DELETE_MODE_UNAVAILABLE,
   DeleteModeRefused,
+  type DocumentDeleteAttempt,
   type DocumentDeleteDecision,
   deleteConfirmedDocument,
   documentDeleteWrite,
@@ -148,7 +149,7 @@ interface DeletePress {
   readonly artifact: Artifact;
   readonly decision: DocumentDeleteDecision;
   readonly check: AbortController;
-  attempted: boolean;
+  readonly attempt: DocumentDeleteAttempt;
 }
 
 type DeletePrompt =
@@ -198,8 +199,7 @@ export function RemoveDocument({
     kind: documentDeleteWrite,
     detail: ({ decision }: DeletePress) => decision,
     write: (press, bounds) =>
-      deleteConfirmedDocument(press.decision, bounds, press.check.signal, () => {
-        press.attempted = true;
+      deleteConfirmedDocument(press.decision, bounds, press.attempt, () => {
         if (modeRead.current === press.check) modeRead.current = undefined;
       }),
     onMutate: () => {
@@ -208,7 +208,7 @@ export function RemoveDocument({
     },
     onError: (error, press) => {
       if (!(error instanceof DeleteModeRefused) || press.check.signal.aborted) return;
-      const prior = press.attempted ? " The first request may have reached Dispatch." : "";
+      const prior = press.attempt.attempted ? " The first request may have reached Dispatch." : "";
       setPrompt((current) => {
         const next =
           current?.kind === "confirm"
@@ -284,7 +284,7 @@ export function RemoveDocument({
           artifact,
           decision: { id: artifact.id, recoverable },
           check,
-          attempted: false,
+          attempt: { attempted: false, cancelled: check.signal },
         });
       }
     });
