@@ -52,7 +52,7 @@
 // Dispatch refuses either side of a pair whose index build store.DeferredIndexVersion defers.
 // A runner without skip support, including the event store's ClickHouse runner, refuses the line.
 //
-// In a normal run, [PlanRun] skips all of L's text where L has no recorded row and N is recorded
+// In a normal run, [PlanRun] applies every pending version, even when N is recorded
 // or selected to run. Applying N records N and the skip in one write: L's recorded identity with
 // N's applied checksum. An existing row of L stays unchanged. A failed N records no new row.
 // A run that finds N recorded and L missing records the skip again; one that finds L's skip and
