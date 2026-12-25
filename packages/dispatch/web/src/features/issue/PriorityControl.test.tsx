@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -248,9 +249,10 @@ test.each(["badge", "header"] as const)(
     try {
       expect(screen.getByText("P2", { selector: "span" }), `${variant} own priority`).toBeVisible();
       expect(screen.queryByRole("link"), `${variant} own priority has no source`).toBeNull();
-      expect(trigger(), `${variant} own priority has no description`).not.toHaveAttribute(
-        "aria-describedby"
-      );
+      expect(
+        trigger(),
+        `${variant} own priority says what a level changes`
+      ).toHaveAccessibleDescription(PRIORITY_SCHEDULING.trim());
     } finally {
       own.unmount();
     }
@@ -288,7 +290,7 @@ test.each(["badge", "header"] as const)(
       const before = inherited.container.textContent;
       const source = screen.queryByRole("link", { name: "ACME-1" });
       expect(trigger(), `${variant} inherited priority description`).toHaveAccessibleDescription(
-        "P0, from ACME-1"
+        `P0, from ACME-1. ${PRIORITY_SCHEDULING.trim()}`
       );
       await pick(inherited.user, PRIORITY, "P1");
       await waitFor(() =>
