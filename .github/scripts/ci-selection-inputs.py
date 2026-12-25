@@ -43,7 +43,6 @@ SHARED_FILES = {
     '.github/workflows/ci.yaml',
     '.github/ci-tools.yaml',
     '.github/scripts/ci-selection-inputs.py',
-    '.github/scripts/ci-build-file-reach.py',
     '.github/scripts/ci-tools.sh',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
