@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -13,7 +14,7 @@ spec.loader.exec_module(judge)
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
 ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = 'legion-place-place-1-pod-31a30d9d3f0bbdf070e59fdeb'
+TASK_SANDBOX = ISSUE_SANDBOX + '-pod-' + hashlib.sha256(b'PLACE-1\x00task-d').hexdigest()[:24]
 
 
 def process(pod, cwd):
@@ -111,17 +112,18 @@ class PlacementTest(unittest.TestCase):
                 judge.workspace_failures(data, 'b-placement')
 
     def test_cli_verdict_and_exit_status(self):
-        for control in ('b-placement', 'd-placement'):
+        for control in ('b-placement', 'd-placement', None):
             accepted = observations(control)
             collateral = observations(control)
             collateral['sandboxes'].append('unexpected-sandbox')
             missing = observations(control)
             del missing['processes']['issue']
+            reject = ['--reject', control] if control else []
             for data, status, verdict in ((accepted, 0, 'PASS'), (collateral, 1, 'FAIL'), (missing, 1, 'UNKNOWN')):
                 with self.subTest(control=control, verdict=verdict), tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / 'observations.json'
                     path.write_text(json.dumps(data))
-                    result = subprocess.run([sys.executable, '-B', str(JUDGE), str(path), '--reject', control],
+                    result = subprocess.run([sys.executable, '-B', str(JUDGE), str(path), *reject],
                                             capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                     self.assertTrue(result.stdout.startswith(verdict + ' '), result.stdout)
