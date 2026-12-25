@@ -86,6 +86,7 @@ export const migrations: readonly Migration[] = [
 export function refresh(): readonly RefreshStep[] {
   return [
     {
+      surface: "timeline",
       async prepare({ from, to }) {
         return (db, generation) => {
           db.run("DELETE FROM issue_ranks");

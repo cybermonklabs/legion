@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import { StoreUnavailableError } from "../sources/store";
 import type { MarkerRecord, ReadCut, Sources, TranscriptSpan } from "../sources/types";
 import {
   type ActivityPointCache,
@@ -15,9 +15,28 @@ import {
   publishSessionSpans,
   stageSessionSpansSql,
 } from "./session-spans";
+import {
+  announcePublished,
+  prepareSurfaces,
+  type RefreshStep,
+  readFailureCause,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+  writeSurfaces,
+} from "./surface-steps";
 import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
+export {
+  type PartialWrite,
+  type RefreshStep,
+  readFailureCause,
+  type SurfacePreparation,
+  type SurfaceStepContext,
+  surfacePreparation,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+} from "./surface-steps";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -26,19 +45,6 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-
-/** Plain words for why the writer could not read a project's stage marks. */
-export function stageMarksCause(error: unknown) {
-  if (error instanceof StoreUnavailableError) return "the store did not answer";
-  if (error instanceof StoreResponseError) {
-    if (error.clickHouseCode === 241)
-      return "the store refused the read because it ran out of memory (ClickHouse 241)";
-    return error.clickHouseCode === undefined
-      ? `the store refused the read (HTTP ${error.status})`
-      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
-  }
-  return "the store's answer could not be read";
-}
 
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
 export function stageMarksMissingDetail(project: string, since: number, cause: string) {
@@ -58,9 +64,10 @@ export interface Generation {
   publishedAt: number;
   refreshError: string | null;
 }
-export type WriteGeneration = (db: Database, generation: string) => undefined;
-export interface RefreshStep {
-  prepare(cut: ReadCut, signal: AbortSignal): Promise<WriteGeneration>;
+/** Settings a test can narrow; a deployment uses the defaults. */
+export interface RefreshOptions {
+  /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
+  surfaceBudgetMs?: number;
 }
 export interface ReadModel {
   db: Database;
@@ -87,7 +94,8 @@ export interface Model extends ReadModel {
     sources: Sources,
     range: TimeRange,
     signal: AbortSignal,
-    steps?: readonly RefreshStep[]
+    steps?: readonly RefreshStep[],
+    options?: RefreshOptions
   ): Promise<Generation>;
 }
 
@@ -354,11 +362,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     return true;
   });
 
+  // The surfaces whose writes the last publish kept, for their `published` callbacks.
+  let keptSteps: RefreshStep[] = [];
   const publish = db.transaction(function publishGeneration(
     cut: ObservedCut,
     previous: Generation | null,
     incremental: boolean,
-    apply: WriteGeneration[]
+    apply: WriteGeneration[],
+    surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
+    surfaceBudgetMs: number
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -393,6 +405,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
+    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
     return {
@@ -410,7 +423,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
-    async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = []) {
+    async refresh(
+      sources,
+      { from, to, observedAt = Date.now() },
+      signal,
+      steps = [],
+      { surfaceBudgetMs = surfaceStepBudgetMs } = {}
+    ) {
       if (refreshing) throw new Error("A refresh is already in progress.");
       refreshing = true;
       publishMs = null;
@@ -594,7 +613,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           // The view files each visit under one project, but a visit that two project reads
           // both return must not fail the publish on the markers key.
           const stored = new Set<string>();
+          // After a read finds the store not answering (past the reader's retries, about two
+          // minutes), the other projects are not read: in an outage each would wait as long.
+          let unavailable: string | null = null;
           for (const project of [...projects].sort()) {
+            const since = missing.get(project) ?? observedAt;
+            if (unavailable !== null) {
+              stageGaps.set(project, { since, cause: unavailable });
+              continue;
+            }
             const rows: MarkerRecord[] = [];
             try {
               for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
@@ -603,10 +630,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               }
             } catch (error) {
               if (signal.aborted) throw error;
-              stageGaps.set(project, {
-                since: missing.get(project) ?? observedAt,
-                cause: stageMarksCause(error),
-              });
+              const cause = readFailureCause(error);
+              stageGaps.set(project, { since, cause });
+              if (error instanceof StoreUnavailableError) unavailable = cause;
               console.error(`Activity could not read the stage marks of ${project}.`, error);
               continue;
             }
@@ -721,14 +747,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             for (const [project, { since }] of stageGaps) keep.run(project, since);
             return undefined;
           });
+        // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
         operation = "preparing surface data";
-        for (const step of steps) apply.push(await step.prepare(cut, signal));
+        const surfaces = await prepareSurfaces(db, steps, cut, signal, surfaceBudgetMs);
         signal.throwIfAborted();
         operation = "publishing the generation";
         const started = performance.now();
         let published: Generation;
         try {
-          published = publish.immediate(cut, previous, delta !== null, apply);
+          published = publish.immediate(
+            cut,
+            previous,
+            delta !== null,
+            apply,
+            surfaces,
+            surfaceBudgetMs
+          );
         } finally {
           publishMs = performance.now() - started;
         }
@@ -739,6 +773,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           console.warn(
             "Activity could not truncate the WAL after publishing: a reader was active."
           );
+        announcePublished(keptSteps, published.id);
+        keptSteps = [];
         return published;
       } catch (error) {
         writeFailure.run(refreshFailure, previous?.id ?? null);
