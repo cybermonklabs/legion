@@ -668,6 +668,25 @@ func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 			requireDeletedBy(t, database, document, "user", "alice")
 		})
 	}
+
+	t.Run("untouched legacy decisions", func(t *testing.T) {
+		issue := issueIn(t, handler, "OWED", "Untouched legacy decisions")
+		document := emptyDocument(t, handler, issue, "Notes.md")
+		seedExec(t, database, "a decisions document from before roles", `update artifacts set role = null, slug = 'decisions-md', name = 'decisions.md' where id = $1`, document.ID)
+
+		path := "/api/v2/artifacts/" + document.ID
+		marked := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+		expectRefusal(t, "mark the untouched legacy decisions document deleted", marked, http.StatusConflict, "ARTIFACT_NOT_DELETABLE", "decisions step")
+
+		writeFlagForDocumentTest(t, flag, "off")
+		removed := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+		if removed.Code != http.StatusNoContent {
+			t.Fatalf("remove the untouched legacy decisions document with the flag off: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+		}
+		expectRefusal(t, "read the permanently removed decisions document", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"),
+			http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		requireNoDeletionRow(t, database, document.ID)
+	})
 }
 
 func TestTheDeleteRefusesAFile(t *testing.T) {
