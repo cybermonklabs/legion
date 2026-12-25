@@ -22,6 +22,7 @@ func TestCheckPackage(t *testing.T) {
 	}
 	write("probe.go", "package probe; type T struct{}; func(T) M(){}; func f(){ var v T; v.M(); _ = 1+2 }")
 	write("ignored.go", "//go:build ignore\n\npackage probe; var V string = 1\n")
+	write("ignored_test.go", "//go:build ignore\n\npackage probe; var V string = 1\n")
 	got, err := checkPackage(root, dir, token.NewFileSet(), nil)
 	if err != nil {
 		t.Fatal(err)

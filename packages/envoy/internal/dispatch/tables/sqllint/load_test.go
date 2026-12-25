@@ -2,6 +2,7 @@ package sqllint
 
 import (
 	"go/token"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,6 +48,13 @@ func TestLint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	scope := map[string]bool{}
+	for _, file := range census.Files {
+		scope[path.Dir(file)] = true
+	}
+	for _, dir := range slices.Sorted(maps.Keys(scope)) {
+		t.Logf("read package %s", dir)
 	}
 
 	if census.Packages == 0 || len(census.Files) == 0 {

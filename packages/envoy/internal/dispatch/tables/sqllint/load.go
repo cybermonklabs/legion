@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites"
@@ -103,14 +104,17 @@ func checkPackage(root, dir string, fset *token.FileSet, imports types.Importer)
 	target := build.Default
 	target.GOOS = "linux"
 	match, err := target.ImportDir(filepath.Join(root, dir), 0)
+	ignored := len(slices.DeleteFunc(slices.Clone(match.IgnoredGoFiles), func(name string) bool {
+		return !tables.IsNonTestGo(name)
+	}))
 	var none *build.NoGoError
 	if errors.As(err, &none) {
-		return checkedPackage{ignored: len(match.IgnoredGoFiles)}, nil
+		return checkedPackage{ignored: ignored}, nil
 	}
 	if err != nil {
 		return checkedPackage{}, err
 	}
-	pkg := checkedPackage{ignored: len(match.IgnoredGoFiles), info: &types.Info{
+	pkg := checkedPackage{ignored: ignored, info: &types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},

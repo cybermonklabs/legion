@@ -64,7 +64,6 @@ go_test(
         ":dispatch_exports",  # keep
         "//:dispatch_architecture",  # keep
         "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/tables:all_files",  # keep
         "@dispatch_change//:context",  # keep
         "@dispatch_sql_sources_base//:base",  # keep
