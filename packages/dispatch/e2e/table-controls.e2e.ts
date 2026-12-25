@@ -110,6 +110,7 @@ import {
 import { modKey } from "./keyboard-palette";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -1001,7 +1002,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -1052,6 +1053,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = view.getByRole("button", { exact: true, name: "More" });
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
+  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");

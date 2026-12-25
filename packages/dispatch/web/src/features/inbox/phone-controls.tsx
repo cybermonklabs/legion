@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 
-export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-base outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",

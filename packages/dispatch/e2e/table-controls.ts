@@ -23,7 +23,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import { assertPageFits } from "./unclipped";
@@ -1165,11 +1165,13 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
         ).trim();
         return {
           background: style.backgroundColor,
-          border:
-            Number.parseFloat(style.borderTopWidth) +
-            Number.parseFloat(style.borderRightWidth) +
-            Number.parseFloat(style.borderBottomWidth) +
-            Number.parseFloat(style.borderLeftWidth),
+          border: (["Top", "Right", "Bottom", "Left"] as const).reduce(
+            (sum, side) =>
+              /^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(style[`border${side}Color`])
+                ? sum
+                : sum + Number.parseFloat(style[`border${side}Width`]),
+            0
+          ),
           besideTrigger:
             trigger !== null &&
             trigger !== element &&
@@ -1201,9 +1203,11 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
-    case "Inbox drawer":
+    case "Inbox drawer": {
+      const head = name === "Inbox" && !phone ? ['search-box "Search asks"', 'button "Done"'] : [];
       return narrow
         ? [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1211,6 +1215,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ]
         : [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1218,6 +1223,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'more-menu "More"',
             'bar-action "New message"',
           ];
+    }
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":

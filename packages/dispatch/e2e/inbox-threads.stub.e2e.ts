@@ -12,14 +12,12 @@
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
  */
-import { expect } from "@playwright/test";
-
-import { CONTROL } from "../web/src/components/control-names";
+import { expect, type Locator } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { control } from "./filters";
+import { controlRow } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -36,6 +34,12 @@ import {
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
 import { stubbed } from "./stub/stub-test";
+import { chipsInLineAndPanel } from "./table-controls-real";
+
+async function typeChips(row: Locator, count: number, where: string): Promise<string[]> {
+  const { line, panel } = await chipsInLineAndPanel(row, count, where);
+  return [...line, ...panel].sort();
+}
 
 const repliesList = stubbed(async () => {
   await setLiveSessions([THREAD_SESSION]);

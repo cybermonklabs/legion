@@ -1,6 +1,6 @@
-import { spyOn } from "bun:test";
+import { afterEach, beforeEach, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -13,10 +13,26 @@ import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { READING_PANE_QUERY } from "../shell/useDialog";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_SPLIT_WIDTH,
+  INBOX_TIGHT_HEAD_QUERY,
+} from "../shell/useDialog";
 import { Inbox } from "./Inbox";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+
+export async function openSelectionActions(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  return within(screen.getByRole("dialog", { name: "More selection actions" }));
+}
+
+export async function selectionActions(user: UserEvent, name: string) {
+  const inLine =
+    screen.queryAllByRole("button", { name }).length > 0 ||
+    screen.queryAllByLabelText(name).length > 0;
+  return inLine ? screen : await openSelectionActions(user);
+}
 
 export function inboxIssue(
   id: string,
@@ -83,6 +99,19 @@ export function RouteProbe() {
   );
 }
 
+export function filterAddress(): string {
+  return (screen.getByTestId("location").textContent ?? "")
+    .replace(/([?&])item=[^&]*(&|$)/, (_, before: string, after: string) =>
+      after === "&" ? before : ""
+    )
+    .replace(/\?$/, "");
+}
+
+function OnlyOnInboxPath({ children }: { children: ReactNode }): ReactNode {
+  const { pathname } = usePageAddress();
+  return pathname === "/" ? children : null;
+}
+
 type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
 
 function DrawerHostedInbox(): ReactNode {
@@ -101,6 +130,7 @@ export function renderInbox(
     commits,
     main = false,
     pane = true,
+    routed = false,
     runtime,
   }: {
     beside?: ReactNode;
@@ -108,6 +138,7 @@ export function renderInbox(
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
+    routed?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {
@@ -117,7 +148,8 @@ export function renderInbox(
     new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>
       {page}
@@ -172,6 +204,40 @@ export function setInboxViewport(size: { width: number; height?: number }): () =
   return () => window_.happyDOM.setViewport(was);
 }
 
+export const PHONE_LAYOUT_WIDTH = INBOX_SPLIT_WIDTH - 2;
+
+export function inPhoneLayoutByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+  });
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+export function inColumnsByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = widenToReadingPane();
+  });
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+export function columnPickReadsByDefault(): void {
+  let reads: { mockRestore(): void }[] = [];
+  beforeEach(() => {
+    reads = [mockIssueReads(), mockCommentThreadReads([])];
+  });
+  afterEach(() => {
+    for (const read of reads) read.mockRestore();
+  });
+}
+
 export function widenToReadingPane(): () => void {
   return setInboxViewport({ width: 1440 });
 }
@@ -191,7 +257,10 @@ export function movableReadingPaneWidth(width: number): {
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === READING_PANE_QUERY && now >= 1280;
+        return (
+          (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
+          (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
+        );
       },
       media: query,
       onchange: null,

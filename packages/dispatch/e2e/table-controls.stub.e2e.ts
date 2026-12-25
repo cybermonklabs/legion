@@ -14,7 +14,8 @@ import {
 
 const test = stubbed(seedSurfaces);
 
-const PANE_SHARE = 0.6;
+const LIST_WIDTH = 520;
+const PANE_AT_LEAST = 480;
 
 // If this test fails because it is brittle, delete it.
 test("the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width", async ({
@@ -37,17 +38,21 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   await rows.first().locator("time").first().click();
   const pane = page.getByTestId("inbox-pane");
   await expect(pane, "opening an item opened no reading pane").toBeVisible();
-  const share = await pane.evaluate((node) => {
+  const widths = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
+    return {
+      listWidth: Number.parseFloat(tracks[0] ?? "0"),
+      paneWidth: node.getBoundingClientRect().width,
+    };
   });
   expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+    Math.round(widths.listWidth),
+    `the list stands ${widths.listWidth}px wide beside a ${widths.paneWidth}px pane`
+  ).toBe(LIST_WIDTH);
+  expect(widths.paneWidth, "the pane's width beside the list").toBeGreaterThanOrEqual(
+    PANE_AT_LEAST
+  );
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 

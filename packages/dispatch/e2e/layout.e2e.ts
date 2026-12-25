@@ -6,12 +6,13 @@ async function loadAtFont(
   page: Page,
   cdp: CDPSession,
   font: number,
-  width: number
+  width: number,
+  url = "/"
 ): Promise<{ at: string; main: Locator }> {
   const at = `at ${width} px with a ${font} px default font`;
   await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: font } });
   await page.setViewportSize({ height: 900, width });
-  await page.goto("/");
+  await page.goto(url);
   const main = page.getByTestId("main-content");
   await expect(main, `${at}: main`).toBeVisible();
   await expect
@@ -101,50 +102,53 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
       XL * LARGE_FONT - 1,
       XL * LARGE_FONT,
     ]) {
-      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
-      const firstRow = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width, "/settings");
+      const firstRow = main.getByRole("heading", { exact: true, level: 1, name: "Settings" });
       await expect(firstRow).toBeVisible();
+      await expectShellNavigation(page, width, at, main, firstRow);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("at 959 and 960 px with a 20 px default font, the Inbox has one navigation menu above its list", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Inbox navigation" });
+  await createAsk(
+    issue.key,
+    { question: "Which release should go first?" },
+    { actor: { id: "e2e-layout", kind: "session" }, as: "agent" }
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    for (const width of [MD * LARGE_FONT - 1, MD * LARGE_FONT]) {
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
+      const bar = main.locator("[data-inbox-phone-bar]");
+      await expect(bar, `${at}: the Inbox phone bar`).toBeVisible();
       const menu = page.getByRole("button", { exact: true, name: "Open navigation" });
-      const sidebar = page.getByRole("complementary", { exact: true, name: "Navigation" });
-      const rail = page.getByRole("complementary", { exact: true, name: "Collapsed sidebar" });
-      if (width < XL * LARGE_FONT) {
-        await expect(menu, `${at}: the compact bar's Menu`).toBeInViewport({ ratio: 1 });
-        await expect(sidebar, `${at}: the sidebar beside the compact bar`).toBeHidden();
-        await expect(rail, `${at}: the rail beside the compact bar`).toBeHidden();
-        const bar = await edgesOf(page.locator("header").filter({ has: menu }), "the compact bar");
-        expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
-          false
-        );
-        expect(
-          overlap(bar, await edgesOf(firstRow, "the page's first row")),
-          `${at}: the compact bar over the page's first row`
-        ).toBe(false);
-        await menu.click();
-        const drawer = page.getByRole("dialog", { name: "Navigation" });
-        await expect(
-          drawer
-            .getByRole("navigation", { name: "Navigation" })
-            .getByRole("link", { name: "Inbox" }),
-          `${at}: the drawer's navigation`
-        ).toBeInViewport();
-      } else {
-        await expect(sidebar, `${at}: the sidebar`).toBeVisible();
-        await expect(menu, `${at}: the compact bar's Menu beside the sidebar`).toBeHidden();
-        await expect(
-          sidebar
-            .getByRole("navigation", { name: "Navigation" })
-            .getByRole("link", { name: "Inbox" }),
-          `${at}: the sidebar's navigation`
-        ).toBeInViewport();
-        const side = await edgesOf(sidebar, "the sidebar");
-        expect(overlap(side, await edgesOf(main, "main")), `${at}: the sidebar over main`).toBe(
-          false
-        );
-        expect(
-          overlap(side, await edgesOf(firstRow, "the page's first row")),
-          `${at}: the sidebar over the page's first row`
-        ).toBe(false);
-      }
+      await expect(menu, `${at}: only the Inbox offers a navigation menu`).toHaveCount(1);
+      const inboxMenu = bar.getByRole("button", { exact: true, name: "Open navigation" });
+      await expect(inboxMenu, `${at}: the Inbox menu`).toBeInViewport({ ratio: 1 });
+
+      const firstItem = main.getByTestId("inbox-list").locator("li").first();
+      await expect(firstItem, `${at}: the Inbox list's first item`).toBeInViewport();
+      expect(
+        (await edgesOf(bar, "the Inbox phone bar")).bottom,
+        `${at}: the Inbox phone bar's bottom is above the list's first item`
+      ).toBeLessThanOrEqual((await edgesOf(firstItem, "the Inbox list's first item")).top + 1);
+      await expectNavigationDrawer(page, inboxMenu, at);
+    }
+    for (const width of [XL * LARGE_FONT - 1, XL * LARGE_FONT]) {
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
+      await expect(main.locator("[data-inbox-phone-bar]")).toBeHidden();
+      const firstItem = main.getByTestId("inbox-list").locator("li").first();
+      await expect(firstItem, `${at}: the Inbox list's first item`).toBeInViewport();
+      await expectShellNavigation(page, width, at, main, firstItem);
     }
   } finally {
     await context.close();

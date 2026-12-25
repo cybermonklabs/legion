@@ -1,13 +1,13 @@
 import type { Page } from "@playwright/test";
 
-export const READING_PANE_WIDTH = 1280;
+export const SPLIT_WIDTH = 1024;
+
+export const PHONE_LAYOUT_WIDTH = SPLIT_WIDTH - 2;
 
 export function hasReadingPane(page: Page): boolean {
-  return (page.viewportSize()?.width ?? 0) >= READING_PANE_WIDTH;
+  return (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
 }
 
-export const PHONE_WIDTH = 768;
-
 export function isPhone(page: Page): boolean {
-  return (page.viewportSize()?.width ?? PHONE_WIDTH) < PHONE_WIDTH;
+  return (page.viewportSize()?.width ?? SPLIT_WIDTH) < SPLIT_WIDTH;
 }

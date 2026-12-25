@@ -25,7 +25,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
-import { PHONE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
@@ -280,7 +280,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
     await writer.setViewportSize({ height: 900, width: 1440 });
     await writer.goto("/");
     await expect(inboxList(writer)).toBeVisible();
-    for (const width of [PHONE_WIDTH, PHONE_WIDTH - 2]) {
+    for (const width of [PHONE_LAYOUT_WIDTH, 390]) {
       await page.setViewportSize({ height: 900, width });
       for (const [row, drawn] of paneThreads) {
         const thread = { ...drawn, name: `${drawn.name} at ${width} px` };
@@ -288,9 +288,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
           await selectRow(page, row);
           const view = readingViewOf(page, row);
           await expect(inboxList(page)).toBeHidden();
-          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(
-            width < PHONE_WIDTH ? 1 : 0
-          );
+          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(1);
           await openFold(thread);
           await switchBothWays(page, writer, thread, view);
           await backToList(page);

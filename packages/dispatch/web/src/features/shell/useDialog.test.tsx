@@ -11,7 +11,13 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
-import { type UseDialogOptions, useDialog } from "./useDialog";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_SPLIT_WIDTH,
+  INBOX_TIGHT_HEAD_QUERY,
+  type UseDialogOptions,
+  useDialog,
+} from "./useDialog";
 
 function Dialog({
   label,
@@ -101,6 +107,11 @@ test.each([
     page.unmount();
     stopFocusFixup();
   }
+});
+
+test("the Inbox's layout queries split at INBOX_SPLIT_WIDTH", () => {
+  expect(INBOX_PHONE_VIEWPORT_QUERY).toBe(`(width < ${INBOX_SPLIT_WIDTH}px)`);
+  expect(INBOX_TIGHT_HEAD_QUERY).toBe(`(width >= ${INBOX_SPLIT_WIDTH}px) and (width < 80rem)`);
 });
 
 test("Escape pressed outside an open dialog still closes it", async () => {

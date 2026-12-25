@@ -1,11 +1,9 @@
-import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useLayoutEffect } from "react";
 
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
-import { type InboxListRow, rowId } from "./list-row";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
@@ -104,39 +102,4 @@ export function useReadingViewLanding({
     }
     open(id);
   };
-}
-
-export function ReadingView({
-  children,
-  onBack,
-  row,
-  viewRef,
-}: {
-  children: ReactNode;
-  onBack: () => void;
-  row: InboxListRow;
-  viewRef: RefCallback<HTMLDivElement>;
-}): ReactNode {
-  return (
-    <div
-      className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-2"
-      data-inbox-reading-row={rowId(row)}
-      data-testid="inbox-reading-view"
-      ref={viewRef}
-    >
-      <div className="flex items-center">
-        <button
-          aria-label="Back to the Inbox list"
-          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
-          data-inbox-back=""
-          onClick={onBack}
-          type="button"
-        >
-          <span aria-hidden="true">←</span>
-          Inbox
-        </button>
-      </div>
-      <div className="min-h-0 min-w-0">{children}</div>
-    </div>
-  );
 }

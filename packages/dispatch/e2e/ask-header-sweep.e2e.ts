@@ -52,6 +52,8 @@ import {
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
+import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
+import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
 import { asUser } from "./users";
