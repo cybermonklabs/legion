@@ -31,6 +31,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -58,7 +59,7 @@ func websocketConfig(t *testing.T, r *clusteredHubRender) map[string]any {
 	return ws
 }
 
-func websocketServer(t *testing.T, auth string, ws map[string]any, certDir string, configure ...func(*natsserver.Options)) *natsserver.Server {
+func websocketServer(t *testing.T, auth string, ws map[string]any, certDir string) *natsserver.Server {
 	t.Helper()
 	ws = mapsCloneWebsocket(ws)
 	tlsConfig := ws["tls"].(map[string]any)
@@ -76,9 +77,6 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	opts.Port, opts.Websocket.Port, opts.HTTPPort = -1, -1, -1
 	opts.NoSigs = true
 	opts.DisableShortFirstPing = true
-	for _, configureOptions := range configure {
-		configureOptions(opts)
-	}
 	server, err := natsserver.NewServer(opts)
 	require.NoError(t, err)
 	go server.Start()
@@ -105,17 +103,19 @@ func mapsCloneWebsocket(ws map[string]any) map[string]any {
 func requireAuthFailure(t *testing.T, server *natsserver.Server, name, kind string, err error, what string) {
 	t.Helper()
 	require.Error(t, err, what)
-	testwait.Until(t, fmt.Sprintf("the server's recorded authentication failure for %s", what), func() (*natsserver.ConnInfo, bool) {
+	testwait.Until(t, fmt.Sprintf("the server's recorded authentication failure for %s", what), func() (any, bool) {
 		closed, err := server.Connz(&natsserver.ConnzOptions{State: natsserver.ConnClosed})
 		if err != nil {
-			return nil, false
+			return err, false
 		}
+		seen := make([]string, 0, len(closed.Conns))
 		for _, entry := range closed.Conns {
 			if entry.Name == name && (kind == "" || entry.Type == kind) && entry.Reason == "Authentication Failure" {
 				return entry, true
 			}
+			seen = append(seen, fmt.Sprintf("%s/%s: %s", entry.Name, entry.Type, entry.Reason))
 		}
-		return nil, false
+		return seen, false
 	})
 }
 
@@ -169,9 +169,10 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	args := websocketArgs(t, keys, staticKey, fallbackKey)
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	certDir, _ := websocketTLS(t)
-	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir, func(opts *natsserver.Options) {
-		require.Equal(t, 2*time.Second, opts.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
-	})
+	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir)
+	varz, err := server.Varz(nil)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Second, varz.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
 	logged := &serverErrors{}
 	server.SetLogger(logged, false, false)
 
@@ -333,7 +334,8 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 				opts = append(opts, natsgo.Secure(tlsConfig))
 			}
 			errs := make(chan error, 8)
-			ctx := testnats.Context(t)
+			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
 			opts = append(opts, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 			conn, err := natsgo.Connect(address, opts...)
 			require.NoError(t, err)
