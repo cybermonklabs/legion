@@ -106,7 +106,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), stopped_by`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), stopped_by, tree_already_left`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -164,7 +164,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, tree_already_left)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12::text, $13,
 		nullif($14::text, ''), $15, $16, $17, $18, $19, $20, $21, $22, nullif($23::text, ''), nullif($24::text, ''), $25, $26,
 		coalesce($27::text[], '{}'), $28, nullif($29::text, ''), nullif($30::integer, 0), $31, nullif($32::text, ''), nullif($33::text, ''), nullif($34::text, ''),
@@ -172,7 +172,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($54::bigint, 0), $7),
 		case when $53::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $55, $56, $57, $58, nullif($59::text, ''),
 		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end,
-		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint)
+		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint, $67::boolean)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -206,7 +206,9 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
-		gateway_class_seq = case when $67::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
+		tree_already_left = (excluded.phase = 'done' and excluded.key = excluded.tree
+			and (issues.tree_already_left or excluded.tree_already_left)),
+		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
 func (s *Postgres) queueStateChange(ctx context.Context, tx pgx.Tx, state *statePublication, project, issue string, changes []StateFieldChange, due time.Time) error {
@@ -295,7 +297,8 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits, &issue.StoppedBy); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits, &issue.StoppedBy,
+		&issue.TreeAlreadyLeft); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

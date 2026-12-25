@@ -52,7 +52,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.TreeLeft() {
+		if issue.TreeAlreadyLeft {
 			plan, err := e.retroAtClose(ctx, tx, issue, status)
 			if err != nil {
 				return err
@@ -845,6 +845,7 @@ func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, sta
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
+	root.TreeAlreadyLeft = true
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}

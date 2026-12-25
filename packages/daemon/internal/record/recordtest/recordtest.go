@@ -63,6 +63,7 @@ func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.I
 		return failed(ErrUnadmittedGeneration)
 	}
 	issue.OwnState, issue.Hold = s.own, s.hold
+	issue.TreeAlreadyLeft = at == phase.Done && claim.IsTreeRoot(issue.Key, issue.Tree)
 	if issue, err = placeTasks(ctx, tx, records, issue, at, s); err != nil {
 		return failed(err)
 	}

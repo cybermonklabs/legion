@@ -292,6 +292,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 	{Field: "StoppedBy", Column: ColumnWithheld,
 		Reason: "the key of the issue whose stop, a person's backlog, icebox or triage or the removal of its legion label, left this open issue beneath it, until a person's or the controller's move of this issue's own status: it keeps the issue out of its tree's return and out of a done root's hand-over, and a reader sees the issue at done with the Dispatch status it kept"},
+	{Field: "TreeAlreadyLeft", Column: ColumnWithheld,
+		Reason: "whether a leave of an earlier fact already stopped this root's tree, which tells the leave that takes a tree out of the workflow from a later leave of the same root that must stop nothing again: a reader is served the standing it causes, the root at `phase: done`, and the workflow alone reads this one"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

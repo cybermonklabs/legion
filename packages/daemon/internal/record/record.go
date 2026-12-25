@@ -70,6 +70,7 @@ type Issue struct {
 	ClaimLeft             *ClaimLeft
 	MergeReadWaits        bool
 	StoppedBy             string
+	TreeAlreadyLeft       bool
 }
 
 type IssueState string
