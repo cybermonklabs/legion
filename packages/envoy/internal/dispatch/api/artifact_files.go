@@ -49,8 +49,7 @@ func (s *server) refuseMissingFileStoreFixture(w http.ResponseWriter, r *http.Re
 	return true
 }
 
-// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
-// closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
+// Reject uploads before writing an object, so a refusal does not leave bytes behind.
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" {
 		return true

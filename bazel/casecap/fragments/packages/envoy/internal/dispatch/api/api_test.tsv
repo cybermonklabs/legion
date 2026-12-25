@@ -2177,6 +2177,7 @@
 ["TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing"]	300
 ["TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard"]	300
 ["TestBrokerTokenRefusalsEachHaveTheirOwnCode"]	300
+["TestBrowserFileUploadsRequireTheFileStoreFixture"]	300
 ["TestBrowserTypingDuringAHeldEditKeepsOnlyItsOwnText"]	300
 ["TestBrowserTypingNextToAHeldEditKeepsItsText"]	300
 ["TestByIdTextOfAMissingDocumentAnswersTextNotFound"]	300

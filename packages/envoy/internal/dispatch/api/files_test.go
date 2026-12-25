@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,6 +117,70 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	bySlug := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/shot-png/versions/2", nil, "alice")
 	if bySlug.Code != http.StatusOK || !bytes.Equal(bySlug.Body.Bytes(), image) {
 		t.Fatalf("serve version by slug: status=%d, %d body bytes", bySlug.Code, bySlug.Body.Len())
+	}
+}
+
+//nolint:paralleltest // The test sets the process-wide file fixture path.
+func TestBrowserFileUploadsRequireTheFileStoreFixture(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "worker")
+	t.Setenv(browserFileStoreGuard, marker)
+
+	for _, configured := range []bool{false, true} {
+		memory := filestest.NewMemory()
+		options := testServerOptions{testHooks: true}
+		if configured {
+			options.files = memory
+		}
+		handler, database, _ := newTestServer(t, options)
+		path := "/api/v1/issues/" + fileIssue(t, handler) + "/artifacts"
+		upload := func(payload string, base *string) *httptest.ResponseRecorder {
+			fields := map[string]string{"name": "notes.bin"}
+			if base != nil {
+				fields["precondition"] = encodeUploadBase(t, map[string]string{"document": *base})
+			}
+			return multipartRequest(t, handler, path, fields, "notes.bin", "application/octet-stream", []byte(payload), "alice")
+		}
+		if refused := upload("undeclared", nil); refused.Code != http.StatusServiceUnavailable ||
+			!strings.Contains(refused.Body.String(), "./file-store-test") {
+			t.Fatalf("unmarked upload with store configured=%t: %d %s", configured, refused.Code, refused.Body.String())
+		}
+		if denial, err := os.ReadFile(marker + ".denied"); err != nil || len(denial) == 0 {
+			t.Fatalf("recorded denial with store configured=%t: %q, %v", configured, denial, err)
+		}
+		if err := os.Remove(marker + ".denied"); err != nil {
+			t.Fatal(err)
+		}
+		if id := artifactIDNamed(t, handler, path, "notes.bin"); id != "" || memory.Len() != 0 {
+			t.Fatalf("unmarked upload with store configured=%t wrote artifact %q or %d objects", configured, id, memory.Len())
+		}
+		if !configured {
+			continue
+		}
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		first := upload("first", nil)
+		second := upload("second", nil)
+		if first.Code != http.StatusCreated || second.Code != http.StatusCreated || memory.Len() != 2 {
+			t.Fatalf("marked uploads = %d and %d, with %d stored objects; want two stored versions", first.Code, second.Code, memory.Len())
+		}
+		wrote := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+			Version  model.Version  `json:"version"`
+		}](t, first)
+		if wrote.Version.Token == nil || versionRow(t, database, wrote.Artifact.ID, 1) != nil {
+			t.Fatal("marked upload must return its token and store no bytes inline")
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+		if stale := upload("stale", wrote.Version.Token); stale.Code != http.StatusConflict ||
+			responseCode(t, stale) != "PRECONDITION_FAILED" {
+			t.Fatalf("stale unmarked upload = %d %s, want the precondition refusal", stale.Code, stale.Body.String())
+		}
+		if _, err := os.Stat(marker + ".denied"); !os.IsNotExist(err) || memory.Len() != 2 {
+			t.Fatalf("stale upload reached the object store or its guard: %v, %d objects", err, memory.Len())
+		}
 	}
 }
 
