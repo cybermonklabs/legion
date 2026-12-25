@@ -55,9 +55,14 @@ func TestASendWaitsOnlyWhileItsSessionIsStopped(t *testing.T) {
 			if churns {
 				sched.Churn = []ProfileChurn{{At: time.Second, Session: 1}}
 			}
+			var err error
+			sched, err = resolvePhysicalSchedule(sched)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var start time.Time
 			var kept ScheduleKept
-			_, err := RunScheduleOnSessions(t.Context(), sched, &timedSends{slowRestartSessions: &slowRestartSessions{eventTestSessions: s}}, nil, ScheduleRunOptions{Events: e, Kept: &kept,
+			_, err = RunScheduleOnSessions(t.Context(), sched, &timedSends{slowRestartSessions: &slowRestartSessions{eventTestSessions: s}}, nil, ScheduleRunOptions{Events: e, Kept: &kept,
 				BindRole: func(context.Context, string, string) error { return nil }, ScheduleStarted: func(at time.Time) { start = at }})
 			if err != nil {
 				t.Fatal(err)
@@ -158,6 +163,11 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 				}
 				sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}}}
 				row.load(&sched)
+				var err error
+				sched, err = resolvePhysicalSchedule(sched)
+				if err != nil {
+					t.Fatal(err)
+				}
 				var kept ScheduleKept
 				records, err := RunScheduleOnSessions(t.Context(), sched, s, []ScheduledEvent{row.event}, ScheduleRunOptions{Events: e, Kept: &kept,
 					Webhook: func(context.Context, ProfileWebhook) error { return row.err }})
@@ -229,10 +239,13 @@ func TestAChurnAnOutageRefusesBringsItsSessionBack(t *testing.T) {
 			}
 			return nil
 		}}
-		sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
-			Churn: []ProfileChurn{{At: 3500 * time.Millisecond, Session: 1}}}
+		sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
+			Churn: []ProfileChurn{{At: 3500 * time.Millisecond, Session: 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
 		var kept ScheduleKept
-		_, err := RunScheduleOnSessions(t.Context(), sched, sessions, []ScheduledEvent{{Name: "kill_nats_server", At: 2 * time.Second,
+		_, err = RunScheduleOnSessions(t.Context(), sched, sessions, []ScheduledEvent{{Name: "kill_nats_server", At: 2 * time.Second,
 			Params: map[string]any{"server": "nats-0", "down_for": "3s"}}}, ScheduleRunOptions{Events: e, Kept: &kept})
 		if err != nil {
 			t.Fatal(err)
@@ -255,10 +268,13 @@ func TestAnEventHoldsTheSessionsItChanges(t *testing.T) {
 		e, s, _ := newLaneTestContext(t)
 		e.SettleBound = 30 * time.Second
 		sessions := &lateAnswerSessions{eventTestSessions: s, after: 3 * time.Second}
-		sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}},
+		sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}},
 			Registrations: []ProfileRegistration{{At: 2 * time.Second, Session: 0, Topics: 4}},
 			Churn:         []ProfileChurn{{At: 2 * time.Second, Session: 1}},
-			QuestionMaps:  []time.Duration{2 * time.Second}}
+			QuestionMaps:  []time.Duration{2 * time.Second}})
+		if err != nil {
+			t.Fatal(err)
+		}
 		var kept ScheduleKept
 		records, err := RunScheduleOnSessions(t.Context(), sched, sessions, []ScheduledEvent{{Name: "reconnect_all", At: time.Second}},
 			ScheduleRunOptions{Events: e, Kept: &kept, QuestionMap: func(context.Context) error { return nil }})

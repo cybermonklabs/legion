@@ -23,12 +23,15 @@ func registrationLoad(registration ProfileRegistration) []axisLoad {
 	return []axisLoad{{"registrations_per_s", 1}, {"topics_per_session", float64(registration.Topics)}}
 }
 
-func messageLoad(message ProfileMessage) []axisLoad {
+func messageLoad(message ProfileMessage, publication resolvedPublication) []axisLoad {
 	load := familyLoad(message)
 	for _, group := range message.Recipients {
 		if len(group.IDs) > 0 {
 			load = append(load, recipientLoad(group.Kind, len(group.IDs))...)
 		}
+	}
+	if publication.path == publicationRole {
+		load = append(load, axisLoad{"role_sends_per_s", 1})
 	}
 	return load
 }
@@ -38,11 +41,7 @@ func familyLoad(message ProfileMessage) []axisLoad {
 }
 
 func recipientLoad(kind string, n int) []axisLoad {
-	load := []axisLoad{{"recipients_per_message_by_kind/" + kind, float64(n)}}
-	if kind == RecipientRole || kind == "role_holder" {
-		load = append(load, axisLoad{"role_sends_per_s", float64(n)})
-	}
-	return load
+	return []axisLoad{{"recipients_per_message_by_kind/" + kind, float64(n)}}
 }
 
 // LoadCounts is what a step's schedule planned for an axis over the steady window, what the harness

@@ -119,7 +119,7 @@ type loadWorkload struct {
 	legacy          nats.JetStreamContext
 	tracker         *OfferedTracker
 	ledger          *RecipientLedger
-	serviceDurables map[int]bool
+	serviceDurables map[int][]string
 	broker          *BrokerStandIn
 	brokerURL       string
 	brokerFile      string
@@ -379,7 +379,7 @@ var errNodeSilent = errors.New("the node answered no read-cgroup")
 func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
 	noGap := 0.0
 	w := &loadWorkload{
-		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(), serviceDurables: map[int]bool{},
+		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(), serviceDurables: map[int][]string{},
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
 		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
@@ -3366,7 +3366,14 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 			return err
 		}
 	}
-	spec.Topics, spec.Revoked = current.Topics, current.Revoked
+	if !current.Revoked && !slices.Equal(current.Topics, spec.Topics) {
+		if err := s.FollowTopics(ctx, spec.ID, spec.Topics); err != nil {
+			return err
+		}
+	} else {
+		spec.Topics = current.Topics
+	}
+	spec.Revoked = current.Revoked
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
 	s.step.Carried++
@@ -4077,9 +4084,9 @@ func (w *loadWorkload) keepEventRecords(ctx context.Context, records []EventReco
 	return err
 }
 
-func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[int]bool) (err error) {
-	for id := range w.serviceDurables {
-		if needed[id] {
+func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[int][]string) (err error) {
+	for id, filters := range w.serviceDurables {
+		if next, found := needed[id]; found && slices.Equal(filters, next) {
 			continue
 		}
 		name := serviceDurableName(id)
@@ -4093,24 +4100,15 @@ func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[
 }
 
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule, last bool) (stepErr error) {
+	if err := schedule.validatePhysical(); err != nil {
+		return err
+	}
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
 	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
-	// The step reports its progress from here to the end of its record, its schedule apart, which
-	// its sampler reports (reportProgress).
 	w.progress.begin(phase.Name, index, len(schedule.Sessions))
 	defer w.reportProgress(ctx, w.opts.ProgressBound/progressReports)()
-	needed := map[int]bool{}
-	for _, message := range schedule.Messages {
-		for _, group := range message.Recipients {
-			if group.Kind == RecipientServiceDurable {
-				for _, id := range group.IDs {
-					needed[id] = true
-				}
-			}
-		}
-	}
-	if err := w.reconcileServiceDurables(ctx, needed); err != nil {
+	if err := w.reconcileServiceDurables(ctx, schedule.resolved.serviceFilters); err != nil {
 		return err
 	}
 	if w.labels != nil {
@@ -4458,29 +4456,22 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			stepErr = errors.Join(stepErr, subscription.Unsubscribe())
 		}
 	}()
-	for _, message := range schedule.Messages {
-		for _, group := range message.Recipients {
-			if group.Kind != RecipientServiceDurable {
-				continue
+	for _, recipient := range slices.Sorted(maps.Keys(schedule.resolved.serviceFilters)) {
+		filters := schedule.resolved.serviceFilters[recipient]
+		name := serviceDurableName(recipient)
+		if _, found := w.serviceDurables[recipient]; !found {
+			if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{
+				Durable: name, DeliverPolicy: nats.DeliverNewPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: filters,
+			}, nats.Context(ctx)); err != nil {
+				return err
 			}
-			for _, recipient := range group.IDs {
-				if services[recipient] != nil {
-					continue
-				}
-				name := serviceDurableName(recipient)
-				if !w.serviceDurables[recipient] {
-					if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, DeliverPolicy: nats.DeliverNewPolicy, AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
-						return err
-					}
-					w.serviceDurables[recipient] = true
-				}
-				subscription, err := w.legacy.PullSubscribe("", name, nats.Bind(bus.Stream, name))
-				if err != nil {
-					return err
-				}
-				services[recipient] = subscription
-			}
+			w.serviceDurables[recipient] = slices.Clone(filters)
 		}
+		subscription, err := w.legacy.PullSubscribe("", name, nats.Bind(bus.Stream, name))
+		if err != nil {
+			return err
+		}
+		services[recipient] = subscription
 	}
 	options.Fetch = func(ctx context.Context, durable int) error {
 		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -4501,69 +4492,55 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		return nil
 	}
-	options.Message = func(ctx context.Context, message ProfileMessage) error {
-		client, err := firstClient()
-		if err != nil {
-			return err
-		}
-		id := fmt.Sprintf("load-%d", w.readID.Add(1))
-		subject := "notifications." + message.Family + ".load." + id
-		switch message.Family {
-		case "envoy_exceptions":
-			subject = bus.ExceptionTopicPrefix + contracts.AgentTopicPrefix + "load." + id
-		case "envoy_kept":
-			subject = bus.KeptTopicPrefix + "load." + id
-		case "envoy_resume":
-			subject = bus.SessionResumeSubjectPrefix + "load." + id
-		case "envoy_takeover":
-			subject = bus.TakeoverSubjectPrefix + "load." + id
-		case "envoy_direct_send":
-			subject = bus.DirectSendReceiptPrefix + "load." + id
-		case "envoy_github_rate":
-			subject = contracts.GithubRateTopicPrefix + "load." + id
-		case "agent":
-			subject = "notifications.agent.load-" + id
-		case "other":
-			subject = "notifications.load.other." + id
-		}
-		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-			Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
-		began := time.Now()
-		if err := w.publishOffered(ctx, subject, envelope); err != nil &&
-			!eventContext.refused(ctx, actionMessage, "", began, err, familyLoad(message)...) {
-			return err
-		}
-		for _, group := range message.Recipients {
-			for _, recipient := range group.IDs {
-				began := time.Now()
-				switch group.Kind {
-				case RecipientSession, "direct", "agent":
-					id := scheduleSessionID(recipient)
-					err = eventContext.sending(ctx, func(ctx context.Context) error {
-						return client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: id})
-					}, id)
-				case RecipientRole, "role_holder":
-					role := scheduleRoleID(recipient)
-					err = eventContext.sending(ctx, func(ctx context.Context) error {
-						w.tracker.RecordRoleSend(time.Now().UTC())
-						return client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: contracts.RoleTopicPrefix + role})
-					}, sessions.roleHolder(role))
-				case "topic":
-					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
-				case RecipientServiceDurable:
-				default:
-					err = fmt.Errorf("load workload: unsupported recipient kind %s", group.Kind)
-				}
-				if err == nil {
-					continue
-				}
-				err = fmt.Errorf("load workload: message %s/%s: %w", message.Family, group.Kind, err)
-				if !eventContext.refused(ctx, actionMessage, "", began, err, recipientLoad(group.Kind, 1)...) {
-					return err
-				}
+	options.message = func(ctx context.Context, message ProfileMessage, publication resolvedPublication) error {
+		switch publication.path {
+		case publicationDirect:
+			if publication.sender != "" {
+				return eventContext.sending(ctx, func(ctx context.Context) error {
+					return sessions.SendDirect(ctx, publication.sender, publication.target, "Load workload")
+				}, publication.sender, publication.target)
 			}
+			client, err := firstClient()
+			if err != nil {
+				return err
+			}
+			return eventContext.sending(ctx, func(ctx context.Context) error {
+				return client.Send(ctx, listenerwire.SendRequest{
+					MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: publication.target,
+				})
+			}, publication.target)
+		case publicationRole:
+			if publication.sender != "" {
+				return eventContext.sending(ctx, func(ctx context.Context) error {
+					return sessions.SendRole(ctx, publication.sender, publication.target, "Load workload")
+				}, publication.sender, sessions.roleHolder(publication.target))
+			}
+			client, err := firstClient()
+			if err != nil {
+				return err
+			}
+			return eventContext.sending(ctx, func(ctx context.Context) error {
+				w.tracker.RecordRoleSend(time.Now().UTC())
+				return client.Publish(ctx, listenerwire.PublishRequest{
+					MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: contracts.RoleTopicPrefix + publication.target,
+				})
+			}, sessions.roleHolder(publication.target))
+		case publicationTopic:
+			if publication.sender != "" {
+				return eventContext.sending(ctx, func(ctx context.Context) error {
+					return sessions.PublishTopic(ctx, publication.sender, publication.subject, "Load workload")
+				}, publication.sender)
+			}
+			id := fmt.Sprintf("load-%d", w.readID.Add(1))
+			envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
+				Topic: publication.subject, SourceSession: publication.sender, DedupeKey: id,
+				IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
+			return eventContext.sending(ctx, func(ctx context.Context) error {
+				return w.publishOffered(ctx, publication.subject, envelope)
+			}, publication.sender)
+		default:
+			return errors.New("physical schedule: unknown publication path")
 		}
-		return nil
 	}
 	var events []ScheduledEvent
 	offset := time.Duration(index) * (phase.Ramp + phase.StepDuration)

@@ -21,6 +21,10 @@ The three share one module, which pins their dependency versions, and one image;
   It sits at the module's root and imports no package of this module, since the daemon imports it.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
+- The load harness measures isolated programs and a NATS cluster of its own, independently of the counters it checks.
+  An executable workload resolves publications, caller identities, session follows and synthetic-reader filters together, because an expected recipient must not create another physical store.
+  Observed stream identities, accepted registrations and consumer lifetimes remain the evidence for offered load; planned populations never overwrite those observations.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.

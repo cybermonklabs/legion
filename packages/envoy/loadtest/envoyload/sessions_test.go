@@ -1362,6 +1362,102 @@ func TestARefusedRegistrationIsTriedAgainUntilOneIsAccepted(t *testing.T) {
 	testwait.Quiet(t, "a registration after the accepted one", arrived, 200*time.Millisecond, "the session's interval is an hour")
 }
 
+func TestARefusedTopicRemovalKeepsThePreviousFollows(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	registrations := make(chan listenerwire.SubscribeRequest, 64)
+	removals := make(chan listenerwire.UnsubscribeRequest, 1)
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/interests/subscribe":
+			var body listenerwire.SubscribeRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("read registration: %v", err)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+			registrations <- body
+		case "/v1/interests/unsubscribe":
+			var body listenerwire.UnsubscribeRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("read topic removal: %v", err)
+				return
+			}
+			removals <- body
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			http.Error(w, "refused", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      61, observed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	t.Cleanup(free)
+	ctx := testwait.Context(t)
+	const id = "ses_remove_refused"
+	const old = "notifications.team.old"
+	initialTopics := []string{old, contracts.LegacyAgentSubject(id), contracts.RoleTopicPrefix + "team.lead"}
+	if err := driver.StartSession(ctx, SessionSpec{
+		ID: id, Listener: "a", Topics: initialTopics, Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial := testwait.Receive(t, "the initial registration", registrations)
+	followErr := make(chan error, 1)
+	go func() {
+		followErr <- driver.FollowTopics(ctx, id, []string{"notifications.team.new"})
+	}()
+	removal := testwait.Receive(t, "the held topic removal", removals)
+	if removal.SessionID != id || removal.ClientInstanceID == "" || removal.ClientInstanceID != initial.ClientInstanceID || !slices.Equal(removal.Topics, []string{old}) {
+		t.Errorf("topic removal = %+v, want only %s from %s's existing client instance", removal, old, id)
+	}
+	if err := driver.SetRegistrationInterval(id, time.Nanosecond); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Quiet(t, "a registration while topic removal has no answer", registrations, 100*time.Millisecond,
+		"topic removal and the session's keep-alive share one registration turn")
+	free()
+	var refusal *listenerclient.Refusal
+	if err := testwait.Receive(t, "the refused topic change's return", followErr); !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
+		t.Fatalf("topic change returned %v, want the removal's 503 refusal", err)
+	}
+	keepAlive := testwait.Receive(t, "the keep-alive after the refused removal", registrations)
+	if err := driver.SetRegistrationInterval(id, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keepAlive.Topics, initialTopics) || keepAlive.ClientInstanceID != initial.ClientInstanceID || keepAlive.Delivery == nil || initial.Delivery == nil || keepAlive.Delivery.Epoch != initial.Delivery.Epoch {
+		t.Errorf("keep-alive after refused removal = %+v, want the previous follows and client identity %+v", keepAlive, initial)
+	}
+	recorded := testwait.Until(t, "the keep-alive recorded after refused removal", func() ([]RegistrationTranscript, bool) {
+		all := driver.Registrations()
+		return all, len(all) >= 2
+	})
+	for _, registration := range recorded {
+		if !slices.Equal(registration.Topics, initialTopics) {
+			t.Errorf("registration after refused removal claims %v, want unchanged %v", registration.Topics, initialTopics)
+		}
+	}
+	for _, registration := range driver.driverLedger().Registrations {
+		if !slices.Equal(registration.Topics, initialTopics) {
+			t.Errorf("ledger claims replaced follows %v after refused removal, want %v", registration.Topics, initialTopics)
+		}
+	}
+}
+
 // The pause before a retry is the plugin's: 20 to 40 seconds.
 func TestARegistrationRetryWaitsAsThePluginDoes(t *testing.T) {
 	t.Parallel()

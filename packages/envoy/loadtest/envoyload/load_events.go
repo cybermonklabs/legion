@@ -122,15 +122,6 @@ func (e *EventContext) loadFollowed(id string, topics []string) {
 	e.load.followed[id] = topics
 }
 
-func (e *EventContext) loadSender() string {
-	e.load.mu.Lock()
-	defer e.load.mu.Unlock()
-	if len(e.SessionSpecs) == 0 {
-		return ""
-	}
-	return e.SessionSpecs[0].ID
-}
-
 // away opens the window in which the running event has taken a service away: a load error in it
 // that explains answers true for is recorded with the event's name, and never ends the step. The
 // window ends when the event calls the function away returns, once it has seen the service back,

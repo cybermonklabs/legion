@@ -1592,7 +1592,7 @@ func driverTestSchedule(more Schedule) func(ResolvedProfile, int64, time.Duratio
 			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
 		}
 		s.Roles = []ProfileRole{{ID: 0, Session: 0}}
-		return s, nil
+		return resolvePhysicalSchedule(s)
 	}
 }
 
@@ -1804,9 +1804,17 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 	}}
 	run := driverTestRun(ctx, t, "driver-role-sends", []string{ObserverCore, driverTestObserver}, tc, nil)
 	run.options.Schedule = driverTestSchedule(Schedule{
-		Messages:  []ProfileMessage{{At: 20 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
+		Messages:  []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
 		RoleSends: []ProfileRoleSend{{At: 60 * time.Millisecond, Role: 0}},
 	})
+	baseSchedule := run.options.Schedule
+	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+		schedule, err := baseSchedule(profile, seed, duration)
+		if err == nil {
+			schedule.resolved.messages[0].sender = ""
+		}
+		return schedule, err
+	}
 	driverTestComplete(t, run.run(ctx, t, "driver-role-sends"))
 	instances := map[string]string{}
 	for _, program := range run.effective.Run.Programs {
@@ -1815,8 +1823,8 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 		}
 	}
 	published := run.rig.publishedToRoles()
-	if len(published) != 2 || published[0].sourceSession != "" || published[1].sourceSession != scheduleSessionID(0) {
-		t.Fatalf("the stubs took the role publishes %+v, want the schedule's and then session 0's", published)
+	if len(published) != 2 || published[0].sourceSession != "" || published[1].sourceSession != scheduleSessionID(1) {
+		t.Fatalf("the stubs took the role publishes %+v, want the harness's and then non-holder session 1's", published)
 	}
 	if len(rec.RoleSends) != len(published) {
 		t.Fatalf("the record holds the role sends %+v, want one for each of the stubs' %d", rec.RoleSends, len(published))
@@ -1844,7 +1852,9 @@ func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T
 		run.options.Schedule = driverTestSchedule(Schedule{
 			Messages: []ProfileMessage{
 				{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
-				{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+				{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+				{At: 50 * time.Millisecond, Family: "dispatch"},
+				{At: 55 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{1}}}},
 			},
 			Webhooks: []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}, {At: 80 * time.Millisecond, Route: "slack", Event: "event_callback"}},
 		})
@@ -2965,11 +2975,11 @@ func TestTheDriverPausesRealSessionRegistrationsAndResumesThem(t *testing.T) {
 	}}
 	run := driverTestRun(ctx, t, "driver-pause-registrations", []string{ObserverCore, driverTestObserver}, tc, nil)
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{
 			{ID: 0, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
 			{ID: 1, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
 			{ID: 2, Topics: 1, RegistrationInterval: 100 * time.Millisecond},
-		}}, nil
+		}})
 	}
 	driverTestUseRealListeners(t, run, binary)
 	end := run.run(ctx, t, "driver-pause-registrations")

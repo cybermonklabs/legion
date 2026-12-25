@@ -1073,6 +1073,10 @@ The run measures each axis from the harness's own record over a phase's steady w
 
 Scheduled family publications use the family's carried subject prefix, including the private direct-send lane and the agent exception sublane.
 The ordered observer classifies the resulting stored subject, not the scheduled family label.
+Each followed-topic publication stores one identity that every matching session consumer reads.
+Direct and role API sends are separate actions; a recipient list never creates another publication.
+The executable construction names each subject, caller, initial follow list, registration replacement and synthetic service filter before load starts.
+An unresolved construction, or one whose actual topic matches cannot produce its planned recipients, is refused before execution.
 
 Session recipients include a sender whose own consumer follows the stored subject.
 Role and legacy fan-out echo refusals remain skipped outcomes, not client receipts.
@@ -1086,11 +1090,15 @@ Incomplete samples add no eligibility evidence.
 Each lifetime's `eligible` count and per-reason `excluded` counts partition the phase's stored messages, including filter mismatches.
 The raw consumer reads retain the minute-specific filters and positions; the summary's filter union is not an eligibility test.
 The field is optional when reading older results.
+Synthetic service durables use explicit full-subject filters and read and acknowledge their own delivered messages.
+An unchanged durable keeps its cursor across steps.
+A filter change retires that lifetime and creates a new consumer starting with new messages; surplus durables are retired before the next step.
+Carried sessions remove dropped follows and register their replacement list under one registration turn, so the recipient ledger does not substitute an intended topic list for an accepted one.
 
 Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.
 Each session's registration interval is the live sessions divided by the registrations a second.
-The recipients of each message come from the size of the subject universe that the sessions' topics are drawn from, never from the session count or the topic count.
+Recipient counts come from the concrete subject and the sessions' actual follows, not from extra sends to the requested recipients.
 `TestEachAxisScalesAloneAndLeavesTheOthers` has a row for each axis.
 
 The question-map route is `GET /api/v1/references/questions` with a person's credential, or its successor where the build under test answers the first with 404 (the route probe, "Results").

@@ -374,7 +374,7 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		s.log("revoke " + id)
 		return []EventEvidence{{Kind: "authorization_reload", At: e.now(), Detail: "accepted"}}, nil
 	}
-	sched := Schedule{
+	sched, err := resolvePhysicalSchedule(Schedule{
 		Seed:          71,
 		Duration:      time.Second,
 		Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 2}},
@@ -388,6 +388,9 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		Churn:        []ProfileChurn{{At: 50 * time.Millisecond, Session: 1}},
 		Webhooks:     []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}},
 		QuestionMaps: []time.Duration{70 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	events := []ScheduledEvent{
 		{Name: "register", At: 100 * time.Millisecond, Params: map[string]any{"sessions": 1}},
@@ -417,7 +420,7 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 	}
 	want := []string{
 		"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001", "follow load-session-00000000 3",
-		"direct load-session-00000000 load-session-00000001", "publish load-session-00000000 notifications.github.load", "role load-session-00000000 load-role-0",
+		"direct load-session-00000000 load-session-00000001", "publish load-session-00000000 " + physicalFamilySubject("github", "github---"), "role load-session-00000000 load-role-0",
 		"stop load-session-00000001", "start load-session-00000001 r1", "webhook github push", "question-map",
 		"start load-event-00000001 r0", "stop load-session-00000000", "start load-session-00000000 r0",
 		"reconnect load-session-00000000", "move load-session-00000000 r0", "policy load-session-00000000 slow=10s absent=false", "policy load-session-00000000 slow=10s absent=true",
@@ -427,6 +430,32 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 	}
 	if !reflect.DeepEqual(s.calls, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(s.calls, "\n"), strings.Join(want, "\n"))
+	}
+	shared := Schedule{
+		Seed: 71, Duration: 100 * time.Millisecond,
+		Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2}},
+		Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github",
+			Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0, 1}}}}},
+	}
+	shared, err = resolvePhysicalSchedule(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedContext, sharedSessions, _ := newLaneTestContext(t)
+	if _, err := RunScheduleOnSessions(t.Context(), shared, sharedSessions, nil, ScheduleRunOptions{Events: sharedContext}); err != nil {
+		t.Fatal(err)
+	}
+	publications, directs := 0, 0
+	for _, call := range sharedSessions.calls {
+		if strings.HasPrefix(call, "publish ") {
+			publications++
+		}
+		if strings.HasPrefix(call, "direct ") {
+			directs++
+		}
+	}
+	if publications != 1 || directs != 0 {
+		t.Errorf("default executor made %d publications and %d direct sends for two followers, want one publication and no direct sends", publications, directs)
 	}
 	if len(records) != len(events) {
 		t.Fatalf("records=%d want %d", len(records), len(events))
@@ -505,7 +534,10 @@ func TestARevokedSessionReceivesNothingAndLaterEventsDoNotCountOnIt(t *testing.T
 func TestEachSessionAScheduleOrARegisterEventStartsSettles(t *testing.T) {
 	t.Parallel()
 	e, s, _ := newEventTestContext(t, 0)
-	sched := Schedule{Seed: 71, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 2}}}
+	sched, err := resolvePhysicalSchedule(Schedule{Seed: 71, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	events := []ScheduledEvent{{Name: "register", At: 100 * time.Millisecond, Params: map[string]any{"sessions": 1}}}
 	if _, err := RunScheduleOnSessions(context.Background(), sched, s, events, ScheduleRunOptions{Events: e}); err != nil {
 		t.Fatal(err)
@@ -767,13 +799,16 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 // schedule's duration is refused.
 func TestBeforeClockRunsBeforeTheFirstOperationAndAnActRunsAtItsOffset(t *testing.T) {
 	t.Parallel()
-	sched := Schedule{
+	sched, err := resolvePhysicalSchedule(Schedule{
 		Seed:          71,
 		Duration:      100 * time.Millisecond,
 		Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
 		Roles:         []ProfileRole{{ID: 0, Session: 1}},
 		Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 2}},
 		Messages:      []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	run := func(t *testing.T, beforeClock func(*EventContext, *eventTestSessions) func(context.Context) error, acts func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct) (*eventTestSessions, []EventRecord, error) {
 		t.Helper()

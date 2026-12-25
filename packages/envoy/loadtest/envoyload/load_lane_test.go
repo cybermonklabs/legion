@@ -30,10 +30,15 @@ func TestALoadActionThatBlocksDelaysNoOther(t *testing.T) {
 		for i := range 100 {
 			sched.Webhooks = append(sched.Webhooks, ProfileWebhook{At: time.Duration(i+1) * 10 * time.Millisecond, Route: "github", Event: "push"})
 		}
+		var err error
+		sched, err = resolvePhysicalSchedule(sched)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var mu sync.Mutex
 		var start time.Time
 		var late []time.Duration
-		_, err := RunScheduleOnSessions(t.Context(), sched, sessions, nil, ScheduleRunOptions{Events: e,
+		_, err = RunScheduleOnSessions(t.Context(), sched, sessions, nil, ScheduleRunOptions{Events: e,
 			ScheduleStarted: func(at time.Time) { start = at },
 			QuestionMap:     func(ctx context.Context) error { return sleepContext(ctx, 5*time.Second) },
 			Webhook: func(_ context.Context, hook ProfileWebhook) error {
@@ -292,10 +297,13 @@ func TestAnActionUnansweredAtTheDrainsEndIsATimeout(t *testing.T) {
 			if cut {
 				time.AfterFunc(5*time.Second, cancel)
 			}
-			sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}}, QuestionMaps: []time.Duration{time.Second}}
+			sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}}, QuestionMaps: []time.Duration{time.Second}})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var kept ScheduleKept
 			start := time.Now()
-			_, err := RunScheduleOnSessions(ctx, sched, s, nil, ScheduleRunOptions{Events: e, Kept: &kept,
+			_, err = RunScheduleOnSessions(ctx, sched, s, nil, ScheduleRunOptions{Events: e, Kept: &kept,
 				QuestionMap: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }})
 			if cut {
 				if !errors.Is(err, context.Canceled) || len(kept.Errors) != 0 {

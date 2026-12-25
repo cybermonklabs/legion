@@ -472,9 +472,9 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 	return resolved, nil
 }
 
-// Schedule is an executable offered-load record, not a copy of its target measures.
-// Times are offsets in [0, Duration). Churn replaces a session in the same slot,
-// transferring its roles, so population and role occupancy do not change with turnover.
+// Schedule holds generated populations and operations with offsets in [0, Duration).
+// BuildSchedule attaches the private physical construction required for execution and offered-load
+// measurement. A plan without that construction cannot run.
 type Schedule struct {
 	Version       string
 	Scale         string
@@ -488,6 +488,7 @@ type Schedule struct {
 	RoleSends     []ProfileRoleSend
 	Webhooks      []ProfileWebhook
 	QuestionMaps  []time.Duration
+	resolved      *resolvedSchedule
 }
 
 type ProfileSession struct {
@@ -562,15 +563,22 @@ func profileBucketDraws(values, shares []float64, count int, rng *rand.Rand) []i
 	return draws
 }
 
-// BuildSchedule redistributes stored messages between minutes to produce the
-// requested busiest minute without adding messages to the steady-window mean.
-// A duration shorter than a minute, or a peak below the required mean, cannot
-// represent both quantities and is refused rather than silently coupling them.
+// BuildSchedule constructs physical publications, follows, filtered readers and API sends while
+// preserving the drawn store and recipient populations. It refuses incompatible populations,
+// insufficient topic budgets, an incomplete burst minute or a peak below the steady mean.
 func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
 	return buildRampedSchedule(resolved, seed, 0, duration)
 }
 
 func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
+	schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
+	if err != nil {
+		return Schedule{}, err
+	}
+	return buildPhysicalSchedule(schedule, ramp)
+}
+
+func planRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
 	if seed == 0 {
 		return Schedule{}, errors.New("profiles schedule: seed must not be zero")
 	}
@@ -787,9 +795,16 @@ type OfferedMeasures struct {
 	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
 }
 
-// MeasureOffered uses only generated populations, assignments and in-window
-// events. No resolved target is stored in Schedule or consulted by this method.
+// MeasureOffered measures the physical construction's stores and recipients, including causal role
+// stores. An unresolved plan is not offered load and measures zero.
 func (s Schedule) MeasureOffered() OfferedMeasures {
+	if s.resolved == nil {
+		return OfferedMeasures{}
+	}
+	return s.physicalOffered()
+}
+
+func (s Schedule) measurePlanned() OfferedMeasures {
 	m := OfferedMeasures{
 		StoredPerSByFamily:         make(map[string]float64),
 		RecipientsPerMessageByKind: make(map[string]float64),

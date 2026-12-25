@@ -1019,6 +1019,21 @@ func (s *ListenerSessions) FollowTopics(ctx context.Context, sessionID string, t
 	}
 	defer func() { <-sess.turn }()
 	sess.mu.Lock()
+	var removed []string
+	for _, topic := range sess.topics {
+		if !slices.Contains(topics, topic) && !bus.RoleLane(topic) && !bus.OverlapsPrivateStreamSubject(topic) {
+			removed = append(removed, topic)
+		}
+	}
+	sess.mu.Unlock()
+	if len(removed) > 0 {
+		if _, err := sess.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{
+			SessionID: sess.id, Topics: removed, ClientInstanceID: sess.instance,
+		}); err != nil {
+			return err
+		}
+	}
+	sess.mu.Lock()
 	sess.topics = slices.Clone(topics)
 	sess.mu.Unlock()
 	return s.register(ctx, sess)

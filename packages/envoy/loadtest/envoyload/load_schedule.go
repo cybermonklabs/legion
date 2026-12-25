@@ -33,9 +33,7 @@ type ScheduleRunOptions struct {
 	Webhook     func(context.Context, ProfileWebhook) error
 	QuestionMap func(context.Context) error
 	BindRole    func(context.Context, string, string) error
-	// Message sends a message to its recipients but its service durables, whose fetches are actions
-	// of their own (Fetch).
-	Message func(context.Context, ProfileMessage) error
+	message     func(context.Context, ProfileMessage, resolvedPublication) error
 	// Fetch makes one fetch of a service durable.
 	Fetch func(ctx context.Context, durable int) error
 	// RoleHolder is the session that holds a role now; nil takes the schedule's own bindings.
@@ -97,6 +95,24 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	if sched.Seed == 0 || sched.Duration <= 0 {
 		return nil, errors.New("schedule: seed and duration are required")
 	}
+	if err := sched.validatePhysical(); err != nil {
+		return nil, err
+	}
+	if opts.message == nil {
+		for _, publication := range sched.resolved.messages {
+			if publication.sender == "" {
+				return nil, errors.New("physical schedule: harness publication requires its message executor")
+			}
+		}
+		for _, publication := range sched.resolved.roleSends {
+			if publication.sender == "" {
+				return nil, errors.New("physical schedule: harness role send requires its message executor")
+			}
+		}
+	}
+	if len(sched.resolved.serviceFilters) > 0 && opts.Fetch == nil {
+		return nil, errors.New("schedule: no service-durable executor")
+	}
 	replicas := e.liveReplicas()
 	if len(replicas) == 0 {
 		return nil, errors.New("schedule: no session assignment replicas")
@@ -107,7 +123,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	specs := make([]SessionSpec, len(sched.Sessions))
 	for i, session := range sched.Sessions {
 		specs[i] = SessionSpec{ID: scheduleSessionID(session.ID), Listener: replicas[i%len(replicas)].InstanceID, Policy: AnswerPolicy{Settles: true},
-			RegistrationInterval: session.RegistrationInterval, Topics: scheduleTopics(session.Topics)}
+			RegistrationInterval: session.RegistrationInterval, Topics: sched.resolved.sessionTopics[session.ID]}
 	}
 	if err := runBounded(ctx, len(specs), opts.StartConcurrency, func(i int) error {
 		if err := sessions.StartSession(ctx, specs[i]); err != nil {
@@ -219,40 +235,28 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		}
 		holder = func(role string) string { return bound[role] }
 	}
-	sendRole := func(ctx context.Context, role, text string) error {
-		sender := e.loadSender()
-		return e.sending(ctx, func(ctx context.Context) error { return e.Sessions.SendRole(ctx, sender, role, text) }, sender, holder(role))
-	}
-	sendMessage := func(ctx context.Context, i int, message ProfileMessage) error {
+	sendMessage := func(ctx context.Context, i int, message ProfileMessage, publication resolvedPublication) error {
 		text := fmt.Sprintf("load seed=%d message=%d family=%s", sched.Seed, i, message.Family)
-		sender := e.loadSender()
-		publish := func(ctx context.Context, topic string) error {
-			return e.sending(ctx, func(ctx context.Context) error { return e.Sessions.PublishTopic(ctx, sender, topic, text) }, sender)
+		sender := publication.sender
+		if sender == "" {
+			return errors.New("physical schedule: harness publication requires its message executor")
 		}
-		if len(message.Recipients) == 0 {
-			return publish(ctx, "notifications."+message.Family+".load")
+		switch publication.path {
+		case publicationTopic:
+			return e.sending(ctx, func(ctx context.Context) error {
+				return e.Sessions.PublishTopic(ctx, sender, publication.subject, text)
+			}, sender)
+		case publicationDirect:
+			return e.sending(ctx, func(ctx context.Context) error {
+				return e.Sessions.SendDirect(ctx, sender, publication.target, text)
+			}, sender, publication.target)
+		case publicationRole:
+			return e.sending(ctx, func(ctx context.Context) error {
+				return e.Sessions.SendRole(ctx, sender, publication.target, text)
+			}, sender, holder(publication.target))
+		default:
+			return errors.New("physical schedule: unknown publication path")
 		}
-		for _, group := range message.Recipients {
-			for _, recipient := range group.IDs {
-				var err error
-				switch group.Kind {
-				case RecipientSession, "direct", "agent":
-					id := scheduleSessionID(recipient)
-					err = e.sending(ctx, func(ctx context.Context) error { return e.Sessions.SendDirect(ctx, sender, id, text) }, sender, id)
-				case RecipientRole, "role_holder":
-					err = sendRole(ctx, scheduleRoleID(recipient), text)
-				case "topic":
-					err = publish(ctx, scheduleTopic(recipient))
-				case RecipientServiceDurable:
-				default:
-					err = fmt.Errorf("schedule: recipient kind %q needs an executor", group.Kind)
-				}
-				if err != nil {
-					return err
-				}
-			}
-		}
-		return nil
 	}
 	var actions []loadAction
 	add := func(action loadAction) {
@@ -270,10 +274,10 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		}
 		actions = append(actions, action)
 	}
-	for _, registration := range sched.Registrations {
+	for i, registration := range sched.Registrations {
 		id := scheduleSessionID(registration.Session)
 		add(loadAction{at: registration.At, kind: actionRegistration, turn: id, axes: registrationLoad(registration), run: func(ctx context.Context) error {
-			topics := scheduleTopics(registration.Topics)
+			topics := sched.resolved.registrationTopics[i]
 			if err := e.Sessions.FollowTopics(ctx, id, topics); err != nil {
 				return err
 			}
@@ -288,11 +292,12 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		}})
 	}
 	for i, message := range sched.Messages {
-		add(loadAction{at: message.At, kind: actionMessage, axes: messageLoad(message), run: func(ctx context.Context) error {
-			if opts.Message != nil {
-				return opts.Message(ctx, message)
+		publication := sched.resolved.messages[i]
+		add(loadAction{at: message.At, kind: actionMessage, axes: messageLoad(message, publication), run: func(ctx context.Context) error {
+			if opts.message != nil {
+				return opts.message(ctx, message, publication)
 			}
-			return sendMessage(ctx, i, message)
+			return sendMessage(ctx, i, message, publication)
 		}})
 		for _, group := range message.Recipients {
 			if group.Kind != RecipientServiceDurable {
@@ -309,10 +314,28 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			}
 		}
 	}
-	for _, send := range sched.RoleSends {
-		add(loadAction{at: send.At, kind: actionRoleSend, axes: []axisLoad{{"role_sends_per_s", 1}}, run: func(ctx context.Context) error {
-			return sendRole(ctx, scheduleRoleID(send.Role), "scheduled role send")
+	for i := range sched.RoleSends {
+		publication, message := sched.resolved.roleSends[i], sched.roleSendMessage(i)
+		add(loadAction{at: message.At, kind: actionRoleSend, axes: messageLoad(message, publication), run: func(ctx context.Context) error {
+			if opts.message != nil {
+				return opts.message(ctx, message, publication)
+			}
+			return sendMessage(ctx, i, message, publication)
 		}})
+		for _, group := range message.Recipients {
+			if group.Kind != RecipientServiceDurable {
+				continue
+			}
+			for _, recipient := range group.IDs {
+				durable := serviceDurableName(recipient)
+				add(loadAction{at: message.At, kind: fetchKind(durable), turn: durable, axes: []axisLoad{{fetchKind(durable), 1}}, run: func(ctx context.Context) error {
+					if opts.Fetch == nil {
+						return errors.New("schedule: no service-durable executor")
+					}
+					return opts.Fetch(ctx, recipient)
+				}})
+			}
+		}
 	}
 	for _, webhook := range sched.Webhooks {
 		axis := "webhook_deliveries_per_s/" + webhook.Route + "/" + webhook.Event

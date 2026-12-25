@@ -644,22 +644,22 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 				},
 				ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
 				Schedule: func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-					generated, err := BuildSchedule(resolved, seed, duration)
+					generated, err := planRampedSchedule(resolved, seed, 0, duration)
 					if err != nil {
 						return Schedule{}, err
 					}
 					if len(generated.Sessions) != 3 || len(generated.Roles) != 1 {
-						return Schedule{}, errors.New("the effective axes did not reach BuildSchedule")
+						return Schedule{}, errors.New("the effective axes did not reach schedule planning")
 					}
-					return Schedule{Seed: seed, Duration: time.Second,
+					return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second,
 						Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, RegistrationInterval: time.Hour}, {ID: 2, Topics: 1, RegistrationInterval: time.Hour}},
 						Roles:    []ProfileRole{{ID: 0, Session: 0}},
 						Messages: []ProfileMessage{
 							{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
-							{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
-							{At: 60 * time.Millisecond, Family: "other", Recipients: []ProfileRecipients{{Kind: "topic", IDs: []int{0}}}},
+							{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+							{At: 60 * time.Millisecond, Family: "other"},
 						}, Webhooks: []ProfileWebhook{{At: 80 * time.Millisecond, Route: "github", Event: "push"}},
-					}, nil
+					})
 				},
 			}
 			fakeEvaluatorRuntime(t, &options)
@@ -847,9 +847,12 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 				s.Duration = 2 * time.Second
 				s.Messages = nil
 				for i, at := range []time.Duration{20 * time.Millisecond, 60 * time.Millisecond, 1100 * time.Millisecond, 1150 * time.Millisecond, 1200 * time.Millisecond, 1250 * time.Millisecond, 1300 * time.Millisecond, 1350 * time.Millisecond} {
-					s.Messages = append(s.Messages, ProfileMessage{At: at, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
+					s.Messages = append(s.Messages, ProfileMessage{At: at, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
 				}
-				return s, err
+				if err != nil {
+					return Schedule{}, err
+				}
+				return resolvePhysicalSchedule(s)
 			}
 			pipes := map[string]*os.File{}
 			dir := t.TempDir()
@@ -1039,9 +1042,12 @@ func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []stri
 			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
 		}
 		for _, at := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond} {
-			s.Messages = append(s.Messages, ProfileMessage{At: at, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0, 1, 2, 3}}}})
+			for id := range 4 {
+				s.Messages = append(s.Messages, ProfileMessage{At: at + time.Duration(id)*time.Millisecond, Family: "agent",
+					Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{id}}}})
+			}
 		}
-		return s, nil
+		return resolvePhysicalSchedule(s)
 	}
 	return run, run.run(ctx, t, runID)
 }
@@ -1311,14 +1317,16 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 		},
 		ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
 		Schedule: func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-			return Schedule{Seed: seed, Duration: time.Second,
+			return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second,
 				Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, RegistrationInterval: time.Hour}, {ID: 2, Topics: 1, RegistrationInterval: time.Hour}},
 				Roles:    []ProfileRole{{ID: 0, Session: 0}},
 				Messages: []ProfileMessage{
-					{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
-					{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+					{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+					{At: 25 * time.Millisecond, Family: "github"},
+					{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientRole, IDs: []int{0}}}},
+					{At: 45 * time.Millisecond, Family: "dispatch"},
 				},
-			}, nil
+			})
 		},
 	}
 	fakeEvaluatorRuntime(t, &r.options)
@@ -2468,10 +2476,10 @@ func TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault(t *testing.T) {
 			}
 			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 				schedules.Add(1)
-				return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+				return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
 					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}}},
 					Webhooks: []ProfileWebhook{{At: 30 * time.Millisecond, Route: "github", Event: "push"}, {At: 40 * time.Millisecond, Route: "github", Event: "push"}},
-				}, nil
+				})
 			}
 			end := run.run(ctx, t, "load-refused-"+strconv.Itoa(status))
 			if status == http.StatusNotFound {
@@ -2522,12 +2530,14 @@ func TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem(t *testi
 			run.rig.refuseRegistration = func(string) bool { return registrations.Add(1) > 1 && refused }
 			run.rig.lapsed = func(string) bool { return registrations.Load() > 1 }
 			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-				return Schedule{Seed: seed, Duration: 2 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+				return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 2 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
 					Roles:         []ProfileRole{{ID: 0, Session: 0}},
 					Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 1}},
-					Messages: []ProfileMessage{{At: 1500 * time.Millisecond, Family: "github",
-						Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}, {Kind: RecipientRole, IDs: []int{0}}}}},
-				}, nil
+					Messages: []ProfileMessage{
+						{At: 1500 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+						{At: 1600 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientRole, IDs: []int{0}}}},
+					},
+				})
 			}
 			end := run.run(ctx, t, fmt.Sprintf("load-lapsed-%t", refused))
 			if !refused {
@@ -2600,9 +2610,12 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 				for i, id := range ids {
 					sessions[i] = ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour}
 				}
-				return Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: []ProfileRole{{ID: 0, Session: 0}},
-					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: ids}}}},
-				}, nil
+				schedule := Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+				for i, id := range ids {
+					schedule.Messages = append(schedule.Messages, ProfileMessage{At: time.Duration(i+1) * 20 * time.Millisecond,
+						Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{id}}}})
+				}
+				return resolvePhysicalSchedule(schedule)
 			}
 			end := run.run(ctx, t, "load-carry-"+tc.name)
 			if end.Status != StatusComplete {
@@ -2726,6 +2739,113 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 	}
 }
 
+func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	const topicA = "notifications.github.example.load.push.branch.carry-old"
+	const topicB = "notifications.github.example.load.push.branch.carry-new"
+	profile := ResolvedProfile{
+		Version: "carry-follows-fixture", Scale: "1",
+		Axes: ProfileAxes{LiveSessions: ScalarAxis{Value: 2}},
+	}
+	phase := EffectivePhase{
+		Name: "carry-follows", Duration: 2 * time.Second, StepDuration: time.Second,
+		Profiles: []ResolvedProfile{profile, profile},
+	}
+	run.effective.Phases = []EffectivePhase{phase}
+	run.effective.Run.Phases = []RunPhase{{Name: phase.Name, Profile: profile.Version, Scale: profile.Scale}}
+	run.options.ProgressBound = progressBound
+	host, ports, err := testport.LoopbackPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := run.effective.Run.Programs[0]
+	program.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	run.effective.Run.Programs = []RunProgram{program}
+	run.effective.Run.Sessions = []SessionShare{{MachineID: program.MachineID, Share: 1}}
+	w, _ := startWorkloadTestListeners(ctx, t, run, "load-carry-changed-follows", program)
+	t.Cleanup(w.abandonSessions)
+	schedule := Schedule{
+		Version: profile.Version, Scale: profile.Scale, Seed: 7, Duration: time.Second,
+		Sessions: []ProfileSession{
+			{ID: 0, Topics: 1, RegistrationInterval: time.Hour},
+			{ID: 1, Topics: 1, RegistrationInterval: time.Hour},
+		},
+		Messages: []ProfileMessage{{
+			At: 100 * time.Millisecond, Family: "github",
+			Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0, 1}}},
+		}},
+		resolved: &resolvedSchedule{
+			messages:      []resolvedPublication{{subject: topicA}},
+			sessionTopics: map[int][]string{0: {topicA}, 1: {topicA}},
+		},
+	}
+	if err := w.runStep(ctx, phase, 0, profile, schedule, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"load-session-00000000", "load-session-00000001"} {
+		received := 0
+		for _, frame := range w.sessions.Transcripts() {
+			if frame.SessionID == id && frame.Subject == topicA && frame.ReceiptAt != nil && frame.AnswerErr == "" {
+				received++
+			}
+		}
+		if received != 1 {
+			t.Fatalf("%s received %d acknowledged old-topic frames before carry, want one", id, received)
+		}
+	}
+	before, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule.Messages = []ProfileMessage{
+		{At: 100 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{1}}}},
+		{At: 200 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+	}
+	schedule.resolved = &resolvedSchedule{
+		messages:      []resolvedPublication{{subject: topicA}, {subject: topicB}},
+		sessionTopics: map[int][]string{0: {topicB}, 1: {topicA}},
+	}
+	if err := w.runStep(ctx, phase, 1, profile, schedule, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id         string
+		want, left string
+	}{
+		{"load-session-00000000", topicB, topicA},
+		{"load-session-00000001", topicA, topicB},
+	} {
+		raw, _, err := w.call(ctx, http.MethodGet, w.clients[program.Generations[0].InstanceID].URL+"/v1/interests/"+tc.id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row listenerwire.InterestRow
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(row.Topics, tc.want) || slices.Contains(row.Topics, tc.left) {
+			t.Errorf("%s real listener topics = %v, want %s and not %s", tc.id, row.Topics, tc.want, tc.left)
+		}
+		var frames []FrameTranscript
+		for _, frame := range w.sessions.Transcripts() {
+			if frame.SessionID == tc.id && frame.StreamSeq > before.State.LastSeq {
+				frames = append(frames, frame)
+			}
+		}
+		if len(frames) != 1 {
+			t.Errorf("%s received %d frames after carry, want only %s: %+v", tc.id, len(frames), tc.want, frames)
+		} else if frame := frames[0]; frame.Subject != tc.want || frame.ReceiptAt == nil || frame.AnswerErr != "" {
+			t.Errorf("%s received %+v after carry, want an acknowledged frame on %s", tc.id, frame, tc.want)
+		}
+		if got := w.ledger.EligibleRecipients(StoredMessage{Subject: tc.want}).Recipients; !slices.Equal(got, []Recipient{{Kind: RecipientSession, ID: tc.id}}) {
+			t.Errorf("ledger recipients for %s = %+v, want %s alone", tc.want, got, tc.id)
+		}
+	}
+}
+
 func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2746,7 +2866,7 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 		for i, family := range families {
 			schedule.Messages = append(schedule.Messages, ProfileMessage{At: time.Duration(i+1) * 20 * time.Millisecond, Family: family})
 		}
-		return schedule, nil
+		return resolvePhysicalSchedule(schedule)
 	}
 	end := run.run(ctx, t, "load-subject-families")
 	if end.Status != StatusComplete {
@@ -2799,12 +2919,25 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				if population == 2 {
 					ids = append(ids, 1)
 				}
+				subject := "notifications.github.example.load.push.branch.first"
+				if len(fences) >= 3 {
+					subject = "notifications.github.example.load.push.branch.changed"
+				}
+				filters := map[int][]string{}
+				for _, id := range ids {
+					filters[id] = []string{subject}
+				}
 				return Schedule{Seed: seed, Duration: time.Second,
 					Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
 					Messages: []ProfileMessage{
 						{At: 50 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
 						{At: 150 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
-						{At: 300 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+						{At: 300 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+					},
+					resolved: &resolvedSchedule{
+						messages: []resolvedPublication{{subject: subject}, {subject: subject},
+							{path: publicationDirect, subject: contracts.LegacyAgentSubject(scheduleSessionID(0)), target: scheduleSessionID(0)}},
+						sessionTopics: map[int][]string{0: scheduleTopics(1)}, serviceFilters: filters,
 					},
 				}, nil
 			}
@@ -2848,14 +2981,28 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 					t.Errorf("step %d has %d real service consumers, want %d", i, len(snapshot), populations[i])
 				}
 				for id, info := range snapshot {
-					wantDelivered, wantStream, wantPending := uint64(2*(i+1)), uint64(2*(i+1)), uint64(2*(i+1))
-					if id == 1 {
-						wantDelivered, wantStream, wantPending = 2, fences[i]+2, 2
+					wantDelivered, wantStream, wantPending := uint64(2), fences[i]+2, uint64(0)
+					if i == 1 && id == 0 || i == 3 && id == 0 {
+						wantDelivered = 4
 					}
 					if info.Delivered.Consumer != wantDelivered || info.Delivered.Stream != wantStream || info.NumPending != wantPending {
 						t.Errorf("step %d durable %s delivered consumer/stream %d/%d with %d pending, want %d/%d and %d: keep carried cursors and never replay history on recreation",
 							i, info.Name, info.Delivered.Consumer, info.Delivered.Stream, info.NumPending, wantDelivered, wantStream, wantPending)
 					}
+				}
+				if i > 0 {
+					previous := snapshots[i-1][0]
+					current := snapshot[0]
+					if i == 2 {
+						if !current.Created.After(previous.Created) || slices.Equal(current.Config.FilterSubjects, previous.Config.FilterSubjects) {
+							t.Errorf("changed filters kept the old lifetime: before %+v, after %+v", previous, current)
+						}
+					} else if !current.Created.Equal(previous.Created) {
+						t.Errorf("unchanged service filters recreated consumer: before %s, after %s", previous.Created, current.Created)
+					}
+				}
+				if i == 3 && !snapshot[1].Created.After(snapshots[1][1].Created) {
+					t.Error("retired service 1 reused its earlier lifetime")
 				}
 			}
 			var phases []struct {
@@ -2866,18 +3013,12 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				t.Fatalf("the record's phases do not read as four steps: %v (%s)", err, end.LoadSections.Phases)
 			}
 			for i, phase := range phases {
-				var eligible uint64
-				for _, info := range snapshots[i] {
-					if info.Delivered.Stream > fences[i] {
-						eligible += min(info.Delivered.Stream-fences[i], uint64(4))
-					}
-				}
-				want := float64(eligible) / 4
+				want := float64(2*populations[i]) / 3
 				if got := phase.Offered.RecipientsPerMessageByKind[RecipientServiceDurable]; got != want {
 					t.Errorf("step %d retained service recipient mean %v, want %v from the observed delivered positions", i, got, want)
 				}
-				if got := phase.Counts; got.Stored != 4 || got.Eligible != 1 || got.Delivered != 1 || got.Lost != 0 || got.DeliveredTwice != 0 {
-					t.Errorf("step %d retained counts %+v, want four stored, one eligible and delivered, none lost or duplicated", i, got)
+				if got := phase.Counts; got.Stored != 3 || got.Eligible != 1 || got.Delivered != 1 || got.Lost != 0 || got.DeliveredTwice != 0 {
+					t.Errorf("step %d retained counts %+v, want three stored, one eligible and delivered, none lost or duplicated", i, got)
 				}
 			}
 			for id := range 2 {
@@ -2906,7 +3047,7 @@ func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 		if schedules++; schedules == 1 {
 			roles = []ProfileRole{{ID: 0, Session: 0}}
 		}
-		return Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: roles}, nil
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: roles})
 	}
 	end := run.run(ctx, t, "load-drop-held-role")
 	if end.Status == StatusComplete {
@@ -2928,12 +3069,12 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	run := newWorkloadTestRun(ctx, t, nil)
 	const duration = 1300 * time.Millisecond
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		return Schedule{Seed: seed, Duration: duration,
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: duration,
 			Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: 400 * time.Millisecond}},
 			Roles:    []ProfileRole{{ID: 0, Session: 0}},
 			Registrations: []ProfileRegistration{{At: 100 * time.Millisecond, Session: 0, Topics: 1},
 				{At: 500 * time.Millisecond, Session: 0, Topics: 1}, {At: 900 * time.Millisecond, Session: 0, Topics: 1}},
-		}, nil
+		})
 	}
 	end := run.run(ctx, t, "load-keep-alive")
 	if end.Status != StatusComplete {
@@ -3036,11 +3177,11 @@ func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTes
 	t.Cleanup(cancel)
 	run := newWorkloadTestRun(ctx, t, nil)
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		return Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
 			Sessions:      []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: 200 * time.Millisecond}},
 			Roles:         []ProfileRole{{ID: 0, Session: 0}},
 			Registrations: []ProfileRegistration{{At: 50 * time.Millisecond, Session: 0, Topics: 3}},
-		}, nil
+		})
 	}
 	end := run.run(ctx, t, name)
 	if end.Status != StatusComplete {
@@ -3309,11 +3450,6 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 	return w, commands
 }
 
-// In a normal load each session settles what the listener delivers to it, as the shipped client
-// does. A schedule built from the committed profile, its population and rates scaled down to four
-// sessions, sends its session messages through this checkout's listener process, and then no
-// session's durable consumer holds a message without its acknowledgement. The consumers' own state
-// on the stream shows it, not the driver's transcript, which holds only what a session answered.
 func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -3341,18 +3477,25 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	w, _ := startWorkloadTestListeners(ctx, t, run, "load-settles", program)
 	client := w.clients[instance]
 
-	schedule, err := BuildSchedule(profile, run.effective.Run.Seed, run.effective.Phases[0].Duration)
+	schedule, err := planRampedSchedule(profile, run.effective.Run.Seed, 0, run.effective.Phases[0].Duration)
 	if err != nil {
 		t.Fatal(err)
 	}
 	schedule.Roles, schedule.RoleSends, schedule.Churn, schedule.Webhooks, schedule.QuestionMaps = nil, nil, nil, nil, nil
-	// The schedule keeps its operations and their order, in a hundredth of its time.
 	schedule.Duration /= 100
 	for i := range schedule.Registrations {
 		schedule.Registrations[i].At /= 100
 	}
 	for i := range schedule.Messages {
 		schedule.Messages[i].At /= 100
+	}
+	for i := range schedule.Messages {
+		schedule.Messages[i].Family = "agent"
+		schedule.Messages[i].Recipients = []ProfileRecipients{{Kind: RecipientSession, IDs: []int{i % len(schedule.Sessions)}}}
+	}
+	schedule, err = resolvePhysicalSchedule(schedule)
+	if err != nil {
+		t.Fatal(err)
 	}
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
 		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: client}, Seed: schedule.Seed,
@@ -3362,24 +3505,7 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	}
 	t.Cleanup(driver.Abandon)
 	sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
-	if _, err := RunScheduleOnSessions(ctx, schedule, sessions, nil, ScheduleRunOptions{Events: &EventContext{Replicas: w.liveReplicas()},
-		Fetch: func(context.Context, int) error { return nil },
-		Message: func(ctx context.Context, message ProfileMessage) error {
-			for _, group := range message.Recipients {
-				if group.Kind != RecipientSession {
-					continue
-				}
-				for _, recipient := range group.IDs {
-					if err := client.Send(ctx, listenerwire.SendRequest{
-						MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: scheduleSessionID(recipient),
-					}); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		},
-	}); err != nil {
+	if _, err := RunScheduleOnSessions(ctx, schedule, sessions, nil, ScheduleRunOptions{Events: &EventContext{Replicas: w.liveReplicas()}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3741,11 +3867,11 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 		registrations = append(registrations, ProfileRegistration{At: at, Session: 0, Topics: 1})
 	}
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		return Schedule{Seed: seed, Duration: duration,
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: duration,
 			Sessions:      []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
 			Roles:         []ProfileRole{{ID: 0, Session: 0}},
 			Registrations: registrations,
-		}, nil
+		})
 	}
 	end := run.run(ctx, t, "load-sampler")
 	if end.Status != StatusComplete {
@@ -3823,10 +3949,10 @@ func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) 
 		return read(ctx, server, path)
 	}
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		return Schedule{Seed: seed, Duration: time.Second,
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second,
 			Sessions:      []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
 			Registrations: []ProfileRegistration{{At: 0, Session: 0, Topics: 1}},
-		}, nil
+		})
 	}
 	end := run.run(ctx, t, "load-sampler-failure")
 	if !injected.Load() {

@@ -24,9 +24,15 @@ body: |-
   message budgets or busiest minute.
   Scheduled Envoy-family publications use their carried dotted subject prefixes
   rather than falling into the other-family count.
-  Service consumers keep their cursors across steps that still need them;
-  surplus consumers are deleted before the next step and newly created ones
-  begin with new messages rather than replaying earlier steps.
+  A followed-topic publication stores one identity for all matching sessions,
+  rather than sending a separate copy to each expected recipient.
+  Subjects, callers, follows, registration replacements and synthetic-reader
+  filters share one validated executable construction.
+  Service consumers use explicit filters and keep their cursors across steps
+  with unchanged filters; a filter change or retirement ends that lifetime.
+  New consumers begin with new messages rather than replaying earlier steps.
+  Carried sessions remove dropped follows and register replacements without
+  overlapping a keep-alive or handing back held roles.
   Service-recipient counts use actual consumer creation, filter and delivered
   position observations within each phase, exclude retention and unread
   consumers, and retain per-lifetime exclusion counts.
