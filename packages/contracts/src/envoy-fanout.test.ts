@@ -58,6 +58,29 @@ for (const type of FANOUT_WIRE_TYPES) {
   });
 }
 
+test("a checkpoint's declared partition count survives encoding only from 1 to 256", () => {
+  for (const partitions of [1, 256]) {
+    const checkpoint = {
+      source_stream_id: "src-1",
+      source_seq: 0,
+      mailbox_stream_id: "mbx-2026a",
+      partitions,
+    };
+    const encoded = encodeFanout("FanoutCheckpoint", checkpoint);
+    expect(decodeFanout("FanoutCheckpoint", encoded)).toEqual(checkpoint);
+  }
+  for (const partitions of [0, 257]) {
+    expect(() =>
+      encodeFanout("FanoutCheckpoint", {
+        source_stream_id: "src-1",
+        source_seq: 0,
+        mailbox_stream_id: "mbx-2026a",
+        partitions,
+      })
+    ).toThrow();
+  }
+});
+
 test("each object a field names is a shape, and each shape is reached from a record", () => {
   const shapes = FANOUT_SHAPES as Record<string, FanoutShape>;
   const reached = new Set<string>();

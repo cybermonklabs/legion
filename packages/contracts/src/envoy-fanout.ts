@@ -179,6 +179,9 @@ export const FANOUT_LIMITS = {
   rebuild_gaps: 3,
 } as const;
 
+/** The largest partition count fan-out runs and its readiness and checkpoints name. */
+export const FANOUT_MAX_PARTITIONS = 256;
+
 /** A holder: the pod name of the replica that holds a partition, which no JSON string escapes. */
 export const FANOUT_HOLDER_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${FANOUT_LIMITS.holder_bytes}}$`
@@ -200,12 +203,12 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutCheckpoint: eleven stream identities of STREAM_ID_MAX_BYTES each (the source, the
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
  *   position, the first withheld source, both readers' buckets and the cursor's head source),
- *   fourteen sequences, a last pass time, a start wait time, the cursor's longest phase
- *   `rebuild_complete`, a mailbox hash of 64 characters and a recovery id of
- *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open rebuild at its
- *   longest: a stream identity, three sequences, a wait time, FANOUT_LIMITS.rebuild_restores
- *   recovery ids of that length and FANOUT_LIMITS.rebuild_gaps gaps, each the kind
- *   `stream_replaced`, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
+ *   fourteen sequences, a partition count of FANOUT_MAX_PARTITIONS, a last pass time, a start wait
+ *   time, the cursor's longest phase `rebuild_complete`, a mailbox hash of 64 characters and a
+ *   recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open
+ *   rebuild at its longest: a stream identity, three sequences, a wait time,
+ *   FANOUT_LIMITS.rebuild_restores recovery ids of that length and FANOUT_LIMITS.rebuild_gaps gaps,
+ *   each the kind `stream_replaced`, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutNonce: a 32-character nonce, a settling sequence, its owning source's stream identity of
  *   STREAM_ID_MAX_BYTES and sequence, the phase `rebuild_complete` and a mailbox hash of 64
  *   characters, each at its longest.
@@ -228,7 +231,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 4383;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 4400;
 export const FANOUT_NONCE_MAX_BYTES = 299;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 37038;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
@@ -237,9 +240,9 @@ export const FANOUT_WAKE_MAX_BYTES = 3990;
  * The version of FanoutCheckpoint's codec, which fanoutread.CopiedThrough reads beside fan-out:
  * version 1, the first that ships, declares every pair the checkpoint holds, the lowest held
  * source's among them, and each later change of the codec raises it by one. Version 2 adds
- * pass_control_stream_id.
+ * pass_control_stream_id. Version 3 adds the writer's optional partition count.
  */
-export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
+export const FANOUT_CHECKPOINT_CODEC_VERSION = 3;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -252,8 +255,8 @@ export const FANOUT_AUTHORITY_STATE_MAX_BYTES = (1 << 20) - (1 << 10);
 
 /** The JSON type and rule of one field. */
 export type FanoutFieldType =
-  /** A whole number from min to JSON_SEQUENCE_MAX, digits alone. */
-  | { readonly of: "seq"; readonly min: 0 | 1 }
+  /** A whole number from min to max, or JSON_SEQUENCE_MAX when max is absent, digits alone. */
+  | { readonly of: "seq"; readonly min: 0 | 1; readonly max?: number }
   /** A holder (FANOUT_HOLDER_PATTERN). */
   | { readonly of: "holder" }
   /** A stream identity (`isStreamId`). */
@@ -498,6 +501,13 @@ export const FANOUT_SHAPES = {
         go: "MailboxStreamID",
         type: { of: "stream_id" },
         doc: "The identity of ENVOY_MAILBOXES the copies up to source_seq were written under.",
+      },
+      {
+        name: "partitions",
+        go: "Partitions",
+        type: { of: "seq", min: 1, max: FANOUT_MAX_PARTITIONS },
+        optional: true,
+        doc: "The writer's configured partition count, from 1 to FANOUT_MAX_PARTITIONS. A progress read answers not yet when this field is absent or differs from readiness's count.",
       },
       {
         name: "covered_copy_seq",
@@ -1257,6 +1267,7 @@ export interface FanoutCheckpoint extends Kept {
   readonly source_stream_id: string;
   readonly source_seq: number;
   readonly mailbox_stream_id: string;
+  readonly partitions?: number;
   readonly covered_copy_seq?: number;
   readonly open_copy_floor_seq?: number;
   readonly recovery_id?: string;
@@ -1610,11 +1621,13 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
     return value;
   };
   switch (type.of) {
-    case "seq":
-      if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || value < type.min) {
-        fail(what, `not a whole number from ${type.min} to ${JSON_SEQUENCE_MAX}`);
+    case "seq": {
+      const max = type.max ?? JSON_SEQUENCE_MAX;
+      if (!isWholeNumber(value, max) || value < type.min) {
+        fail(what, `not a whole number from ${type.min} to ${max}`);
       }
       return value;
+    }
     case "holder":
       return text((t) => FANOUT_HOLDER_PATTERN.test(t), "a holder");
     case "stream_id":

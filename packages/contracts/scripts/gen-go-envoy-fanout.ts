@@ -9,6 +9,7 @@ import {
   FANOUT_LIMITS,
   FANOUT_LIVENESS_MAX_BYTES,
   FANOUT_MARKER_KINDS,
+  FANOUT_MAX_PARTITIONS,
   FANOUT_NONCE_MAX_BYTES,
   FANOUT_OWNER_MAX_BYTES,
   FANOUT_SHAPES,
@@ -177,6 +178,7 @@ function renderFieldType(type: FanoutFieldType): string {
   switch (type.of) {
     case "seq":
       parts.push(`min: ${type.min}`);
+      if (type.max !== undefined) parts.push(`max: ${type.max}`);
       break;
     case "text":
       parts.push(`maxBytes: ${type.maxBytes}`);
@@ -323,6 +325,10 @@ ${Object.entries(LIMIT_NAMES)
   .map(([key, name]) => `\t${name} = ${FANOUT_LIMITS[key as keyof typeof FANOUT_LIMITS]}`)
   .join("\n")}
 )
+
+// FanoutMaxPartitions is the largest partition count fan-out runs and its readiness and checkpoints
+// name. Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = ${FANOUT_MAX_PARTITIONS}
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the

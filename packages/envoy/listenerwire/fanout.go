@@ -55,6 +55,7 @@ type fanoutField struct {
 	json, goName string
 	kind         fanoutKind
 	min          uint64
+	max          uint64
 	maxBytes     int
 	list         string
 	shape        string
@@ -240,9 +241,13 @@ func decodeFanoutValue(what string, field fanoutField, raw json.RawMessage, out 
 	case fanoutList:
 		return decodeFanoutList(what, field, raw, out)
 	case fanoutSeq:
-		number, ok := catchupNumber(raw, field.min, native.JSONSequenceMax)
+		upper := uint64(native.JSONSequenceMax)
+		if field.max != 0 {
+			upper = field.max
+		}
+		number, ok := catchupNumber(raw, field.min, upper)
 		if !ok {
-			return fanoutFail(what, "not a whole number from %d to %d", field.min, uint64(native.JSONSequenceMax))
+			return fanoutFail(what, "not a whole number from %d to %d", field.min, upper)
 		}
 		if out.Kind() == reflect.Pointer {
 			out.Set(reflect.ValueOf(&number))

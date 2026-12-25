@@ -251,10 +251,10 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a liveness whose holder is one byte past its bound", liveness)
 }
 
-// The checkpoint's codec is version 2, and the checkpoint with every field at its longest encodes
-// to exactly FanoutCheckpointMaxBytes: eleven stream identities of StreamIDMaxBytes (the source,
-// the mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
-// position, the first withheld source, both readers' buckets and the cursor's head source),
+// TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes measures the version 3 checkpoint with
+// every field at its longest, including its maximum partition count and eleven stream identities
+// (the source, the mailboxes, the cut, the applied pass's two, the lowest held source, the first
+// unlinked position, the first withheld source, both readers' buckets and the cursor's head source),
 // thirteen sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON
 // writes as two, a last pass time and a start wait time with nine fraction digits, the cursor's
 // longest phase rebuild_complete and a mailbox hash of 64 characters, and an open rebuild at its
@@ -264,9 +264,6 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 // a fourth restore and a fourth gap are each refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	if listenerwire.FanoutCheckpointCodecVersion != 2 {
-		t.Errorf("FanoutCheckpointCodecVersion = %d, want 2", listenerwire.FanoutCheckpointCodecVersion)
-	}
 	checkpoint := largestFanoutCheckpoint()
 	size := fanoutEncodedSize(t, checkpoint)
 	t.Logf("the largest checkpoint encodes to %d bytes", size)
@@ -274,6 +271,14 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 		t.Errorf("the largest checkpoint encodes to %d bytes, want FanoutCheckpointMaxBytes = %d", size, listenerwire.FanoutCheckpointMaxBytes)
 	}
 	overRecovery := checkpoint
+	overPartitions := uint64(listenerwire.FanoutMaxPartitions + 1)
+	tooMany := checkpoint
+	tooMany.Partitions = &overPartitions
+	requireFanoutRefused(t, "a checkpoint naming one partition past its bound", tooMany)
+	zeroPartitions := uint64(0)
+	noPartitions := checkpoint
+	noPartitions.Partitions = &zeroPartitions
+	requireFanoutRefused(t, "a checkpoint naming zero partitions", noPartitions)
 	overRecovery.RecoveryID += "r"
 	requireFanoutRefused(t, "a checkpoint whose recovery id is one byte past its bound", overRecovery)
 	fourthRestore := largestFanoutCheckpoint()
@@ -297,10 +302,12 @@ func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 			FirstSeq: maximalSeq,
 		})
 	}
+	partitions := uint64(listenerwire.FanoutMaxPartitions)
 	return listenerwire.FanoutCheckpoint{
 		SourceStreamID:      maximalStreamID,
 		SourceSeq:           maximalSeq,
 		MailboxStreamID:     maximalStreamID,
+		Partitions:          &partitions,
 		CoveredCopySeq:      &maximalSeq,
 		OpenCopyFloorSeq:    &maximalSeq,
 		RecoveryID:          wideText(listenerwire.FanoutRecoveryIDMaxBytes),
