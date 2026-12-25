@@ -6,16 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func budgetWindow() mergewindow.Snapshot {
@@ -26,7 +29,7 @@ func budgetWindow() mergewindow.Snapshot {
 		pull(60, issueAt("ACME", 2)))...)
 }
 
-func warmBudget(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) {
+func warmBudget(t testing.TB, e *mergewindow.Evaluator, s mergewindow.Snapshot) {
 	t.Helper()
 	for p := range 2 {
 		at := s
@@ -77,21 +80,23 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 		answers      func(k, requests int) bool
 		timeout      time.Duration
 		cancelParent bool
+		passDeadline bool
 		arrive       int
 		want         int
 	}{
-		{name: "one request ends with the pass's context, no reply", token: "token", answers: func(k, _ int) bool { return k != 1 }, arrive: -1},
-		{name: "every request sent, the pass's clock runs out, 64 clean replies", token: "token", answers: func(k, _ int) bool { return k == 0 }, arrive: -1, want: 64},
+		{name: "one request ends with the pass's context, no reply", token: "token", answers: func(k, _ int) bool { return k != 1 },
+			passDeadline: true, arrive: -1},
+		{name: "every request sent, the pass's clock runs out, 64 clean replies", token: "token", answers: func(k, _ int) bool { return k == 0 },
+			passDeadline: true, arrive: -1, want: 64},
 		{name: "a token that could not be minted sends nothing", answers: func(int, int) bool { return true }, want: 128},
 		{name: "the parent is cancelled before the pass's deadline, every request sent", token: "token", answers: func(int, int) bool { return false },
 			cancelParent: true, arrive: -1, want: 128},
 		{name: "a request's own HTTP timeout while the pass's context is live", token: "token", answers: func(k, _ int) bool { return k != 1 },
 			timeout: time.Second, arrive: -1, want: 128},
 		{name: "seven requests, four held, the fifth send blocked when the pass's clock runs out", token: "token", snap: &many,
-			answers: func(int, int) bool { return false }, arrive: 4, want: 1},
+			answers: func(int, int) bool { return false }, passDeadline: true, arrive: 4, want: 1},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
+		run := func(t testing.TB) {
 			e := &mergewindow.Evaluator{}
 			at := s
 			if c.snap != nil {
@@ -103,14 +108,27 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 			whole := answer(at)
 			order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
 			requests := (len(order) + 63) / 64
+			arrive := c.arrive
+			if arrive < 0 {
+				arrive = requests
+			}
+			if c.snap != nil && requests != 7 {
+				t.Fatalf("the pass planned %d requests, want seven", requests)
+			}
 			placeOf := map[conflicts.Question]int{}
 			for k, q := range order {
 				placeOf[q] = k / 64
 			}
 			parent, cancelParent := context.WithCancel(t.Context())
-			defer cancelParent()
+			var done chan struct{}
+			defer func() {
+				cancelParent()
+				if done != nil {
+					<-done
+				}
+			}()
 			var asked, usable atomic.Int64
-			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req conflicts.Request
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Questions) == 0 {
 					http.Error(w, "bad request", http.StatusBadRequest)
@@ -129,19 +147,56 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 				}
 				usable.Add(int64(len(req.Questions)))
 				_ = json.NewEncoder(w).Encode(res)
-			}))
-			t.Cleanup(worker.Close)
-			client := worker.Client()
-			client.Timeout = c.timeout
-			e.Worker = conflicts.NewClient(worker.URL, client)
-			by := time.Now().Add(conflicts.DeadlineMargin + 3*time.Second)
-			mergewindow.Ask(parent, e, at, c.token, by)
-			arrive := c.arrive
-			if arrive < 0 {
-				arrive = requests
+			})
+			if c.passDeadline {
+				e.Worker = pipedBudgetWorker(t, handler)
+			} else {
+				worker := httptest.NewServer(handler)
+				t.Cleanup(worker.Close)
+				client := worker.Client()
+				client.Timeout = c.timeout
+				e.Worker = conflicts.NewClient(worker.URL, client)
 			}
-			if got := asked.Load(); got != int64(arrive) {
-				t.Fatalf("%d of the pass's %d requests reached the worker, want %d", got, requests, arrive)
+			checkArrivals := func() {
+				t.Helper()
+				if got := asked.Load(); got != int64(arrive) {
+					t.Fatalf("%d of the pass's %d requests reached the worker, want %d", got, requests, arrive)
+				}
+			}
+			start := time.Now()
+			by := start.Add(conflicts.DeadlineMargin + 3*time.Second)
+			var got mergewindow.Answers
+			if c.passDeadline {
+				fake := clocktest.New(start)
+				e.Clock = fake
+				done = make(chan struct{})
+				go func() {
+					defer close(done)
+					got = mergewindow.Ask(parent, e, at, c.token, by)
+				}()
+				synctest.Wait()
+				checkArrivals()
+				select {
+				case <-done:
+					t.Fatal("the pass ended before its clock reached the deadline")
+				default:
+				}
+				fake.Set(by)
+				testwait.Receive(t, "the pass to end at its deadline", done)
+			} else {
+				got = mergewindow.Ask(parent, e, at, c.token, by)
+			}
+			checkArrivals()
+			if c.passDeadline {
+				clean := 0
+				for _, a := range got {
+					if a.Verdict == conflicts.VerdictClean {
+						clean++
+					}
+				}
+				if want := int(usable.Load()); clean != want {
+					t.Fatalf("the pass got %d usable verdicts, want the %d the worker answered", clean, want)
+				}
 			}
 			want := c.want
 			if want == 0 {
@@ -164,8 +219,74 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 			if order := mergewindow.AskSequence(e, next.Repo, next, mergewindow.Answers{}); !slices.Equal(order[:len(first)], first) {
 				t.Fatalf("at a budget of %d the next pass sends %v first, want the %d questions of %s", budget, order[:3], len(first), first[0].Head)
 			}
+		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.passDeadline {
+				testwait.Bubble(t, run)
+			} else {
+				run(t)
+			}
 		})
 	}
+}
+
+type budgetPipeListener struct {
+	conns   chan net.Conn
+	stopped context.Context
+	stop    context.CancelFunc
+}
+
+func (l *budgetPipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.stopped.Done():
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *budgetPipeListener) Close() error {
+	l.stop()
+	return nil
+}
+
+func (l *budgetPipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func (l *budgetPipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	server, client := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.stopped.Done():
+	case <-ctx.Done():
+	}
+	_ = server.Close()
+	_ = client.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, net.ErrClosed
+}
+
+func pipedBudgetWorker(t testing.TB, handler http.Handler) *conflicts.Client {
+	t.Helper()
+	stopped, stop := context.WithCancel(context.Background())
+	listener := &budgetPipeListener{conns: make(chan net.Conn), stopped: stopped, stop: stop}
+	server := &http.Server{
+		Handler:     handler,
+		BaseContext: func(net.Listener) context.Context { return stopped },
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		_ = server.Close()
+		<-done
+	})
+	return conflicts.NewClient("http://worker.test", &http.Client{Transport: &http.Transport{DialContext: listener.dial}})
 }
 
 type unwinding struct {
