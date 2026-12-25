@@ -211,6 +211,9 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				}
 			case "meaning timeout":
 				served.searchBound = armsBoundForTest
+				// The keyword fallback answers this case, and a loaded machine's keyword read can
+				// outlast the server's default fallback budget; the case proves the answer's mark.
+				served.searchFallbackBudget = pastTheRun
 				served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
 					return []string{`select pg_sleep(60)`}
 				}

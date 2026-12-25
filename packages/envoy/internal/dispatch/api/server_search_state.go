@@ -29,6 +29,7 @@ type serverSearchState struct {
 	meaningArmsAcquire          time.Duration
 	meaningQueueHelpers         int
 	meaningColdBudget           time.Duration
+	meaningShareReserve         time.Duration
 	meaningGraphTuning          func(store.MeaningGraphKind) store.MeaningGraphKind
 	meaningWalkSettings         []meaningSetting
 	meaningFirstHelperOffShared bool

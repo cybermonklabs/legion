@@ -1007,16 +1007,17 @@ func (q *meaningQueue) share() time.Duration {
 }
 
 // shareLocked is the share of the time left at now of an item that starts then: the time left
-// less meaningShareReserve, divided by ⌈items not yet started, this one among them, ÷ connections
-// taking items⌉, at most the time left. A cold walk's bound (coldTimeout) and filtered work's
-// allowance (filteredTimeout) are each held to it at every start, so no one item spends the time
-// the items queued behind it and the search's final work need; a share that is not positive starts
-// nothing.
+// less the reserve (meaningShareReserve, or a test's server.meaningShareReserve), divided by
+// ⌈items not yet started, this one among them, ÷ connections taking items⌉, at most the time left.
+// A cold walk's bound (coldTimeout) and filtered work's allowance (filteredTimeout) are each held
+// to it at every start, so no one item spends the time the items queued behind it and the search's
+// final work need; a share that is not positive starts nothing.
 func (q *meaningQueue) shareLocked(now time.Time) time.Duration {
 	left := q.deadline.Sub(now)
 	waiting := len(q.shared) + len(q.firstOwn) + len(q.conn0Own) + 1
 	takers := max(q.takers, 1)
-	return min((left-meaningShareReserve)/time.Duration((waiting+takers-1)/takers), left)
+	reserve := cmp.Or(q.s.meaningShareReserve, meaningShareReserve)
+	return min((left-reserve)/time.Duration((waiting+takers-1)/takers), left)
 }
 
 // coldTimeout is the bound of a cold walk starting now: the smaller of its share (shareLocked) and
