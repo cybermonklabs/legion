@@ -569,6 +569,22 @@ func TestAVerifiedCloseCountsAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) 
 	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
 
+func TestAVerifiedCloseCountsAMergeWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range matchingMergeHeadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLH")
+			plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}
+			wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+			tc.seed(t, rig.database, closeRepo, rig.issue, 70)
+
+			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		})
+	}
+}
+
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

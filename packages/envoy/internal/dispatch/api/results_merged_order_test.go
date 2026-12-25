@@ -336,6 +336,37 @@ func TestAfterMergeResultsKeepAMergeAtTheHeadOfAReleasePullRequest(t *testing.T)
 		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
 }
 
+type matchingMergeHeadCase struct {
+	name, merge, otherRepo string
+}
+
+var matchingMergeHeadCases = []matchingMergeHeadCase{
+	{name: "own head", merge: headCommit},
+	{name: "another repository", merge: mergeCommit, otherRepo: "acme/tools"},
+}
+
+func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, issue string, number int) {
+	t.Helper()
+	writeKnownMergeOnBase(t, database, repo, number, headCommit, issue, "main", tc.merge)
+	if tc.otherRepo != "" {
+		writeHeadOnBase(t, database, tc.otherRepo, number+1, tc.merge, "open", "", "main")
+	}
+}
+
+func TestAfterMergeResultsKeepAMergeWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range matchingMergeHeadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A merge into main with a matching pull request head", mergeOrderBranchChecks)
+			tc.seed(t, rig.database, "acme/widgets", issue, 5)
+
+			wantBases(t, tc.name, rig.read(t, issue)["a1"], branchBasis("main", tc.merge))
+		})
+	}
+}
+
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
