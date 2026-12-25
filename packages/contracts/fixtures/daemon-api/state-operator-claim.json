@@ -264,11 +264,6 @@
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
     "projects": {},
-    "gates": {
-      "design": [
-        "spec"
-      ]
-    },
     "linger_hours": 72,
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,

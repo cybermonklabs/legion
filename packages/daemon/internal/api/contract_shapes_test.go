@@ -1029,6 +1029,7 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 func shapeGate(t *testing.T) {
 	t.Helper()
 	records := recordsByKey(shapeRecordsOfBuild(t))
+	left := leftKeyPathsOfEntries()
 	for _, caller := range callerKinds {
 		t.Run(caller.name, func(t *testing.T) {
 			served := servedShapes(t, caller)
@@ -1046,7 +1047,7 @@ func shapeGate(t *testing.T) {
 						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
 						continue
 					}
-					for _, problem := range shapeProblems(key, served[key], record) {
+					for _, problem := range shapeProblems(key, served[key], record, left[key.answer]) {
 						t.Error(problem)
 					}
 				}
@@ -1055,9 +1056,23 @@ func shapeGate(t *testing.T) {
 	}
 }
 
+// leftKeyPathsOfEntries joins the entries' leftKeyPaths by answer.
+func leftKeyPathsOfEntries() map[AnswerID]map[string]string {
+	left := map[AnswerID]map[string]string{}
+	for _, rows := range entriesTestRows() {
+		for answer, paths := range rows.leftKeyPaths {
+			if left[answer] == nil {
+				left[answer] = map[string]string{}
+			}
+			maps.Copy(left[answer], paths)
+		}
+	}
+	return left
+}
+
 const anEntryRecordsIt = "A change of what the daemon serves is a new entry (scripts/daemon-contract-entry.sh), whose fixture `go test ./internal/api/ -update` writes from what the daemon serves at the entry's number (`-update-entry=<id>` writes it again); the records of the contracts below it stay as they are."
 
-func shapeProblems(key shapeKey, served answerShape, record contractShape) []string {
+func shapeProblems(key shapeKey, served answerShape, record contractShape, left map[string]string) []string {
 	problems := []string{}
 	if served.noBody != record.NoBody {
 		if served.noBody {
@@ -1095,6 +1110,9 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
+		if _, gone := left[path]; gone {
+			continue
+		}
 		if !carried[path] {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
@@ -1105,6 +1123,13 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 			problems = append(problems, fmt.Sprintf(
 				"contract %d, the %s answer: the body lacks `%s` and the contract describes it. %s %s",
 				key.contract, key.answer, path, advice, anEntryRecordsIt))
+		}
+	}
+	for _, path := range served.paths {
+		if _, gone := left[path]; gone {
+			problems = append(problems, fmt.Sprintf(
+				"contract %d, the %s answer: the body carries `%s`, which an entry names as a key path it removed (its test rows' leftKeyPaths): the key is served again, so its name goes from the entry's leftKeyPaths.",
+				key.contract, key.answer, path))
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(served.values)) {
@@ -1217,8 +1242,18 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 			fixture.shape(t), enumeratedPathsOf(EnumeratedFields(), answer.ID))
 	}
 
+	left := leftKeyPathsOfEntries()
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if reason, gone := left[field.Answer][field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: an entry names `%s` as a key path it removed, and a fixture body carries it: the key is served again, so its name goes from the entry's leftKeyPaths",
+					field.Answer, field.KeyPath)
+			} else {
+				t.Logf("the %s answer: no fixture body carries `%s`: %s", field.Answer, field.KeyPath, reason)
+			}
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)

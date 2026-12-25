@@ -1,6 +1,36 @@
 {
   "answers": [
     {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "closeWait.unapproved",
+        "closeWait.unapproved.checks",
+        "closeWait.unapproved.checks.*",
+        "closeWait.unapproved.since",
+        "designGate",
+        "designGate.approvedVersion",
+        "designGate.artifactId",
+        "designGate.currentVersion",
+        "gatedSteps",
+        "gatedSteps.*",
+        "gatedSteps.*.approvedVersion",
+        "gatedSteps.*.artifactId",
+        "gatedSteps.*.basis",
+        "gatedSteps.*.basis.approvedAt",
+        "gatedSteps.*.basis.approver",
+        "gatedSteps.*.basis.artifactId",
+        "gatedSteps.*.basis.askId",
+        "gatedSteps.*.basis.issue",
+        "gatedSteps.*.basis.version",
+        "gatedSteps.*.changesReason",
+        "gatedSteps.*.currentVersion",
+        "gatedSteps.*.status",
+        "gatedSteps.*.step",
+        "waitingOn.artifactId",
+        "waitingOn.gateVersion"
+      ]
+    },
+    {
       "answer": "plan-register",
       "addKeyPaths": [
         "plan.tasks.*.agent",
@@ -15,6 +45,36 @@
         "plan.tasks.*.running.*.role",
         "plan.tasks.*.steps",
         "plan.tasks.*.steps.*"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.closeWait.unapproved",
+        "issues.*.closeWait.unapproved.checks",
+        "issues.*.closeWait.unapproved.checks.*",
+        "issues.*.closeWait.unapproved.since",
+        "issues.*.designGate",
+        "issues.*.designGate.approvedVersion",
+        "issues.*.designGate.artifactId",
+        "issues.*.designGate.currentVersion",
+        "issues.*.gatedSteps",
+        "issues.*.gatedSteps.*",
+        "issues.*.gatedSteps.*.approvedVersion",
+        "issues.*.gatedSteps.*.artifactId",
+        "issues.*.gatedSteps.*.basis",
+        "issues.*.gatedSteps.*.basis.approvedAt",
+        "issues.*.gatedSteps.*.basis.approver",
+        "issues.*.gatedSteps.*.basis.artifactId",
+        "issues.*.gatedSteps.*.basis.askId",
+        "issues.*.gatedSteps.*.basis.issue",
+        "issues.*.gatedSteps.*.basis.version",
+        "issues.*.gatedSteps.*.changesReason",
+        "issues.*.gatedSteps.*.currentVersion",
+        "issues.*.gatedSteps.*.status",
+        "issues.*.gatedSteps.*.step",
+        "issues.*.waitingOn.artifactId",
+        "issues.*.waitingOn.gateVersion"
       ]
     }
   ],

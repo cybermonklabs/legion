@@ -385,11 +385,6 @@
         "deploys": []
       }
     },
-    "gates": {
-      "design": [
-        "spec"
-      ]
-    },
     "github_apps": {
       "implement": {
         "app_id": "1001",

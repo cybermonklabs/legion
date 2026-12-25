@@ -90,13 +90,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "slot": {
         "index": 0,
         "admittedAt": "2126-09-22T14:00:00Z",
@@ -137,13 +130,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "waitingLine": {
         "place": 1,
         "length": 1,
@@ -341,11 +327,6 @@
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
     "projects": {},
-    "gates": {
-      "design": [
-        "spec"
-      ]
-    },
     "linger_hours": 72,
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
