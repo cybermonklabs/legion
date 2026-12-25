@@ -83,8 +83,8 @@ func rootCheckRig(t *testing.T) checkRig {
 	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	parent := "LEGION-208"
 	seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+		HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 	rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 	return rig
 }
@@ -139,11 +139,8 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 			if check == nil || check.Open() || check.Outcome != tc.outcome || check.LookOpen || !check.ClosedAt.Equal(checkOpened) {
 				t.Fatalf("the check after %s = %+v, want it closed as %s", tc.verdict, check, tc.outcome)
 			}
-			closed := superviseRequests(t, rig.pool, "issue_close")
-			for _, role := range claim.Roles {
-				if closed["LEGION-209/"+string(role)] != 1 {
-					t.Fatalf("issue_close rows = %v, want every role's once, the tester's by the check's close", closed)
-				}
+			if closed := superviseRequests(t, rig.pool, "issue_close"); len(closed) != 1 || closed["LEGION-209/tester"] != 1 {
+				t.Fatalf("issue_close rows = %v, want the tester's alone, by the check's close", closed)
 			}
 			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions = %+v, want one row of the check's run", got)
@@ -454,8 +451,8 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 			}
 			suspended := len(issueSuspensions(t, rig.pool, "LEGION-209"))
 			rig.apply("done-again", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
-			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != 2 {
-				t.Fatalf("issue_close rows = %v, want the second done to have left again (two of the planner's)", got)
+			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != 1 {
+				t.Fatalf("issue_close rows = %v, want the second done to have left (one of the planner's)", got)
 			}
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check.Open() || check.Outcome != recorded.Outcome || !check.OpenedAt.Equal(recorded.OpenedAt) || check.Looks != recorded.Looks {
@@ -1008,8 +1005,6 @@ func outboxKindCount(t *testing.T, pool *pgxpool.Pool, issue string, kind record
 	return count
 }
 
-// takeMergeOf records the pull request as merged and takes its merge as the core's merge take does,
-// which opens the issue's production check; GitHub's merge event no longer reaches the engine.
 func takeMergeOf(t *testing.T, rig checkRig, issue string, number int, mergeSHA string) {
 	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3 where repo = 'sjawhar/legion' and number = $1 and issue = $2`,
