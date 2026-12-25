@@ -1024,6 +1024,94 @@ test("a document's card shows its owner, name, latest version and text from its 
   }
 });
 
+test("a document card changes its versioned text without reading its summary again", async () => {
+  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+    id: "doc-9",
+    kind: "doc",
+    latest_version: 4,
+    name: "Runbook.md",
+    project: "CORE",
+    slug: "runbook-md",
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, number) => ({
+      authors: [],
+      created_at: "2026-12-01T00:00:00Z",
+      markdown: number === 2 ? "Restart the **pod** first." : "Restart the **service** first.",
+      named: false,
+      number,
+      summary: null,
+    })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=2"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 2,
+          })}
+        >
+          second version
+        </Link>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=3"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 3,
+          })}
+        >
+          third version
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "second version" }).focus());
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("pod"));
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card).toHaveTextContent("v4");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=2"
+    );
+
+    act(() => screen.getByRole("link", { name: "third version" }).focus());
+    expect(screen.getByRole("tooltip")).toBe(card);
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("service"));
+    expect(card).not.toHaveTextContent("Restart the pod first.");
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=3"
+    );
+    expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
+    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+    expect(getArtifactVersion.mock.calls).toEqual([
+      ["doc-9", 2],
+      ["doc-9", 3],
+    ]);
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    getArtifactText.mockRestore();
+    getArtifactVersion.mockRestore();
+    getProjectDocumentSummary.mockRestore();
+  }
+});
+
 function summaryWithSpec(): IssueReferenceSummary {
   return {
     documents: [

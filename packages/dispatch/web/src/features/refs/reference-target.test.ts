@@ -21,12 +21,22 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueReferenceSummary,
+  MessageRead,
+} from "../../api/types";
+import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
+  agentArtifactQuery,
   askQuery,
   blockQuery,
   commentQuery,
@@ -35,6 +45,7 @@ import {
   messageQuery,
   prefetchReference,
   questionsQuery,
+  useReferenceHref,
   useReferenceLabel,
   useReferenceTarget,
   watchPicturePath,
@@ -985,6 +996,278 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
       createElement(QueryClientProvider, { client: queryClient }, children),
   });
 }
+
+test("a mounted target follows issue, document, agent artifact and message routes without accepting old answers", async () => {
+  const reads = spyReads();
+  const oldIssue = Promise.withResolvers<IssueReferenceSummary>();
+  const oldDocument = Promise.withResolvers<DocumentReferenceSummary>();
+  const oldArtifact = Promise.withResolvers<ArtifactWithTrees>();
+  const oldMessage = Promise.withResolvers<MessageRead>();
+  const summary: IssueReferenceSummary = {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Ship the repair",
+  };
+  reads.getIssueSummary.mockImplementation((key) =>
+    key === "CORE-2"
+      ? oldIssue.promise
+      : Promise.resolve(
+          key === "CORE-3"
+            ? { ...summary, key, status: "done", title: "Confirm the release" }
+            : summary
+        )
+  );
+  reads.getProjectDocumentSummary.mockImplementation((_project, slug) =>
+    slug === "old-md"
+      ? oldDocument.promise
+      : Promise.resolve({
+          id: "doc-9",
+          kind: "doc",
+          latest_version: 4,
+          name: "Runbook.md",
+          project: "CORE",
+          slug: "runbook-md",
+        })
+  );
+  const picture: ArtifactWithTrees = {
+    ...artifactFixture("picture-1", "face-png"),
+    issue_key: null,
+    kind: "image",
+    name: "face.png",
+    project: "",
+    ref_key: "agent/ses-1/face-png",
+    session_id: "ses-1",
+    versions: [
+      { authors: [], created_at: "2026-12-01T00:00:00Z", named: false, number: 2, summary: null },
+      { authors: [], created_at: "2026-12-02T00:00:00Z", named: false, number: 7, summary: null },
+    ],
+  };
+  const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation((_session, slug) =>
+    slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)
+  );
+  const message: MessageRead = {
+    message: {
+      author: { id: "alice", kind: "user" },
+      body: "Ship on Friday.",
+      broadcast_id: null,
+      created_at: "2026-12-01T00:00:00Z",
+      deliveries: [],
+      id: "m-1",
+      in_reply_to: null,
+      issue_key: "CORE-1",
+      reply_block: null,
+      target: null,
+      ...messageCorrectionFields(),
+    },
+    replies: [],
+  };
+  reads.getMessage.mockImplementation((_key, id) =>
+    id === "m-2" ? oldMessage.promise : Promise.resolve(message)
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(
+    ({ route }: { route: DispatchReferenceRoute | undefined }) => ({
+      href: useReferenceHref(route),
+      target: useReferenceTarget(route, { text: false }),
+    }),
+    {
+      initialProps: { route: undefined },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const shown = () => {
+    const { href, target } = hook.result.current;
+    return {
+      href,
+      missing: target.missing,
+      picture: target.picture,
+      refused: target.refused,
+      status: target.status,
+      title: target.title,
+    };
+  };
+  try {
+    const absent = shown();
+    expect(absent).toEqual({
+      href: undefined,
+      missing: false,
+      picture: undefined,
+      refused: false,
+      status: undefined,
+      title: undefined,
+    });
+    hook.rerender({ route: { key: "CORE-1", kind: "issue" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/issues/CORE-1",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: "in_progress",
+        title: "Ship the repair",
+      })
+    );
+    hook.rerender({ route: { key: "CORE-2", kind: "issue" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2");
+    hook.rerender({ route: { key: "CORE-3", kind: "issue" } });
+    await waitFor(() => expect(hook.result.current.target.title).toBe("Confirm the release"));
+    expect(hook.result.current.target.status).toBe("done");
+    await act(async () => oldIssue.resolve({ ...summary, key: "CORE-2", title: "Old issue" }));
+    await waitFor(() =>
+      expect(client.getQueryData(issueSummaryQuery("CORE-2").queryKey)).toHaveProperty(
+        "title",
+        "Old issue"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("Confirm the release");
+    expect(hook.result.current.target.status).toBe("done");
+    hook.rerender({ route: { kind: "document", project: "CORE", slug: "runbook-md" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/projects/CORE/documents/runbook-md",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: undefined,
+        title: "Runbook.md",
+      })
+    );
+
+    hook.rerender({ route: { kind: "document", project: "CORE", slug: "old-md" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "old-md");
+    hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "face-png" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/agents/ses-1/artifacts/face-png",
+        missing: false,
+        picture: "/api/v1/agents/ses-1/artifacts/face-png/versions/7",
+        refused: false,
+        status: undefined,
+        title: "face.png",
+      })
+    );
+    await act(async () =>
+      oldDocument.resolve({
+        id: "old-doc",
+        kind: "doc",
+        latest_version: 1,
+        name: "Old document.md",
+        project: "CORE",
+        slug: "old-md",
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(documentSummaryQuery("CORE", "old-md").queryKey)).toHaveProperty(
+        "name",
+        "Old document.md"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("face.png");
+    expect(hook.result.current.target.picture).toBe(
+      "/api/v1/agents/ses-1/artifacts/face-png/versions/7"
+    );
+
+    hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "old-png" } });
+    expect(hook.result.current.target.picture).toBeUndefined();
+    expect(getAgentArtifact).toHaveBeenCalledWith("ses-1", "old-png");
+    hook.rerender({ route: { id: "m-1", key: "CORE-1", kind: "message" } });
+    await waitFor(() =>
+      expect(shown()).toEqual({
+        href: "/issues/CORE-1/messages/m-1",
+        missing: false,
+        picture: undefined,
+        refused: false,
+        status: undefined,
+        title: "Ship on Friday.",
+      })
+    );
+    await act(async () =>
+      oldArtifact.resolve({
+        ...picture,
+        id: "old-picture",
+        name: "Old picture.png",
+        ref_key: "agent/ses-1/old-png",
+        slug: "old-png",
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(agentArtifactQuery("ses-1", "old-png").queryKey)).toHaveProperty(
+        "name",
+        "Old picture.png"
+      )
+    );
+    expect(hook.result.current.target.title).toBe("Ship on Friday.");
+    expect(hook.result.current.target.picture).toBeUndefined();
+
+    hook.rerender({ route: { id: "m-2", key: "CORE-1", kind: "message" } });
+    expect(hook.result.current.target.title).toBeUndefined();
+    expect(reads.getMessage).toHaveBeenCalledWith("CORE-1", "m-2");
+    hook.rerender({ route: undefined });
+    expect(shown()).toEqual(absent);
+    await act(async () =>
+      oldMessage.resolve({
+        ...message,
+        message: { ...message.message, body: "Old message", id: "m-2" },
+      })
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(messageQuery("CORE-1", "m-2").queryKey)).toHaveProperty(
+        "message.body",
+        "Old message"
+      )
+    );
+    expect(shown()).toEqual(absent);
+  } finally {
+    hook.unmount();
+    client.clear();
+    getAgentArtifact.mockRestore();
+  }
+});
+
+test("a mounted target clears missing and refused answers when its route changes", async () => {
+  const reads = spyReads();
+  reads.getProjectDocumentSummary.mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no document" })
+  );
+  reads.getMessage.mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "message refused" })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(
+    ({ route }: { route: DispatchReferenceRoute | undefined }) =>
+      useReferenceTarget(route, { text: false }),
+    {
+      initialProps: { route: { kind: "document", project: "CORE", slug: "missing-md" } },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.missing).toBe(true));
+    expect(hook.result.current.refused).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+    hook.rerender({ route: { key: "CORE-1", kind: "issue" } });
+    await waitFor(() => expect(hook.result.current.title).toBe("Design decision"));
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.refused).toBe(false);
+    hook.rerender({ route: { id: "m-1", key: "CORE-1", kind: "message" } });
+    await waitFor(() => expect(hook.result.current.refused).toBe(true));
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+    hook.rerender({ route: undefined });
+    expect(hook.result.current.missing).toBe(false);
+    expect(hook.result.current.refused).toBe(false);
+    expect(hook.result.current.title).toBeUndefined();
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});
 
 test("an artifact reference finds its document by slug or by its current name, and a file by its slug alone", () => {
   spyReads();

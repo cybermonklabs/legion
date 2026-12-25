@@ -4,11 +4,16 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
-import type { CommentRead } from "../../api/types";
+import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { commentQuery, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import {
+  commentQuery,
+  issueSummaryQuery,
+  useReferenceLabel,
+  useReferenceTarget,
+} from "./reference-target";
 import type { DispatchReferenceRoute } from "./routes";
 
 beforeAll(async () => {
@@ -33,12 +38,16 @@ function heldCommentRead(): CommentRead {
   };
 }
 
-function renderUnderHold(queryClient: QueryClient, held: boolean) {
+function renderUnderHold(
+  queryClient: QueryClient,
+  held: boolean,
+  route: DispatchReferenceRoute = HELD_ROUTE
+) {
   const hold = { held };
   const hook = renderHook(
     () => {
-      const target = useReferenceTarget(HELD_ROUTE, { text: false });
-      return { label: useReferenceLabel(HELD_ROUTE, target, true), target };
+      const target = useReferenceTarget(route, { text: false });
+      return { label: useReferenceLabel(route, target, true), target };
     },
     {
       wrapper: ({ children }: { children: ReactNode }) =>
@@ -119,5 +128,81 @@ test("a reference that held its reads over a target Dispatch answered does not e
     expect(held.hook.result.current.target.missing).toBe(true);
   } finally {
     for (const hook of mounted) hook.unmount();
+  }
+});
+
+const HELD_ISSUE_ROUTE = { key: "CORE-7", kind: "issue" } as const;
+const HELD_ISSUE: IssueReferenceSummary = {
+  documents: [],
+  key: "CORE-7",
+  project: "CORE",
+  status: "in_progress",
+  title: "Keep the deploy held",
+};
+
+test("an issue reference under hold asks nothing until release and then names its issue", async () => {
+  const answer = Promise.withResolvers<IssueReferenceSummary>();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
+  restore = () => getIssueSummary.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = renderUnderHold(queryClient, true, HELD_ISSUE_ROUTE);
+  try {
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(held.hook.result.current.target.title).toBeUndefined();
+    expect(held.hook.result.current.target.missing).toBe(false);
+    expect(held.hook.result.current.target.refused).toBe(false);
+    act(() => held.release());
+    expect(getIssueSummary).toHaveBeenCalledTimes(1);
+    expect(getIssueSummary).toHaveBeenCalledWith("CORE-7");
+    await act(async () => answer.resolve(HELD_ISSUE));
+    await waitFor(() => expect(held.hook.result.current.label.text).toBe("Keep the deploy held"));
+    expect(held.hook.result.current.target.status).toBe("in_progress");
+  } finally {
+    held.hook.unmount();
+    queryClient.clear();
+  }
+});
+
+test("an issue reference under hold names a cached issue without asking again", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(HELD_ISSUE);
+  restore = () => getIssueSummary.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(issueSummaryQuery("CORE-7").queryKey, HELD_ISSUE);
+  const held = renderUnderHold(queryClient, true, HELD_ISSUE_ROUTE);
+  try {
+    await waitFor(() => expect(held.hook.result.current.label.text).toBe("Keep the deploy held"));
+    expect(held.hook.result.current.target.status).toBe("in_progress");
+    expect(held.hook.result.current.target.missing).toBe(false);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+  } finally {
+    held.hook.unmount();
+    queryClient.clear();
+  }
+});
+
+test("an issue reference held over a terminal missing answer stays missing without a release refetch", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-7" })
+  );
+  restore = () => getIssueSummary.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const first = renderUnderHold(queryClient, false, HELD_ISSUE_ROUTE);
+  const mounted = [first.hook];
+  try {
+    await waitFor(() => expect(first.hook.result.current.target.missing).toBe(true));
+    expect(getIssueSummary).toHaveBeenCalledTimes(1);
+    const held = renderUnderHold(queryClient, true, HELD_ISSUE_ROUTE);
+    mounted.push(held.hook);
+    expect(held.hook.result.current.target.missing).toBe(true);
+    act(() => held.release());
+    expect(queryClient.getQueryState(issueSummaryQuery("CORE-7").queryKey)?.fetchStatus).toBe(
+      "idle"
+    );
+    expect(held.hook.result.current.target.missing).toBe(true);
+    expect(held.hook.result.current.target.title).toBeUndefined();
+    expect(getIssueSummary).toHaveBeenCalledTimes(1);
+  } finally {
+    for (const hook of mounted) hook.unmount();
+    queryClient.clear();
   }
 });
