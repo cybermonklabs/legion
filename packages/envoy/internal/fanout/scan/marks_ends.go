@@ -376,11 +376,16 @@ func (l *marksLoop) endsIdentityNamed(ctx context.Context, s MarkStore) bool {
 	if named == ends {
 		return true
 	}
+	ta := time.Now()
 	fanout, err := s.ReadFanoutKey(ctx, native.EndsIdentityKey)
+	l.probeSlow("ends-identity in envoy_fanout", ta)
 	if err != nil || !fanout.Found {
+		l.p.log.Warn("PROBE ends-identity fanout", "found", fanout.Found, "error", err)
 		return false
 	}
+	tb := time.Now()
 	marked, err := s.ReadMarksKey(ctx, native.EndsIdentityKey)
+	l.probeSlow("ends-identity in envoy_session_marks", tb)
 	if err != nil || !marked.Found {
 		return false
 	}

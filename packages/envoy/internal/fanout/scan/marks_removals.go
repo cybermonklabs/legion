@@ -128,17 +128,24 @@ func endKeyOf(akey string) string {
 // delete is scheduled. A delete or purge that fails is tried again at the next walk.
 func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 	p := l.p
+	t0 := time.Now()
 	s, err := l.markStore(ctx)
+	l.probeSlow("walk markStore", t0)
 	if err != nil {
 		return false
 	}
+	t1 := time.Now()
 	listing, err := s.ListOwnAnswered(ctx, p.owner.Revision())
+	l.probeSlow("walk ListOwnAnswered", t1)
 	if err != nil {
 		p.log.Warn("the owner could not list its answered keys; it lists them again", "error", err)
 		return false
 	}
 	current := s.Identity().Ends
+	t2 := time.Now()
 	named := l.endsIdentityNamed(ctx, s)
+	l.probeSlow("walk endsIdentityNamed", t2)
+	p.log.Warn("PROBE walk listed", "answered", len(listing.Subjects), "named", named)
 	now := p.clock.Now()
 	prefix := "$KV." + topology.FanoutStateBucket + "."
 	for subject := range listing.Subjects {
