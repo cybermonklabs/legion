@@ -712,28 +712,47 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	}
 	statements := presentMeaningStatements(t)
 
+	bound := make([][]any, len(statements))
 	for index, statement := range statements {
-		owns := ownsOf(statement.kinds)
-		t.Run(statement.name, func(t *testing.T) {
-			if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
-				len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
-				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
-					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
+		bound[index] = boundFor(statement.binding, statement.set)
+	}
+	const workers = 2
+	var planning sync.WaitGroup
+	for first := range workers {
+		planning.Go(func() {
+			planner, err := fixture.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Errorf("acquire a worker connection for the plans: %v", err)
+				return
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
-				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
-				for _, problem := range problems {
-					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
-				}
-				for _, kind := range owns {
-					if !slices.Contains(owned, kind) {
-						t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
-							statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
+			defer planner.Release()
+			indexCatalog := newPlanIndexCatalog(fixture.database)
+			for index := first; index < len(statements); index += workers {
+				statement := statements[index]
+				owns := ownsOf(statement.kinds)
+				t.Run(statement.name, func(t *testing.T) {
+					if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
+						len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
+						t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
+							strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 					}
-				}
+					for _, plan := range searchStatementPlans(t, planner, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, bound[index]) {
+						problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), indexCatalog)
+						for _, problem := range problems {
+							t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
+						}
+						for _, kind := range owns {
+							if !slices.Contains(owned, kind) {
+								t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
+									statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
+							}
+						}
+					}
+				})
 			}
 		})
 	}
+	planning.Wait()
 
 	controls := []struct {
 		name, text string
