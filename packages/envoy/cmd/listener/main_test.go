@@ -1110,6 +1110,9 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register role session: %v", err)
 	}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_role", MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("register role session's interest row: %v", err)
+	}
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role","role":"legion-controller"}`))
@@ -1194,8 +1197,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
-	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"},
-		[]string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"}, []string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
 		t.Fatalf("failed to upsert interest: %v", err)
 	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
@@ -1240,13 +1242,10 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	testwait.Until(t, "the interest registry to read ses_delete_target as deleted", func() (string, bool) {
-		interest, err := registry.Get(context.Background(), "ses_delete_target")
-		if err != nil {
-			return err.Error(), true
-		}
-		return fmt.Sprintf("still reads %+v", interest), false
-	})
+	interest, err := registry.Get(context.Background(), "ses_delete_target")
+	if err != nil || interest.SessionID != "ses_delete_target" || len(interest.Topics) != 0 {
+		t.Fatalf("the interest registry reads ses_delete_target as %+v (%v) after the DELETE, want its record with no topics", interest, err)
+	}
 }
 
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
@@ -1299,8 +1298,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range interests {
-		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID},
-			[]string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
 		}
 	}

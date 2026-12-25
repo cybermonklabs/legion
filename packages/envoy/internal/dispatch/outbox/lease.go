@@ -615,6 +615,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // publish and no scan delays a Retry's relay. A pass whose fence was refused closes passLost,
 // and this loop gives the hold up.
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
+	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
+	defer stopControllerWatch()
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -717,6 +719,9 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			disconnected, disconnectedFor = nil, nil
 			due = true
 		case <-o.wake:
+			due = true
+		case <-controllerClaims.ready:
+			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil
