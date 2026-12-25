@@ -199,6 +199,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if found {
 		worker = launch.Claim
+		if launch.EndedAt == nil {
+			for _, original := range attempt.Launches {
+				if original.Number == launch.Launch && incompatibleImportedCheckout(original) {
+					return w.endFencedImportedTask(ctx, launch, original.Session)
+				}
+			}
+		}
 	}
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
@@ -329,6 +336,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.PullRequest != 0 && binding.Revision == "" {
 		return nil
 	}
+	fencedReplacement := slices.ContainsFunc(attempt.Launches, incompatibleImportedCheckout)
+	if fencedReplacement {
+		if covers, err := w.importedReplacementCoversInput(ctx, snapshot.Issue, attempt.ID, binding.Revision); err != nil || !covers {
+			return err
+		}
+	}
 	var replaceSession string
 	var reuseRoleType string
 	var modelChecked bool
@@ -352,12 +365,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		modelChecked = true
-		replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
-		if err != nil {
-			return err
+		if fencedReplacement {
+			replaceSession = "the imported reviewer did not check the retained implementation input"
+		} else {
+			replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if readyProcess && replaceSession == "" {
+		if fencedReplacement && (launch.ProcessGeneration != c.Generation || launch.ProcessLocator == nil ||
+			launch.ProcessLocator.Incarnation == "" || launch.ProcessLocator.Incarnation != c.Locator.Incarnation) {
+			return nil
+		}
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)

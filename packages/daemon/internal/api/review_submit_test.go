@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -362,6 +363,80 @@ func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewRequestChanges)
 }
 
+func TestRequestChangesKeepsTheReviewAttemptOwed(t *testing.T) {
+	t.Parallel()
+	h, _, github, reviewer := newTaskReviewHarness(t)
+	tag, err := h.store.Pool().Exec(t.Context(), "update issues set phase = 'reviewing' where key = $1", reviewer.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the reviewing issue: %d rows, %v", tag.RowsAffected(), err)
+	}
+	assertIssuePhase(t, h, phase.Reviewing)
+
+	answer := submitted(t, submitReview(h, map[string]any{
+		"grantId": reviewer.grant(t), "event": "request_changes", "head": headSHA,
+		"pullRequest": ReviewPullRequest{Repo: "acme/widgets", Number: 42},
+		"body":        "The empty list is not covered.",
+	}))
+	if creates := github.creates(); len(creates) != 1 || creates[0]["event"] != "REQUEST_CHANGES" ||
+		creates[0]["commit_id"] != headSHA || answer.Head != headSHA || answer.ReviewID != 4201 {
+		t.Fatalf("GitHub received %+v and the daemon answered %+v, want one REQUEST_CHANGES at %s with review ID 4201", creates, answer, headSHA)
+	}
+	assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewRequestChanges)
+	assertIssuePhase(t, h, phase.Reviewing)
+}
+
+func TestImportedReviewerCompletionAfterRequestChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict string
+	}{
+		{name: "with_verdict", verdict: "fail"},
+		{name: "without_verdict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _, reviewer := newTaskReviewHarness(t)
+			changePhase := func(next phase.Phase) {
+				t.Helper()
+				row, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $2 where key = $1", reviewer.issue, next)
+				if err != nil || row.RowsAffected() != 1 {
+					t.Fatalf("seed phase %s: %d rows, %v", next, row.RowsAffected(), err)
+				}
+				assertIssuePhase(t, h, next)
+			}
+			changePhase(phase.Reviewing)
+			answer := submitted(t, submitReview(h, map[string]any{
+				"grantId": reviewer.grant(t), "event": "request_changes", "head": headSHA,
+				"pullRequest": ReviewPullRequest{Repo: "acme/widgets", Number: 42},
+				"body":        "The empty list is not covered.",
+			}))
+			assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewRequestChanges)
+			originalLaunch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, reviewAttempt)
+			changePhase(phase.Implementing)
+			assertReviewTaskHeld(t, h, reviewer)
+
+			body := fmt.Sprintf(`{"head":%q,"review":{"verdict":"changes","reviewId":%d,"pullRequest":"https://github.com/acme/widgets/pull/42"},"note":"The empty list is not covered."}`,
+				headSHA, answer.ReviewID)
+			request := HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Changes requested",
+				Verdict: tc.verdict, Commit: headSHA, Report: body}
+			response := h.complete(request)
+			staged, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), reviewer.issue)
+			if err != nil {
+				t.Fatalf("read the reports admitted by the old daemon route: %v", err)
+			}
+			if tc.verdict == "" {
+				if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "verdict") || len(staged) != 0 {
+					t.Fatalf("unbound handoff without verdict = %d %s, staged %+v, want a verdict refusal before staging", response.Code, response.Body, staged)
+				}
+			} else if response.Code != http.StatusOK || len(staged) != 1 || staged[0].Attempt != reviewAttempt ||
+				staged[0].Launch != originalLaunch || staged[0].Session != reviewer.session ||
+				staged[0].Facts.Verdict != "fail" || staged[0].Facts.Commit != headSHA || staged[0].Facts.Body != body {
+				t.Fatalf("unbound handoff with verdict = %d %s, staged %+v, want the failed report on the original reviewing launch", response.Code, response.Body, staged)
+			}
+			assertIssuePhase(t, h, phase.Implementing)
+		})
+	}
+}
+
 func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	t.Parallel()
 	h, engine, _, reviewer := newTaskReviewHarness(t)
@@ -406,6 +481,12 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 			t.Fatalf("a lost GitHub reply was recorded before recovery: %+v", receipt)
 		}
 		assertReviewTaskHeld(t, h, reviewer)
+		generation := machineOf(t, reviewer).Claim().Generation
+		tag, err := h.store.Pool().Exec(t.Context(), `update submitted_reviews set process_generation = $3
+			where claim = $1 and review_id is null and process_generation = $2`, reviewer.token, generation, generation+1)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("model a recovery under a different process: %d review attempts, %v", tag.RowsAffected(), err)
+		}
 		request["grantId"] = reviewer.grant(t)
 		again := submitted(t, submitReview(h, request))
 
@@ -416,6 +497,9 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 			t.Fatalf("the retry answered %+v, want the review GitHub took, 4201 at %s", again, headSHA)
 		}
 		assertReviewReceipt(t, h, reviewer, again, 42, record.ReviewRequestChanges)
+		if got := reviewReceipt(t, h, "acme/widgets", again.ReviewID); got.ProcessGeneration != generation+1 {
+			t.Fatalf("recovering the review changed its original process evidence: %+v", got)
+		}
 	})
 }
 
@@ -446,6 +530,157 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 }
 
 const assignedSideHead = "7777777777777777777777777777777777777777"
+
+func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pull       int
+		head       string
+		launchHead string
+		sealed     bool
+		refusal    string
+	}{
+		{name: "same_pull_new_process_head", pull: 42, head: pushedSHA, launchHead: pushedSHA},
+		{name: "linked_pull_with_exact_process_proof", pull: 77, head: assignedSideHead, launchHead: headSHA},
+		{name: "linked_pull_does_not_cover_old_attested_input", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_INPUT_UNCOVERED"},
+		{name: "linked_pull_without_process_proof", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
+		{name: "linked_pull_from_another_process", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
+		{name: "linked_pull_sealed_to_old_head", pull: 77, head: assignedSideHead, launchHead: headSHA, sealed: true, refusal: "HANDOFF_REVIEW_PLACEMENT_MISMATCH"},
+		{name: "linked_pull_foreign_review", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_UNPROVEN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const repo = "acme/widgets"
+			h, _, github, reviewer := newTaskReviewHarness(t)
+			if tc.pull == 42 {
+				seedPullRequest(t, h, reviewer.issue, tc.head)
+			} else {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					if err := records.ReplacePullRequestLinks(ctx, tx, reviewer.issue, []record.PullRequestLink{{Repo: repo, Number: tc.pull}}); err != nil {
+						return err
+					}
+					var generation, treeGeneration int64
+					if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = $1`,
+						reviewer.issue).Scan(&generation, &treeGeneration); err != nil {
+						return err
+					}
+					return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: reviewer.issue, Generation: uint64(generation),
+						TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: repo, Number: tc.pull, Head: tc.head,
+						AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+				})
+			}
+			answer := submitted(t, submitReview(h, map[string]any{
+				"grantId": reviewer.grant(t), "event": "request_changes", "head": tc.head,
+				"pullRequest": ReviewPullRequest{Repo: repo, Number: tc.pull}, "body": "Cover the empty list.",
+			}))
+			creates := github.creates()
+			if len(creates) != 1 || creates[0]["pull"] != fmt.Sprint(tc.pull) || creates[0]["commit_id"] != tc.head ||
+				creates[0]["event"] != "REQUEST_CHANGES" || answer.Head != tc.head {
+				t.Fatalf("review submission = %+v, GitHub writes = %+v, want REQUEST_CHANGES of #%d at %s", answer, creates, tc.pull, tc.head)
+			}
+			assertReviewReceipt(t, h, reviewer, answer, tc.pull, record.ReviewRequestChanges)
+			keptReview := reviewReceipt(t, h, repo, answer.ReviewID)
+			reportedID := answer.ReviewID
+			if tc.refusal == "HANDOFF_REVIEW_UNPROVEN" || tc.refusal == "HANDOFF_REVIEW_PROCESS_UNPROVEN" {
+				earlier := record.SubmittedReview{
+					Request: strings.Repeat("e", 64), Issue: keptReview.Issue, Repo: keptReview.Repo, Number: keptReview.Number,
+					Head: keptReview.Head, Event: keptReview.Event, Claim: keptReview.Claim, Session: keptReview.Session, Entry: keptReview.Entry,
+					ReviewID: keptReview.ReviewID + 1, SubmittedAt: keptReview.SubmittedAt, RecordedAt: keptReview.RecordedAt,
+				}
+				if tc.refusal == "HANDOFF_REVIEW_UNPROVEN" {
+					earlier.Session = "another-reviewer-session"
+					earlier.Entry++
+				}
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					return records.PutSubmittedReview(ctx, tx, earlier)
+				})
+				reportedID = earlier.ReviewID
+				if tc.name == "linked_pull_from_another_process" {
+					tag, err := h.store.Pool().Exec(t.Context(), `update submitted_reviews set process_generation = $2 where request = $1`,
+						earlier.Request, machineOf(t, reviewer).Claim().Generation+1)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("seed the same-session review from a different process: %d rows, %v", tag.RowsAffected(), err)
+					}
+				}
+			}
+
+			launch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, reviewAttempt)
+			row, err := h.store.Pool().Exec(t.Context(), `
+				update task_workflow_imports set legacy =
+				  jsonb_set(jsonb_set(legacy, '{runs,0}', (legacy #> '{runs,0}') ||
+				    jsonb_build_object('start_commit', $2::text, 'entry', $3::bigint, 'pr_repo', 'acme/widgets', 'pr_number', 42)),
+				    '{claims,0}', (legacy #> '{claims,0}') ||
+				    jsonb_build_object('review_launch_head', $4::text, 'review_launch_generation', $5::bigint))
+				where issue = $1`, reviewer.issue, headSHA, keptReview.Entry, tc.launchHead, launch)
+			if err != nil || row.RowsAffected() != 1 {
+				t.Fatalf("seed the retained reviewing step and exact process checkout: %d rows, %v", row.RowsAffected(), err)
+			}
+			if tc.name == "linked_pull_does_not_cover_old_attested_input" || tc.name == "linked_pull_with_exact_process_proof" {
+				inputHead := headSHA
+				if tc.refusal == "" {
+					inputHead = tc.head
+				}
+				row, err := h.store.Pool().Exec(t.Context(), `
+					update task_workflow_imports set
+					  tasks = '[{"id":"implementation","role":"implementer","type":"implementation","generation":1,"legacy_task":"default","legacy_place":1},
+					    {"id":"review","role":"reviewer","type":"review","generation":1,"legacy_task":"default","legacy_place":2,"attests":["implementation"]}]',
+					  legacy = legacy || jsonb_build_object('runs', jsonb_build_array(
+					    (legacy #> '{runs,0}') || jsonb_build_object('place', 2, 'started_at', now()),
+					    jsonb_build_object('generation', 1, 'task', 'default', 'kind', 'step', 'place', 1, 'starts', 1, 'run', 'ended',
+					      'role', 'implementer', 'started_at', now() - interval '1 second', 'end_commit', $2::text,
+					      'record', jsonb_build_object('id', 'e790adc4-ccae-4197-b13a-db7fe138f269', 'result', 'passed'))),
+					    'attestations', jsonb_build_array(jsonb_build_object('generation', 1, 'task', 'default', 'attester', 'default',
+					      'position', 2, 'entry', $3::bigint, 'source_head', $2::text)))
+					where issue = $1`, reviewer.issue, inputHead, keptReview.Entry)
+				if err != nil || row.RowsAffected() != 1 {
+					t.Fatalf("seed the review step's exact passed implementation input: %d rows, %v", row.RowsAffected(), err)
+				}
+			}
+			if tc.sealed {
+				stage, err := store.ReadTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"review","launches":[{"number":%d,"session":%q,"binding_id":"55c0828f-11b5-4240-af26-a801a839933d","placement":{"workspace":"issue","place_key":"default/review","repository":"acme/widgets","pull_request":42,"revision":%q}}]}]}`,
+					stage.ID, reviewAttempt, launch, reviewer.session, headSHA)
+				if _, err := store.KeepTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue, stage, json.RawMessage(payload)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := store.ReadTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"head":%q,"review":{"verdict":"changes","reviewId":%d,"pullRequest":"https://github.com/acme/widgets/pull/%d"}}`, tc.head, reportedID, tc.pull)
+			response := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Changes requested", Verdict: "fail", Commit: tc.head, Report: body})
+			staged, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), reviewer.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusal == "" {
+				if response.Code != http.StatusOK || len(staged) != 1 || staged[0].Attempt != reviewAttempt || staged[0].Launch != launch ||
+					staged[0].Session != reviewer.session || staged[0].Facts.Commit != tc.head || staged[0].Facts.Verdict != "fail" {
+					t.Fatalf("handoff from the exact reviewing process = %d %s with %+v, want the original launch's failed review at %s", response.Code, response.Body, staged, tc.head)
+				}
+				if tc.pull != 42 {
+					if _, err := store.KeepTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue, before, json.RawMessage(`{}`)); !errors.Is(err, store.ErrTaskWorkflowImportSourceChanged) {
+						t.Fatalf("sealing a stale snapshot after the review chose its placement: %v", err)
+					}
+				}
+				return
+			}
+			message := refused(t, response, http.StatusConflict, tc.refusal)
+			if tc.refusal == "HANDOFF_REVIEW_PLACEMENT_MISMATCH" &&
+				(!strings.Contains(message, headSHA) || !strings.Contains(message, tc.head) || !strings.Contains(message, fmt.Sprint(answer.ReviewID)) || !strings.Contains(message, "remains recorded")) {
+				t.Fatalf("the compatibility refusal does not identify both the sealed checkout and the preserved GitHub review: %s", message)
+			}
+			after, err := store.ReadTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue)
+			if err != nil || !reflect.DeepEqual(before, after) || len(staged) != 0 ||
+				!reflect.DeepEqual(keptReview, reviewReceipt(t, h, repo, answer.ReviewID)) || len(github.creates()) != 1 {
+				t.Fatalf("the refused handoff changed its sealed launch or original GitHub review: stage %+v, pending %+v, error %v", after, staged, err)
+			}
+		})
+	}
+}
 
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
 	t.Parallel()

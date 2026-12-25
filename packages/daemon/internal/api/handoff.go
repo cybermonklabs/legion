@@ -64,7 +64,11 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 	var invalid *store.InvalidLegacyTaskReport
 	switch {
 	case errors.As(err, &invalid):
-		s.writeFailure(w, r, http.StatusBadRequest, invalid.Refusal.Code, invalid.Refusal.Message)
+		status := http.StatusBadRequest
+		if invalid.Conflict {
+			status = http.StatusConflict
+		}
+		s.writeFailure(w, r, status, invalid.Refusal.Code, invalid.Refusal.Message)
 	case errors.Is(err, store.ErrLegacyTaskReportChanged):
 		s.writeFailure(w, r, http.StatusConflict, retryChangedCode, err.Error())
 	case errors.Is(err, store.ErrLegacyTaskReportNotCurrent):

@@ -479,6 +479,60 @@ func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) 
 	}
 }
 
+func TestImportedReviewRequiresOriginalLaunchAndExactReport(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const attempt = "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, issue, phase.Implementing)
+	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+	generation := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, attempt)
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
+		set legacy = jsonb_set(legacy, '{runs,0,start_commit}', to_jsonb($2::text)) where issue = $1`, issue, headSHA)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("pin the original review checkout: %d rows, %v", tag.RowsAffected(), err)
+	}
+
+	request := HandoffCompleteRequest{Summary: "Changes requested", Verdict: "fail", Commit: headSHA, Report: reviewer.report("review", 1)}
+	reportWith := func(worker liveClaim, request HandoffCompleteRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		request.GrantID = worker.grant(t)
+		return h.complete(request)
+	}
+	implementer := newLiveClaim(t, h, issue, claim.RoleImplementer)
+	refused(t, reportWith(implementer, request), http.StatusConflict, "HANDOFF_NO_RUN")
+	if matched, err := store.StageLegacyTaskWorkflowReport(t.Context(), h.store.Pool(), issue, reviewer.token, implementer.session, generation, request.reportFacts()); err != nil || matched {
+		t.Fatalf("another session matched the original review launch: matched %t, error %v", matched, err)
+	}
+	if matched, err := store.StageLegacyTaskWorkflowReport(t.Context(), h.store.Pool(), issue, reviewer.token, reviewer.session, generation+1, request.reportFacts()); err != nil || matched {
+		t.Fatalf("another generation matched the original review launch: matched %t, error %v", matched, err)
+	}
+	returned := request
+	returned.ReturnTo = new(1)
+	refused(t, reportWith(reviewer, returned), http.StatusBadRequest, "RETURN_TO_ROLE_FORBIDDEN")
+	malformed := request
+	malformed.Report = "[]"
+	refused(t, reportWith(reviewer, malformed), http.StatusBadRequest, "HANDOFF_REPORT_INVALID")
+	wrongCheckout := request
+	wrongCheckout.Commit = pushedSHA
+	refused(t, reportWith(reviewer, wrongCheckout), http.StatusBadRequest, "HANDOFF_COMMIT_MISMATCH")
+	if reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), issue); err != nil || len(reports) != 0 {
+		t.Fatalf("a refusal staged a report: %+v, error %v", reports, err)
+	}
+
+	completion(t, reportWith(reviewer, request))
+	completion(t, reportWith(reviewer, request))
+	changed := request
+	changed.Verdict = "pass"
+	refused(t, reportWith(reviewer, changed), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), issue)
+	if err != nil || len(reports) != 1 || reports[0].Attempt != attempt || reports[0].Session != reviewer.session ||
+		reports[0].Launch != generation || !reports[0].Facts.SameAs(request.reportFacts()) {
+		t.Fatalf("staged reports = %+v, error %v, want only the exact original reviewing report", reports, err)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+}
+
 type handoffRecordsWithoutPlan struct {
 	record.Store
 	planUnavailable atomic.Bool

@@ -640,6 +640,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
 		return nil, errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
+	if input.Session != "" && slices.ContainsFunc(a.Launches, func(prior workflowstore.AttemptLaunch) bool {
+		return prior.Retired && prior.EndResult == report.CheckoutMismatch && prior.Session == input.Session
+	}) {
+		return nil, errReportStale
+	}
 	opening := taskLaunchOpeningPull(workflow, a)
 	placement, err := taskLaunchPlacement(workflow, a, input, number, opening, write.defaultHead)
 	if err != nil {

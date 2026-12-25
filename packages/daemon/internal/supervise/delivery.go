@@ -886,6 +886,46 @@ func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch)
 	return m.retirePending(ctx)
 }
 
+// StopFencedImportedTask stops the exact incompatible process and drops only its retained delivery.
+func (m *Machine) StopFencedImportedTask(ctx context.Context, generation uint64, session string, locator runtime.Locator,
+	launch claim.TaskLaunch, deliveryID string,
+) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != generation || c.Session != session || c.Locator == nil ||
+		c.Locator.Incarnation != locator.Incarnation {
+		return errors.New("the imported review process changed before the fenced launch could end")
+	}
+	if p := c.Pending; p != nil {
+		if p.TaskLaunch != nil && *p.TaskLaunch != launch ||
+			p.TaskLaunch == nil && (deliveryID == "" || p.ID != deliveryID) {
+			return errors.New("the imported review process holds another delivery")
+		}
+	}
+	if c.ProcessEndedAt().IsZero() {
+		if _, err := m.suspendAndProbeTaskProcess(ctx, locator); err != nil {
+			return err
+		}
+		m.disarmAll()
+		m.markProcessEnded()
+		m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
+	if m.claim.Pending == nil {
+		return nil
+	}
+	m.forgetSend()
+	m.forgetOutstanding()
+	m.asked = askedTask{}
+	return m.retirePending(ctx)
+}
+
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()

@@ -252,6 +252,7 @@ type WorkflowLaunch struct {
 	Number    uint64            `json:"number"`
 	Session   string            `json:"session,omitempty"`
 	Retired   bool              `json:"retired"`
+	EndResult string            `json:"result,omitempty"`
 	Agent     string            `json:"agent_key,omitempty"`
 	Placement *report.Placement `json:"placement,omitempty"`
 	EndedAt   *time.Time        `json:"ended_at,omitempty"`

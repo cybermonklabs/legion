@@ -201,6 +201,9 @@ func retainedReportsForRollback(snapshot dispatch.WorkflowSnapshot, stage store.
 		}
 		run := source.Runs[i]
 		receipt := *current.Report
+		if err := verifyImportedReviewInputs(snapshot.Issue, source, stage.Tasks, run, *attempt, receipt.Commit); err != nil {
+			return nil, fmt.Errorf("%s cannot roll back receipt %s: %w", snapshot.Issue, receipt.ID, err)
+		}
 		if err := positionalRollbackFacts(&receipt.Facts, imported.Attempts, *attempt); err != nil {
 			return nil, fmt.Errorf("%s report %s: %w", snapshot.Issue, receipt.ID, err)
 		}

@@ -3,7 +3,9 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
@@ -100,6 +103,169 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 				t.Fatalf("handoff = %+v, want the original note from %s on receipt %s", handoff, reviewer.Token, receipt.ID)
 			}
 		})
+	}
+}
+
+func TestTaskReviewerReportsWhileImplementationResumes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict string
+	}{
+		{name: "with_verdict", verdict: "fail"},
+		{name: "without_verdict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+			original := f.take(t, "join", f.team)
+			implementer := f.reportJoin(t, original, taskWorkflowHead, taskWorkflowHead)
+			review := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-reviewer")
+			binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+
+			payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"%d","review_id":"6509632844","state":"changes_requested","author":"another-reviewer","commit_id":%q,"head_sha":%q,"submitted_at":%q}`,
+				settlementRepo, settlementPull, taskWorkflowHead, taskWorkflowHead, time.Now().UTC().Format(time.RFC3339Nano))
+			if wrote, err := delivery.RecordWindowEnvelope(t.Context(), f.database.Pool, []string{settlementRepo}, payload); err != nil || !wrote {
+				t.Fatalf("record the GitHub request for changes: wrote=%t, %v", wrote, err)
+			}
+			afterReview := f.workflow(t)
+			if got := taskAttemptIn(t, afterReview, review); !got.Current || got.Report != nil || taskSlotIn(t, afterReview, "join").Attempt != original {
+				t.Fatalf("the GitHub review changed task custody before the Dispatch report: %+v", afterReview)
+			}
+
+			f.publishAt(t, taskWorkflowHead, nil, failedBuild())
+			returned := f.workflow(t)
+			if len(returned.CIFailures) != 1 || len(returned.FailureRounds) != 1 || !slices.Contains(returned.FailureRounds[0].Members, review) {
+				t.Fatalf("the implementation fix did not leave the original review owed: %+v", returned)
+			}
+			fix := returned.CIFailures[0].Fix
+			if fix == original || taskSlotIn(t, returned, "join").Attempt != fix {
+				t.Fatalf("the implementation task did not move to its new attempt %s: %+v", fix, returned)
+			}
+			fixBinding := f.confirmAt(t, fix, implementer, taskWorkflowHead)
+			facts := report.Facts{Summary: "Changes requested", Verdict: "fail", Commit: taskWorkflowHead,
+				Body: fmt.Sprintf(`{"head":%q,"note":"The empty list is not covered."}`, taskWorkflowHead)}
+			wantStatus(t, "the reviewer cannot report for the implementation launch",
+				f.submit(t, fix, fixBinding, reviewer, facts), http.StatusForbidden)
+
+			facts.Verdict = tc.verdict
+			if tc.verdict == "" {
+				result := wantStatus(t, "a reviewer report requires a verdict",
+					f.submit(t, review, binding, reviewer, facts), http.StatusBadRequest)
+				if body := result.Body.String(); !strings.Contains(body, "RUN_REPORT_INPUT") || !strings.Contains(body, "requires its verdict") {
+					t.Fatalf("report without a verdict gave %s, want the reason it needs a verdict", body)
+				}
+			} else {
+				receipt := f.reportFor(t, review, binding, reviewer, facts)
+				if !receipt.ForLaunch(f.issue.Key, review, 1, reviewer.Token) || !receipt.Facts.SameAs(facts) || receipt.HandoffID == "" {
+					t.Fatalf("report with a verdict lost the original review custody or facts: %+v", receipt)
+				}
+				recorded := taskAttemptIn(t, f.workflow(t), review)
+				if recorded.Report == nil || recorded.Report.ID != receipt.ID || recorded.Decision != "fail" {
+					t.Fatalf("review attempt = %+v, want the failed decision from receipt %s", recorded, receipt.ID)
+				}
+			}
+			after := f.workflow(t)
+			implementation := taskAttemptIn(t, after, fix)
+			latest := implementation.LatestLaunch()
+			launch, err := workflowstore.ReadRunLaunch(t.Context(), f.database.Pool, f.issue.Key, fix, 1)
+			if err != nil {
+				t.Fatalf("read the implementation worker's launch proof: %v", err)
+			}
+			if taskSlotIn(t, after, "join").Attempt != fix || implementation.Report != nil || implementation.Decision != "" ||
+				latest == nil || latest.Number != launch.Number || launch.BindingID != fixBinding || launch.Session != implementer.Token || launch.Retired {
+				t.Fatalf("the reviewer changed the active implementation attempt: %+v", implementation)
+			}
+			if tc.verdict == "" {
+				if got := taskAttemptIn(t, after, review); got.Report != nil || got.Decision != "" {
+					t.Fatalf("a report without a verdict changed the original review: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestImportedCheckoutMismatchCannotDecideTheRetainedReview(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const fencedNumber = 3
+	old := rig.worker(t, "session-incompatible-reviewer")
+	fresh := rig.worker(t, "session-compatible-reviewer")
+	producer := rig.worker(t, "session-imported-implementer")
+	importID, planID, team, work, review, fencedBinding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "implementation", "role": "implementer", "type": "implementation"},
+			{"id": "review", "role": "reviewer", "type": "review", "attests": []string{"implementation"}},
+		}},
+		"attempts": []map[string]any{
+			{"id": work, "task": "implementation", "team_run": team, "current": true, "decision": "pass",
+				"launches": []map[string]any{{"number": 1, "session": producer.Token, "binding_id": uuid.NewString(),
+					"placement": report.Placement{Workspace: "issue", PlaceKey: "default/implementation", Revision: taskWorkflowHead}}},
+				"report": report.Receipt{ID: uuid.NewString(), Issue: rig.issue.Key, Run: work, Launch: 1, Session: producer.Token,
+					Status: report.Applied, Facts: report.Facts{Summary: "Implemented", Commit: taskWorkflowHead}}},
+			{"id": review, "task": "review", "team_run": team, "current": true,
+				"inputs": []map[string]any{{"attempt": work, "attests": true}},
+				"launches": []map[string]any{{"number": fencedNumber, "session": old.Token, "binding_id": fencedBinding,
+					"retired": true, "result": report.CheckoutMismatch,
+					"placement": report.Placement{Workspace: "issue", PlaceKey: "default/review", Revision: lifecycleNextHead}}}},
+		},
+	}
+	receipt := decodeBody[workflowstore.TaskWorkflowImportReceipt](t, wantStatus(t, "import the exact fenced launch",
+		rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), http.StatusOK))
+	if receipt.ID != importID || receipt.Plan != planID {
+		t.Fatalf("import receipt = %+v, want %s and %s", receipt, importID, planID)
+	}
+	readWorkflow := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		return decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the retained attempt and launches",
+			rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	}
+	before := readWorkflow()
+	placed := taskAttemptIn(t, before, review)
+	oldLaunch := placed.LatestLaunch()
+	if !placed.Current || !slices.Equal(placed.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) || oldLaunch == nil ||
+		!oldLaunch.Retired || oldLaunch.Placement == nil || oldLaunch.Placement.Revision != lifecycleNextHead {
+		t.Fatalf("import lost the real fenced checkout or its retained graph: %+v", placed)
+	}
+	if oldLaunch.EndResult != report.CheckoutMismatch {
+		t.Errorf("import stored launch result %q, want %q", oldLaunch.EndResult, report.CheckoutMismatch)
+	}
+
+	submit := func(worker tourCaller, number uint64, binding, head, verdict string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.call(t, http.MethodPut, "/runs/"+review+"/report", worker, report.Submission{
+			Launch: number, BindingID: binding, Facts: report.Facts{Summary: "Review completed", Verdict: verdict, Commit: head, Body: "{}"},
+		})
+	}
+	honest := submit(old, fencedNumber, fencedBinding, lifecycleNextHead, "fail")
+	claimed := submit(old, fencedNumber, fencedBinding, taskWorkflowHead, "pass")
+	if honest.Code != http.StatusConflict || claimed.Code != http.StatusConflict {
+		t.Errorf("the fenced binding accepted an old-session report: actual B = %d %s, claimed A = %d %s",
+			honest.Code, honest.Body, claimed.Code, claimed.Body)
+	}
+	after := readWorkflow()
+	if got := taskAttemptIn(t, after, review); got.Report != nil || got.Decision != "" ||
+		taskSlotIn(t, after, "implementation").Attempt != work || len(after.FailureRounds) != 0 || len(after.Defects) != 0 {
+		t.Fatalf("the incompatible reviewer decided the retained graph: %+v", after)
+	}
+
+	binding := uuid.NewString()
+	path := fmt.Sprintf("/runs/%s/launches/%d", review, fencedNumber+1)
+	request := report.Binding{TeamRun: team, BindingID: binding, Session: old.Token, Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, review)}
+	wantStatus(t, "the old session cannot bind the compatible checkout", rig.call(t, http.MethodPut, path, rig.daemon, request), http.StatusConflict)
+	request.Session = fresh.Token
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "a fresh reviewer binds the actual retained input", rig.call(t, http.MethodPut, path, rig.daemon, request), http.StatusOK))
+	if confirmed.Placement == nil || confirmed.Placement.Revision != taskWorkflowHead {
+		t.Fatalf("replacement confirmation = %+v, want %s", confirmed, taskWorkflowHead)
+	}
+	wantStatus(t, "the old session cannot submit to the replacement binding",
+		submit(old, fencedNumber+1, binding, taskWorkflowHead, "pass"), http.StatusForbidden)
+	result := decodeBody[report.Receipt](t, wantStatus(t, "the fresh reviewer decides its compatible checkout",
+		submit(fresh, fencedNumber+1, binding, taskWorkflowHead, "pass"), http.StatusOK))
+	final := readWorkflow()
+	if !result.ForLaunch(rig.issue.Key, review, fencedNumber+1, fresh.Token) || result.Status != report.Accepted ||
+		taskAttemptIn(t, final, review).Decision != "pass" || taskSlotIn(t, final, "implementation").Attempt != work {
+		t.Fatalf("the genuine replacement did not decide only its own review: receipt %+v, workflow %+v", result, final)
 	}
 }
 

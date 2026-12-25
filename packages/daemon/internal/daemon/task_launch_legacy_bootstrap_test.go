@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -95,4 +99,225 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	if c := machine.View().Claim; c.Generation == launch.ProcessGeneration || c.Locator == nil || c.State != supervise.StateLaunching {
 		t.Fatalf("the standing legacy bootstrap left the architect at generation %d, state %s, locator %+v", c.Generation, c.State, c.Locator)
 	}
+}
+
+func TestFencedImportedReviewerEndsBeforeFreshCompatibleCheckout(t *testing.T) {
+	t.Parallel()
+	checkFencedImportedReviewerReplacement(t, false)
+}
+
+func TestFencedImportedReviewerDoesNotReuseANewerLegacyCheckout(t *testing.T) {
+	t.Parallel()
+	checkFencedImportedReviewerReplacement(t, true)
+}
+
+func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
+	t.Helper()
+	const headA = "a4ba76b44b4d357cb77483639d9f411355408968"
+	const headB = "b4ba76b44b4d357cb77483639d9f411355408968"
+	const producer = "e790adc4-ccae-4197-b13a-db7fe138f269"
+	const importID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+	const issue = custodyTestIssue
+	const reviewID, reviewKey = "review", "default/review"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.Specs = custodyPlacementSpecs{}
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	worker, err := claim.NewToken(r.project, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := supervise.Claim{Token: worker, Project: r.project, Issue: issue, Tree: issue, TreeEpoch: lifetime.Epoch, Role: claim.RoleReviewer, State: supervise.StateQueued}
+	m, _, err := createPinnedForTest(t, r.sup, ctx, held, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Placement: report.Placement{Revision: headB}}), supervise.RequestSpawn{Claim: worker}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(worker, m)
+	old := m.Claim()
+	if old.Locator == nil || old.Session == "" || old.Generation == 0 {
+		t.Fatalf("fixture has no exact live reviewer process: %+v", old)
+	}
+
+	take, err := st.ReserveTaskTake(ctx, issue, reviewKey, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	earlier := now.Add(-time.Second)
+	produced := store.LegacyTaskRun{Generation: 1, Task: "change", Place: 1, Kind: "step", Starts: 1,
+		Role: "implementer", State: "ended", StartedAt: &earlier, EndCommit: headA}
+	produced.Record.ID, produced.Record.Session, produced.Record.Result = producer, "implementation-session", "passed"
+	review := store.LegacyTaskRun{Generation: 1, Task: "change", Place: 2, Kind: "step", Starts: 1, Entry: 4,
+		Role: "reviewer", State: "open", Claim: string(worker), StartedAt: &now, StartCommit: headA}
+	review.Record.ID = custodyTestAttempt
+	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{
+		Runs: []store.LegacyTaskRun{produced, review},
+		Claims: []store.LegacyTaskClaim{{Token: string(worker), Session: old.Session, Generation: old.Generation,
+			ReviewLaunchGeneration: old.Generation, ReviewLaunchHead: headB, Locator: old.Locator}},
+	}}
+	stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1,
+		Tasks: json.RawMessage(`[{"id":"implementation","role":"implementer","type":"implementation","generation":1,"legacy_task":"change","legacy_place":1},
+			{"id":"review","role":"reviewer","type":"review","generation":1,"legacy_task":"change","legacy_place":2,"attests":["implementation"]}]`)}
+	stage.Legacy, err = json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := convertTaskWorkflow(issue, stage, take.TeamRun, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := findImportAttempt(input.Attempts, custodyTestAttempt)
+	if attempt == nil || len(attempt.Launches) != 1 || !attempt.Launches[0].Retired ||
+		importedLaunchResult(t, attempt.Launches[0]) != report.CheckoutMismatch {
+		t.Fatalf("conversion did not produce a teardown-only launch: %+v", attempt)
+	}
+	fenced := attempt.Launches[0]
+	stage.Payload, err = json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload)
+		values ($1, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb, $5::jsonb)`, issue, importID, stage.Tasks, stage.Legacy, stage.Payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteTaskWorkflowImport(ctx, st.Pool(), issue, importID, nil, source.processes(issue, input)); err != nil {
+		t.Fatal(err)
+	}
+	saved, found, err := st.LatestTaskLaunch(ctx, issue, reviewKey, custodyTestAttempt)
+	if err != nil || !found || saved.Task != reviewKey || saved.BindingID != fenced.BindingID ||
+		saved.ProcessGeneration != old.Generation || saved.Session != "" || saved.ProcessLocator == nil ||
+		saved.ProcessLocator.Incarnation != old.Locator.Incarnation {
+		t.Fatalf("import did not keep the exact teardown-only locator under task key %s: %+v, %t, %v", reviewKey, saved, found, err)
+	}
+	if _, found, err := st.LatestTaskLaunch(ctx, issue, reviewID, custodyTestAttempt); err != nil || found {
+		t.Fatalf("the plan task ID unexpectedly selected a custody row: found %t, %v", found, err)
+	}
+	if held, err := store.TaskDeliveryHeld(ctx, st.Pool(), saved.TaskLaunch, saved.TaskLaunchProof, worker, old.Generation, old.Session); err != nil || held {
+		t.Fatalf("the incompatible reviewer still has local delivery custody: %t, %v", held, err)
+	}
+
+	client := &fencedCheckoutClient{oldNumber: fenced.Number, revision: headA}
+	w := workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}}
+	reviewer := dispatch.WorkflowAttempt{ID: attempt.ID, Task: reviewID, TaskKey: reviewKey, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: reviewID, Role: "reviewer"}, Inputs: attempt.Inputs, Launches: []dispatch.WorkflowLaunch{fenced.WorkflowLaunch}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Repository: new("acme/widgets"),
+		Attempts: []dispatch.WorkflowAttempt{{ID: producer, Report: &report.Receipt{Facts: report.Facts{Commit: headA}}}, reviewer}}
+	slot := dispatch.WorkflowTaskSlot{ID: reviewID, Key: reviewKey, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err == nil || len(r.rt.CallsOf("Spawn")) != 1 || client.confirms != 0 {
+		t.Fatalf("a replacement was tried before proof that the original process ended: %v", err)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err != nil || len(r.rt.CallsOf("Spawn")) != 1 || client.confirms != 0 {
+		t.Fatalf("the turn that proved the original process ended started another process: %v", err)
+	}
+	ended, _, err := st.LatestTaskLaunch(ctx, issue, reviewKey, custodyTestAttempt)
+	if err != nil || ended.EndedAt == nil || ended.Launch != fenced.Number {
+		t.Fatalf("the original launch was not durably ended: %+v, %v", ended, err)
+	}
+	preceding := old
+	spawnCount := 1
+	if startNewer {
+		if err := m.EndIncompatibleTaskSession(ctx, m.Claim(), claim.RoleReviewer, "fixture: start a newer legacy process"); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.StartTaskProcess(withTaskLaunch(ctx, taskLaunchSpec{Placement: report.Placement{Revision: headB}}), nil); err != nil {
+			t.Fatal(err)
+		}
+		const newerSession = "ses-newer-legacy-reviewer"
+		generation := m.Claim().Generation
+		if err := m.Handle(ctx, supervise.RequestRegister{Claim: worker, Generation: generation, Session: newerSession,
+			SessionFile: "/sessions/newer-review.jsonl", PluginContract: r.sup.deps.PluginContract}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: generation, Session: newerSession}); err != nil {
+			t.Fatal(err)
+		}
+		preceding = m.Claim()
+		spawnCount++
+		spawns := r.rt.CallsOf("Spawn")
+		if len(spawns) != spawnCount || spawns[spawnCount-1].Spec.ReviewHead != headB || preceding.Locator == nil ||
+			preceding.Session != newerSession || preceding.Generation <= old.Generation || preceding.State != supervise.StateReady {
+			t.Fatalf("fixture did not produce a distinct newer Ready process at B: launches %+v, claim %+v", spawns, preceding)
+		}
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+		err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer)
+		lastStop := r.rt.CallsOf("Suspend")
+		if err == nil || len(r.rt.CallsOf("Spawn")) != spawnCount || client.confirms != 1 || client.lastBinding.Session != "" ||
+			len(lastStop) == 0 || lastStop[len(lastStop)-1].Locator.Incarnation != preceding.Locator.Incarnation ||
+			!m.Claim().ProcessEndedAt().IsZero() {
+			t.Fatalf("the newer B process was rebound or replaced without exact end proof: binding %+v, stops %+v, error %v",
+				client.lastBinding, lastStop, err)
+		}
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	}
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	spawns := r.rt.CallsOf("Spawn")
+	fresh, _, err := st.LatestTaskLaunch(ctx, issue, reviewKey, custodyTestAttempt)
+	if err != nil || len(spawns) != spawnCount+1 || spawns[spawnCount].Spec.ReviewHead != headA || spawns[spawnCount].Spec.ResumeSessionID != "" ||
+		fresh.Launch != fenced.Number+1 || fresh.BindingID == fenced.BindingID || fresh.Session != "" ||
+		fresh.ProcessGeneration <= preceding.Generation || m.Claim().Abandoned.Session != preceding.Session {
+		t.Fatalf("the compatible replacement did not use a fresh session, exact A checkout and new binding: launches %+v, latest %+v, %v", spawns, fresh, err)
+	}
+	const freshSession = "ses-reviewer-compatible-checkout"
+	client.freshSession = freshSession
+	r.conns.Register(worker, fake.NewConn())
+	if err := m.Handle(ctx, supervise.RequestRegister{Claim: worker, Generation: fresh.ProcessGeneration, Session: freshSession,
+		SessionFile: "/sessions/fresh-review.jsonl", PluginContract: r.sup.deps.PluginContract}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: fresh.ProcessGeneration, Session: freshSession}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	if owns, err := store.TaskDeliveryHeld(ctx, st.Pool(), fresh.TaskLaunch, fresh.TaskLaunchProof, worker, fresh.ProcessGeneration, freshSession); err != nil ||
+		!owns || client.lastBinding.Session != freshSession || len(r.rt.CallsOf("Spawn")) != spawnCount+1 {
+		t.Fatalf("the compatible fresh process did not obtain its exact report binding: owns %t, binding %+v, %v", owns, client.lastBinding, err)
+	}
+}
+
+type fencedCheckoutClient struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	oldNumber    uint64
+	revision     string
+	confirms     int
+	lastBinding  report.Binding
+	freshSession string
+}
+
+func (c *fencedCheckoutClient) RetireReportLaunch(_ context.Context, _, _ string, launch uint64) (report.Retirement, error) {
+	if launch != c.oldNumber {
+		return report.Retirement{}, fmt.Errorf("retirement named launch %d", launch)
+	}
+	return report.Retirement{Result: report.CheckoutMismatch}, nil
+}
+
+func (c *fencedCheckoutClient) ConfirmTaskLaunch(_ context.Context, issue, _ string, launch uint64, binding report.Binding) (report.Confirmation, error) {
+	c.lastBinding = binding
+	if launch != c.oldNumber+1 || binding.Revision != c.revision || binding.Session != "" && binding.Session != c.freshSession {
+		return report.Confirmation{}, fmt.Errorf("unexpected replacement binding: launch %d %+v", launch, binding)
+	}
+	c.confirms++
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
+		Repository: binding.Repository, Revision: c.revision}}, nil
 }

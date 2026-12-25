@@ -227,17 +227,20 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 
 func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt) error {
 	for _, launch := range attempt.Launches {
-		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil {
+		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil ||
+			launch.EndResult != "" && (!launch.Retired || launch.EndResult != report.CheckoutMismatch) {
 			return ErrTaskStale
 		}
 		written, err := tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, end_result)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, nullif($9::text, ''))
 			on conflict (issue_key, run_id, launch) do update set placement = excluded.placement,
-			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired
+			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired,
+			  end_result = coalesce(workflow_run_launches.end_result, excluded.end_result)
 			where workflow_run_launches.session = excluded.session and workflow_run_launches.binding_id = excluded.binding_id
-			  and (workflow_run_launches.placement is null or workflow_run_launches.placement = excluded.placement)`,
-			issue, attempt.ID, launch.Number, launch.Session, launch.BindingID, launch.Agent, launch.Placement, launch.Retired)
+			  and (workflow_run_launches.placement is null or workflow_run_launches.placement = excluded.placement)
+			  and (excluded.end_result is null or workflow_run_launches.placement is null or workflow_run_launches.end_result = excluded.end_result)`,
+			issue, attempt.ID, launch.Number, launch.Session, launch.BindingID, launch.Agent, launch.Placement, launch.Retired, launch.EndResult)
 		if err != nil {
 			return err
 		}

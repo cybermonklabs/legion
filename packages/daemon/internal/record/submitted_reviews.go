@@ -22,20 +22,21 @@ const (
 )
 
 type SubmittedReview struct {
-	Request     string
-	Issue       string
-	Repo        string
-	Number      int
-	Head        string
-	Event       ReviewEvent
-	Claim       claim.Token
-	Session     string
-	Entry       int64
-	ReviewID    int64
-	SubmittedAt time.Time
-	RecordedAt  time.Time
-	Before      []int64
-	AttemptedAt *time.Time
+	Request           string
+	Issue             string
+	Repo              string
+	Number            int
+	Head              string
+	Event             ReviewEvent
+	Claim             claim.Token
+	Session           string
+	Entry             int64
+	ProcessGeneration uint64
+	ReviewID          int64
+	SubmittedAt       time.Time
+	RecordedAt        time.Time
+	Before            []int64
+	AttemptedAt       *time.Time
 }
 
 func (s SubmittedReview) check() error {
@@ -56,13 +57,13 @@ func (s SubmittedReview) check() error {
 	return nil
 }
 
-const submittedReviewColumns = `request, issue, repo, number, head, event, claim, session, entry, coalesce(review_id, 0), submitted_at, recorded_at, before_reviews, attempted_at`
+const submittedReviewColumns = `request, issue, repo, number, head, event, claim, session, entry, coalesce(review_id, 0), submitted_at, recorded_at, before_reviews, attempted_at, coalesce(process_generation, 0)`
 
 func scanSubmittedReview(row pgx.Row) (SubmittedReview, error) {
 	var s SubmittedReview
 	var submittedAt *time.Time
 	if err := row.Scan(&s.Request, &s.Issue, &s.Repo, &s.Number, &s.Head, &s.Event, &s.Claim, &s.Session, &s.Entry, &s.ReviewID,
-		&submittedAt, &s.RecordedAt, &s.Before, &s.AttemptedAt); err != nil {
+		&submittedAt, &s.RecordedAt, &s.Before, &s.AttemptedAt, &s.ProcessGeneration); err != nil {
 		return SubmittedReview{}, err
 	}
 	if submittedAt != nil {
@@ -105,8 +106,8 @@ func (s *Postgres) SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, sub
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return errors.New("a review create needs its pre-create list")
 	}
-	tag, err := tx.Exec(ctx, `update submitted_reviews set before_reviews = $2, attempted_at = $3
-		where request = $1 and review_id is null`, submitted.Request, submitted.Before, submitted.AttemptedAt)
+	tag, err := tx.Exec(ctx, `update submitted_reviews set before_reviews = $2, attempted_at = $3, process_generation = nullif($4::bigint, 0)
+		where request = $1 and review_id is null`, submitted.Request, submitted.Before, submitted.AttemptedAt, submitted.ProcessGeneration)
 	if err != nil {
 		return fmt.Errorf("record the review create attempt of %s: %w", submitted.Issue, err)
 	}
