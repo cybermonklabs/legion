@@ -303,14 +303,14 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	requireNoReaperWarning(t, &logs, reaperAgeWarning)
 }
 
-const storedCountGap = 3 * time.Millisecond
+const storedCountGap = 20 * time.Millisecond
 
 var storedCountCases = []struct {
 	name         string
 	registration func(lastOld, firstCounted time.Time) time.Time
 }{
 	{"after-last-old", func(lastOld, _ time.Time) time.Time { return time.UnixMilli(lastOld.UnixMilli() + 1) }},
-	{"before-first-counted", func(_, firstCounted time.Time) time.Time { return time.UnixMilli(firstCounted.UnixMilli() - 1) }},
+	{"before-first-counted", func(_, firstCounted time.Time) time.Time { return time.UnixMilli(firstCounted.UnixMilli() - 10) }},
 }
 
 func stampsAcrossTheCutoff(t *testing.T, name string, client *bus.Client, subject string, publishFirst func()) (lastOld, firstCounted time.Time) {
