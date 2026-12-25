@@ -1,0 +1,78 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-lost"}, "n4-48/first": {"no-after-hour"}})
+	tc.start = append(tc.start, "-after-hour-bound", "15m")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	if time.Duration(st.Config.AfterHourBound) != 15*time.Minute || time.Duration(st.Config.AfterHourCollection) != 5*time.Minute ||
+		time.Duration(st.Config.AfterHourRestart) != 3*time.Minute {
+		t.Errorf("the state records item 2's bound %v, collection %v and restart %v, want 15m, 5m and 3m", st.Config.AfterHourBound, st.Config.AfterHourCollection, st.Config.AfterHourRestart)
+	}
+	controls, heads := 0, 0
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape || tc.cluster.jobs[j.Name] == nil {
+			continue
+		}
+		got, want := argAfter(tc.cluster.jobs[j.Name].args, "--after-hour-bound"), "900s"
+		if j.Kind == shapeKindControl {
+			controls++
+			want = ""
+		} else {
+			heads++
+		}
+		if got != want {
+			t.Errorf("%s's %s run was given --after-hour-bound %q, want %q", j.Shape, j.Kind, got, want)
+		}
+	}
+	if controls == 0 || heads == 0 {
+		t.Fatalf("the campaign made %d runs at the head's build and %d controls, want some of each", heads, controls)
+	}
+	for _, args := range tc.tools.plans {
+		if got := argAfter(args, "-after-hour"); got != "23m0s" {
+			t.Errorf("campaign-plan was given -after-hour %q, want 23m0s: the bound and the dry run's collection and restart", got)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := string(b)
+	for _, want := range []string{"search_items_queue 0 at", "drained 240 s after the first ready pod", "search_term_queue 3 at",
+		"the pass that started 580 s after the first restarted pod started", "item 2 lost: " + testAfterHourLost,
+		"item 2 lost: the run shipped no " + afterHourFile, "the base's control runs no item 2 and keeps no line",
+		"2400 lines (360000 bytes, 41000 gzipped)", "after_hour dispatch-7c4f-x1: a gap from", "the planned restart at",
+		"1 write taken after a restart", "3 seconds counted, the largest 48, 1 missed"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("%s posts no %q:\n%s", campaignResultFile, want, result)
+		}
+	}
+}
+
+func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
+	clean := newTestCampaign(t, nil)
+	if err := clean.run(testDryRunStart(clean.start)...); err != nil {
+		t.Fatalf("the dry run with no mark ended with %v; it printed:\n%s", err, &clean.out)
+	}
+	for _, want := range []string{"collection 300 s", "scale-down 60 s", "restart 150 s", "drain 240 s", "pass 60 s",
+		"the related-terms pass waited 580 s after the first restarted pod started"} {
+		if !strings.Contains(clean.out.String(), want) {
+			t.Errorf("the dry run posts no %q; it printed:\n%s", want, &clean.out)
+		}
+	}
+	marked := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-mark"}})
+	err := marked.run(testDryRunStart(marked.start)...)
+	if err == nil || !strings.Contains(err.Error(), "search_items_queue "+afterHourMarkNotDrained) || !strings.Contains(err.Error(), "prod-32") {
+		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v, want it to fail naming the run and the mark; it printed:\n%s", err, &marked.out)
+	}
+}

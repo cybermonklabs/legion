@@ -491,6 +491,9 @@ For the generator examples, run the local setup first to build its binary.
 Run the tests from `packages/envoy`, as CI does.
 The cluster and VM tests run one part at a time; `--parts` lists them.
 Each part of a `cluster_parts*.bzl` list, which `cluster_part_lists.bzl` registers, is a one-shard Bazel target, `cluster_<part>_test`.
+The campaign's command, scheduling, rulings, recall, storage and catalog checks have separate `loadtest_campaign*_test` targets.
+The recall-build target compiles its temporary test against a temporary server repository.
+Neighbour seed and drive targets share helper-only fixtures; profile and comparison cases run in `loadtest_shape_report_test`.
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash

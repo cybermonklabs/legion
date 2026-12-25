@@ -364,7 +364,7 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 
 func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Time, dir string) error {
 	j := f.jobs[name]
-	if j.outcome == "job-fails" {
+	if j.outcome == "job-fails" || j.role == campaignRoleDelete || (j.role == campaignRoleShape && !j.ended && !j.measured()) {
 		return nil
 	}
 	write := func(file string, v any) {
@@ -377,6 +377,15 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		}
 	}
 	a := j.args
+	if j.role == campaignRoleRecall {
+		if j.outcome == "recall-absent" {
+			return nil
+		}
+		rec := fakeRecallRecord(j.outcome, a)
+		rec["instance"], rec["started_at"], rec["ended_at"], rec["took_s"] = argAfter(a, "--instance"), j.createdAt, f.clock.now(), f.clock.now().Sub(j.createdAt).Seconds()
+		write(campaignRecallFile, rec)
+		return nil
+	}
 	inst := "example-scratch-" + argAfter(a, "--instance-part") + "-a1b2c3"
 	st, err := readCampaignState(f.state)
 	if err != nil {
@@ -423,9 +432,6 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			"disk_type": argAfter(a, "--storage-type"), "shapes": strings.Split(argAfter(a, "--shapes"), ","),
 			"steps": []any{map[string]any{"step": "checkpoint", "started_at": j.createdAt, "ended_at": f.clock.now()}}})
 	case campaignRoleShape:
-		if !j.ended && !j.measured() {
-			return nil
-		}
 		instance := map[string]any{"name": inst, "tier": argAfter(a, "--tier"), "edition": argAfter(a, "--edition"),
 			"dataDiskType": f.disks[argAfter(a, "--prepared")], "dataDiskSizeGb": argAfter(a, "--storage-gb"),
 			"dataCacheEnabled": slices.Contains(a, "--data-cache"), "zone": "example-zone-b", "address": "10.1.0.7", "secret": "example-login"}
@@ -504,13 +510,6 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if j.swapAnswer != "" {
 			write(campaignSwapFile, fakeSwapRecord(j))
 		}
-	case campaignRoleRecall:
-		if j.outcome == "recall-absent" {
-			return nil
-		}
-		rec := fakeRecallRecord(j.outcome, a)
-		rec["instance"], rec["started_at"], rec["ended_at"], rec["took_s"] = argAfter(a, "--instance"), j.createdAt, f.clock.now(), f.clock.now().Sub(j.createdAt).Seconds()
-		write(campaignRecallFile, rec)
 	}
 	return nil
 }
@@ -1692,4 +1691,119 @@ func fakeSwapRecord(j *fakeCampaignJob) swapIndexRecord {
 		rec.Definition = testHeadSearchIndex
 	}
 	return rec
+}
+
+func testShapeRunsMade(tc *testCampaign) int {
+	n := 0
+	for _, j := range tc.cluster.jobs {
+		if j.role == campaignRoleShape {
+			n++
+		}
+	}
+	return n
+}
+
+func testCampaignResult(t *testing.T, tc *testCampaign) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func testLoadedDatabases(tc *testCampaign) {
+	tc.monitoring.tuples["legion_sandbox"] = map[string][]cloudsqlPoint{"insert": testHourPoints(0, 30)}
+	tc.monitoring.tuples["legion_infra"] = map[string][]cloudsqlPoint{"update": testHourPoints(5)}
+	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+		tc.monitoring.series[metric]["legion_new"] = testHourPoints(40, 30)
+	}
+}
+
+func testClonesOf(tc *testCampaign, instance string) []string {
+	var out []string
+	for name, j := range tc.cluster.jobs {
+		if argAfter(j.args, "--prepared") == instance {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+type hookedCampaignCluster struct {
+	*fakeCampaignCluster
+	created  func(name string)
+	statused func(name string)
+	fetched  func(name, dir string)
+}
+
+func (h *hookedCampaignCluster) Create(ctx context.Context, name string, args []string) error {
+	_, had := h.jobs[name]
+	err := h.fakeCampaignCluster.Create(ctx, name, args)
+	if _, has := h.jobs[name]; has && !had && h.created != nil {
+		h.created(name)
+	}
+	return err
+}
+
+func (h *hookedCampaignCluster) Status(ctx context.Context, name string) (campaignJobStatus, error) {
+	s, err := h.fakeCampaignCluster.Status(ctx, name)
+	if err == nil && h.statused != nil && h.jobs[name] != nil {
+		h.statused(name)
+	}
+	return s, err
+}
+
+func (h *hookedCampaignCluster) Fetch(ctx context.Context, name string, from, to time.Time, dir string) error {
+	err := h.fakeCampaignCluster.Fetch(ctx, name, from, to, dir)
+	if err == nil && h.fetched != nil {
+		h.fetched(name, dir)
+	}
+	return err
+}
+
+func testClaimsUnderWay(f *fakeCampaignCluster) float64 {
+	held := f.otherUsed
+	for _, j := range f.jobs {
+		if b, _ := j.claim(); !j.ended {
+			held += b
+		}
+	}
+	return held
+}
+
+const testGiB = 1 << 30
+
+func testTightRoom(tc *testCampaign) {
+	tc.cluster.storage, tc.cluster.otherUsed = 2400*testGiB, 300*testGiB
+}
+
+func testPlanRun(t *testing.T, plan string, i int) map[string]json.RawMessage {
+	t.Helper()
+	var p struct {
+		Waves []struct {
+			Runs []map[string]json.RawMessage `json:"runs"`
+		} `json:"waves"`
+	}
+	b, err := os.ReadFile(plan)
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err != nil || len(p.Waves) == 0 || i >= len(p.Waves[0].Runs) {
+		t.Fatalf("the plan %s holds no run %d (%v): %s", plan, i, err, b)
+	}
+	return p.Waves[0].Runs[i]
+}
+
+type neighbourPostTools struct{ *fakeCampaignTools }
+
+func (n neighbourPostTools) Loadgen(ctx context.Context, args []string) (int, error) {
+	code, err := n.fakeCampaignTools.Loadgen(ctx, args)
+	if err == nil && code == 0 && args[0] == "neighbour-cpu" {
+		out := argAfter(args, "-out")
+		md := "| Item | Measured | Target |\n| --- | ---: | ---: |\n| CPU, " + filepath.Base(filepath.Dir(out)) + " | 1.02 | 1.00 |\n"
+		err = os.WriteFile(strings.TrimSuffix(out, ".json")+".md", []byte(md), 0o644)
+	}
+	return code, err
 }

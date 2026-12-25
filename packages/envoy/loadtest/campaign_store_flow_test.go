@@ -1,0 +1,221 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCampaignClonesAndMovesAtThePollThatReadsThePreparedCopyReady(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "derive-1": {"slow"}})
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	ready := tc.cluster.jobs[copyOfState(st, 1, tableCopyPrepared).Job].endedAt
+	moves := 0
+	for _, cp := range st.Dumps[0].Copies {
+		if cp.Role != campaignRoleDerive {
+			continue
+		}
+		moves++
+		if made := tc.cluster.jobs[cp.Job].createdAt; !made.Equal(ready) {
+			t.Errorf("the move to Hyperdisk %s was made at %s, want it at the prepared copy's freeze, read at %s", cp.Job, made, ready)
+		}
+	}
+	runs := 0
+	for _, j := range st.Jobs {
+		if cp, _ := (&campaign{table: tc.table()}).copyOf(st.Dumps[0], j.Shape); j.Role != campaignRoleShape || j.Dump != 1 || j.Wave != 1 || cp.Key != tableCopyPrepared {
+			continue
+		}
+		runs++
+		if made := tc.cluster.jobs[j.Name].createdAt; !made.Equal(ready) {
+			t.Errorf("%s's first run was cloned at %s, want it at the prepared copy's ready time, read at %s", j.Shape, made, ready)
+		}
+	}
+	if moves != 1 || runs != 5 {
+		t.Errorf("dump 1 made %d moves to Hyperdisk and %d runs of the prepared copy in wave 1, want 1 and 5", moves, runs)
+	}
+}
+
+func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFour(t *testing.T) {
+	long := []string{"last-ends-after-measured"}
+	tc := newTestCampaign(t, map[string][]string{"large-48/first": long, "shared-64/first": long})
+	during := map[shapeRunKind]bool{}
+	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
+		j := tc.cluster.jobs[name]
+		if j.role != campaignRoleShape || j.shape != "prod-32" || j.kind == shapeKindFirst {
+			return
+		}
+		during[j.kind] = slices.ContainsFunc(slices.Collect(maps.Values(tc.cluster.jobs)), func(o *fakeCampaignJob) bool {
+			return o.role == campaignRoleShape && argAfter(o.args, "--wave") == "1" && o.measured() && !o.ended &&
+				(o.resumed || !slices.Contains(o.args, "--pause-after-measured"))
+		})
+	}}
+	err := tc.runOn(kube, tc.tools, tc.start...)
+	for _, k := range []shapeRunKind{shapeKindSecond, shapeKindControl, shapeKindControlDelay} {
+		if in, made := during[k]; !made || !in {
+			t.Errorf("prod-32's %s run was made %t, while a run of wave 1 was in its later steps %t; want it made while one was (the campaign ended with %v); it printed:\n%s",
+				k, made, in, err, &tc.out)
+		}
+	}
+}
+
+func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its first run's create; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	deadline := time.Duration(st.Config.JobDeadline)
+	var run string
+	roles := map[string]bool{}
+	for name, j := range tc.cluster.jobs {
+		after, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+		if err != nil {
+			continue
+		}
+		roles[j.role] = true
+		if j.role == campaignRoleShape {
+			run = name
+		}
+		if !j.createdAt.Add(deadline).After(after) {
+			t.Errorf("the %s Job %s, made at %s, takes the deadline %s, which ends before its instance's --delete-after %s", j.role, name, j.createdAt, deadline, after)
+		}
+	}
+	if !roles[campaignRolePrepare] || !roles[campaignRoleShape] {
+		t.Fatalf("the campaign made Jobs of the roles %v, want a copy's and a run's", roles)
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "cluster.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Config
+	cfg.ClusterSh = script
+	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args); err != nil {
+		t.Fatal(err)
+	}
+	if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {
+		t.Errorf("cluster.sh run-job was given %q (%v), want the deadline %s as --active-deadline-seconds", given, err, deadline)
+	}
+	short := newTestCampaign(t, nil)
+	short.start = append(short.start, "-job-deadline", (campaignDeleteAfter - time.Hour).String())
+	if err := short.run(short.start...); err == nil || !strings.Contains(err.Error(), "-job-deadline") || len(short.cluster.creates) != 0 {
+		t.Errorf("a campaign with -job-deadline %s, shorter than an instance's life, ended with %v and made %v, want it refused naming -job-deadline before any create",
+			campaignDeleteAfter-time.Hour, err, short.cluster.creates)
+	}
+}
+
+func TestCampaignDryRunPostsEachStepOfTheMoveAndOfEachCloneWithItsStartAndEnd(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.start = testDryRunStart(tc.start)
+	steps := map[string][]campaignStep{}
+	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {
+		j := tc.cluster.jobs[name]
+		file, names := map[string]string{campaignRoleDerive: "derive.json", campaignRoleShape: shapeRecordFile}[j.role],
+			map[string][]string{campaignRoleDerive: {"clone", "set", "checkpoint"}, campaignRoleShape: {"clone", "set"}}[j.role]
+		if file == "" {
+			return
+		}
+		path := filepath.Join(dir, file)
+		rec := map[string]any{}
+		b, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err == nil {
+			err = json.Unmarshal(b, &rec)
+		}
+		var s []campaignStep
+		for k, n := range names {
+			at := func(m int) string { return j.createdAt.Add(time.Duration(m) * time.Minute).UTC().Format(time.RFC3339) }
+			s = append(s, campaignStep{Step: n, StartedAt: at(3*k + 1), EndedAt: at(3*k + 2)})
+		}
+		rec["steps"], steps[name] = s, s
+		if err == nil {
+			b, err = json.Marshal(rec)
+		}
+		if err == nil {
+			err = os.WriteFile(path, b, 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := tc.runOn(kube, tc.tools, tc.start...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string]bool{}
+	for name, s := range steps {
+		roles[tc.cluster.jobs[name].role] = true
+		if !slices.ContainsFunc(strings.Split(string(b), "\n"), func(line string) bool {
+			return strings.Contains(line, name) && !slices.ContainsFunc(s, func(s campaignStep) bool {
+				return !strings.Contains(line, s.Step) || !strings.Contains(line, s.StartedAt) || !strings.Contains(line, s.EndedAt)
+			})
+		}) {
+			t.Errorf("the dry run's %s posts no line of the Job %s with each of its steps %+v by name, start and end:\n%s", campaignResultFile, name, s, b)
+		}
+	}
+	if !roles[campaignRoleDerive] || !roles[campaignRoleShape] {
+		t.Errorf("the dry run timed the steps of Jobs of the roles %v, want the move's and the runs'", roles)
+	}
+}
+
+func TestCampaignPostsEachSharedRunsNeighbourComparison(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	if err := tc.runOn(tc.cluster, neighbourPostTools{tc.tools}, tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	result, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := 0
+	for _, j := range tc.stateNow().Jobs {
+		if j.Role != campaignRoleShape || !slices.Contains(tc.cluster.jobs[j.Name].args, "--neighbour-profile") {
+			continue
+		}
+		shared++
+		if md, err := os.ReadFile(filepath.Join(j.Dir, strings.TrimSuffix(neighbourCPUFileName, ".json")+".md")); err != nil || !strings.Contains(string(result), string(md)) {
+			t.Errorf("the shared run %s's comparison %q (%v) is not in the campaign's %s:\n%s", j.Name, md, err, campaignResultFile, result)
+		}
+	}
+	if shared == 0 {
+		t.Errorf("the campaign ran no shared run")
+	}
+}
+
+func TestCampaignRefusesATenTimesRecordThatTimesNoStepNamingTheFormItNeeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "copy.json")
+	b, err := json.Marshal(copyRecord{Schema: 1, CopyID: "example-copy", StartedAt: testCampaignSnapshot.Add(2 * time.Hour),
+		FinishedAt: testCampaignSnapshot.Add(14 * time.Hour), Multiple: 10})
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := newTestCampaign(t, nil)
+	tc.start = append(tc.start, "-ten-times-steps", path)
+	err = tc.run(tc.start...)
+	if err == nil || !strings.Contains(err.Error(), "-ten-times-steps") || !strings.Contains(err.Error(), "started_at") || !strings.Contains(err.Error(), "ended_at") || len(tc.cluster.creates) != 0 {
+		t.Errorf("a campaign given the copy's copy.json as -ten-times-steps ended with %v and made %v, want it refused before any create, naming each step's started_at and ended_at it needs",
+			err, tc.cluster.creates)
+	}
+}
