@@ -141,6 +141,11 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	return testConfigOnDSN(t, testDSN(t))
+}
+
+func testConfigOnDSN(t *testing.T, dsn string) config.Config {
+	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
@@ -151,7 +156,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,

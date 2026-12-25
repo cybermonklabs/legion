@@ -155,7 +155,7 @@ func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	js := workflowJetStream(t, natsURL)
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	r.js = js
-	options := scratchDispatchOptions{natsURL: natsURL, root: checkout}
+	options := scratchDispatchOptions{natsURL: natsURL, root: checkout, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch")}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		file, err := os.OpenFile(filepath.Join(filepath.Dir(daemonLog), "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -173,13 +173,14 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	t := r.t
 	t.Helper()
 	r.running = "setup"
-	cfg := workflowConfig(t, r.natsURL)
+	cfg := testConfigOnDSN(t, testdb.Database(t, "legion_version_news"))
 	cfg.Project = "AV" + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 32
 	cfg.Gates.Design = steps
-	cfg.DispatchURL = r.dispatch.base
-	cfg.PostgresDSN = testdb.Database(t, "legion_version_news")
+	cfg.NatsURLs = []string{r.natsURL}
+	cfg.DispatchURL, cfg.DispatchTokenBroker = r.dispatch.base, true
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
