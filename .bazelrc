@@ -18,6 +18,7 @@ test --test_env=HOME=
 test --run_under=//bazel/sh:test_path
 test:ci --run_under=//bazel/sh:test_path_ci
 test --test_output=errors
+test --runs_per_test=3
 
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
