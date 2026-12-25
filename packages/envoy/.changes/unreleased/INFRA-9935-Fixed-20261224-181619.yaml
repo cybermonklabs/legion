@@ -1,0 +1,5 @@
+kind: Fixed
+body: Past-time search keeps query plans for generated status comments small without changing which details readers can see.
+time: 2026-12-24T18:16:19.482617171Z
+custom:
+    Issue: INFRA-9935
