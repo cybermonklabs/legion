@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/as_of_equality_test.go
++++ b/packages/envoy/internal/dispatch/api/as_of_equality_test.go
+@@ -935,6 +935,9 @@
+ 		return []string{fmt.Sprintf("the search read %s has no fixed answer", read.target)}
+ 	}
+ 	fixed := read.fixedSearch(caller)
++	if !read.emptySearch {
++		fixed = nil
++	}
+ 	problems := checkFixedSearchKnownMatches(read, caller, fixed)
+ 	if answer.status != http.StatusOK {
+ 		return append(problems, fmt.Sprintf("answers %d %s as of the cut, want 200", answer.status, abbreviateAnswer(answer.body)))

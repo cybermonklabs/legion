@@ -9,7 +9,7 @@ package_dir=packages/envoy/internal/dispatch/api
 test_name=TestRelatedRecallOnDuplicates
 
 usage() {
-	printf '%s\n' 'recall.sh run|vet|build [--control recency|title-first] <head>' \
+	printf '%s\n' 'recall.sh run|vet|build [--control recency|omit-target-markdown] <head>' \
 		'recall.sh load <head>' 'recall.sh census <template database>' >&2
 	exit 64
 }
@@ -31,7 +31,7 @@ run | vet | build)
 		(($# >= 3)) || usage
 		control=$2
 		shift 2
-		[[ $control == recency || $control == title-first ]] || usage
+		[[ $control == recency || $control == omit-target-markdown ]] || usage
 	fi
 	(($# == 1)) || usage
 	head_given=$1
@@ -71,7 +71,10 @@ head=$(git -C "$repo" rev-parse --verify --quiet "$head_given^{commit}") ||
 	stop "$repo holds no commit $head_given; fetch it there or set RECALL_REPO"
 [[ -f $harness ]] || stop "no harness at $harness"
 patch=""
-[[ -z $control ]] || patch=$here/control-$control.patch
+case $control in
+recency) patch=$here/control-recency.patch ;;
+omit-target-markdown) patch=$here/control-title-first.patch ;;
+esac
 [[ -z $patch || -f $patch ]] || stop "no patch at $patch"
 if [[ $mode == run || $mode == load ]]; then
 	need DISPATCH_TEST_DATABASE_URL 'name a database of the server that holds the template'

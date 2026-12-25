@@ -11,6 +11,10 @@ RESULT = re.compile(
     r"the check's keyword query lists (\d+), main's ranking (\d+), "
     r"the old 40-word OR query (\d+)$"
 )
+COUNT = re.compile(
+    r"main's ranking lists the target for (\d+) of the (\d+) pairs whose target is open, "
+    r"want DISPATCH_RECALL_MAIN_COUNT's (\d+), the count the floor's ratio was fitted to$"
+)
 SOURCE = re.compile(r"\b[^\s/:]+\.go:\d+: ")
 EVENT = re.compile(r"^=== (?:RUN|CONT|NAME|PAUSE) +([^ ]+)\s*$")
 TERMINAL = re.compile(r"^\s*--- (PASS|FAIL|SKIP): ([^ ]+) \(")
@@ -52,6 +56,17 @@ def inspect(text, status, test, control):
         matched = RESULT.search(results[0])
         if matched:
             counts = dict(zip(("open_pairs", "head", "main", "old"), map(int, matched.groups())))
+    count_failure = None
+    if len(main_count) == 1:
+        matched = COUNT.search(main_count[0])
+        if matched:
+            count_failure = dict(zip(("actual", "open_pairs", "expected"), map(int, matched.groups())))
+    actual_count_failure = (
+        counts is not None and count_failure is not None
+        and count_failure["actual"] == counts["main"]
+        and count_failure["open_pairs"] == counts["open_pairs"]
+        and count_failure["actual"] != count_failure["expected"]
+    )
 
     unexpected = []
     for line in own:
@@ -72,7 +87,7 @@ def inspect(text, status, test, control):
         status == 1 and runs == 1 and passes == 0 and fails == own_fails == 1 and skips == 0
         and test == SCORING and measured and not process_errors and not unexpected
         and ((control == "recency" and len(floor) == 1 and not main_count)
-             or (control == "title-first" and len(main_count) == 1 and not floor))
+             or (control == "omit-target-markdown" and actual_count_failure and len(floor) <= 1))
     )
     return {
         "test": test,
@@ -86,6 +101,7 @@ def inspect(text, status, test, control):
         "ready_lines": len(ready),
         "floor_lines": len(floor),
         "main_count_lines": len(main_count),
+        "main_count_failure": count_failure,
         "counts": counts,
         "verdict": "PASS" if passed else "FAIL",
         "control_outcome": "caught" if caught else "inconclusive" if control else "not requested",
@@ -103,7 +119,7 @@ def main():
         print("usage: summary.py <test.log> <test exit> <test name> <control or none> <output directory>", file=sys.stderr)
         return 64
     log, status, test, control, out = sys.argv[1:]
-    if test not in (SCORING, LOAD) or control not in ("none", "recency", "title-first"):
+    if test not in (SCORING, LOAD) or control not in ("none", "recency", "omit-target-markdown"):
         return 64
     control = "" if control == "none" else control
     result = inspect(Path(log).read_text(), int(status), test, control)

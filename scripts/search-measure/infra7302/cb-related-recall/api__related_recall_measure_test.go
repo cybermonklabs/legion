@@ -520,12 +520,21 @@ func recallOrderWorld(t *testing.T) (*store.Store, recallCorpus, []recallRecord)
 			Markdown  string    `json:"markdown"`
 		}{{Number: 1, CreatedAt: at, Markdown: markdown}}
 	}
+	titles := func(title string) []struct {
+		CreatedAt time.Time `json:"created_at"`
+		Title     string    `json:"title"`
+	} {
+		return []struct {
+			CreatedAt time.Time `json:"created_at"`
+			Title     string    `json:"title"`
+		}{{CreatedAt: at, Title: title}}
+	}
 	corpus := recallCorpus{project: "RORDER", issues: map[string]recallRecord{
 		"RORDER-1": {Key: "RORDER-1", Title: "Target", Spec: "modernquartz", CreatedAt: at, UpdatedAt: at.Add(time.Hour),
-			SpecVersions: historical("archaiccedar")},
+			SpecVersions: historical("archaiccedar"), TitleVersions: titles("Historical target")},
 		"RORDER-2": {Key: "RORDER-2", Title: "Query", Spec: "querysextant", CreatedAt: filed, UpdatedAt: filed},
 		"RORDER-3": {Key: "RORDER-3", Title: "Refused", CreatedAt: at, UpdatedAt: at.Add(2 * time.Hour),
-			SpecVersions: historical("archaicfern")},
+			SpecVersions: historical("archaicfern"), TitleVersions: titles("Historical refused")},
 	}}
 	_, database := loadRecallCorpus(t, corpus)
 	seedExec(t, database, "RORDER-3's spec, as a refused create's", `
@@ -571,21 +580,101 @@ func recallTextDigest(t *testing.T, database *store.Store) string {
 	return digest
 }
 
+func requireRecallIndexedTarget(t *testing.T, srv *server, database *store.Store, key, title, holds, lacks string) {
+	t.Helper()
+	if err := srv.drainSearchItemsBeforeSearch(t.Context()); err != nil {
+		t.Fatalf("drain the staged text: %v", err)
+	}
+	var storedTitle string
+	var items int
+	var historical, current bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select title from issues where key = $1), count(*),
+		       bool_and(search @@ plainto_tsquery('english', $2)),
+		       bool_or(search @@ plainto_tsquery('english', $3))
+		  from search_items where issue_key = $1 and kind in ('issue', 'document')`,
+		key, holds, lacks).Scan(&storedTitle, &items, &historical, &current); err != nil {
+		t.Fatalf("read %s's indexed text: %v", key, err)
+	}
+	if storedTitle != title || items != 2 || !historical || current {
+		t.Fatalf("%s: title %q (want %q), indexed rows %d (want 2), hold %q: %t, hold %q: %t",
+			key, storedTitle, title, items, holds, historical, lacks, current)
+	}
+}
+
 // TestRecallStagePairStagesAndRestoresTheTargetsText checks historical staging and exact restoration.
 func TestRecallStagePairStagesAndRestoresTheTargetsText(t *testing.T) {
 	t.Parallel()
 	database, corpus, pairs := recallOrderWorld(t)
+	_, _, deps := newTestServer(t, testServerOptions{store: database})
+	srv := directServer(deps)
 	requireRecallTarget(t, database, "RORDER-3", "rawbasalt", "", "rawbasalt")
 	before := recallTextDigest(t, database)
 	restore := recallStagePair(t, database, corpus, pairs[0])
 	requireRecallTarget(t, database, "RORDER-1", "archaiccedar", "archaiccedar", "modernquartz")
+	requireRecallIndexedTarget(t, srv, database, "RORDER-1", "Historical target", "archaiccedar", "modernquartz")
 	restore()
 	requireRecallTarget(t, database, "RORDER-1", "modernquartz", "modernquartz", "archaiccedar")
+	requireRecallIndexedTarget(t, srv, database, "RORDER-1", "Target", "modernquartz", "archaiccedar")
 	restore = recallStagePair(t, database, corpus, pairs[1])
 	requireRecallTarget(t, database, "RORDER-3", "archaicfern", "archaicfern", "rawbasalt")
+	requireRecallIndexedTarget(t, srv, database, "RORDER-3", "Historical refused", "archaicfern", "rawbasalt")
 	restore()
+	requireRecallIndexedTarget(t, srv, database, "RORDER-3", "Refused", "rawbasalt", "archaicfern")
 	if after := recallTextDigest(t, database); after != before {
 		t.Fatalf("restored issues and documents digest to %s, want %s as loaded", after, before)
+	}
+}
+
+func TestRecallRankingsExcludeQueryOwnersWithoutChangingWords(t *testing.T) {
+	t.Parallel()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "REXOWNER")
+	query := createSearchIssue(t, handler, "REXOWNER", "Quixotic zebu", "Quixotic zebu.")
+	target := createSearchIssue(t, handler, "REXOWNER", "Quixotic", "Quixotic.")
+	for range 6 {
+		createSearchIssue(t, handler, "REXOWNER", "Gizmo inventory", "")
+	}
+	drainSearchItems(t, t.Context(), database)
+	before := recallCensusOf(t, database, "fixture")
+	var indexed int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items where project_key = 'REXOWNER' and length(search) > 0`).Scan(&indexed); err != nil {
+		t.Fatal(err)
+	}
+	want := pickIn(t, srv, "REXOWNER", "quixotic zebu", relatedExclusion{issueKey: query}, model.Actor{}, dropUnheldTerms)
+	picked, head, err := recallStageOne(t.Context(), srv, "REXOWNER", "quixotic zebu", "quixotic zebu", query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(picked.Terms, want.Terms) || picked.Items != want.Items {
+		t.Fatalf("head picked %+v over %d rows, want %+v over %d rows", picked.Terms, picked.Items, want.Terms, want.Items)
+	}
+	if picked.Items != indexed {
+		t.Fatalf("picked over %d rows, want all %d indexed worded rows including the query's", picked.Items, indexed)
+	}
+	if term, ok := pickedTerm(picked, "quixot"); !ok || term.DF != 2 {
+		t.Fatalf("picked %+v, want quixot held by the target's two rows alone", picked.Terms)
+	}
+	if _, ok := pickedTerm(picked, "zebu"); ok {
+		t.Fatalf("picked %+v, want no word held by the query alone", picked.Terms)
+	}
+	main, err := recallMainSearch(t.Context(), srv, "REXOWNER", picked, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct {
+		name    string
+		results []displaymodel.SearchResult
+	}{{"head", head}, {"frozen main", main}} {
+		if rank := recallRank(run.results, query); rank != 0 {
+			t.Errorf("%s ranked the query's owned result at %d, want it excluded before depth cuts", run.name, rank)
+		}
+		if rank := recallRank(run.results, target); rank == 0 {
+			t.Errorf("%s returned no target among %v", run.name, run.results)
+		}
+	}
+	if after := recallCensusOf(t, database, "fixture"); after != before {
+		t.Fatalf("owner exclusion changed the loaded rows: got %+v, want %+v", after, before)
 	}
 }
 
@@ -594,8 +683,9 @@ func recallStageOne(ctx context.Context, srv *server, project, text, title, excl
 		return relatedTerms{}, nil, err
 	}
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
+	excluded := (relatedInput{source: suggestionSource{kind: "issue", issueKey: exclude}}).excluded()
 	response, err := srv.relatedKeywordSearch(withHeldViewer(ctx, everyProjectViewer), project, text, title,
-		relatedExclusion{issueKey: exclude}, nil, false, pick)
+		relatedExclusion{issueKey: exclude}, excluded, false, pick)
 	return pick.terms, response.Results, err
 }
 
@@ -648,7 +738,7 @@ keyword_matches as (
 )
 select kind, id, written_at, r from keyword_matches`
 
-func recallMainSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
+func recallMainSearch(ctx context.Context, srv *server, project string, picked relatedTerms, exclude string) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
@@ -680,7 +770,8 @@ func recallMainSearch(ctx context.Context, srv *server, project string, picked r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil, false, nil)
+	excluded := (relatedInput{source: suggestionSource{kind: "issue", issueKey: exclude}}).excluded()
+	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, excluded, false, nil)
 	return response.Results, err
 }
 
@@ -746,7 +837,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 				unansweredOpen++
 			}
 		}
-		if searches[mainRanking], err = recallMainSearch(ctx, srv, corpus.project, picked); err != nil {
+		if searches[mainRanking], err = recallMainSearch(ctx, srv, corpus.project, picked, pair.Query); err != nil {
 			t.Fatalf("main's ranking for %s: %v", pair.Query, err)
 		}
 		counted := corpus.issues[pair.Target].Status != "done"

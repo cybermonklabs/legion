@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Runs named tests of //packages/envoy/internal/dispatch/api's race binary at a head, as
-# INFRA-7302's Verification v63 runs them, and optional head-mutation controls. legion-remote-test
-# runs it with --script at a commit that holds this directory and --second-ref <head>:
-#
-#   run.sh <head> <bazel memory MiB> <names file> [<controls file>]
-#
-# The names file holds "<test>\t<label>" lines; the controls file "<patch>\t<heading>\t<what>\t<test>\t<regex>"
-# lines, the patch relative to the controls file: each patch is one control, and each of its lines
-# names a test that must fail under it with own output lines that match regex. Both paths are
-# relative to the repository root. The run's name is the names file's directory's name.
-#
-# In the head's checkout (RT_SECOND_ROOT) it installs the Bazel that the head's
-# .github/ci-tools.yaml pins, as legion-remote-test --bazel does, lets api_test_shards_test deal the
-# binary's tests to its shards, and runs bazel test with --config=ci and
-# --test_arg=-test.run=^(NAMES)$ on every shard target (api_test, api_test_shard_2 to _N), NAMES
-# being the names file's tests; then, for each control, it applies the patch, runs the same targets
-# again and takes the patch off. summarize.sh reads the logs into summary.md. Every log is under
-# /work/out/<run name>, which the launch stores with --artifacts. The exit is summarize.sh's.
 set -uo pipefail
 export LC_ALL=C
 
@@ -42,9 +24,16 @@ mkdir -p "$out" "$work/bin" || exit 2
 mapfile -t names < <(awk -F'\t' 'NF { print $1 }' "$names_file")
 pattern="^($(IFS='|'; echo "${names[*]}"))\$"
 patches=()
+patch_keys=()
 if [[ -n $controls_file ]]; then
+  awk -F'\t' 'NR == FNR { names[$1] = 1; next }
+    NF && !($4 in names) { printf "run.sh: control test %s is absent from names\n", $4; bad = 1 }
+    END { exit bad }' "$names_file" "$controls_file" >&2 || exit 64
   while IFS= read -r patch; do
-    patches+=("$(cd "$(dirname "$controls_file")" && realpath -e -- "$patch")") || { printf 'run.sh: no patch %s\n' "$patch" >&2; exit 64; }
+    patch_path=$(realpath -e -- "$(dirname "$controls_file")/$patch") ||
+      { printf 'run.sh: no patch %s\n' "$patch" >&2; exit 64; }
+    patches+=("$patch_path")
+    patch_keys+=("$patch")
   done < <(awk -F'\t' 'NF && !seen[$1]++ { print $1 }' "$controls_file")
 fi
 
@@ -60,8 +49,6 @@ step() {
   return "$rc"
 }
 
-# Each name is a test of the package at the head, and no part target of api/BUILD.bazel lists it
-# (a part runs its own tests, and the shards skip them).
 identity() {
   local test where patch status=0
   [[ $(git -C "$tree" rev-parse HEAD) == "$head" ]] || { echo "the second checkout is $(git -C "$tree" rev-parse HEAD), not $head"; return 1; }
@@ -82,11 +69,14 @@ identity() {
   done
   return "$status"
 }
+
+source_identity() {
+  git -C "$tree" log -1 --format='head %H tree %T' &&
+    [[ $(git -C "$tree" rev-parse HEAD) == "$head" ]] &&
+    git -C "$tree" diff --exit-code "$head" --
+}
 step identity identity || exit 1
 
-# The Bazel of the rows bazelisk and bazel of the head's .github/ci-tools.yaml, each held to its
-# digest, with Bazel in bazelisk's cache as .github/actions/setup-bazel lays it out, so bazelisk
-# downloads nothing.
 export BAZELISK_HOME=$work/bazelisk PATH=$work/bin:$PATH
 row() {
   awk -v want="$1" '/^  - name: / { name = $3; next }
@@ -113,10 +103,8 @@ read -r _ BAZELISK_VERIFY_SHA256 _ < <(row bazel)
 export BAZELISK_VERIFY_SHA256
 bz() { (cd "$tree" && bazel --output_user_root="$work/bazel-root" "$@"); }
 
-# The workspace's node_modules, as CI's test leg and legion-remote-test --bazel install them first.
 step bun bash -c 'cd "$1" && /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts' _ "$tree" || exit 1
 
-# Bazel counts the node's RAM and CPUs, not this container's limits, so the run names its own.
 flags=(--config=ci --nocache_test_results "--build_metadata=COMMIT_SHA=$head" --nozip_undeclared_test_outputs
   "--jobs=$cpus" "--local_resources=cpu=$cpus" "--local_resources=memory=$memory")
 
@@ -129,9 +117,6 @@ step targets targets || exit 1
 mapfile -t labels <"$out/targets.txt"
 printf "bazel test %s --test_arg='-test.run=%s' %s\n" "${flags[*]}" "$pattern" "${labels[*]}" >"$out/command.txt"
 
-# run <name> <bazel test arguments...>: one bazel test; each test.log and shard-tests.txt that its
-# build event file names under the package's test logs is copied to <name>/<target>/. The head's
-# .bazelrc sets --symlink_prefix=/, so the workspace holds no bazel-testlogs link to read them by.
 run() {
   local run_name=$1 rc log dir target mutation_patch=""
   shift
@@ -140,6 +125,11 @@ run() {
     shift 2
   fi
   mkdir -p "$out/$run_name"
+  {
+    printf '%q ' bazel "--output_user_root=$work/bazel-root" test "${flags[@]}" \
+      "--build_event_json_file=$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
+    printf '\n'
+  } >"$out/$run_name/command.txt"
   if [[ -n $mutation_patch ]]; then
     (cd "$tree" && bash "$here/local-mutation.sh" "$tree" "$head" "$mutation_patch" "$out/$run_name" -- \
       bazel --output_user_root="$work/bazel-root" test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@")
@@ -147,6 +137,7 @@ run() {
     bz test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
   fi
   rc=$?
+  [[ -n $mutation_patch ]] || printf '%s\n' "$rc" >"$out/$run_name/raw.exit"
   while IFS= read -r log; do
     dir=${log%/test.log}
     target=${dir##*/}
@@ -159,14 +150,87 @@ run() {
   return "$rc"
 }
 
+restored_proof() {
+  local run_name=$1 subset=$2 view=$out/restored-proofs/$1 test log found status=0
+  mkdir -p "$view" &&
+    ln -s "../../$run_name" "$view/positive" &&
+    ln -s "../../$run_name.log" "$view/positive.log" &&
+    ln -s ../../deal "$view/deal" &&
+    ln -s ../../targets.txt "$view/targets.txt" &&
+    ln -s "../../$run_name/command.txt" "$view/command.txt" || return 2
+  awk -F'\t' -v n="$run_name" 'BEGIN { OFS = "\t" }
+    $1 == "deal" || $1 == n { if ($1 == n) $1 = "positive"; print }' "$out/steps.tsv" >"$view/steps.tsv" || return 2
+  bash "$here/summarize.sh" "$view" "$head" "$subset" || status=1
+  while IFS=$'\t' read -r test _; do
+    [[ -n $test ]] || continue
+    found=no
+    for log in "$out/$run_name"/api_test*/test.log; do
+      [[ -f $log ]] || continue
+      if tr -d '\026\r' <"$log" | grep -E "^[[:space:]]*--- SKIP: $test(/|[[:space:]])" >/dev/null; then
+        printf '%s: selected test or subtest skipped in %s\n' "$test" "$log"
+        status=1
+      fi
+      if tr -d '\026\r' <"$log" | grep -E "^[[:space:]]*--- PASS: $test \(" >/dev/null; then
+        found=yes
+        if tr -d '\026\r' <"$log" | grep -E "^[[:space:]]*=== RUN[[:space:]]+$test[[:space:]]*$" >/dev/null; then
+          printf '%s: own RUN and PASS in %s\n' "$test" "$log"
+        else
+          printf '%s: no own RUN in its PASS log %s\n' "$test" "$log"
+          status=1
+        fi
+      fi
+    done
+    [[ $found == yes ]] || status=1
+  done <"$subset"
+  source_identity || status=1
+  return "$status"
+}
+
 step deal run deal "//$pkg:api_test_shards_test"
 step positive run positive "--test_arg=-test.run=$pattern" "${labels[@]}"
-for patch in "${patches[@]}"; do
+verdict=0
+if ((${#patches[@]})); then
+  printf '\n### Mutation exits and restored positives\n\n| Control | Raw mutation exit | Restore exit | Restored proof exit | Evidence |\n| --- | --- | --- | --- | --- |\n' >"$out/restored-summary.md"
+fi
+for at in "${!patches[@]}"; do
+  patch=${patches[$at]}
   stem=${patch##*/}
-  stem=control-${stem%.patch}
-  step "$stem" run "$stem" --mutation "$patch" "--test_arg=-test.run=$pattern" "${labels[@]}"
-  [[ $(cat "$out/$stem/restore.exit" 2>/dev/null) == 0 ]] ||
-    { echo "${patch##*/} did not restore; no later control runs"; exit 2; }
+  stem=${stem%.patch}
+  control=control-$stem
+  restored=restored-$stem
+  mapfile -t affected < <(awk -F'\t' -v p="${patch_keys[$at]}" '$1 == p && !seen[$4]++ { print $4 }' "$controls_file")
+  affected_pattern="^($(IFS='|'; echo "${affected[*]}"))\$"
+  mkdir -p "$out/$restored" || exit 2
+  subset=$out/$restored/names.txt
+  awk -F'\t' 'NR == FNR { selected[$1] = 1; next } $1 in selected' \
+    <(printf '%s\n' "${affected[@]}") "$names_file" >"$subset" || exit 2
+  step "$control" run "$control" --mutation "$patch" "--test_arg=-test.run=$affected_pattern" "${labels[@]}"
+  raw=$(cat "$out/$control/raw.exit" 2>/dev/null)
+  restore=$(cat "$out/$control/restore.exit" 2>/dev/null)
+  [[ $raw =~ ^[1-9][0-9]*$ ]] || verdict=1
+  if [[ $restore != 0 ]] || ! step "$restored-identity" source_identity; then
+    printf '| `%s` | %s | %s | not run | Restore or source identity failed; no later controls run. |\n' \
+      "$control" "${raw:-missing}" "${restore:-missing}" >>"$out/restored-summary.md"
+    verdict=2
+    break
+  fi
+  step "$restored" run "$restored" "--test_arg=-test.run=$affected_pattern" "${labels[@]}"
+  step "$restored-proof" restored_proof "$restored" "$subset"
+  proof_status=$?
+  ((proof_status == 0)) || verdict=1
+  printf '| `%s` | %s | %s | %s | `%s/`, `restored-proofs/%s/summary.md`, `%s-proof.log` |\n' \
+    "$control" "${raw:-missing}" "$restore" "$proof_status" "$restored" "$restored" "$restored" >>"$out/restored-summary.md"
 done
 
 bash "$here/summarize.sh" "$out" "$head" "$names_file" ${controls_file:+"$controls_file"}
+summary_status=$?
+((verdict != 0)) || verdict=$summary_status
+if ((${#patches[@]})); then
+  cat "$out/restored-summary.md" | tee -a "$out/summary.md"
+  if ((verdict == 0)); then
+    printf '\nCombined verdict: pass: initial positives, controls, mutation exits and restored proofs hold.\n'
+  else
+    printf '\nCombined verdict: FAIL: control summary exit %s; combined exit %s.\n' "$summary_status" "$verdict"
+  fi | tee -a "$out/summary.md"
+fi
+exit "$verdict"
