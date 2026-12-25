@@ -28,6 +28,7 @@ import {
   MAX_COMMENT_MENTIONS,
   NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
+  PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
   SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
@@ -103,13 +104,6 @@ const WRITE_REFUSAL_RETRY =
   "DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, may have landed: the call already asked again under " +
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
-
-const PRIORITY_SCHEDULING =
-  "Numeric levels do not order delivery rank. " +
-  "The admission line, the merge window and the next issue follow board rank. " +
-  "The following P0 effects remain until a later change retires them: " +
-  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-  "and a holder's resolved level determines which cap counts it. ";
 
 const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
