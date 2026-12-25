@@ -10,10 +10,10 @@ Do not put live input or output in this checkout.
 
 Run `instruction_analysis.py ledger build --start <UTC time> --end <UTC time> --host <source host> --out-dir <new private directory>`.
 Repeat `--host` for each source. Start is included and end is not. Earlier records can establish context for a turn inside the window.
-The build reads `tq` first. To fill development-box gaps from journals, supply `--local-host <host>` and `--local-root <journal directory>` together.
-Add `--local-read-rate <bytes per second>` to stream complete inventoried local files one at a time without the default file-size cap. Read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
-For store-only journals, recorded text proves loading only when the retained entries link it to the assistant turn. A detached read or snapshot does not prove that the turn received it.
-Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to fill remote gaps. The object maps transcript hosts to libpq service names.
+The build reads `tq` first, then each session's journal. A turn number counts the provider calls in the session's journal, on every host; the store keeps fewer assistant lines, so a session whose journal the build cannot read gets no rows, and the receipt counts it in `sessions_without_journal` with the reason under `raw_error`. Every `--host` needs a journal route, below.
+To read development-box journals, supply `--local-host <host>` and `--local-root <journal directory>` together. Add `--local-read-rate <bytes per second>` to throttle those reads, and read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
+Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to read each Legion session's journal from its database. The object maps transcript hosts to libpq service names.
+No journal read has a byte or line cap: a journal streams one record and, from Legion, a few parts at a time. A record over 4 MiB, or one that is not valid JSON, is a history gap; its first bytes still say whether it is a provider call, which keeps its turn number. A session with such a record of unknown kind before a turn gets no rows.
 Use `--episodes <episodes.jsonl>` to select session files from a diagnosis. Add `--episode-turns-only` to write just their recorded assistant lines.
 Set `--exposures <jsonl>` to supply verified prompt blocks from a delivered exposure or request capture. Each row needs `host`, `session_id`, `raw_file`, `raw_line` and `blocks`. The journal's base prompt does not prove the text of an overridden turn.
 Use `--recorded-prompts <jsonl>` for prompt and digest entries exported from a completed local read. These rows name the source host, session, file and physical line. `--digest-donors <jsonl>` supplies complete recorded `blocks` keyed by `digest` from compatible journal records. A matching digest supplies exact text; conflicting or missing donors do not. A base digest cannot fill an unresolved turn override.
@@ -22,16 +22,17 @@ Context resets drop earlier skills. Compaction retains an older passage only whe
 
 The ledger writes five files:
 
-- `turns.jsonl` joins the source journal line to the assistant turn and records the default state for unread passages.
+- `turns.jsonl` joins the source journal line to the assistant turn, records the default state for unread passages and carries the ledger's `written_at`.
 - `passages.jsonl` uses the transcript-store writer schema. An explicit loaded row overrides the default. The `@prompt` and `@skill` rows give the defaults for their scopes; `unknown` is not `not_loaded`. A passage observed in both scopes is absent only when both defaults say so. A turn that the ledger cannot find is unknown.
 - `catalog.jsonl` supplies passage text, file and content hash. `observations.jsonl` records the document version, scope, position, evidence and observation time on the turn that carried it. Screens derive scope and version changes from the discovery observations, not the shared catalog.
 - `receipt.json` counts sessions, turns, passage rows and gaps. It records the byte size and SHA-256 of each output. Only a completed build produces it.
 Use `--gzip` to write the four JSON Lines files with a `.gz` suffix. The receipt names their logical files and verifies the compressed bytes; both commands accept this format.
 
-Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job.
+Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --turns <turns.jsonl or turns.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job. Give either file or both.
 Use its projected token for the `transcript-store` audience. The store proxy verifies the identity and selects the writer login; the job does not receive a database password.
-This command only inserts into the passages table; it does not make an incomplete store import complete.
-The loader validates the data file against the adjacent completion receipt before sending any bytes.
+`--passages` inserts the file into `transcripts.passages`. `--turns` inserts `host`, `session_id`, `turn`, `raw_file`, `raw_line`, `source` and `written_at` of each turn into `transcripts.passage_turns`, which joins a passage row to its journal line. The loader refuses a turns file in which a session's turn numbers and raw lines do not rise together. A build whose turn rows carry no `written_at` takes the one its `passages.jsonl` carries, so that file must sit beside the turns file under the same receipt.
+The loader checks each file against the adjacent completion receipt and stages the turn rows before it sends anything, then sends the turns before the passages.
+Neither inserts anything else, and neither makes an incomplete store import complete. A session whose numbering changes needs its old rows in both tables deleted by the store owner first: the writer only inserts.
 
 To recover hypotheses when actual context is unavailable, run `instruction_analysis.py ledger reconstruct --session-baselines <jsonl> --git-mappings <jsonl> --out-dir <new private directory>`.
 The baseline rows name `host`, `session_id`, `raw_file`, `cwd` and `started_at`. The Git mapping can name a `ref`; it otherwise uses the locally recorded `origin/main`.
