@@ -193,7 +193,8 @@ When the copies are to carry every delivery again:
 
 Before you roll Dispatch back to the release before this one:
 
-1. Let any running `envoy-dispatch ci-backfill` Job end, then wait until the CI intake has applied every answer it published: the intake's `dispatch-ci-notifications` consumer of the notification stream has no message pending.
+1. Let any running `envoy-dispatch ci-backfill` Job end, then wait until the CI intake has applied every answer it published: the intake's `dispatch-ci-notifications` consumer of the `ENVOY_NOTIFICATIONS` stream holds no message it has not delivered (`num_pending` 0) and none it has delivered and not acknowledged (`num_ack_pending` 0), since a cover the intake has fetched and not yet applied counts too.
+   Read both with the NATS CLI, as Dispatch's NATS user: `nats consumer info ENVOY_NOTIFICATIONS dispatch-ci-notifications --json | jq '{num_pending, num_ack_pending}'`; its text form names them `Unprocessed Messages` and `Outstanding Acks`.
    A cover still queued could otherwise be applied by the other build, which records covers its own way.
 
 2. Suspend the CI lane (`ci-lane suspend --generation <N> --id <id>`).
@@ -201,7 +202,7 @@ Before you roll Dispatch back to the release before this one:
 
 After the rollback, record a fresh activation (`ci-lane activate`), run the release before's full backfill for it, and only then run its `ci-lane serve`.
 
-Before you roll forward to this release, do the same first step: let any running backfill end and the CI intake apply its answers, since a queued cover could be applied by the other build.
+Before you roll forward to this release, do the same first step: let any running backfill end and wait until the consumer's `num_pending` and `num_ack_pending` are both 0, since a queued cover could be applied by the other build.
 
 ## An outage nobody planned
 
