@@ -15,8 +15,8 @@ import (
 // the activation; H, an open head held by a status made before the activation, whose list holds a
 // newer one; W, an open head with no row and one check run. A full run reads all three and records
 // the activation's full backfill (backfill_completed_at), though it cut C's list, and its last line
-// ends `full backfill of activation 3 recorded`. Then no head reads lane_not_backfilled: H, covered,
-// and W read whole, while C reads one gap, a hold of the head by its statuses alone
+// ends `full backfill of activation 3 recorded`. Then no head reads lane_not_backfilled: H and W,
+// each covered, read whole, while C reads one gap, a hold of the head by its statuses alone
 // (head_before_activation, FromStatus), though each status the run published of it is GitHub's
 // newest of its context. A second full run, with C's list 2 pages long, reads C to the list's end
 // and covers it, and C reads whole.
@@ -82,7 +82,7 @@ func TestACutStatusListHoldsItsHeadAloneAndTheRunRecordsItsActivation(t *testing
 		}
 	}
 
-	backfill("the first run", stepCounts{listed: 3, read: 3, covered: 1, held: 1, published: 14, notWhole: 1, capped: 1})
+	backfill("the first run", stepCounts{listed: 3, read: 3, covered: 2, held: 1, published: 15, notWhole: 1, capped: 1})
 	if got, want := statusPages(rig.github.seen(), c), "[1 2 3 4 5 6 7 8 9 10]"; fmt.Sprint(got) != want {
 		t.Errorf("the first run read pages %v of C's status list, want %s", got, want)
 	}

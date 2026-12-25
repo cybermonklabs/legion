@@ -421,7 +421,7 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)
 		}
 	}
-	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 5, held: 1, published: 30, notWhole: 1, capped: 1}); got != want {
+	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 6, held: 1, published: 31, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the full run's last line counts %+v, want %+v", got, want)
 	}
 	for _, name := range []string{b6Gapped, b6Before} {

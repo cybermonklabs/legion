@@ -261,7 +261,7 @@ func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 			continue
 		}
 		cause := fmt.Sprintf("backfill:unread:%s:%s:%s:%d", u.step, u.head.repo, u.head.sha, r.started.UnixNano())
-		if err := cievents.HoldHead(ctx, r.pool, r.generation, u.head.repo, u.head.sha, u.kind, cause); err != nil {
+		if err := cievents.HoldHead(ctx, r.pool, r.generation, u.head.repo, u.head.sha, u.kind, cause, r.readingCause(u.head)); err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, which the run could not read: %v\n", u.head.repo, u.head.sha, err)
 			r.failed = true
 			continue
@@ -339,13 +339,14 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation) e
 
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
-	activation, before, err := laneStartOwed(ctx, r.pool, h)
+	activation, owed, before, err := laneStartOwed(ctx, r.pool, h)
 	if err != nil {
 		read.failed, r.failed = true, true
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
 		return read
 	}
-	cold := activation > 0 && !r.statusesOnly
+	cold := (owed || !before.Known) && !r.statusesOnly
+	hold := cold
 	var components []string
 	fail := func(what string, err error) backfillRead {
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
@@ -386,6 +387,13 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	subject := contracts.GithubCIRepairSubject(owner, name)
 	var publishErr error
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
+		if hold {
+			if err := cievents.HoldHead(ctx, r.pool, activation, h.repo, h.sha, object.Kind, r.readingCause(h), ""); err != nil {
+				publishErr = fmt.Errorf("hold the head before its first answer: %w", err)
+				return publishErr
+			}
+			hold = false
+		}
 		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
 		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
@@ -459,7 +467,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if listErr == nil {
 			r.capped++
 			cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
-			if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, contracts.GithubStatusKind, cause); err != nil {
+			if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, contracts.GithubStatusKind, cause, r.readingCause(h)); err != nil {
 				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
 			}
 		}
@@ -467,7 +475,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if listErr != nil {
 		return unread("status_list", contracts.GithubStatusKind, "read the status list", listErr)
 	}
-	if cold && end {
+	if cold && end && (owed || read.answered > 0) {
 		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
@@ -529,21 +537,23 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	return held, nil
 }
 
-func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, cievents.Head, error) {
+func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, bool, cievents.Head, error) {
 	var activation int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
-		return 0, cievents.Head{}, err
+		return 0, false, cievents.Head{}, err
 	}
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
-		return 0, cievents.Head{}, err
+		return 0, false, cievents.Head{}, err
 	}
-	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+	owed := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
 		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
-	}) {
-		return 0, head, nil
-	}
-	return activation, head, nil
+	})
+	return activation, owed, head, nil
+}
+
+func (r *ciBackfillRun) readingCause(h backfillHead) string {
+	return fmt.Sprintf("backfill:reading:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
 }
 
 func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {

@@ -479,8 +479,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 }
 
 // A cold-start head, whose record holds no row and so no context, has its status list read to the
-// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
-// is read to its 10th and counted in <p>.
+// end: three pages, with contexts found only on pages 2 and 3 published too, and then the head's
+// cover. A list of 12 pages is read to its 10th, counted in <p>, and covers nothing.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	for _, c := range []struct {
 		name              string
@@ -488,7 +488,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 		pages             string
 		published, capped int
 	}{
-		{"three pages", 250, "[1 2 3]", 3, 0},
+		{"three pages", 250, "[1 2 3]", 4, 0},
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

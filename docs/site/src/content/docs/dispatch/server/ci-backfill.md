@@ -5,7 +5,7 @@ title: CI backfill
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes each object it reads on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-Of the record it writes only two facts of the CI lane, the hold of a head it did not read whole (one whose status list it stopped at 10 pages, or one of a repository it could not read) and the completion of a full run ([The last line](#the-last-line)), and it keeps nothing else between runs.
+Of the record it writes only two facts of the CI lane, the hold of a head it did not read whole (one whose read it began and has not covered, one whose status list it stopped at 10 pages, or one of a repository it could not read) and the completion of a full run ([The last line](#the-last-line)), and it keeps nothing else between runs.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
@@ -115,8 +115,12 @@ a fact with no such time counts as before.
 - The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it:
   the run reads the head's check runs, suites and workflow runs, and its status list to the list's end (no next page;
   a last page of exactly 100 statuses with no next page is the end) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer, after every other answer of the head, naming each of them.
+  A head whose record holds no row is read the same way, and covered where GitHub answers any object of it.
+  Before it publishes the first answer of either head, the run holds the head as a whole (`head_before_activation`, a gap of its statuses alone where that first answer is a status), and the head's cover ends that hold:
+  a run that stops before the cover, at a rate limit, at the end of its own context or with its Job killed, leaves the head held, so the next full run reads it again, its status list among it, and does not take it as whole by the check runs and suites the stopped run published.
   The CI intake records the cover once each of those answers is applied.
-  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none.
+  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, that hold takes the place of the one before the first answer.
+  `--statuses-only` covers none, and holds no head before it reads it.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
@@ -130,7 +134,8 @@ a head the run left not whole keeps its own gaps, and a head it held stays held,
 A repository it could not read is one whose installation it refused or stopped, or one where a read of a head failed at GitHub: the lookup of the repository's installation or the mint of its token, the list of its check runs, suites or workflow runs, or its status list, answered with an error or not answered.
 The full run holds each head it could not read as a whole (`head_before_activation`, a gap of its check runs, or of its statuses alone where only its status list failed) until a later full run reads the head whole and covers it, unless the record read the head whole, or known with no gap but suites running now: for a head whose read failed, as the record read it before the run published anything of it, since the answers the run did publish before the failure leave the rest unread; for a head of an installation it refused or stopped, of which it published nothing, as the record reads it once the CI intake has applied the run's answers.
 The command exits 1 either way.
-A failure of no one repository records nothing, holds no head of its own, and the command exits 1: a read or write of the database, the notification stream or the publish of an answer, GitHub's rate limit (an answer that names one, at a head's read, at a mint or at `GET /rate_limit`, or a limit recorded before the request), or the end of the run's own context.
+A failure of no one repository records nothing, adds no hold of what it left unread, and the command exits 1: a read or write of the database, the notification stream or the publish of an answer, GitHub's rate limit (an answer that names one, at a head's read, at a mint or at `GET /rate_limit`, or a limit recorded before the request), or the end of the run's own context.
+A head whose read such a failure ended after the run published an answer of it stays held by the hold the run put on it before that answer.
 It records the completion only while the activation it began on is still the lane's latest control and Dispatch's CI intake reads the notification stream that activation came on; otherwise it exits 1.
 `--statuses-only` records nothing, and holds no head whose read failed.
 The last line ends `full backfill of activation <N> recorded` where the run recorded it and held no head it could not read, `full backfill of activation <N> recorded; <x> heads of <y> repositories it could not read held` where it recorded it and held `<x>` heads it could not read, of `<y>` repositories, and otherwise `full backfill of activation <N> not recorded:` and why: `a --statuses-only run records none`, `a read or write failed for a cause beyond one repository`, `the run listed no head`, or the error of the record.

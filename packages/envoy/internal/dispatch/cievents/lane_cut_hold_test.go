@@ -37,7 +37,7 @@ func TestACutHeadsHoldMakesItsWindowViewStaleAndMarksItsIssueOwed(t *testing.T) 
 	if err := w.pool.QueryRow(t.Context(), `select max(generation) from ci_lane_controls where op = 'activate'`).Scan(&generation); err != nil {
 		t.Fatal(err)
 	}
-	if err := HoldHead(t.Context(), w.pool, generation, testRepo, sha, contracts.GithubStatusKind, "backfill:status_list:test"); err != nil {
+	if err := HoldHead(t.Context(), w.pool, generation, testRepo, sha, contracts.GithubStatusKind, "backfill:status_list:test", ""); err != nil {
 		t.Fatalf("hold the cut head: %v", err)
 	}
 	if head := laneHead(t, w.pool, sha); head.Whole() {
