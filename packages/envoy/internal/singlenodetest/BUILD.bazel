@@ -1,6 +1,24 @@
-load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/go:defs.bzl", "all_files", "go_test")
 
-# gazelle:exclude onemachine_test.go
-# gazelle:exclude scenario_test.go
+# gazelle:build_tags onemachine
 
 all_files()
+
+go_test(
+    name = "singlenodetest_test",
+    size = "small",
+    srcs = [
+        "onemachine_test.go",
+        "scenario_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/natscred",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_stretchr_testify//require",
+    ],
+)

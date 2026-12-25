@@ -1,9 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
-# gazelle:build_tags natslive
-
-# gazelle:exclude rendered_role_send_test.go
+# gazelle:build_tags natslive,aws_scenario
 
 go_library(
     name = "aws",
@@ -116,6 +114,7 @@ go_test(
         "oncetask_test.go",
         "providerversion_test.go",
         "rdsbundle_test.go",
+        "rendered_role_send_test.go",
         "roleservice_test.go",
         "secretsbroker_defaults_test.go",
         "secretsbroker_nats_test.go",
@@ -149,9 +148,13 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
+        "//packages/envoy/topology",
         "@com_github_docker_docker//api/types/container",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
