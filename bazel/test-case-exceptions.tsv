@@ -9361,7 +9361,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPausesStopOfAClaimWhoseRecordSaysItsProcessDiedOwesItsLaunch"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPermanentEnrollmentRefusalWaitsForTheNextHello"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAPersistentLateRefusalIsChargedAndNotResentOnTheSpot"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanReviewRoleRelaunchesAtTheNewReviewHead"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun"]	300	-
@@ -9384,8 +9383,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptResultIsOrderedByItsTurnReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptResultOfAnEarlierLaunchSettlesNothingOnceTheRelaunchSendsTheTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAPromptRetirementWhileASuspensionIsHeldRunsTheHeldStop"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFlight"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptsResultEndsTheDoubtItsSendInFlightLeft"]	300	-
@@ -9427,7 +9424,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedClaimWriteFreesNoNameOfARelease"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedMarkOfADeliveredAskPublishesItNoMore"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARefusedPromptIsChargedAndRetriedAtTheNextSweep"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing"]	300	-
@@ -9531,7 +9527,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesATaskThisConnectionReSent"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet"]	300	-
@@ -9841,8 +9836,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAliveSweepSendsAWaitingDelivery"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask"]	300	-
@@ -9925,7 +9918,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOrdinaryUpdateCannotEraseACommittedRetirement"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnOutcomeThePolicyDoesNotKnowIsCharged"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedPauseDoesNotEraseACommittedRetirement"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedPauseDoesNotEraseOtherStoredCompletion"]	300	-
