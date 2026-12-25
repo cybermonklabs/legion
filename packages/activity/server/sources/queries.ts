@@ -296,6 +296,40 @@ export const queries = {
   SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed WHERE host != ''
   ORDER BY host, sessionId`,
 
+  workReplacements: `WITH candidates AS (
+    SELECT candidate.1 AS host, candidate.2 AS session_id,
+      fromUnixTimestamp64Milli(candidate.3, 'UTC') AS complete_through,
+      fromUnixTimestamp64Milli(candidate.4, 'UTC') AS since
+    FROM (SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)},
+      {completeThrough:Array(Int64)}, {since:Array(Int64)})) AS candidate)
+  ), loaded AS (
+    SELECT host, batch, loaded_at FROM transcripts.loads FINAL
+    WHERE host IN {hosts:Array(String)} AND loaded_at >= ${previous} AND loaded_at < ${observed}
+  ), changed AS (
+    SELECT r.host AS host, r.session_id AS session_id FROM (
+      SELECT host, session_id, batch FROM transcripts.resets FINAL
+      WHERE (host, batch) IN (SELECT host, batch FROM loaded)
+        AND (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'
+    ) r INNER JOIN candidates p ON (r.host, r.session_id) = (p.host, p.session_id)
+    INNER JOIN loaded l ON (r.host, r.batch) = (l.host, l.batch)
+    WHERE l.loaded_at >= p.since
+    UNION ALL
+    SELECT v.host AS host, v.session_id AS session_id FROM events.session_invalidations v
+    INNER JOIN candidates p ON (v.host, v.session_id) = (p.host, p.session_id)
+    WHERE (v.host, v.session_id) IN ${pairs} AND v.at >= ${previous} AND v.at < ${observed}
+      AND v.at >= p.since
+    UNION ALL
+    SELECT c.host AS host, c.session_id AS session_id FROM (
+      SELECT host, session_id, batch, started_at FROM transcripts.tool_calls
+      PREWHERE (host, session_id) IN ${pairs}
+      WHERE (host, batch) IN (SELECT host, batch FROM loaded)
+    ) c INNER JOIN candidates p ON (c.host, c.session_id) = (p.host, p.session_id)
+    INNER JOIN loaded l ON (c.host, c.batch) = (l.host, l.batch)
+    WHERE c.started_at < p.complete_through AND l.loaded_at >= p.since
+  )
+  SELECT DISTINCT toString(host) AS host, session_id AS sessionId
+  FROM changed ORDER BY host, sessionId`,
+
   activity: `WITH committed AS (
     SELECT host, batch FROM transcripts.loads FINAL
     WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
@@ -347,6 +381,23 @@ export const queries = {
   // earlier observation, even when their input cut was already recorded.
   recoverableWork: recoverableWork(true),
   recoverableWorkProofs: recoverableWork(false),
+
+  previousIntervals: `SELECT toString(host) AS host, session_id AS sessionId,
+    toUnixTimestamp64Milli(i.started_at) AS \`from\`, toUnixTimestamp64Milli(i.ended_at) AS \`to\`,
+    toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision,
+    toUnixTimestamp64Milli(classified_from) AS classifiedFrom, toUnixTimestamp64Milli(classified_to) AS classifiedTo
+  FROM (
+    SELECT host, session_id, classifier, intervals, version,
+      arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
+      arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
+    FROM events.session_state_sets PREWHERE (host, session_id) IN ${pairs}
+    WHERE outcome = 'ok' AND (host, session_id, toString(version)) IN (
+      SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)}, {revisions:Array(String)}))
+    )
+    LIMIT 1 BY host, session_id
+  ) ARRAY JOIN intervals AS i
+  WHERE i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
+    AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
 
   transcriptSpans: transcriptSpans(pairs),
   allTranscriptSpans: transcriptSpans(memberPairs),

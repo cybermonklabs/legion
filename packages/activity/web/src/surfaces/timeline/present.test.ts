@@ -2,9 +2,14 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type ComponentProps, createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Receipt } from "../../../../shared/contract";
+import {
+  type Receipt,
+  workComparisonSource,
+  workRemeasurementSource,
+} from "../../../../shared/contract";
 import { Inspector, type Target } from "./inspector";
 import {
+  ActiveEffort,
   activeEffortLabel,
   cellCount,
   cellHours,
@@ -143,7 +148,80 @@ test("waiting is incomplete for the same sessions as work, not for the import's 
   ).toBe("1 h recorded");
 });
 
-function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["initialTab"]) {
+test("T15 Timeline places work warnings next to active effort and accepts an earlier receipt", () => {
+  const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" };
+  const receipt: Receipt = {
+    scope: { kind: "project", project: "TEST" },
+    window,
+    label: "TEST",
+    generation: "test",
+    publishedAt: window.to,
+    coverage: [
+      { source: "intervals", host: "test-host", through: null, state: "complete", detail: null },
+    ],
+    refreshError: null,
+  };
+  const totals = {
+    issues: 1,
+    sessions: 2,
+    timeByState: { model: 7_200_000 },
+    timeByPart: {
+      work: 7_200_000,
+      waiting: 0,
+      stalled: 0,
+      interrupted: 0,
+      outsideClassifier: 0,
+      residualGap: 0,
+      unknown: 0,
+    },
+    partialWorkSessions: 0,
+    activityThrough: window.to,
+  };
+  const warning = "TEST shows 4.5 hours less recorded work on 2026-01-01 UTC.";
+  const remeasurement =
+    "1 session is being measured again. The total includes 1 hour of its previous work.";
+  const unmeasured = "2 sessions are not measured yet and not counted.";
+  const previous = render(createElement(ActiveEffort, { receipt, totals }));
+  expect(previous).toContain("Active effort: 2 h");
+  expect(previous).not.toContain(warning);
+  const updated: Receipt = {
+    ...receipt,
+    coverage: [
+      ...receipt.coverage,
+      {
+        source: workComparisonSource,
+        host: null,
+        through: null,
+        state: "partial",
+        detail: warning,
+      },
+      {
+        source: workRemeasurementSource,
+        host: null,
+        through: null,
+        state: "partial",
+        detail: remeasurement,
+      },
+      {
+        source: "work not measured yet",
+        host: null,
+        through: null,
+        state: "partial",
+        detail: unmeasured,
+      },
+    ],
+  };
+  const withWarnings = render(createElement(ActiveEffort, { receipt: updated, totals }));
+  expect(withWarnings).toMatch(
+    /Active effort: 2 h.*4\.5 hours less recorded work.*1 session is being measured again/
+  );
+  expect(withWarnings).toContain(unmeasured);
+});
+
+function renderIssueInspector(
+  initialTab: ComponentProps<typeof Inspector>["initialTab"],
+  sessionBeingMeasuredAgain?: boolean
+) {
   const receipt: Receipt = {
     scope: { kind: "roots", roots: ["TEST-1"] },
     window: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T03:00:00.000Z" },
@@ -155,39 +233,54 @@ function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["init
     ],
     refreshError: null,
   };
+  const group: Target["group"] = {
+    kind: "issue",
+    key: "TEST-1",
+    row: {
+      key: "TEST-1",
+      title: "Test issue",
+      status: "in_progress",
+      sessions: 2,
+      timeByState: {
+        later_model: 7_200_000,
+        future_work: 3_600_000,
+        residual_gap: 1_800_000,
+      },
+      timeByPart: {
+        work: 7_200_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 0,
+        residualGap: 1_800_000,
+        unknown: 3_600_000,
+      },
+      partialWorkSessions: 1,
+      activityThrough: "2026-01-01T02:30:00.000Z",
+      buckets: [0],
+      marks: [],
+    },
+  };
+  const target: Target =
+    sessionBeingMeasuredAgain === undefined
+      ? { kind: "group", group }
+      : {
+          kind: "session",
+          group,
+          role: { ...group.row, role: "worker" },
+          session: {
+            ...group.row,
+            host: "test-host",
+            sessionId: "session-1",
+            startedAt: receipt.window.from,
+            endedAt: receipt.window.to,
+            evidence: ["title"],
+            ...(sessionBeingMeasuredAgain && { workBeingMeasuredAgain: true }),
+          },
+        };
   return render(
     createElement(Inspector, {
-      target: {
-        kind: "group",
-        group: {
-          kind: "issue",
-          key: "TEST-1",
-          row: {
-            key: "TEST-1",
-            title: "Test issue",
-            status: "in_progress",
-            sessions: 2,
-            timeByState: {
-              later_model: 7_200_000,
-              future_work: 3_600_000,
-              residual_gap: 1_800_000,
-            },
-            timeByPart: {
-              work: 7_200_000,
-              waiting: 0,
-              stalled: 0,
-              interrupted: 0,
-              outsideClassifier: 0,
-              residualGap: 1_800_000,
-              unknown: 3_600_000,
-            },
-            partialWorkSessions: 1,
-            activityThrough: "2026-01-01T02:30:00.000Z",
-            buckets: [0],
-            marks: [],
-          },
-        },
-      },
+      target,
       selection: receipt,
       receipt,
       initialTab,
@@ -199,6 +292,14 @@ function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["init
     })
   );
 }
+
+test("T15 session inspector marks remeasurement next to the affected session's hours", () => {
+  const reset = renderIssueInspector("summary", true);
+  expect(reset).toMatch(/Active effort \(model and tools\).*2 h recorded.*Being measured again/);
+  const append = renderIssueInspector("summary", false);
+  expect(append).toContain("2 h recorded");
+  expect(append).not.toContain("Being measured again");
+});
 
 test("the issue inspector shows wire effort, unknown time and incomplete sessions together", () => {
   const html = renderIssueInspector("summary");

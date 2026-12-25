@@ -303,8 +303,10 @@ const recoveryResetRelations = {
     (${time(10_000)},20,30))`,
   "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
     ${recoverySessions
-      .map((id) => `('${recoveryHost}','${id}','fixture','ok',1,${id === "future" ? 20 : 10},0,7,
-        [('model',${time(10)},${time(110)},'whole',1)])`)
+      .map(
+        (id) => `('${recoveryHost}','${id}','fixture','ok',1,${id === "future" ? 20 : 10},0,7,
+        [('model',${time(10)},${time(110)},'whole',1)])`
+      )
       .join(",")},
     ('${recoveryHost}','covered','fixture','ok',2,20,0,7,[('model',${time(200)},${time(430)},'whole',1)]))`,
 };
@@ -345,9 +347,24 @@ export async function verifyRecoveryResets(
     .map((line) => JSON.parse(line))
     .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
   assert.deepEqual(proofs, [
-    { host: "fixture-recovery", sessionId: "append", revision: "1", completeThrough: 1_900_000_021_000 },
-    { host: "fixture-recovery", sessionId: "covered", revision: "2", completeThrough: 1_900_000_025_000 },
-    { host: "fixture-recovery", sessionId: "usage", revision: "1", completeThrough: 1_900_000_021_000 },
+    {
+      host: "fixture-recovery",
+      sessionId: "append",
+      revision: "1",
+      completeThrough: 1_900_000_021_000,
+    },
+    {
+      host: "fixture-recovery",
+      sessionId: "covered",
+      revision: "2",
+      completeThrough: 1_900_000_025_000,
+    },
+    {
+      host: "fixture-recovery",
+      sessionId: "usage",
+      revision: "1",
+      completeThrough: 1_900_000_021_000,
+    },
   ]);
 }
 

@@ -379,6 +379,9 @@ export function Inspector({
             <div>
               <dt>Active effort (model and tools)</dt>
               <dd>{activeEffortLabel(data.timeByPart, data.partialWorkSessions)}</dd>
+              {target.kind === "session" && target.session.workBeingMeasuredAgain && (
+                <dd className="work-coverage-note">Being measured again</dd>
+              )}
               {coverage && <dd className="work-coverage-note">{coverage}</dd>}
               {unknown && <dd className="work-coverage-note">{unknown}</dd>}
             </div>

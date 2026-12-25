@@ -18,6 +18,10 @@ export const selectionSchema = z.strictObject({
   scope: scopeSchema,
   window: z.union([windowSchema, rollingWindowSchema]),
 });
+export const workRemeasurementSource = "work being measured again";
+export const workComparisonSource = "work comparison";
+export const workNotMeasuredSource = "work not measured yet";
+
 export const coverageSchema = z.strictObject({
   source: z.string().min(1),
   host: z.string().min(1).nullable(),

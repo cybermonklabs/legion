@@ -112,26 +112,32 @@ A read sums the whole hours in a window and decodes only the two edge hours, so 
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
-The writer counts work when the intervals match the certified revision.
-When fresh work cannot be certified, the writer can recover intervals from a retained successful revision through the last host commit that revision covers.
-An unchanged session can extend its current certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
-While a session waits, an eligible result at or below the saved revision can keep its verified sums.
-When only an older revision is available, that reuse ends at the earlier window's measured boundary.
+The writer counts new work when the intervals match the certified revision.
+An unchanged session can extend its certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
+While a session waits for a new certificate, the writer keeps its verified work through the earlier measured bounds.
+Each saved measurement keeps its effective revision and its covered range when the writer observes a newer candidate.
+It reads matching intervals for an expanded window when the store still has that revision.
+When the writer recovers new work from a retained successful revision, it counts intervals through the latest host commit that revision covers.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
 The writer reads recovery work newest first and spends at most 30 seconds per refresh on its proof, size, and interval reads and staging.
 Ordinary source reads do not use this budget.
 After a failed recovery read, the writer keeps verified sums within their previous covered bounds and marks the session incomplete.
 An older eligible result leaves that session incomplete.
 The writer retries until it can read the saved revision or a newer one.
+The reader reports a session being measured again when a reset or new input affects its earlier measurement.
+The report gives the number of affected sessions and the hours that still use their earlier measurement.
 A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
 A host's interval receipt counts member sessions with missing work or a failed recovery read in the window.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
-The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
-Rows and totals mark a session incomplete after a failed recovery read or when it has no certified time.
+The receipt is complete only with no missing work or failed recovery read, no held load, and no import or invalidation above the classifier cut.
+Rows and totals mark a session incomplete when a recovery read fails, when it has no certified time, or when the window extends beyond its saved measurement.
 They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
+Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
+The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
+The writer records the losing sessions and still publishes.
 The import's lag marks no session: the page states it once, as the time activity is measured through.
 A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
