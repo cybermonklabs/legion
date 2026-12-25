@@ -149,13 +149,22 @@ func (c *checker) startingSchemas(ctx context.Context, base string, ch change, l
 		return nil, "", err
 	}
 	set := maps.Clone(ch.Base)
+	progressSet, err := writeSet(c.scratch, "progress", set)
+	if err != nil {
+		return nil, "", err
+	}
 	for i, m := range ch.Added[:last+1] {
-		set["migrations/"+m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
-		dir, err := writeSet(c.scratch, fmt.Sprintf("set-%d", i+1), set)
-		if err != nil {
+		file := "migrations/" + m.Name
+		data := []byte(m.SQL)
+		set[file] = &fstest.MapFile{Data: data}
+		if err := os.WriteFile(filepath.Join(progressSet, filepath.FromSlash(file)), data, 0o644); err != nil {
 			return nil, "", err
 		}
 		if i%max(c.shares, 1) == c.share {
+			dir, err := writeSet(c.scratch, fmt.Sprintf("set-%d", i+1), set)
+			if err != nil {
+				return nil, "", err
+			}
 			t := &target{Migration: m, Set: dir}
 			targets = append(targets, t)
 			if m.Baseline == nil {
@@ -168,7 +177,7 @@ func (c *checker) startingSchemas(ctx context.Context, base string, ch change, l
 				}
 			}
 		}
-		applied, err := c.applyOnce(ctx, progress, dir, "progress "+m.Name)
+		applied, err := c.applyOnce(ctx, progress, progressSet, "progress "+m.Name)
 		if err != nil {
 			return nil, "", err
 		}
