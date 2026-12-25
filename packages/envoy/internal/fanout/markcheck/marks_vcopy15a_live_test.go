@@ -734,15 +734,17 @@ func TestMarksVCopy15CR08(t *testing.T) {
 
 	stream, subject := "KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+native.MarkCopyKeyPrefix+sid
 	absent := f.Proxy.NoMessageAnswers(t, fanouttest.MessageGet(stream), fanouttest.LastRead(subject), testnats.UntilReleased)
+	defer absent.Release()
 	unlisted := f.Proxy.StaleAnswers(fanouttest.StreamInfo(stream), `"subjects_filter":"`+subject+`"`, testnats.UntilReleased, craNoSubjectsInfo)
+	defer unlisted.Release()
 	batches := f.Proxy.RecordAnswers(subject, "Nats-Batch-Commit")
 	id, _ := r.Mark(t, sid, 2, 1)
-	testwait.Until(t, "the leader to refuse the create's copy batch, sent at expectation 0 over the false absence", func() ([]testnats.Answer, bool) {
+	answers := testwait.Until(t, "the leader to answer the create's copy batch, sent at expectation 0 over the false absence", func() ([]testnats.Answer, bool) {
 		answers := batches.Answers()
-		return answers, slices.ContainsFunc(answers, func(a testnats.Answer) bool { return slices.Contains([]int{10071, 10164}, ErrCode(a)) })
+		return answers, len(answers) > 0
 	})
-	if c, _, ok := r.MarkCopyOf(t, sid); !ok || c.Tombstone == nil || !craSameTombstone(*c.Tombstone, tomb) {
-		t.Fatalf("after the refused batch %s's copy reads %+v (found %t), want the tombstone %+v standing", sid, c, ok, tomb)
+	if c, _, ok := r.MarkCopyOf(t, sid); !slices.Contains([]int{10071, 10164}, ErrCode(answers[0])) || !ok || c.Tombstone == nil || !craSameTombstone(*c.Tombstone, tomb) {
+		t.Fatalf("after the refused batch %s's copy reads %+v (found %t), want the tombstone %+v standing; the batch answered %+v, want refusal 10071 or 10164", sid, c, ok, tomb, answers[0])
 	}
 	absent.Release()
 	unlisted.Release()

@@ -600,7 +600,23 @@ func TestMarksVMail8(t *testing.T) {
 		for _, c := range cs {
 			vcopyRetireAtRequest(t, r, c)
 		}
-		awaitRecord(t, r, "the record ended (m) while its answer's publish is dropped", sid, endedBy(native.MarkEndCaseM, 1))
+		endedWait := time.NewTimer(mail8Within)
+		defer endedWait.Stop()
+		endedPoll := time.NewTicker(50 * time.Millisecond)
+		defer endedPoll.Stop()
+		for {
+			rec, ok := r.Record(t, sid)
+			if ok && rec.Ended != nil && rec.Ended.Case == native.MarkEndCaseM && rec.Ended.N == 1 {
+				break
+			}
+			select {
+			case got := <-done:
+				t.Fatalf("while the end's answer publish is dropped: retire of %s answered %+v, %v while its record reads %+v (present %t), want ended (m) at N 1 before done", sid, got.replies, got.err, rec, ok)
+			case <-endedWait.C:
+				t.Fatalf("within %s while the end's answer publish is dropped, %s's record reads %+v (present %t), want ended (m) at N 1", mail8Within, sid, rec, ok)
+			case <-endedPoll.C:
+			}
+		}
 		testwait.Until(t, "the end's answer to reach the dropped publish", func() (int, bool) {
 			n := len(dropped.Publishes())
 			return n, n > 0
