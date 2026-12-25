@@ -1,5 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useMemo } from "react";
+import type { CellContext } from "@tanstack/react-table";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
@@ -8,6 +9,7 @@ import {
   DataTable,
   type DataTableNames,
   type DataTableState,
+  flexRender,
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -26,12 +28,15 @@ import {
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
+  type Item,
 } from "../project/issues-table-model";
 import { IssueRow } from "../project/issues-table-rows";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { InheritedRank } from "./InheritedRank";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
+import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
 
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 
@@ -61,12 +66,18 @@ const TABLE_STATE: DataTableState = {
 const SHOWN_COLUMNS = new Set<string>(COLUMNS);
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_MOVES: ReadonlySet<string> = new Set();
+const RankContext = createContext<IssueRanks | undefined>(undefined);
 const ignoreTableChange = () => {};
 
 function nextIssuesOffset(page: IssuesPage): number | undefined {
   const shown = (page.items ?? []).length;
   const next = page.offset + shown;
   return shown === 0 || next >= page.total ? undefined : next;
+}
+
+function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
+  const rank = useContext(RankContext);
+  return <InheritedRank entry={rank?.entries.get(issueKey)} loans={rank?.loans.get(issueKey)} />;
 }
 
 function IssuesAcrossTable({
@@ -99,6 +110,14 @@ function IssuesAcrossTable({
         .filter(({ id }) => id !== undefined && SHOWN_COLUMNS.has(id))
         .map((column) => ({
           ...column,
+          ...(column.id === "title" && {
+            cell: (cell: CellContext<Item, unknown>) => (
+              <>
+                {flexRender(column.cell, cell)}
+                <IssueRankMark issueKey={cell.row.id} />
+              </>
+            ),
+          }),
           enableColumnFilter: false,
           enableGrouping: false,
           enableSorting: false,
@@ -197,6 +216,7 @@ function IssuesAcross(): ReactNode {
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
+  const rank = useIssuesAcrossRank(issues.data?.pages ?? []);
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
   const rows = useMemo(() => {
@@ -223,14 +243,16 @@ function IssuesAcross(): ReactNode {
       ) : total === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
       ) : (
-        <IssuesAcrossTable
-          hasMore={issues.hasNextPage}
-          issues={rows}
-          loadingMore={issues.isFetchingNextPage}
-          moreError={issues.isFetchNextPageError ? issues.error : undefined}
-          onLoadMore={loadMore}
-          total={total}
-        />
+        <RankContext.Provider value={rank}>
+          <IssuesAcrossTable
+            hasMore={issues.hasNextPage}
+            issues={rows}
+            loadingMore={issues.isFetchingNextPage}
+            moreError={issues.isFetchNextPageError ? issues.error : undefined}
+            onLoadMore={loadMore}
+            total={total}
+          />
+        </RankContext.Provider>
       )}
     </section>
   );
