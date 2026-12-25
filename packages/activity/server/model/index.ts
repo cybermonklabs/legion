@@ -92,9 +92,22 @@ const utc = new Intl.DateTimeFormat("en-GB", {
 export function stageMarksMissingStart(project: string, since: number) {
   return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: `;
 }
-/** The coverage note for a project whose stage marks the writer could not read since `since`. */
-export function stageMarksMissingDetail(project: string, since: number, cause: string) {
-  return `${stageMarksMissingStart(project, since)}${cause}.`;
+/**
+ * The coverage note for a project whose stage marks the writer could not read since `since`. With
+ * `unread`, the read named that many issues it has no marks for and the project's other issues have
+ * the marks of this refresh, so the note says both; without it, the project has no marks at all.
+ */
+export function stageMarksMissingDetail(
+  project: string,
+  since: number,
+  cause: string,
+  unread?: number
+) {
+  const start = `${stageMarksMissingStart(project, since)}${cause}.`;
+  if (unread === undefined) return start;
+  return `${start} ${unread} issue${unread === 1 ? "" : "s"} of ${project} ${
+    unread === 1 ? "is" : "are"
+  } unread since then; the other issues' marks are from this refresh.`;
 }
 
 function revisionRetreated(revision: string, saved: string | null): boolean {
@@ -1402,7 +1415,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // stage marks, and the coverage says so. (The reader retries an unavailable store; a
         // read the store refuses, such as one past its memory limit, fails at once.)
         // Every other read keeps the rule that a failure keeps the last whole generation.
-        const stageGaps = new Map<string, { since: number; cause: string }>();
+        const stageGaps = new Map<string, { since: number; cause: string; unread?: number }>();
         if (sources.stageMarkers) {
           operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
@@ -1442,13 +1455,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               if (signal.aborted) throw error;
               const cause = readFailureCause(error);
               stageGaps.set(project, { since, cause });
+              // An unavailable store marks the rest of the projects with the same cause.
               if (error instanceof StoreUnavailableError) unavailable = cause;
-              console.error(`Activity could not read the stage marks of ${project}.`, error);
               // A read in parts names the issues it has no marks for, so what it did return is
-              // whole for every other issue: those marks are stored, and the note still says
-              // the project's stage marks are missing. Any other failure stops after an
-              // unknown part of the project, so none of its rows are stored.
-              if (!(error instanceof UnreadIssuesError)) continue;
+              // whole for every other issue: those marks are stored, the note says how many
+              // issues stay unread, and the log says the project published. Any other failure
+              // stops after an unknown part of the project, so none of its rows are stored and
+              // the log says the project could not be read.
+              if (error instanceof UnreadIssuesError) {
+                stageGaps.set(project, { since, cause, unread: error.issueKeys.length });
+                console.warn(
+                  `Activity published the stage marks of ${project} without ${error.issueKeys.length} issues the store did not answer: ${error.issueKeys.join(", ")}.`
+                );
+              } else {
+                console.error(`Activity could not read the stage marks of ${project}.`, error);
+                continue;
+              }
             }
             for (const row of rows) {
               const key = `${row.issueKey}\u0000${row.id}`;
@@ -1458,13 +1480,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
-        for (const [project, { since, cause }] of stageGaps)
+        for (const [project, { since, cause, unread }] of stageGaps)
           coverage.run(
             "stage marks",
             null,
             null,
             "partial",
-            stageMarksMissingDetail(project, since, cause),
+            stageMarksMissingDetail(project, since, cause, unread),
             null
           );
         for (const { issue_key: key } of missingIssueKeys.all()) {
