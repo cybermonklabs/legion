@@ -1795,6 +1795,10 @@ type consumerDirectReadRecord struct {
 
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
 	window, opens := w.currentKillWindow()
+	controlWindow := window == nil
+	if controlWindow {
+		window = &consumerKillWindow{StartedAt: time.Now().UTC()}
+	}
 	if window == nil {
 		w.authReloadMu.Lock()
 	}
@@ -1872,7 +1876,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		record.DirectReads = append(record.DirectReads, evidence)
 	}
 	if window != nil {
-		if err == nil && survivors.led {
+		if err == nil && survivors.led && !controlWindow {
 			w.closeKillWindow()
 			window.EndedAt = &survivors.answered
 		}
