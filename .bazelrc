@@ -69,3 +69,4 @@ test:ci --noreuse_sandbox_directories
 test:ci --test_timeout=300,300,900,4200
 test:ci --test_env=ROW328_LOAD_DIR=/work/tmp
 test:ci --test_env=ROW328_FSYNC_WRITERS=8
+test:ci --sandbox_base=/dev/shm
