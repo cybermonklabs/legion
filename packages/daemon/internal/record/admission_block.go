@@ -55,18 +55,20 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 		return false, fmt.Errorf("queue the admission block of %s: encode it: %w", project, err)
 	}
 	rows := make([]OutboxRow, 0, 1+len(flows))
-	row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: stored}, time.Time{})
+	beside := stored
+	if len(block.FlowEntries) != 0 {
+		entries, err := json.Marshal(block.FlowEntries)
+		if err != nil {
+			return false, fmt.Errorf("queue the admission block of %s: encode its flow entries: %w", project, err)
+		}
+		beside = append(append(append(json.RawMessage{}, stored[:len(stored)-1]...), []byte(`,"flowEntries":`)...), entries...)
+		beside = append(beside, '}')
+	}
+	row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: beside}, time.Time{})
 	if err != nil {
 		return false, fmt.Errorf("queue the admission block of %s: %w", project, err)
 	}
 	rows = append(rows, row)
-	for _, entries := range flows {
-		row, err := NewOutboxRow(project, StateFlow{Project: project, Run: state.run, Entries: entries}, time.Time{})
-		if err != nil {
-			return false, fmt.Errorf("queue the flow entries of %s: %w", project, err)
-		}
-		rows = append(rows, row)
-	}
 	var queuedAt time.Time
 	err = tx.QueryRow(ctx, `with changed as (
 		insert into state_admission_blocks as stored (project, block) values ($1, $2::jsonb)
