@@ -194,7 +194,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, modSession } from "./mod-session"
+import { type ModSession, type ModStopSession, modSession } from "./mod-session"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -1465,15 +1465,24 @@ function dispatchReplies(context: DispatchRepliesContext) {
   return { reply, deliveryReply }
 }
 
+interface TerminalModContext {
+  readonly options: Pick<ChannelSessionOptions, "claudeStop">
+}
+
+function terminalModOf(context: TerminalModContext): ModStopSession | undefined {
+  const { options } = context
+  const terminalMod =
+    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  return terminalMod
+}
+
 interface PersonTurnSetupContext {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "stateDirectory">
+  readonly options: Pick<ChannelSessionOptions, "stateDirectory">
   readonly sessionStderr: (line: string) => void
 }
 
 function personTurnSetup(context: PersonTurnSetupContext) {
   const { options, sessionStderr } = context
-  const terminalMod =
-    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
   const landing = pendingWrites()
   const routers = new Set<UserTurnRouting["router"]>()
   const taken = (take: TakenMessage): Promise<void> =>
@@ -1482,14 +1491,14 @@ function personTurnSetup(context: PersonTurnSetupContext) {
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  return { terminalMod, landing, routers, taken }
+  return { landing, routers, taken }
 }
 
 type PersonTurnSetup = ReturnType<typeof personTurnSetup>
 
 interface PersonStopInputContext {
   readonly options: Pick<ChannelSessionOptions, "claudeStop">
-  readonly terminalMod: PersonTurnSetup["terminalMod"]
+  readonly terminalMod: ModStopSession | undefined
 }
 
 function personStopInput(
@@ -1562,7 +1571,8 @@ function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessi
     { once: true },
   )
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
-  const { terminalMod, landing, routers, taken } = personTurnSetup({ options, sessionStderr })
+  const terminalMod = terminalModOf({ options })
+  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
