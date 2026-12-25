@@ -52,13 +52,6 @@ func askBlockCitations(t *testing.T, database *store.Store, document string, ask
 	return strings.Join(lines, "\n\t")
 }
 
-// A document whose question blocks cite one another by `#id`, and whose last paragraph cites the
-// first question too, is indexed before its settlement opens their asks, so that index resolves
-// none of those `#id`s. The read of the document's asks the issue page makes once the asks are
-// listed counts each citation all the same, one for each block that writes it: the count it
-// answers is the one it answers after the block index has drained the settlement's scope and the
-// kept counts' worker has counted every ask, both before and after that worker first stores the
-// asks' counts.
 func TestADocumentsAsksReadCountsTheQuestionReferencesBetweenItsBlocksOnceTheyOpen(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := blockAskHandlerWithDocuments(t)

@@ -175,11 +175,10 @@ func sameEditQuestions(t *testing.T, title string) (http.Handler, *store.Store, 
 // A `#q2` written in the question of a block that the same edit declares names the ask of that
 // block, and the edge is the document's, the one source of a question its block holds (INFRA-7366
 // R2). The edit's version is indexed before settlement opens either ask, so that version's index
-// cannot resolve `#q2`; the settlement that opens them indexes the version again in its own
-// transaction, since the version's text cites a question it opened, so the edge stands once the
-// asks do. The block index's drain of the document's scope, which the ask's insert owes
-// (refs_grammar_owed), leaves the edge as it is. The citing block's ask stores no edge of its own
-// at any point.
+// cannot resolve `#q2`; the ask's insert owes the document's scope a re-read (refs_grammar_owed),
+// and the block index's own duty, with no command run, re-indexes the document in its next two
+// passes (the scope, then the document), as it does a `#q2` the document writes in prose. The
+// citing block's ask stores no edge of its own at any point.
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
 	_, database, documentService, issue, question, citing := sameEditQuestions(t, "Two question blocks in one edit")
@@ -198,10 +197,6 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	}
 }
 
-// The citing block's ask.opened names no reference: its ask moves no edge of its own, the `#q2`
-// its block's question writes being the document's (INFRA-7366 R2). The settlement that opens both
-// asks writes that edge in the transaction that appends the cited ask's own ask.opened, so a reader
-// that reads the cited ask once it opens reads its count with the edge.
 func TestANewAskBlocksOpenedEventNamesNoReferenceItsBlockHolds(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, issue, question, citing := sameEditQuestions(t, "An event of a question citing one of the same edit")

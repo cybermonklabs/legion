@@ -661,8 +661,6 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
 
-// CitesQuestions reports whether body writes, outside code, a `#id` that names one of blocks, the
-// ids of question blocks of the document body is the text of or belongs to.
 func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
 	if len(blocks) == 0 {
 		return false

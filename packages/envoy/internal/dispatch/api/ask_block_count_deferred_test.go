@@ -70,11 +70,6 @@ func settleDeferredCitation(t *testing.T, markdown string) deferredCitation {
 	return deferredCitation{handler: handler, database: database, documentService: documentService, issueKey: issue.Key, document: issue.PrimaryArtifactID, ask: ask}
 }
 
-// A document of more blocks than a write indexes in its own transaction leaves its blocks to the
-// block-index reconciliation, and its settlement opens a question two of its paragraphs cite by
-// `#id`. The read of the document's asks once the ask is listed counts both citations, one for
-// each paragraph, as the read after the block index drained the document does, both before and
-// after the kept counts' worker first stores the ask's count.
 func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *testing.T) {
 	t.Parallel()
 	rig := settleDeferredCitation(t, deferredCitationDocument(deferredCitingParagraphs))
@@ -119,11 +114,6 @@ func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *
 	}
 }
 
-// The paragraphs a long document's settlement indexes because they cite a question it opened,
-// deleted by a later version before the block-index reconciliation indexes the document, leave no
-// live node once the reconciliation has drained it: its pass over the later version finds each
-// paragraph's document_blocks row, which the settlement wrote with the node, deletes the row and
-// states the node gone.
 func TestALongDocumentsCitingParagraphsDeletedBeforeTheDrainLeaveNoLiveNode(t *testing.T) {
 	t.Parallel()
 	rig := settleDeferredCitation(t, deferredCitationDocument(deferredCitingParagraphs))
