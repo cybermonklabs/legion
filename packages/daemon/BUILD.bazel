@@ -89,12 +89,6 @@ sh_binary(
 )
 
 # keep
-test_suite(
-    name = "gofmt",
-    tests = [":daemon_gofmt_subtree"],
-)
-
-# keep
 exports_files(
     [
         "docker/azure-cli/requirements.in",
