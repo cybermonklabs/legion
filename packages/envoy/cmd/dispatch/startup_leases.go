@@ -52,7 +52,7 @@ func (startup *startupState) reserveLeases() {
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
 	leases.registryPrune = reserve("process registry prune")
-	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
+	leases.embeddingProjectKeyFill = reserve("embeddings project key fill, then the key fill")
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	leases.searchItemsFill = reserve("search items fill")
 	leases.textTreeFill = reserve("text tree fill")

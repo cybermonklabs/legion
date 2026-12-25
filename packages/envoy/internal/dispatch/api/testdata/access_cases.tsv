@@ -36,16 +36,16 @@ case	request	reader	verdict	slice
 5	GET /api/v1/inbox (an open ask on the private project's document)	bob	hidden	#11411
 5	GET /api/v1/agents/{session_id}/answers	bob	hidden	INFRA-1159
 5	GET /api/v2/projects/{key}/asks/waiting-count	bob	hidden	E1
-10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	leaks	5
+10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	hidden	5
 6	GET /api/v1/me/replies	bob	hidden	#11411
 6	GET /api/v1/me/replies (a thread on the private project's document)	bob	hidden	#11411
 6	GET /api/v2/me/threads	bob	hidden	#11411
 6	GET /api/v2/me/threads?artifact= (a document of the private project)	bob	hidden	#11411
-6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	leaks	2
+6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	hidden	2
 8	GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)	bob	hidden	#12986
 8	GET /api/v2/me/definitions	bob	hidden	#12986
-7	GET /api/v1/events/log	bob	leaks	3
-7	GET /api/v2/events	bob	leaks	3
+7	GET /api/v1/events/log	bob	hidden	3
+7	GET /api/v2/events	bob	hidden	3
 7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	hidden	3
 7	GET /ws/live (the events view, resumed from the start of the log)	bob	leaks	E3
 7a	GET /api/v2/events?after= (the log's head, and one past it)	bob	residual	-

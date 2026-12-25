@@ -876,7 +876,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}

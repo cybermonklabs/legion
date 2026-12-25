@@ -78,6 +78,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		{Table: "comment_list_marks", Name: "comment_list_marks_guard"},
 	},
 	Functions: []string{"comment_list_mark(text, uuid, uuid)"},
+	Parts: []string{"select " + store.RowSecurityRetainedCommentStorage().SQL()},
 }.SQL()
 
 func (s *commentListStamp) settle() {
@@ -236,6 +237,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := conversationVisibility(ctx, tx); err != nil {
+		return nil, err
+	}
 	var now commentListStamp
 	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, `

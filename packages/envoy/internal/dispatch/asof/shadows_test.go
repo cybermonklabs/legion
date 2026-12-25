@@ -286,6 +286,52 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+func TestTheShadowsKeepPresentProtectionAtAPastCut(t *testing.T) {
+	w := newWorld(t)
+	seedEveryShadowedTable(t, w)
+	ctx := atCut(t, "2026-11-10T09:00:00Z")
+	protection := []string{
+		"project_key", "subject_project", "owner", "parties", "target_project_key", "target_project_keys",
+		"target_owner_required", "target_parties", "reader_person", "copied_project_keys",
+		"copied_owner_required", "copied_parties", "copied_reader_people",
+		"writer_project", "writer_person", "writer_recorded", "writer_decides",
+		"writer_project_known", "writer_origin", "recipient_project",
+		"previous_project_key", "previous_parties", "error_author",
+	}
+	for _, row := range []struct{ table, key string }{
+		{"asks", "id"},
+		{"comments", "id"},
+		{"messages", "id"},
+		{"ask_followers", "ask_id, session_id"},
+		{"comment_deliveries", "comment_id, target, attempt"},
+		{"message_deliveries", "message_id, attempt"},
+		{"artifacts", "id"},
+		{"artifact_retirements", "artifact_id"},
+		{"artifact_deletions", "artifact_id"},
+		{"issue_components", "issue_key"},
+		{"issue_links", "issue_key, kind, target_key"},
+		{"issue_external_links", "issue_key, url"},
+	} {
+		t.Run(row.table, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(ctx, `
+				select stored.key, stored.value, to_jsonb(past)->stored.key as projected
+				from `+row.table+` past join public.`+row.table+` present using (`+row.key+`)
+				cross join lateral jsonb_each(to_jsonb(present)) stored
+				where stored.key = any($1::text[])
+					and (not (to_jsonb(past) ? stored.key)
+						or to_jsonb(past)->stored.key is distinct from stored.value)`, protection)
+			for _, mismatch := range scanAll(t, rows, err) {
+				t.Errorf("%s at the cut = %v, want the stored value %v",
+					mismatch["key"], mismatch["projected"], mismatch["value"])
+			}
+			var count int
+			if err := w.database.Pool.QueryRow(ctx, `select count(*) from `+row.table).Scan(&count); err != nil || count == 0 {
+				t.Fatalf("read %s at the cut: %d rows (%v), want a nonempty historical projection", row.table, count, err)
+			}
+		})
+	}
+}
+
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()

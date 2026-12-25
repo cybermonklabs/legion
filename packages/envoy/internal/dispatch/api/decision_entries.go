@@ -218,6 +218,9 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return nil, nil, err
+	}
 	query := decisionEntriesRead()
 	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
 	if specRefKey != "" {

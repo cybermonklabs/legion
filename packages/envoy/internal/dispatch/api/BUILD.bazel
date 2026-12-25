@@ -1,5 +1,5 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -162,6 +162,14 @@ ACCESS_CASES = [
 ]
 
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
+SESSION_USE = [
+    "TestASessionOfAHiddenProjectIsHidden",
+    "TestACredentialThatOnlyNamesASessionCountsAsAUser",
+    "TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject",
+    "TestANamedTokenGivesItsSessionItsProject",
+    "TestASessionKeepsItsFirstProject",
+]
 
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
@@ -378,11 +386,13 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ISSUE_SURFACE + ISSUE_SNAPSHOT + REQUEST_COMPATIBILITY_TESTS),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + SESSION_USE + APPEND_COST + BOARD_TELEMETRY + ISSUE_SURFACE + ISSUE_SNAPSHOT + REQUEST_COMPATIBILITY_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -767,6 +777,22 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_session_use_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SESSION_USE),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_board_telemetry_containers_test",
     size = "medium",
     timeout = "moderate",
@@ -999,4 +1025,12 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_content_cutover_fixture_inner",
+    of = "api_norace_test",
+    tag = "basebuild",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
