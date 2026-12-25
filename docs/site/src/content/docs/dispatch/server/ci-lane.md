@@ -192,10 +192,27 @@ When the copies are to carry every delivery again:
    the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
+   The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
    This switches the results endpoints, check-state settling, merge decisions and the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    The proxy answers a head's check runs and workflow runs from it where the record reads the head whole, and reads GitHub for any other head.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
+
+## Before the first serve
+
+A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the loops that would otherwise read GitHub for what the record lacks.
+So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch:
+
+1. Peak load fits the CI streams as they are deployed.
+   On a hub built as production's is, with the same stream limits, prefill 12 hours of CI copies at the busiest hour's mix of kinds, `workflow_job` included, and 72 hours of the other streams' traffic.
+   Then publish a 30-minute surge at ten times the busiest hour.
+   It passes when the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage or memory reaches its limit.
+   Record each stream's stored bytes, each server's storage and memory high-water marks, the publishes accepted and refused, and the expiry.
+
+2. An outage longer than 12 hours is repaired with one GitHub read for each object it missed.
+   While CI deliveries arrive, keep Dispatch's CI reader from reading for longer than 12 hours, so the hub expires copies that Dispatch never read, then let it read again.
+   It passes when the CI intake records the gap, each object whose copies expired reads whole again in the record, and Dispatch's GitHub requests, counted by object, show exactly one read of each missed object, and none of an object whose copy it had read or of stream messages that the outage did not touch.
+   Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and include an object the outage did not touch as the control.
 
 ## An outage nobody planned
 
