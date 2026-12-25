@@ -37,6 +37,8 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 
 const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
 
+const controllerFeedLogDescription = " This log does not include automatic controller feed copies."
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
