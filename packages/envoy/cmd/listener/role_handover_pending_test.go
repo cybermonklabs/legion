@@ -226,12 +226,11 @@ func (rig *gateRig) storeUncopied(t *testing.T, sessionID string) {
 	}
 }
 
-func (rig *gateRig) storeOnDispatchForm(t *testing.T, sessionID string) {
+func (rig *gateRig) storeOn(t *testing.T, subject string) {
 	t.Helper()
-	subject := formSubject(t, contracts.NoProject, sessionID)
-	item := listenerTestEnvelope(subject, "on-the-form-"+id.New())
+	item := listenerTestEnvelope(subject, "stored-on-"+id.New())
 	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
-		t.Fatalf("store a message on Dispatch's form for %s: %v", sessionID, err)
+		t.Fatalf("store a message on %s: %v", subject, err)
 	}
 }
 
@@ -337,13 +336,14 @@ var utcTimes = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`)
 // that pages nobody. The other principal's record fails where it is handed over; the claim with
 // another principal's credential is the rule's control, and is refused; and a claim naming an id
 // with no record and no message, or one whose subject holds only a message no pass copies, fails
-// where it pages or counts, and one whose only unread message is on Dispatch's form for it fails
-// where the check for mail reads the session's agent subject alone. A broker's wake for it pages
-// under its writer's id, and fails where it pages without one, as it does where the check for mail
-// skips the lanes' rule. Of the two subjects that hold more messages no pass copies than a pass's
-// scan bound, the one with mail behind them fails where the check for mail stops at that bound, or
-// pages once and then passes the mail by, and the one with none fails where a check that reaches
-// the bound counts that as mail. The clean stop of the replaced session after its record is
+// where it pages or counts, and one whose only unread message is on Dispatch's form for it, or on
+// its agent subject under a project, fails where the check for mail reads its three-token agent
+// subject alone. A broker's wake for it pages under its writer's id, and fails where it pages
+// without one, as it does where the check for mail skips the lanes' rule. Of the two subjects that
+// hold more messages no pass copies than a pass's scan bound, the one with mail behind them fails
+// where the check for mail stops at that bound, or pages once and then passes the mail by, and the
+// one with none fails where a check that reaches the bound counts that as mail. The clean stop of
+// the replaced session after its record is
 // removed with no delete marker, which the listener's copy still holds, fails where the stop
 // writes a record for it, which ends the handover's page. The case whose waiting pass moves the
 // record's end fails where the line or the message names another end than the moved one: the
@@ -544,7 +544,12 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 	}{
 		{name: "case: a claim naming an id with no record and no message stores a record and sends the one message, and counts nothing", stores: func(*testing.T, *gateRig) {}},
 		{name: "case: a claim naming an id whose subject holds only a message no pass copies sends the one message, and counts nothing", stores: func(t *testing.T, rig *gateRig) { rig.storeUncopied(t, gateReplaced) }},
-		{name: "case: a claim naming an id whose only unread message is on Dispatch's form for it pages at each pass", stores: func(t *testing.T, rig *gateRig) { rig.storeOnDispatchForm(t, gateReplaced) }, pages: 2},
+		{name: "case: a claim naming an id whose only unread message is on Dispatch's form for it pages at each pass", stores: func(t *testing.T, rig *gateRig) {
+			rig.storeOn(t, formSubject(t, contracts.NoProject, gateReplaced))
+		}, pages: 2},
+		{name: "case: a claim naming an id whose only unread message is on its agent subject of a project pages at each pass", stores: func(t *testing.T, rig *gateRig) {
+			rig.storeOn(t, contracts.AgentSubject("ACME", gateReplaced))
+		}, pages: 2},
 		{name: "case: a claim naming an id whose only unread message is a broker's wake under its writer's id pages at each pass", stores: func(t *testing.T, rig *gateRig) {
 			rig.storeOnBrokerLane(t, gateReplaced, writersID(t, native.BrokerWakeMessageID))
 		}, pages: 2},
