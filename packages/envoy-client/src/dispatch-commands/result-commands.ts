@@ -63,6 +63,8 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     ...defined("skipped", optionalNumber(args, "skipped")),
     ...defined("excluded", optionalNumber(args, "excluded")),
     ...defined("screenshots", optionalStringArray(args, "screenshots")),
+    ...defined("request_id", optionalString(args, "request_id")),
+    ...defined("ran", optionalBoolean(args, "ran")),
   };
   const input = {
     actor,
