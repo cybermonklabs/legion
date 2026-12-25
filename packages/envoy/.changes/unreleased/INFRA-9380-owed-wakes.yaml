@@ -4,7 +4,10 @@ body: >-
   the session's project yet, its session id is none the registry can key, or the read fails, it
   records the wake's report and key in the new `envoy_owed_wakes` bucket, which only the listener
   family's NATS users write, and builds the wake's envelope again from them when it publishes; the
-  obligation outlives a restart. Where it cannot write the bucket, it stores the wake's shared copy
+  obligation outlives a restart. Its records live the stream's maximum age and the retry backoff's
+  cap, an hour, more. A target's wakes are split into parts of at most 32 KiB, or of one wake, so no
+  wake is refused for space, and a private project's owed wake gets no shared copy from a retry
+  whose registry read fails. Where it cannot write the bucket, it stores the wake's shared copy
   and holds the wake in memory until it can. A report that finds all 64 reporter slots taken is
   recorded the same way; one whose publish fails is recorded after its first failed attempt, and its
   attempts go on. The listener stores the project copy when an entry for that session lands through

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +26,14 @@ import (
 )
 
 const (
-	owedWakeSweep         = time.Minute
-	owedRetryFirst        = time.Minute
-	owedRetryMax          = time.Hour
-	owedFullSweeps        = 60
-	owedWakesPerTarget    = 64
+	owedWakeSweep  = time.Minute
+	owedRetryFirst = time.Minute
+	owedRetryMax   = time.Hour
+	owedFullSweeps = 60
+	// owedRecordBytes is the most a part of a target's owed wakes takes while it holds more than one.
+	// The bucket sets no max value size, so the server's max payload, 1 MiB by default, bounds a
+	// part; a wake no part has room for opens the next.
+	owedRecordBytes       = 32 << 10
 	owedWakesHeld         = 4096
 	owedWakeHints         = 4096
 	owedWakeWriteAttempts = 4
@@ -136,8 +140,9 @@ func owedWakeOpener(client *bus.Client, replicas int, log *slog.Logger) func(con
 		if err != nil {
 			return nil, fmt.Errorf("read the notification stream's maximum age: %w", err)
 		}
-		// A record lives as long as the stream keeps a wake, and one retry more: a record is written
-		// only when it changes, so a wake's last retry past the stream's age must still find it.
+		// A record lives as long as the stream keeps a wake, and the longest wait between a wake's
+		// retries more: a record is written only when it changes, so a wake's last retry past the
+		// stream's age must still find it.
 		return owedwakes.Open(ctx, client.Conn, replicas, bound+owedRetryMax, log)
 	}
 }
@@ -170,6 +175,9 @@ func lostReason(owed owedWake) owedEnd {
 }
 
 type owedWakes struct {
+	// Part numbers this record among its target's: part 0 under owedWakeKey, each later part under
+	// its own key, opened when no part before it has room.
+	Part  int        `json:"part,omitempty"`
 	Wakes []owedWake `json:"wakes"`
 }
 
@@ -179,13 +187,16 @@ type owedWake struct {
 	TraceID string     `json:"trace_id,omitempty"`
 	OwedAt  int64      `json:"owed_at"`
 	Shared  bool       `json:"shared,omitempty"`
+	// Private marks a wake owed once its project was known to go on its private lane alone, so no
+	// retry stores its shared copy, though a registry read then fails.
+	Private bool `json:"private,omitempty"`
 	// Resolved marks a wake whose project resolved and a copy of which could not be stored, so its
 	// end past the stream's age counts as lost_expired_unstored.
 	Resolved bool `json:"resolved,omitempty"`
 }
 
-func owedWakeOf(item contracts.Envelope, shared bool, at time.Time) (owedWake, error) {
-	owed := owedWake{Key: item.DedupeKey, TraceID: item.TraceID, OwedAt: at.UnixMilli(), Shared: shared}
+func owedWakeOf(item contracts.Envelope, shared, private bool, at time.Time) (owedWake, error) {
+	owed := owedWake{Key: item.DedupeKey, TraceID: item.TraceID, OwedAt: at.UnixMilli(), Shared: shared, Private: private}
 	if err := json.Unmarshal([]byte(item.Payload), &owed.Report); err != nil {
 		return owedWake{}, fmt.Errorf("read the report of wake %s: %w", item.DedupeKey, err)
 	}
@@ -202,8 +213,8 @@ func (w owedWake) envelope(h *legionHandoff) (contracts.Envelope, bool) {
 	return item, ok
 }
 
-func (w owedWake) keyed(record string) bool {
-	if record != owedWakeKey(w.Report) {
+func (w owedWake) keyed(record string, part int) bool {
+	if record != owedWakePartKey(w.Report, part) {
 		return false
 	}
 	switch w.Report.Kind {
@@ -219,10 +230,15 @@ func (w owedWake) keyed(record string) bool {
 	return false
 }
 
-func owedWakeKey(report wakeReport) string {
+func owedWakeKey(report wakeReport) string { return owedWakePartKey(report, 0) }
+
+func owedWakePartKey(report wakeReport, part int) string {
 	target := "role " + report.Role
 	if report.Session != "" {
 		target = "session " + report.Session
+	}
+	if part > 0 {
+		target += " part " + strconv.Itoa(part)
 	}
 	// A session id need not be a key token.
 	sum := sha256.Sum256([]byte(target))
@@ -263,28 +279,28 @@ func (h *legionHandoff) readOwed(ctx context.Context, store *owedwakes.Store, ke
 
 func (h *legionHandoff) owe(ctx context.Context, item contracts.Envelope, shared, private bool) error {
 	// private says item's project goes on its private lane alone, so item gets no shared copy here.
-	owed, err := owedWakeOf(item, shared, h.clk().Now())
+	owed, err := owedWakeOf(item, shared, private, h.clk().Now())
 	if err != nil {
 		return err
 	}
 	if store := h.openOwedRecords(ctx); store != nil {
-		recorded, err := h.record(ctx, store, owed)
+		key, recorded, err := h.record(ctx, store, owed)
 		switch {
 		case err == nil && recorded:
 			h.owedWakes.Inc([2]string{"outcome", owedOutcomeKept})
-			h.dueAt(owedWakeKey(owed.Report), owed.Key, owedRetryAt(time.UnixMilli(owed.OwedAt), h.clk().Now()))
+			h.dueAt(key, owed.Key, owedRetryAt(time.UnixMilli(owed.OwedAt), h.clk().Now()))
 			return nil
 		case err == nil && private:
 			return nil
 		case err == nil:
-			// The record keeps no second wake of this kind and topic, and no more than its most, so this
+			// The record holds a newer wake of this kind and topic, which stands for this one; this
 			// wake's own shared copy is its record.
 			_, err := h.shareFirst(ctx, owed)
 			return err
 		}
 		h.logger.Warn("listener could not record an owed legion wake in the "+bus.OwedWakeBucket+" bucket, so it holds it in memory", append(owedWakeAttrs(owed), slog.String("error", err.Error()))...)
 	}
-	return h.hold(ctx, owed, private)
+	return h.hold(ctx, owed)
 }
 
 func (h *legionHandoff) shareFirst(ctx context.Context, owed owedWake) (owedWake, error) {
@@ -302,11 +318,11 @@ func (h *legionHandoff) shareFirst(ctx context.Context, owed owedWake) (owedWake
 	return owed, nil
 }
 
-func (h *legionHandoff) hold(ctx context.Context, owed owedWake, private bool) error {
+func (h *legionHandoff) hold(ctx context.Context, owed owedWake) error {
 	// The shared copy is the record of a wake the bucket does not hold, across a restart and past the
 	// most held here: the daemons keep reading notifications.legion.wake, and the cut of the shared
 	// copy must keep this one. A private project's wake gets none, and only memory holds it.
-	if !private {
+	if !owed.Private {
 		var err error
 		if owed, err = h.shareFirst(ctx, owed); err != nil {
 			return err
@@ -338,14 +354,14 @@ func (h *legionHandoff) recordHeld(ctx context.Context, store *owedwakes.Store) 
 			h.countLost(owed, lostReason(owed))
 			continue
 		}
-		recorded, err := h.record(ctx, store, owed)
+		key, recorded, err := h.record(ctx, store, owed)
 		if err != nil {
 			h.logger.Warn("listener could not record a wake it held owed; the next sweep tries again", append(owedWakeAttrs(owed), slog.String("error", err.Error()))...)
 			left = append(left, owed)
 			continue
 		}
 		if recorded {
-			h.dueAt(owedWakeKey(owed.Report), owed.Key, h.clk().Now())
+			h.dueAt(key, owed.Key, h.clk().Now())
 		}
 	}
 	if len(left) > 0 {
@@ -355,38 +371,115 @@ func (h *legionHandoff) recordHeld(ctx context.Context, store *owedwakes.Store) 
 	}
 }
 
-func (h *legionHandoff) record(ctx context.Context, store *owedwakes.Store, owed owedWake) (bool, error) {
-	key := owedWakeKey(owed.Report)
-	for attempt := 1; ; attempt++ {
+type owedPart struct {
+	key      string
+	record   owedWakes
+	revision uint64
+}
+
+type owedWrite struct {
+	key      string
+	value    []byte
+	revision uint64
+}
+
+func (h *legionHandoff) readParts(ctx context.Context, store *owedwakes.Store, report wakeReport) ([]owedPart, error) {
+	var parts []owedPart
+	for part := 0; ; part++ {
+		key := owedWakePartKey(report, part)
 		record, revision, err := h.readOwed(ctx, store, key)
+		if err != nil || revision == 0 {
+			return parts, err
+		}
+		record.Part = part
+		parts = append(parts, owedPart{key: key, record: record, revision: revision})
+	}
+}
+
+func (p owedPart) holding(wakes []owedWake) (owedWrite, bool, error) {
+	// It answers p's write holding wakes, and whether a part has room for them: it holds one wake, or
+	// no more than owedRecordBytes.
+	record := p.record
+	record.Wakes = wakes
+	value, err := json.Marshal(record)
+	if err != nil {
+		return owedWrite{}, false, fmt.Errorf("encode owed wakes %s: %w", p.key, err)
+	}
+	return owedWrite{key: p.key, value: value, revision: p.revision}, len(wakes) == 1 || len(value) <= owedRecordBytes, nil
+}
+
+func placeOwed(parts []owedPart, at, held int, owed owedWake) ([]owedWrite, error) {
+	// The newest wake of a kind and topic stands for the older at held in parts[at]: the daemon acts on
+	// its target once whichever it reads, and the newest lives longest in the stream. It takes the
+	// older one's place where that part has room for it; else it goes where a wake of its own kind
+	// and topic would, and a second write takes the older one out.
+	if at >= 0 {
+		wakes := slices.Clone(parts[at].record.Wakes)
+		wakes[held] = owed
+		if in, room, err := parts[at].holding(wakes); err != nil || room {
+			return []owedWrite{in}, err
+		}
+	}
+	in, err := addOwed(parts, at, owed)
+	if err != nil || at < 0 {
+		return []owedWrite{in}, err
+	}
+	out, _, err := parts[at].holding(slices.Delete(slices.Clone(parts[at].record.Wakes), held, held+1))
+	return []owedWrite{in, out}, err
+}
+
+func addOwed(parts []owedPart, skip int, owed owedWake) (owedWrite, error) {
+	// owed goes in the first part but parts[skip] with room for it, else in a part after the last.
+	for i, part := range parts {
+		if i == skip {
+			continue
+		}
+		if in, room, err := part.holding(append(slices.Clip(part.record.Wakes), owed)); err != nil || room {
+			return in, err
+		}
+	}
+	next := owedPart{key: owedWakePartKey(owed.Report, len(parts)), record: owedWakes{Part: len(parts)}}
+	in, _, err := next.holding([]owedWake{owed})
+	return in, err
+}
+
+func (h *legionHandoff) record(ctx context.Context, store *owedwakes.Store, owed owedWake) (string, bool, error) {
+	// It answers the key of the part that holds owed, and whether this call added it. No wake is
+	// refused for space: one that no part has room for opens the next.
+	for attempt := 1; ; attempt++ {
+		parts, err := h.readParts(ctx, store, owed.Report)
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
-		at := slices.IndexFunc(record.Wakes, func(held owedWake) bool { return sameOwed(held.Report, owed.Report) })
-		switch {
-		case at >= 0 && (record.Wakes[at].Key == owed.Key || record.Wakes[at].OwedAt >= owed.OwedAt):
-			return false, nil
-		case at >= 0:
-			// The newest wake of a kind and topic stands for the older: the daemon acts on its target once
-			// whichever it reads, and the newest lives longest in the stream.
-			record.Wakes[at] = owed
-		case len(record.Wakes) >= owedWakesPerTarget:
-			h.logger.Warn("legion wake not kept owed: its target holds the most owed wakes a record keeps, so its copy on notifications.legion.wake is its record",
-				owedWakeAttrs(owed)...)
-			return false, nil
-		default:
-			record.Wakes = append(record.Wakes, owed)
+		at, held := -1, -1
+		for i := range parts {
+			if held = slices.IndexFunc(parts[i].record.Wakes, func(w owedWake) bool { return sameOwed(w.Report, owed.Report) }); held >= 0 {
+				at = i
+				break
+			}
 		}
-		value, err := json.Marshal(record)
+		if at >= 0 && (parts[at].record.Wakes[held].Key == owed.Key || parts[at].record.Wakes[held].OwedAt >= owed.OwedAt) {
+			return parts[at].key, false, nil
+		}
+		writes, err := placeOwed(parts, at, held, owed)
 		if err != nil {
-			return false, fmt.Errorf("encode owed wakes %s: %w", key, err)
+			return "", false, err
 		}
-		if _, err = store.Put(ctx, key, value, revision); err == nil {
-			return true, nil
+		if _, err = store.Put(ctx, writes[0].key, writes[0].value, writes[0].revision); err != nil {
+			if !bus.IsCASConflict(err) || attempt == owedWakeWriteAttempts {
+				return "", false, err
+			}
+			continue
 		}
-		if !bus.IsCASConflict(err) || attempt == owedWakeWriteAttempts {
-			return false, err
+		if len(writes) > 1 {
+			// A write another listener overtook leaves the older wake owed beside the newer, and it
+			// settles as any owed wake does.
+			if _, err := store.Put(ctx, writes[1].key, writes[1].value, writes[1].revision); err != nil && !bus.IsCASConflict(err) {
+				h.logger.Warn("listener could not take an older owed legion wake out of its record; it stays owed beside the newer",
+					append(owedWakeAttrs(owed), slog.String("record", writes[1].key), slog.String("error", err.Error()))...)
+			}
 		}
+		return writes[0].key, true, nil
 	}
 }
 
@@ -433,9 +526,10 @@ const (
 
 func (h *legionHandoff) settleOwed(ctx context.Context, store *owedwakes.Store, key string, value []byte, revision uint64, every bool) int {
 	var record owedWakes
-	if err := json.Unmarshal(value, &record); err != nil {
+	undecoded := json.Unmarshal(value, &record)
+	if undecoded != nil {
 		h.logger.Warn("listener deletes an owed legion wake record that does not decode",
-			slog.String("key", key), slog.String("error", err.Error()))
+			slog.String("key", key), slog.String("error", undecoded.Error()))
 	}
 	now := h.clk().Now()
 	h.owedMu.Lock()
@@ -443,7 +537,11 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *owedwakes.Store, 
 	h.owedMu.Unlock()
 	kept := make([]owedWake, 0, len(record.Wakes))
 	keptDue := make(map[string]time.Time, len(record.Wakes))
-	changed := len(record.Wakes) == 0
+	// A part that decodes and holds no wake is one a later part of its target follows, kept so that a
+	// read of the parts up to the first absent one reaches that later part; its age ends it.
+	changed := undecoded != nil
+	var target wakeReport
+	targeted := false
 	var project *wakeProject
 	type ending struct {
 		owed owedWake
@@ -451,11 +549,12 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *owedwakes.Store, 
 	}
 	var endings []ending
 	for _, owed := range record.Wakes {
-		if !owed.keyed(key) {
+		if !owed.keyed(key, record.Part) {
 			h.logger.Warn("listener drops an owed legion wake that no listener keys so", append(owedWakeAttrs(owed), slog.String("record", key))...)
 			changed = true
 			continue
 		}
+		target, targeted = owed.Report, true
 		if due, known := dues[owed.Key]; known && !every && due.After(now) {
 			kept, keptDue[owed.Key] = append(kept, owed), due
 			continue
@@ -487,7 +586,7 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *owedwakes.Store, 
 		return len(kept)
 	}
 	var err error
-	if len(kept) == 0 {
+	if len(kept) == 0 && !(targeted && owedPartFollows(ctx, store, target, record.Part)) {
 		err = store.Delete(ctx, key, revision)
 	} else {
 		record.Wakes = kept
@@ -530,7 +629,7 @@ func (h *legionHandoff) settleWake(ctx context.Context, owed *owedWake, project 
 		h.logger.Warn("listener could not store an owed legion wake's "+copy+"; the next pass tries again", append(attrs, slog.String("error", err.Error()))...)
 		return owedStays, moved
 	}
-	if !owed.Shared && !project.private {
+	if !owed.Shared && !owed.Private && !project.private {
 		twin, _, err := storeSharedCopy(ctx, clk, h.client, item)
 		if err != nil {
 			return unstored("shared copy", err)
@@ -582,12 +681,13 @@ func (h *legionHandoff) sweepOwed(ctx context.Context, full bool) {
 	}
 }
 
+type owedRecord struct {
+	key      string
+	value    []byte
+	revision uint64
+}
+
 func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *owedwakes.Store, now time.Time) {
-	type owedRecord struct {
-		key      string
-		value    []byte
-		revision uint64
-	}
 	var records []owedRecord
 	if err := store.Each(ctx, func(key string, value []byte, revision uint64) error {
 		records = append(records, owedRecord{key: key, value: slices.Clone(value), revision: revision})
@@ -619,6 +719,12 @@ func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *owedwakes.Sto
 	h.owedGauge.Set(int64(owed))
 }
 
+func owedPartFollows(ctx context.Context, store *owedwakes.Store, report wakeReport, part int) bool {
+	// A read that fails answers that a later part may live, so the part stays.
+	_, revision, err := store.Get(ctx, owedWakePartKey(report, part+1))
+	return err != nil || revision != 0
+}
+
 func (h *legionHandoff) settleKey(ctx context.Context, store *owedwakes.Store, key string, every bool) {
 	value, revision, err := store.Get(ctx, key)
 	if err != nil {
@@ -634,8 +740,28 @@ func (h *legionHandoff) settleKey(ctx context.Context, store *owedwakes.Store, k
 
 func (h *legionHandoff) settleLanded(ctx context.Context, sessionID string) {
 	// The session's entry landed, so each of its wakes resolves now, whatever its own retry time.
-	if store := h.openOwedRecords(ctx); store != nil {
-		h.settleKey(ctx, store, owedWakeKey(wakeReport{Session: sessionID}), true)
+	store := h.openOwedRecords(ctx)
+	if store == nil {
+		return
+	}
+	var parts []owedRecord
+	for part := 0; ; part++ {
+		key := owedWakePartKey(wakeReport{Session: sessionID}, part)
+		value, revision, err := store.Get(ctx, key)
+		if err != nil {
+			h.logger.Warn("listener could not read the owed legion wakes of a session whose registry entry landed; their retries settle them",
+				slog.String("session", sessionID), slog.String("key", key), slog.String("error", err.Error()))
+			break
+		}
+		if revision == 0 {
+			h.scheduleOwed(key, nil)
+			break
+		}
+		parts = append(parts, owedRecord{key: key, value: value, revision: revision})
+	}
+	// From the last part back, so that each part that empties finds none after it and is deleted.
+	for _, part := range slices.Backward(parts) {
+		h.settleOwed(ctx, store, part.key, part.value, part.revision, true)
 	}
 }
 

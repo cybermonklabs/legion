@@ -93,6 +93,41 @@ func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 	return len(record.Wakes)
 }
 
+// owedPartBytes is the most bytes a part of a target's owed wakes takes while it holds more than one.
+const owedPartBytes = owedRecordBytes
+
+type owedPartRead struct {
+	wakes []owedWake
+	bytes int
+}
+
+func owedPartsOf(t *testing.T, h *legionHandoff, report wakeReport) []owedPartRead {
+	t.Helper()
+	var parts []owedPartRead
+	for part := 0; ; part++ {
+		value, revision, err := h.owedRecords().Get(testwait.Context(t), owedWakePartKey(report, part))
+		if err != nil {
+			t.Fatalf("read part %d of the owed wakes of %+v: %v", part, report, err)
+		}
+		if revision == 0 {
+			return parts
+		}
+		var record owedWakes
+		if err := json.Unmarshal(value, &record); err != nil {
+			t.Fatalf("decode part %d of the owed wakes of %+v: %v", part, report, err)
+		}
+		if record.Part != part {
+			t.Errorf("part %d of the owed wakes of %+v says it is part %d", part, report, record.Part)
+		}
+		parts = append(parts, owedPartRead{wakes: record.Wakes, bytes: len(value)})
+	}
+}
+
+func settleLandedSession(t *testing.T, h *legionHandoff, session string) {
+	t.Helper()
+	h.settleLanded(testwait.Context(t), session)
+}
+
 func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.bound() }
 
 func watchOwedWakeRetries(t *testing.T, h *legionHandoff) func() int64 {

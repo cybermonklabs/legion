@@ -992,6 +992,7 @@ go_test(
         "wake_key_test.go",
         "wake_owed_forged_test.go",
         "wake_owed_hooks_test.go",
+        "wake_owed_parts_test.go",
         "wake_owed_reads_test.go",
         "wake_owed_restart_test.go",
         "wake_owed_test.go",
