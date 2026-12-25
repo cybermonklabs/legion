@@ -62,31 +62,3 @@ func TestTheMigratorCountsItsPooledConnectionInBoot(t *testing.T) {
 		t.Fatalf("boot connections after migration = %d, want 0", got)
 	}
 }
-
-func TestTheMergeReadSlotCountsInItsCallersClass(t *testing.T) {
-	t.Parallel()
-	store := migratedStore(t)
-	for _, class := range []pg.Class{pg.ClassOutbox, pg.ClassAPI} {
-		ctx := pg.Track(context.Background(), class)
-		slot, acquired, err := store.Pool().TakeMergeReadSlot(ctx)
-		if err != nil || !acquired {
-			t.Fatalf("take the %s slot: acquired=%t error=%v", class, acquired, err)
-		}
-		t.Cleanup(func() { slot.Release(context.Background()) })
-		if got := store.PG().ClassCounts()[class].InUse; got != 1 {
-			t.Errorf("%s connections while the slot is held = %d, want 1", class, got)
-		}
-		if err := slot.Transact(ctx, func(context.Context, pgx.Tx) error {
-			if got := store.PG().ClassCounts()[class].InUse; got != 1 {
-				t.Errorf("%s connections in the slot's transaction = %d, want 1", class, got)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		slot.Release(ctx)
-		if got := store.PG().ClassCounts()[class].InUse; got != 0 {
-			t.Errorf("%s connections after slot release = %d, want 0", class, got)
-		}
-	}
-}

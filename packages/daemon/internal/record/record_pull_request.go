@@ -53,7 +53,6 @@ type PullRequest struct {
 	MergeReadFence     time.Time
 	ConflictingHead    string
 	ConflictRead       *ConflictRead
-	ForwardRead        *ForwardRead
 	ConflictNotice     *ConflictNoticeState
 	MergeSHA           string
 	MergedAt           time.Time

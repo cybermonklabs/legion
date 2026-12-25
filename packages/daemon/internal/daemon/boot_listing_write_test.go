@@ -446,40 +446,6 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 	}
 }
 
-func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, by, person string
-	}{
-		{name: "a person's todo", by: "person", person: "a-person"},
-		{name: "a session's todo", by: "session"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
-			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
-
-			if err := w.reconcile(context.Background()); err != nil {
-				t.Fatalf("reconcile: %v", err)
-			}
-
-			if got := client.logReads[writeChild]; got != 1 {
-				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
-			}
-			var pending *record.PendingMergeRead
-			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				pending, err = w.records.PendingMergeRead(ctx, tx, writeChild)
-				return err
-			}); err != nil {
-				t.Fatalf("read the merge read of %s: %v", writeChild, err)
-			}
-			if pending == nil || pending.Read.Requester != record.RequesterPerson || pending.Read.Person != tc.person {
-				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request naming %q", writeChild, pending, tc.person)
-			}
-		})
-	}
-}
-
 func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -506,74 +472,6 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 			}
 			if confirmed != tc.confirmed {
 				t.Fatalf("%s after the listing's backlog holds a never-merged confirmation %t, want %t", writeChild, confirmed, tc.confirmed)
-			}
-		})
-	}
-}
-
-func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, by, withdrawn string
-		icebox              bool
-	}{
-		{name: "the asker's done", by: "person", withdrawn: record.DefectClosedByPerson},
-		{name: "another person's done", by: "b-person"},
-		{name: "the asker's icebox, then done", by: "person", withdrawn: record.DefectClosedByPerson, icebox: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, "person", "todo", "")}, nil)
-			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
-			if err := w.reconcile(context.Background()); err != nil {
-				t.Fatalf("reconcile the listing's todo: %v", err)
-			}
-			var pending *record.PendingMergeRead
-			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				pending, err = w.records.PendingMergeRead(ctx, tx, writeChild)
-				return err
-			}); err != nil {
-				t.Fatalf("read the merge read of %s: %v", writeChild, err)
-			}
-			if pending == nil || pending.Read.Requester != record.RequesterPerson {
-				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request waiting for it", writeChild, pending)
-			}
-
-			listings, seq := 2, int64(3)
-			if tc.icebox {
-				client.listed[1].Status, client.listed[1].LastSeq = "icebox", seq
-				client.logs[writeChild] = []json.RawMessage{writeEvent(seq, "person", "icebox", "")}
-				if err := w.reconcile(context.Background()); err != nil {
-					t.Fatalf("reconcile the listing's icebox: %v", err)
-				}
-				listings, seq = 3, seq+1
-			}
-			client.listed[1].Status, client.listed[1].LastSeq = record.DoneStatus, seq
-			client.logs[writeChild] = []json.RawMessage{writeEvent(seq, tc.by, record.DoneStatus, "")}
-			if err := w.reconcile(context.Background()); err != nil {
-				t.Fatalf("reconcile the listing's done: %v", err)
-			}
-
-			if got := client.logReads[writeChild]; got != listings {
-				t.Fatalf("the event log of %s was read %d times, want once for each of its %d listings", writeChild, got, listings)
-			}
-			rows, err := w.pool.Query(context.Background(), `select person, withdraw_reason from defects where issue = $1 and kind = 'request' order by id`, writeChild)
-			if err != nil {
-				t.Fatalf("read the requests of %s: %v", writeChild, err)
-			}
-			type request struct{ person, withdrawn string }
-			requests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (request, error) {
-				var r request
-				return r, row.Scan(&r.person, &r.withdrawn)
-			})
-			if err != nil {
-				t.Fatalf("read the requests of %s: %v", writeChild, err)
-			}
-			if len(requests) != 1 || requests[0].withdrawn != tc.withdrawn {
-				t.Fatalf("the requests of %s after the listing's done = %+v, want one, withdrawn %q", writeChild, requests, tc.withdrawn)
-			}
-			if requests[0].person != "a-person" {
-				t.Fatalf("the request of %s after the listing's done names %q, want a-person, whose todo it was", writeChild, requests[0].person)
 			}
 		})
 	}

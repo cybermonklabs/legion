@@ -2422,14 +2422,6 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	return runner, noticeRowID(t, pool), controllerRoleTopic
 }
 
-func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)

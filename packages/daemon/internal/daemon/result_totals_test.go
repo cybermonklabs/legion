@@ -167,35 +167,6 @@ func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) ti
 	return at
 }
 
-func (r *doneByChecksRig) checksReadAtTheBound(clock *heldClock, held *issueRowsHold, after time.Time, result string, agents ...*stepClaimant) {
-	t := r.t
-	t.Helper()
-	if rows := r.unfinishedRows(record.OutboxKindCloseRead); rows == 0 {
-		t.Fatalf("the outbox holds no read of %s's checks once the DispatchResultChanged fact of result %s applied, want the read it asked for", r.key, result)
-	}
-	held.letThrough(record.OutboxKindCloseRead)
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) > 0 }) {
-		t.Fatalf("the read of %s's checks armed no bound of a read of its agents' calls on the held clock within %s, though they answer no read", r.key, stepRecordsWait)
-	}
-	var read int
-	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from close_reads where issue = $1 and read_at > $2", r.key, after).Scan(&read); err != nil {
-		t.Fatalf("read the close read of %s: %v", r.key, err)
-	}
-	if read != 0 {
-		t.Fatalf("the read of %s's checks applied while the bound of its read of the agents' calls stood armed, want it to wait for the bound", r.key)
-	}
-	clock.advance(streamDrainBound)
-	if fired := clock.fire(streamDrainBound); fired == 0 {
-		t.Fatalf("no bound of a read of the agents' calls was armed when the walk fired it")
-	}
-	r.awaitCloseRead(r.key, "the read that result "+result+" asked for", after, namesResult(doneByChecksCheck, result))
-	for _, c := range agents {
-		if empty := r.waitEmptyRead(c.token, "no answer within the bound"); empty.Waited != streamDrainBound {
-			t.Fatalf("the read of %s for the checks' read waited %s on the held clock, want exactly the bound, %s", c.token, empty.Waited, streamDrainBound)
-		}
-	}
-}
-
 func namesResult(check, result string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)

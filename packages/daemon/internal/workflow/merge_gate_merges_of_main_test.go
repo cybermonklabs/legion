@@ -58,19 +58,3 @@ func (f *mergesOfMainGate) signOff() {
 		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 	})
 }
-
-func (f *mergesOfMainGate) queuedForwardRead(id string) (record.ForwardMergeRead, bool) {
-	f.t.Helper()
-	var found record.ForwardMergeRead
-	queued := false
-	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindForwardMergeRead)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindForwardMergeRead, Issue: f.issue.Key, Payload: row.payload})
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		if read := payload.(record.ForwardMergeRead); read.Task == id {
-			found, queued = read, true
-		}
-	}
-	return found, queued
-}

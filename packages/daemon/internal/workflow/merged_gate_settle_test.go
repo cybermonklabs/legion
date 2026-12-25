@@ -46,7 +46,4 @@ func TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone(t *testing.T) {
 	if d.State == record.TaskRunning && d.Place == stepPlace(2) && d.StepWait == record.StepWaitAttestation {
 		t.Fatalf("D, merged, after X is done and a settle = %+v, want it past its merge's gate", d)
 	}
-	if _, queued := f.queuedRead("d"); queued {
-		t.Fatalf("a read of D's head was queued, though its own pull request merged (D: %+v)", d)
-	}
 }

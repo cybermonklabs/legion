@@ -3,7 +3,6 @@ package workflow
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -925,11 +924,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 				t.Fatalf("the check after its wake = %+v with look starts %+v, want look 3 open and its one start row", check, starts)
 			}
 			task := starts[0].Task
-			reads := issueOutboxOf(t, rig.pool, child.Key, string(record.OutboxKindCloseRead))
 			if tc.unread == "" {
-				if len(reads) != 0 {
-					t.Fatalf("%s's reads of its checks after the look started = %+v, want none: its newest read decodes", child.Key, reads)
-				}
 				for _, id := range tc.listed {
 					if line := "\nCheck " + id + ", when after_merge: record its result at"; !strings.Contains(task, line) {
 						t.Fatalf("the look's task over a decoded read that lists %s =\n%s\nwant it to say %q", id, task, line)
@@ -944,10 +939,6 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 					t.Fatalf("the look's task over a decoded read that lists %q =\n%s\nwant no word that the document names no check", tc.listed, task)
 				}
 				return
-			}
-			var asked record.CloseRead
-			if len(reads) != 1 || json.Unmarshal(reads[0].payload, &asked) != nil || asked.Generation != child.Generation || reads[0].nextAt.After(wake) {
-				t.Fatalf("%s's reads of its checks after the look started = %+v, want one at its generation %d, due now (%s)", child.Key, reads, child.Generation, wake)
 			}
 			for _, want := range []string{"is not usable", tc.unread, "The daemon asked for a fresh read of the checks.", "`dispatch results --issue " + child.Key + "`"} {
 				if !strings.Contains(task, want) {

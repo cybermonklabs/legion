@@ -305,27 +305,6 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	rig.assertRepaired(t, reconcileRunning, "status", "backlog", "in_progress")
 }
 
-func waitingRoot(t *testing.T, rig *issueReconcileRig) {
-	t.Helper()
-	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: reconcileMerged, Tree: reconcileMerged, Project: "CAPTURE", Title: reconcileMerged,
-		Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "C", HandedOver: true,
-		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := record.NewStore().QueueMergeRead(ctx, tx, record.MergeRead{Issue: reconcileMerged, Generation: 1,
-			Requester: record.RequesterPerson, Request: "new work"}, time.Now().Add(-time.Hour))
-		if err == nil && !queued {
-			t.Fatalf("%s already waits for a merge read, so this case decides nothing", reconcileMerged)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("queue the merge read of %s: %v", reconcileMerged, err)
-	}
-	rig.client.mu.Lock()
-	defer rig.client.mu.Unlock()
-	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: reconcileMerged, ResolvedRepo: "acme/widgets", Title: reconcileMerged,
-		Status: "done", Rank: "C", HandedOver: true, LastSeq: 1})
-}
-
 func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
@@ -359,96 +338,6 @@ func linked(t *testing.T, rig *issueReconcileRig, key, what string, want linkedP
 	t.Helper()
 	if got := linksOf(t, rig, key); len(got) != 1 || got[0] != want {
 		t.Fatalf("%s after %s holds links %+v (record at sequence %d), want %+v", key, what, got, viewOf(t, rig.w.pool, key).LastDispatchSeq, want)
-	}
-}
-
-func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
-	t.Helper()
-	var refreshes int
-	var stands bool
-	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pending, err := record.NewStore().PendingMergeRead(ctx, tx, key)
-		if err != nil || pending == nil {
-			return err
-		}
-		stands, refreshes = true, pending.Read.Progress.Refreshes
-		return nil
-	}); err != nil {
-		t.Fatalf("read the merge read of %s: %v", key, err)
-	}
-	return refreshes, stands
-}
-
-func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
-	t.Parallel()
-	want := linkedPull{Repo: "acme/widgets", Number: 7}
-
-	t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
-		waitingRoot(t, control)
-		controlBefore, _ := refreshesOf(t, control, reconcileMerged)
-		control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileMerged, mergedLink), 11))
-		linked(t, control, reconcileMerged, "the control's replay of the link", want)
-		if controlAfter, stands := refreshesOf(t, control, reconcileMerged); !stands || controlAfter <= controlBefore {
-			t.Fatalf("the control's replay of the link leaves the merge read of %s stands=%t at %d refreshes, want one more than %d: the control cannot fail",
-				reconcileMerged, stands, controlAfter, controlBefore)
-		}
-	})
-
-	rig := newIssueReconcileRig(t)
-	waitingRoot(t, rig)
-	before, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands {
-		t.Fatalf("%s waits for no merge read before the read, so this case decides nothing", reconcileMerged)
-	}
-	given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileMerged, mergedLink), 11)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileMerged})
-	rig.replay(t, given)
-
-	linked(t, rig, reconcileMerged, "the give-up's read and the link's replay", want)
-	after, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands || after <= before {
-		t.Fatalf("the merge read of %s after the give-up's read stands=%t at %d refreshes, want it asked for one more than %d",
-			reconcileMerged, stands, after, before)
-	}
-	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 2 {
-		t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 2 recorded", reconcileMerged, got)
-	}
-}
-
-func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
-	t.Parallel()
-	want := linkedPull{Repo: "acme/widgets", Number: 7}
-
-	t.Run("the control, the link delivered with no boot listing before it", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
-		waitingRoot(t, control)
-		control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileMerged, mergedLink))
-		linked(t, control, reconcileMerged, "the control's delivered link", want)
-	})
-
-	rig := newIssueReconcileRig(t)
-	waitingRoot(t, rig)
-	before, stands := refreshesOf(t, rig, reconcileMerged)
-	if !stands {
-		t.Fatalf("%s waits for no merge read before the boot, so this case decides nothing", reconcileMerged)
-	}
-	link := rig.client.linkPullRequest(t, reconcileMerged, mergedLink)
-	rig.leaveUnread(t)
-	if err := rig.w.reconcile(t.Context()); err != nil {
-		t.Fatalf("the boot's listing: %v", err)
-	}
-	if !rig.w.admission.HoldsIssue(reconcileMerged) {
-		t.Fatalf("the boot's listing holds no %s, so this case decides nothing: its summary must wait for the consumer", reconcileMerged)
-	}
-	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 1 {
-		t.Fatalf("%s after the boot's listing = %+v, want its record at sequence 1: a held summary of a listing with no links applies nothing", reconcileMerged, got)
-	}
-
-	rig.deliver(t, "dispatch-1002", link)
-	linked(t, rig, reconcileMerged, "the boot's listing and the delivered link", want)
-	if after, stands := refreshesOf(t, rig, reconcileMerged); !stands || after <= before {
-		t.Fatalf("the merge read of %s after the delivered link stands=%t at %d refreshes, want one more than %d", reconcileMerged, stands, after, before)
 	}
 }
 

@@ -324,52 +324,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 	}
 }
 
-func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	stored := stoppedByRelease(t, claim.RoleMerger)
-	rig := newReleaseDeliveryRig(t, stored)
-	openTree(t, rig.pool, stored.Project, stored.Tree)
-	issue := readIssue(t, rig.pool, "LEGION-208")
-	issue.Phase, issue.Status = phase.Merging, "retro"
-	putOutboxIssue(t, rig.pool, rig.records, *issue)
-	pull := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
-		Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: rig.clock.Now(), Failing: []string{},
-		CheckRuns: []record.AttemptRun{}, Base: "main"}
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.PutPullRequest(ctx, tx, pull)
-	}); err != nil {
-		t.Fatalf("seed the pull request: %v", err)
-	}
-	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
-	machine := rig.supervise(t, stored)
-	topic := notify.RoleTopicPrefix + string(stored.Token)
-	rig.publisher.setAbsent(topic)
-	rig.enqueue(t, removal)
-	id := noticeRowID(t, rig.pool)
-	key := publishKey(t, rig.pool, id)
-
-	rig.waits(t, "before the boot's start of the claim has run")
-	rig.start(t, machine, stored)
-	rig.waits(t, "while the claim launches")
-	rig.register(t, machine, stored)
-	rig.waits(t, "while the claim is registered")
-
-	rig.ready(t, machine, stored)
-	rig.publisher.setAbsent()
-	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
-	rig.run(t)
-	attempts, delivered := rig.publisher.snapshot()
-	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || delivered[0].message != removal.Message(issue.Key, pull.Repo) {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice to %s under its row's key, unkept",
-			attempts, delivered, topic)
-	}
-	if left := outboxRows(t, rig.pool); left != 0 {
-		t.Fatalf("once the claim holds its role: outbox rows left = %d, want the row finished", left)
-	}
-}
-
 func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {

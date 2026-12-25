@@ -359,7 +359,6 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 	var child seededChild
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
 		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
-	r.heldOutbox.hold(child.Key, record.OutboxKindCloseRead)
 	artifact := ""
 	if plan != nil {
 		artifact = plan(child.Key)
