@@ -56,8 +56,19 @@ case "${args[0]} ${args[1]:-}" in
       cp "$src" "$file"
       generation "$file"
       if [ -n "$sha" ]; then printf %s "$sha" >"$file.sha256"; else rm -f "$file.sha256"; fi
+      if [[ $dst = gs://*/run.json && -s $FAKE_GCS/artifact-download ]]; then
+        archive=$(<"$FAKE_GCS/artifact-download")
+        if [[ -e $archive || -L $archive ]]; then
+          printf 'present\n' >"$FAKE_GCS/archive-at-run-upload"
+        else
+          printf 'absent\n' >"$FAKE_GCS/archive-at-run-upload"
+        fi
+      fi
     else
       cp "$src" "$dst"
+      if [[ ${args[1]} = gs://*/artifacts.tar ]]; then
+        printf '%s\n' "$dst" >"$FAKE_GCS/artifact-download"
+      fi
     fi ;;
   'objects describe')
     file=$(path "${args[2]}")
@@ -107,6 +118,7 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     : >"$output/step-1.stderr.log"
     : >"$output/step-2.log"
     : >"$output/step-2.stderr.log"
+    printf 'worker artifact\n' >"$FAKE_GCS/pod/artifacts/result.txt"
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
     printf daemon-go-fake ;;
@@ -195,12 +207,17 @@ echo 3 >"$FAKE_GCS/counter"
 
 submit() {
   local name=$1 worker=$2 title=${3-t}
+  local -a tmpdir_env=(env "TMPDIR=$scratch/tmp")
+  case ${FIXTURE_TMPDIR:-valid} in
+    unset) tmpdir_env=(env -u TMPDIR) ;;
+    empty) tmpdir_env=(env TMPDIR=) ;;
+  esac
   shift 3 || shift $#
   jq -n --arg kube "$scratch/kubeconfig" --argjson worker "$worker" --argjson extra "${settings_extra:-null}" \
     '{bucket: "example-west", labelDomain: "example.test", managerKubeconfig: $kube, nodeSelector: {pool: "build"}, owner: "o", project: "p"}
       + (if $worker == null then {} else {worker: $worker} end) + ($extra // {})' >"$scratch/$name.json"
   status=0
-  "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
+  "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" "${tmpdir_env[@]}" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
     --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
 }
@@ -217,6 +234,26 @@ elsewhere = [k for k in list(job["metadata"].get("labels") or {}) + list(job["me
 print(json.dumps({"input": env["INPUT"], "output": env["OUTPUT"],
                   "cluster": annotations.get("example.test/cluster"), "elsewhere": elsewhere}))' "$1"
 }
+
+for tmpdir_state in unset empty; do
+  tmpdir_case=tmpdir-$tmpdir_state
+  case_home=$scratch/$tmpdir_case-home
+  case_gcs=$scratch/$tmpdir_case-gcs
+  mkdir "$case_home"
+  cp -a "$FAKE_GCS" "$case_gcs"
+  : >"$case_gcs/calls"
+  : >"$case_gcs/kubectl"
+  HOME="$case_home" FAKE_GCS="$case_gcs" FIXTURE_TMPDIR=$tmpdir_state submit "$tmpdir_case" null
+  expect "TMPDIR $tmpdir_state: the client refuses" "$status" 2
+  expect "TMPDIR $tmpdir_state: the client prints one line" "$(awk 'END { print NR }' "$scratch/$tmpdir_case.log")" 1
+  expect "TMPDIR $tmpdir_state: the refusal names TMPDIR" "$(grep -cw TMPDIR "$scratch/$tmpdir_case.log" || true)" 1
+  home_entry=$(find "$case_home" -mindepth 1 -maxdepth 1 -print -quit)
+  expect "TMPDIR $tmpdir_state: HOME stays empty" "$home_entry" ''
+  expect "TMPDIR $tmpdir_state: no gcloud calls" "$(wc -l <"$case_gcs/calls")" 0
+  expect "TMPDIR $tmpdir_state: no kubectl calls" "$(wc -l <"$case_gcs/kubectl")" 0
+  expect "TMPDIR $tmpdir_state: the output directory stays absent" \
+    "$(test ! -e "$scratch/$tmpdir_case" && test ! -L "$scratch/$tmpdir_case" && echo absent || echo present)" absent
+done
 
 render worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
 expect 'a worker: the client renders the Job' "$status" 0
@@ -272,8 +309,14 @@ render same-bucket '{"cluster": "worker-a", "bucket": "example-west"}'
 expect 'a worker on the settings bucket without an account: the client renders the Job' "$status" 0
 
 : >"$FAKE_GCS/calls"
+: >"$FAKE_GCS/artifact-download"
+: >"$FAKE_GCS/archive-at-run-upload"
 submit run-worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
 expect 'a worker run: the client reports a pass' "$status" 0
+expect 'a worker run: the extracted artifact keeps its bytes' \
+  "$(cmp -s "$FAKE_GCS/pod/artifacts/result.txt" "$scratch/run-worker/artifacts/result.txt" && echo matching || echo different)" matching
+archive_at_run_upload=$(<"$FAKE_GCS/archive-at-run-upload")
+expect 'a worker run: the downloaded archive is absent at run.json upload' "${archive_at_run_upload:-unobserved}" absent
 expect 'a worker run: the verdict' "$(grep -c '^VERDICT pass$' "$scratch/run-worker.log")" 1
 run_input=$(job_facts "$scratch/run-worker/job.yaml" | jq -r .input)
 expect 'a worker run: the pod finds its configuration in its bucket at the generation the Job names' \

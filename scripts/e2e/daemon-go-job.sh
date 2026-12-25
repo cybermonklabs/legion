@@ -8,6 +8,7 @@ gcloud_transfer_timeout=1200
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
 refuse() { echo "daemon-go-job: $*" >&2; exit 2; }
+[ -n "${TMPDIR:-}" ] || refuse 'set TMPDIR to a writable directory for temporary files'
 # shellcheck disable=SC2329 # run by retry
 daemon_go_gcloud() {
   local limit=$1
@@ -85,8 +86,8 @@ daemon_go_tools_tar() {
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
-mkdir -p "${TMPDIR:-$HOME/.cache}"
-work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
+mkdir -p -- "$TMPDIR"
+work=$(mktemp -d -- "$TMPDIR/daemon-go-job.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
@@ -307,7 +308,7 @@ daemon_go_shared() {
     fi
     if ! info=$(retry --snap daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
       [ -f "$file" ] || "$@" "$file" >&2 || return 1
-      sha=$(sha256sum "$file") || return 1
+      sha=$(sha256sum <"$file") || return 1
       sha=${sha%% *}
       [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
       retry --snap daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
@@ -497,11 +498,11 @@ if [ "$dry" = false ]; then
   fi
 fi
 patch_sha=none
-[ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
+[ -z "$patch" ] || patch_sha=$(sha256sum <"$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
 jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
-config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
+config_sha=$(sha256sum <"$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
 patch_gen=none tools_gen=none tools_sha=none config_gen=none
 daemon_go_pin_snapshot() {
@@ -532,7 +533,7 @@ if [ "$dry" = false ]; then
   { git -C "$root" rev-list --objects --filter=blob:none "$ref" "$main" --not "$anchor"
     git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
-  source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
+  source_sha=$(sha256sum <"$work/legion.pack" | cut -d ' ' -f1)
   retry --snap daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
   source_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
@@ -545,7 +546,7 @@ if [ "$dry" = false ]; then
     patch_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/change.patch" --format='value(generation)')
   fi
   daemon_go_tools_tar "$work/tools.tar"
-  tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
+  tools_sha=$(sha256sum <"$work/tools.tar" | cut -d ' ' -f1)
   retry --snap daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/tools.tar" --format='value(generation)')
   retry --snap daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
@@ -676,6 +677,7 @@ archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
 mkdir -p "$out/artifacts"
 tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
+rm -f -- "$work/artifacts.tar"
 state=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
 failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"

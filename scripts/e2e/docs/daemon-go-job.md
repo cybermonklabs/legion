@@ -73,6 +73,9 @@ The client reads the row from the tree the Job tests (`--ref` with `--patch`), f
 It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 
+Set `TMPDIR` to a writable scratch directory with room for the temporary files.
+The client requires it before a run starts.
+
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
@@ -86,7 +89,7 @@ The account is for a `worker.bucket` that the client's own account cannot write,
 Without `worker`, MultiKueue picks the worker, and the run's inputs and outputs are in `bucket`.
 
 ```sh
-scripts/e2e/daemon-go-job.sh --ref HEAD \
+TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
   --step 'packages/daemon:./internal/intake:TestAFreshConsumerStartsAtTheNextMessage' \
   --out /path/to/evidence
 ```
@@ -281,4 +284,5 @@ When the client started the create and holds no Job at exit, it looks for one by
 It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
+The client deletes the downloaded archive immediately after extracting it into the output directory.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.

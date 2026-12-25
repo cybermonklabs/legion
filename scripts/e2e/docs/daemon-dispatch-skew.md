@@ -32,7 +32,8 @@ Unless the caller sets that variable, the script downloads the build from the da
 
 ## A run in a build Job
 
-`--job`, which needs `--out`, runs the same tests through [`daemon-go-job.sh`](daemon-go-job.md), with `--race` and one `--step` for each count.
+`--job` requires `--out` and `TMPDIR`.
+It runs the same tests through [`daemon-go-job.sh`](daemon-go-job.md), with `--race` and one `--step` for each count.
 `--env LEGION_TEST_OMP=/opt/omp/bin/omp` names the Oh My Pi of the worker image, which is the build of that image's own `.omp-pin`.
 A Job runs named top-level tests.
 So the script turns a `--run` pattern into names with `go test -list` in a worktree of the daemon commit, and it refuses a pattern that holds `/`.
