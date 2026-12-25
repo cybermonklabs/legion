@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Issue lists accept `include=billing_owner_email`. Dispatch returns the issue assignee's email or,
+  for an unassigned issue, the project's default assignee's email. Private issues return null.
+  The field is available on current issue lists to callers who can read the issue.
+time: 2026-12-25T04:49:22Z
+custom:
+    Issue: INFRA-4518

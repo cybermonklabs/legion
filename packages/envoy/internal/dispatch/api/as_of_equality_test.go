@@ -1541,6 +1541,19 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 			}
 		})
 	}
+	t.Run("billing_owner_email", func(t *testing.T) {
+		const want = "include: billing owner is available only on a current issue list; send the request with no include"
+		request := httptest.NewRequestWithContext(asof.WithCut(t.Context(), cut), http.MethodGet, "/api/v2/issues", nil)
+		past := httptest.NewRecorder()
+		at := cut.Time()
+		filters := issueFiltersV2{Include: []string{"billing_owner_email"}, UpdatedFrom: &at, UpdatedTo: &at}
+		served.answerIssueListV2(past, request, nil, nil, filters)
+		refusal := decodeBody[refusalAnswer](t, past)
+		if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != want {
+			t.Errorf("billing owner at the cut: status=%d body=%s, want 400 %s with %q",
+				past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, want)
+		}
+	})
 }
 
 // TestAPastTimeThreadListRefusesAPageOfThreads: the three issue thread lists answer a page of
