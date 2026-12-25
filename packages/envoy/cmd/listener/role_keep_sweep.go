@@ -130,7 +130,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if sweep.through == 0 || listBelowFloor {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
-		fresh, ended, err = walkKeptCopies(ctx, cfg, sweep.through+1, end, keptWalkFarHop(end, floor))
+		fresh, ended, err = walkKeptCopies(ctx, cfg, floor, sweep.through+1, end, keptWalkFarHop(end, floor))
 	}
 	cfg.roleKeptSweepWalked.Add(int64(fresh.copies))
 	walked = err == nil
@@ -616,13 +616,13 @@ func keptWalkFarHop(end uint64, floor streamfloor.Floor) uint64 {
 }
 
 // walkKeptCopies reads every kept message from from through last by the kept prefix's wildcard
-// filter, and reports whether it ended early. A hop loads every block from its start to the next
-// kept message under the stream's read lock, so it is paced by what it cost, not by count: a hop
-// answered within far sequences of its start loaded little, and the next goes on at once; one
-// that jumped further makes the next wait its turn on the listener's pacer (keptReadPacer); one
-// that took over roleKeepSlowRead ends the walk at its answer and holds the pacer for
-// roleKeepReadSpacingMax, and the walk has read every kept message through walk.read.seq.
-func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, last, far uint64) (keptCopyWalk, bool, error) {
+// filter, through the floored reader, and reports whether it ended early. A hop loads every block
+// from its start to the next kept message under the stream's read lock, so it is paced by what it
+// cost, not by count: a hop answered within far sequences of its start loaded little, and the next
+// goes on at once; one that jumped further makes the next wait its turn on the listener's pacer
+// (keptReadPacer); one that took over roleKeepSlowRead ends the walk at its answer and holds the
+// pacer for roleKeepReadSpacingMax, and the walk has read every kept message through walk.read.seq.
+func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, floor streamfloor.Floor, from, last, far uint64) (keptCopyWalk, bool, error) {
 	var walk keptCopyWalk
 	if last == 0 || last < from || from == 0 {
 		return walk, false, nil
@@ -636,7 +636,7 @@ func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from
 			}
 		}
 		began := time.Now()
-		stored, err := cfg.client.NextStoredMessage(ctx, filter, next)
+		stored, err := cfg.client.NextStoredMessageAbove(ctx, floor, filter, next)
 		took := time.Since(began)
 		if err == nil && stored.Sequence > last {
 			break

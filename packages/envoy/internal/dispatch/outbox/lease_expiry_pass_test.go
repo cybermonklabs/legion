@@ -89,16 +89,6 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (_ bus.StoredMessage, err error) {
-	if subject == g.subject && g.gate.takes() {
-		defer func() { g.gate.ended <- err }()
-		if err := g.gate.wait(ctx); err != nil {
-			return bus.StoredMessage{}, err
-		}
-	}
-	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
-}
-
 func (g gatedLanes) NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (_ bus.StoredMessage, err error) {
 	if subject == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()

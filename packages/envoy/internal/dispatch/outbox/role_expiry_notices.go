@@ -70,14 +70,14 @@ func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, reader keptNot
 	if !proceed {
 		return false, failed
 	}
-	if stream.floored && after+1 < stream.floor {
+	if !stream.floor.Admits(after + 1) {
 		if err := reader.passUnread(ctx, deps, instance, *stream, after); err != nil {
 			return false, reader.failed(ctx, err, "pass a stretch of the "+reader.notices+" unread", after)
 		}
-		after = stream.floor - 1
+		after = stream.floor.Seq - 1
 	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, reader.filter, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessageAbove(ctx, stream.floor, reader.filter, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			if stream.last <= after {
 				return false, false
@@ -123,7 +123,7 @@ func (reader keptNoticeReader) failed(ctx context.Context, err error, what strin
 // event while it runs, so it reads no subject's own messages, and a role whose notices all lie
 // outside the stretch is told it may have missed one.
 func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instance uuid.UUID, stream keptStreamRead, after uint64) error {
-	from, through := after+1, stream.floor-1
+	from, through := after+1, stream.floor.Seq-1
 	subjects, err := deps.KeptLanes.StoredSubjects(ctx, stream.id, stream.last, reader.filter)
 	if err != nil {
 		return fmt.Errorf("list the subjects of the %s: %w", reader.notices, err)
@@ -157,7 +157,7 @@ func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instan
 	}
 	deps.KeptNoticesUnread.Inc([2]string{"reader", reader.name})
 	slog.Warn("dispatch outbox: passed a stretch of the stream unread for the "+reader.notices+", since it lies below the read floor; each role whose notices it may hold is told",
-		"from", from, "through", through, "floor", stream.floor, "roles", held)
+		"from", from, "through", through, "floor", stream.floor.Seq, "roles", held)
 	return nil
 }
 
@@ -272,8 +272,7 @@ type keptStreamRead struct {
 	first   uint64
 	last    uint64
 	lastAt  time.Time
-	floor   uint64
-	floored bool
+	floor   streamfloor.Floor
 	at      time.Time
 	checked map[string]time.Time
 }
@@ -290,11 +289,11 @@ func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) err
 	if err != nil {
 		return err
 	}
-	floor, _, floored, err := deps.KeptLanes.ReadFloor(ctx, cmp.Or(deps.keptFloorAge, streamfloor.Window), cmp.Or(deps.keptFloorBytes, streamfloor.Bytes))
+	floor, err := deps.KeptLanes.ReadFloorNow(ctx, streamfloor.Bounds{Window: cmp.Or(deps.keptFloorAge, streamfloor.Window), Bytes: cmp.Or(deps.keptFloorBytes, streamfloor.Bytes)})
 	if err != nil {
 		return err
 	}
-	*r = keptStreamRead{id: id, first: first, last: last, lastAt: lastAt, floor: floor, floored: floored, at: time.Now(), checked: map[string]time.Time{}}
+	*r = keptStreamRead{id: id, first: first, last: last, lastAt: lastAt, floor: floor, at: time.Now(), checked: map[string]time.Time{}}
 	return nil
 }
 
@@ -512,17 +511,15 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d another copy than event %s's under dedupe key %s (event %q, source %q, dedupe key %q)",
 			notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
 	}
-	first, err := reader.NextStoredMessage(ctx, ">", 1)
+	_, first, last, _, err := reader.StreamEnd(ctx)
 	switch {
-	case errors.Is(err, natsgo.ErrMsgNotFound):
-		return "", nil
-	case err != nil:
+	case err != nil && !errors.Is(err, bus.ErrNoStreamID):
 		return "", fmt.Errorf("read the first message the stream holds: %w", err)
-	case notice.Sequence < first.Sequence:
+	case last == 0 || notice.Sequence < first:
 		return "", nil
 	}
 	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's was dropped there",
-		notice.Role, notice.Sequence, first.Sequence), nil
+		notice.Role, notice.Sequence, first), nil
 }
 
 type laneCopyState int
@@ -541,8 +538,8 @@ type laneCopy struct {
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
-	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
+	stored, err := reader.StoredMessageAt(ctx, seq)
+	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && (stored.Sequence != seq || stored.Subject != bus.KeptRoleSubject(role)) {
 		return laneCopy{state: laneCopyNone}, nil
 	}
 	if err != nil {

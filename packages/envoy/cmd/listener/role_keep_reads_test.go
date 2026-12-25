@@ -28,7 +28,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if err != nil {
 		t.Fatalf("store the copy on role %s's kept lane: %v", role, err)
 	}
-	stored, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), ack.Sequence)
+	stored, err := harness.client.StoredMessageAt(ctx, ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the copy back at sequence %d: %v (read sequence %d)", ack.Sequence, err, stored.Sequence)
 	}

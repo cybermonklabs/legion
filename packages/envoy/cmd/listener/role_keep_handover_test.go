@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -504,7 +505,7 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 		t.Fatalf("keep the copy of the role no session claims; the listener log says why:\n%s", harness.logs.String())
 	}
 	ctx := testwait.Context(t)
-	first, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+	first, err := bustest.NextStored(ctx, harness.client, bus.KeptRoleSubject(role), 1)
 	if err != nil {
 		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)
 	}

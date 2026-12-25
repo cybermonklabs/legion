@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -294,7 +295,7 @@ func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches fu
 	t.Helper()
 	count := 0
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(testwait.Context(t), subject, next)
+		stored, err := bustest.NextStored(testwait.Context(t), rig.harness.client, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return count
 		}

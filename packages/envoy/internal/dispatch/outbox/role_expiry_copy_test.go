@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -23,7 +24,7 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	firstCopy, secondCopy := newestCopyOf(t, rig, role, first.ID), newestCopyOf(t, rig, role, second.ID)
-	published, err := rig.client.NextStoredMessage(ctx, "notifications.dispatch.>", 1)
+	published, err := bustest.NextStored(ctx, rig.client, "notifications.dispatch.>", 1)
 	if err != nil {
 		t.Fatalf("read the issue topic message the scan published: %v", err)
 	}

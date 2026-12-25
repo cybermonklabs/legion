@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,7 +100,7 @@ func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	waiting := keepUnended(t, client, role)
 
 	t.Run("control: a read of the lane from the copy its cursor passed walks the closed blocks", func(t *testing.T) {
-		stored, err := client.NextStoredMessage(ctx, lane.subject(), handled+1)
+		stored, err := bustest.NextStored(ctx, client, lane.subject(), handled+1)
 		if err == nil && stored.Sequence == waiting {
 			t.Fatalf("the read from %d found the copy at %d past %d closed blocks: the blocks are not the ones the walk loads", handled+1, waiting, len(blocks)-2)
 		}

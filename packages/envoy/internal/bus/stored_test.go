@@ -14,9 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
-func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
+func TestNextStoredMessageAboveReadsByFilterAfterASequence(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
@@ -36,8 +37,12 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	publish("notifications.agent.ses_a", `{"n":2}`)
 	third := publish("notifications.dispatch.issue.KEY-1.ask.answered", `{"n":3}`)
 	ctx := testwait.Context(t)
+	floor, err := client.ReadFloorNow(ctx, streamfloor.Default())
+	if err != nil {
+		t.Fatalf("read the floor: %v", err)
+	}
 
-	stored, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", 2)
+	stored, err := client.NextStoredMessageAbove(ctx, floor, "notifications.dispatch.issue.KEY-1.>", 2)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -48,14 +53,14 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 		t.Fatalf("stored time %s is not when it was stored", stored.Time)
 	}
 
-	if _, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", third+1); !errors.Is(err, nats.ErrMsgNotFound) {
+	if _, err := client.NextStoredMessageAbove(ctx, floor, "notifications.dispatch.issue.KEY-1.>", third+1); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("read past the last message = %v, want nats.ErrMsgNotFound", err)
 	}
 
 	if err := js.DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	if _, err := client.NextStoredMessage(ctx, "notifications.agent.ses_a", 1); !errors.Is(err, nats.ErrStreamNotFound) {
+	if _, err := client.NextStoredMessageAbove(ctx, floor, "notifications.agent.ses_a", 1); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("read without the stream = %v, want nats.ErrStreamNotFound", err)
 	}
 }

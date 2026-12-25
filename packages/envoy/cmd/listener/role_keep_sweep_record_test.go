@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -405,7 +406,7 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 				t.Fatalf("read the stuck copy at %d: %+v, %v; want it, from the last block, which is not closed", held.sequence, stored, err)
 			}
 		}
-		if stored, err := client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", before+1); err == nil {
+		if stored, err := bustest.NextStored(ctx, client, bus.KeptTopicPrefix+">", before+1); err == nil {
 			t.Fatalf("the read of %s> from %d answered %d, want it to fail on a closed block or answer no message there", bus.KeptTopicPrefix, before+1, stored.Sequence)
 		}
 	})
@@ -486,7 +487,7 @@ func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsSt
 			time.Sleep(floorAge + time.Second)
 			stuck := rig.keep(role, listenerCopy(role, sender, "a copy no drain ended, kept long after the lane's acknowledged copy"))
 
-			if stored, err := client.NextStoredMessage(ctx, lane.subject(), acked+1); err == nil {
+			if stored, err := bustest.NextStored(ctx, client, lane.subject(), acked+1); err == nil {
 				t.Fatalf("control: the read of role %s's lane from %d answered %d, want it to fail on a closed block", role, acked+1, stored.Sequence)
 			}
 

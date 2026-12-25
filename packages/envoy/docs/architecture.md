@@ -1559,7 +1559,7 @@ the listener's last write. A listener's first pass takes that record when the st
 record's identity and still holds at its `through` the message the record names, with its store
 time; with no usable record it lists the kept lanes from the stream's per-subject index (a
 filtered `STREAM.INFO`, which loads no block) and holds each as an unseen stretch, and so does a
-pass whose start lies below the read floor (`bus.Client.ReadFloor`, the later of the stream's
+pass whose start lies below the read floor (`streamfloor`, the later of the stream's
 newest 4 h and newest 300 MB), which logs `skipped_walk_below_floor`. A pass that reads another
 stream identity, sequences that went back, or a `through` the stream no longer holds starts again
 the same way. Each pass then spends at most 300 paced reads on the open stretches: an unseen
@@ -2257,7 +2257,7 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 (`notifications.envoy.kept.given-up.<role>`) the same way. Each read has its cursor, in
 `outbox_kept_expiry_cursor` and `outbox_kept_given_up_cursor`, which names the stream it counts in
 by the stream's identity (`bus.StreamIDMetadataKey`); the outbox reads that identity, the stream's
-last sequence and the read floor (`bus.Client.ReadFloor`, the later of the stream's newest 4 h
+last sequence and the read floor (`bus.Client.ReadFloorNow`, the later of the stream's newest 4 h
 and newest 300 MB) at most every 30 seconds. A stream created again numbers its notices below a
 cursor of the one before it, so the outbox sets such a cursor back to the new stream's start,
 with one Error line, and reads its notices from the first. No read starts below the read floor,
