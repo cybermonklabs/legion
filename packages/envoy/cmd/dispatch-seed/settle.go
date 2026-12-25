@@ -122,9 +122,7 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
-	if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, searchItemsOwed).Scan(&total)
-	}); err != nil {
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
 		return fmt.Errorf("count the items owed a search table row: %w", err)
 	}
 	started := time.Now()
@@ -252,9 +250,6 @@ func (r *seedRun) vacuum(ctx context.Context) error {
 		defer cancel()
 		_ = connection.Close(closeCtx)
 	}()
-	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
-		return err
-	}
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

@@ -87,7 +87,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 		}); err != nil {
 		return err
 	}
-	if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
 		for _, setting := range hnswBuildSettings {
 			if _, err := tx.Exec(ctx, setting); err != nil {
 				return err

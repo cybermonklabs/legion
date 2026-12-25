@@ -379,27 +379,25 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 }
 
 func (r *seedRun) settleEventCounters(ctx context.Context) error {
-	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		for _, statement := range []string{
-			`update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
-			   from (select distinct on (issue_key) issue_key, seq, created_at
-			           from events where issue_key is not null
-			          order by issue_key, seq desc) e
-			  where e.issue_key = i.key`,
-			`update artifacts a set last_seq = coalesce(e.top, 0)
-			   from (select artifact_id, max(seq) as top from events where artifact_id is not null group by artifact_id) e
-			  where e.artifact_id = a.id`,
-			`update projects p set last_seq = coalesce(e.top, 0)
-			   from (select project_key, max(seq) as top from events where project_key is not null group by project_key) e
-			  where e.project_key = p.key`,
-			`update projects p set next_number = coalesce(i.top, 0) + 1
-			   from (select project_key, max(number) as top from issues group by project_key) i
-			  where i.project_key = p.key`,
-		} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return err
-			}
+	for _, statement := range []string{
+		`update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
+		   from (select distinct on (issue_key) issue_key, seq, created_at
+		           from events where issue_key is not null
+		          order by issue_key, seq desc) e
+		  where e.issue_key = i.key`,
+		`update artifacts a set last_seq = coalesce(e.top, 0)
+		   from (select artifact_id, max(seq) as top from events where artifact_id is not null group by artifact_id) e
+		  where e.artifact_id = a.id`,
+		`update projects p set last_seq = coalesce(e.top, 0)
+		   from (select project_key, max(seq) as top from events where project_key is not null group by project_key) e
+		  where e.project_key = p.key`,
+		`update projects p set next_number = coalesce(i.top, 0) + 1
+		   from (select project_key, max(number) as top from issues group by project_key) i
+		  where i.project_key = p.key`,
+	} {
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
