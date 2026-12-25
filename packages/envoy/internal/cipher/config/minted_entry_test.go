@@ -146,6 +146,11 @@ func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 	if err := ProxyMintedRules(proxyrules.Rules{Names: []proxyrules.Binding{defaultHeader}}, upstream); err != nil {
 		t.Fatalf("the block with the default header: %v", err)
 	}
+	exact := mintedEntry("FIRST_TOKEN")
+	exact.Inline.Allow = []proxyrules.Allow{{Method: "GET", PathExact: "/", QueryExact: proxyrules.NewExactQuery("")}}
+	if err := ProxyMintedRules(proxyrules.Rules{Names: []proxyrules.Binding{exact}}, upstream); err != nil {
+		t.Fatalf("the block with one exact path and an empty query: %v", err)
+	}
 	beside := plainRules()
 	beside.Names = append(beside.Names, two().Names...)
 	if err := ProxyMintedRules(beside, upstream); err != nil {
