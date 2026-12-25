@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The line that testwait's watchdog prints 2 s past the end of `bazel/sh/deadline.sh`'s budget says
+  what holds inside `m.Run`: go test's alarm, which `testwait.Run` sets to fire by that end, would
+  have panicked the binary first and named the running tests, so the binary is outside `m.Run`, in a
+  TestMain's setup before `testwait.Run` or its teardown after `m.Run`.
+time: 2026-12-25T07:50:03Z
+custom:
+    Issue: INFRA-8091
