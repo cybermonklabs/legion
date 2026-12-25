@@ -227,18 +227,12 @@ func TestAHandedOverChildCarriesItsPhaseAndPullRequest(t *testing.T) {
 					t.Fatalf("handed-over root = %#v, %v; want generation 2", handedRoot, err)
 				}
 			})
-			startsAt := tc.resumes
-			if tc.role == claim.RoleArchitect {
-				startsAt = ""
+			if starts := phaseStarts(t, pool, child, claim.RoleArchitect, ""); starts != 1 {
+				t.Fatalf("architect starts for a child carried in %s = %d, want one: the hand-over starts the architect, whose task names the phase", tc.resumes, starts)
 			}
-			if starts := phaseStarts(t, pool, child, tc.role, startsAt); starts != 1 {
-				t.Fatalf("starts of %s at %q = %d, want one", tc.role, startsAt, starts)
-			}
-			if tc.role == claim.RoleArchitect {
-				for _, worker := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-					if starts := phaseStarts(t, pool, child, worker, tc.resumes); starts != 0 {
-						t.Fatalf("the %s was started %d times for a child carried in accepting, want nobody but the architect", worker, starts)
-					}
+			for _, worker := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+				if starts := phaseStarts(t, pool, child, worker, tc.resumes); starts != 0 {
+					t.Fatalf("the %s was started %d times for a child carried in %s, want nobody but the architect", worker, starts, tc.resumes)
 				}
 			}
 			if tc.reviewed != "" {
