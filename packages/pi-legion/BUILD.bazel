@@ -520,8 +520,3 @@ exports_files(
     ["scripts/forward-count/control-readings.jsonl"],
     visibility = ["//scripts:__pkg__"],
 )
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

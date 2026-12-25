@@ -270,10 +270,7 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

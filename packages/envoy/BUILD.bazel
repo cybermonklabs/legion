@@ -552,9 +552,3 @@ go_srcs(
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
 )
-
-# keep
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)
