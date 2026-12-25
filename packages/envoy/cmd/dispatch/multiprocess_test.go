@@ -4251,18 +4251,22 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	}()
 	testwait.Receive(t, "the announcer to start publishing", publisher.entered)
 
+	type identity struct {
+		Pod    string `json:"pod"`
+		Commit string `json:"commit"`
+	}
 	type display struct {
-		Rows []struct {
-			Pod    string `json:"pod"`
-			Commit string `json:"commit"`
-		} `json:"fleet_pods"`
-		Age *int64 `json:"fleet_pods_age_ms"`
+		Rows []identity `json:"fleet_pods"`
+		Age  *int64     `json:"fleet_pods_age_ms"`
 	}
 	handler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
-	read := func() display {
-		t.Helper()
+	request := func() *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
+		return recorder
+	}
+	decode := func(recorder *httptest.ResponseRecorder) display {
+		t.Helper()
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET /healthz answered %d: %s", recorder.Code, recorder.Body)
 		}
@@ -4274,20 +4278,13 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	}
 	check := func(response display, second *processes.Registration) {
 		t.Helper()
-		for _, want := range []struct {
-			id, commit string
-		}{{a.ID, fleetBuildC1}, {second.ID, fleetBuildC2}} {
-			if len(response.Rows) != 2 || !slices.ContainsFunc(response.Rows, func(row struct {
-				Pod    string `json:"pod"`
-				Commit string `json:"commit"`
-			}) bool {
-				return row.Pod == want.id && row.Commit == want.commit
-			}) {
-				t.Fatalf("GET /healthz listed %+v, want only registrations %s and %s", response.Rows, a.ID, second.ID)
-			}
+		wantA := identity{a.ID, fleetBuildC1}
+		wantSecond := identity{second.ID, fleetBuildC2}
+		if len(response.Rows) != 2 || !slices.Contains(response.Rows, wantA) || !slices.Contains(response.Rows, wantSecond) {
+			t.Fatalf("GET /healthz listed %+v, want only registrations %s and %s", response.Rows, a.ID, second.ID)
 		}
 	}
-	check(read(), b)
+	check(decode(request()), b)
 	started := time.Now()
 	// Delete the old registration without letting a notification refresh A's view.
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, b.ID); err != nil {
@@ -4298,7 +4295,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if err != nil || len(live) != 2 || !slices.ContainsFunc(live, func(p processes.Process) bool { return p.ID == c.ID }) {
 		t.Fatalf("after replacement the registry holds %+v (%v), want A and C", live, err)
 	}
-	response := read()
+	response := decode(request())
 	if elapsed := time.Since(started); elapsed >= processes.HeartbeatInterval {
 		t.Fatalf("the replacement and next read took %s, need less than a heartbeat for this control", elapsed)
 	}
@@ -4306,6 +4303,44 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if response.Age == nil || *response.Age < 0 || time.Duration(*response.Age)*time.Millisecond >= time.Since(started) {
 		t.Fatalf("the replacement response has roster age %v, want a nonnegative age from this read", response.Age)
 	}
+	t.Logf("first roster after replacing %s with %s: %+v, age %d ms", b.ID, c.ID, response.Rows, *response.Age)
+
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- request() }()
+	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the health roster query to wait on the registry lock", func() bool {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where relation = 'server_processes'::regclass and mode = 'AccessShareLock' and not granted
+				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	const minimumAge = 50 * time.Millisecond
+	timer := time.NewTimer(minimumAge)
+	defer timer.Stop()
+	select {
+	case <-answer:
+		t.Fatal("health returned a roster without reading the locked registry")
+	case <-timer.C:
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	delayed := decode(testwait.Receive(t, "the roster reply after the registry lock clears", answer))
+	check(delayed, c)
+	if delayed.Age == nil || *delayed.Age < minimumAge.Milliseconds() {
+		t.Fatalf("the delayed roster has age %v, want at least %s", delayed.Age, minimumAge)
+	}
+	t.Logf("roster age after a deliberately held registry read: %d ms", *delayed.Age)
 }
 
 func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
