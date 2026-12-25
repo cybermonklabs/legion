@@ -34,28 +34,34 @@ type ImportedOccurrence struct {
 }
 
 // ImportEvidence is the canonical import evidence that the role service's import driver supplies for one
-// role and one original event: the stable (role, event id) and every source occurrence that its
-// scan through the move's boundary found, derived forwards included.
+// role and one original event: the stable (role, event id), the origin subject that the original
+// carries in its Envoy-Origin-Subject header ("" where it carries none), and every source
+// occurrence that its scan through the move's boundary found, derived forwards included.
 type ImportEvidence struct {
-	Role        string
-	EventID     string
-	Occurrences []ImportedOccurrence
+	Role          string
+	EventID       string
+	OriginSubject string
+	Occurrences   []ImportedOccurrence
 }
 
 // ImportDecision is an import's decision for one role and event: its group, the group's key in
-// the generation, and the anchor of the target's deadline, the earliest retained occurrence. The
-// anchor is no proof of the historical first: a restored store can lack an earlier occurrence.
+// the generation, the anchor of the target's deadline, the earliest retained occurrence, and the
+// origin subject that the imported record keeps and its canonical copy's digest covers. The anchor
+// is no proof of the historical first: a restored store can lack an earlier occurrence.
 type ImportDecision struct {
-	Group    ImportGroup
-	GroupKey string
-	Anchor   ImportAnchor
+	Group         ImportGroup
+	GroupKey      string
+	Anchor        ImportAnchor
+	OriginSubject string
 }
 
 // DecideImport checks the canonical import evidence and binds its group to target, the canonical
-// copy of the earliest retained occurrence. It refuses a missing or unusable identity, occurrences
-// that disagree on an immutable field, and an occurrence with no stored time. The group keeps every
-// occurrence as the evidence gives it; its deadline is the earliest retained occurrence's stored
-// time plus CopyWindow, never the import's time; and its recorded outcome is stored.
+// copy of the earliest retained occurrence. It refuses a missing or unusable identity or origin
+// subject, occurrences that disagree on an immutable field, and an occurrence with no stored time.
+// The group keeps every occurrence as the evidence gives it; its deadline is the earliest retained
+// occurrence's stored time plus CopyWindow, never the import's time; and its recorded outcome is
+// stored. The imported record's origin subject is the original's where it carries one, and
+// otherwise the subject on which the earliest retained occurrence was published.
 func DecideImport(generation uint64, evidence ImportEvidence, target StoredCopy) (ImportDecision, error) {
 	if !isRoleKeyToken(evidence.Role) || !isRecordText(evidence.EventID) || len(evidence.Occurrences) == 0 {
 		return ImportDecision{}, fmt.Errorf("%w: role %q, event id %q, %d occurrences", ErrUnusableIdentity, evidence.Role, evidence.EventID, len(evidence.Occurrences))
@@ -92,26 +98,34 @@ func DecideImport(generation uint64, evidence ImportEvidence, target StoredCopy)
 	if _, err := EncodeImportGroup(key, group); err != nil {
 		return ImportDecision{}, err
 	}
-	return ImportDecision{Group: group, GroupKey: key, Anchor: ImportAnchor{StreamID: earliest.StreamID, Sequence: earliest.Sequence, StoredAt: earliest.StoredAt}}, nil
+	origin := evidence.OriginSubject
+	if origin == "" {
+		origin = earliest.Subject
+	}
+	if !isOriginSubject(origin) {
+		return ImportDecision{}, fmt.Errorf("%w: %q is no origin subject", ErrUnusableIdentity, origin)
+	}
+	return ImportDecision{Group: group, GroupKey: key, Anchor: ImportAnchor{StreamID: earliest.StreamID, Sequence: earliest.Sequence, StoredAt: earliest.StoredAt}, OriginSubject: origin}, nil
 }
 
 // ImportedRecord returns record, the canonical target's SEND record that the import driver built
 // from the earliest retained occurrence's envelope, as the import stores it: stored at the group's
-// target, anchored at the earliest retained occurrence, with no verified sending caller and with
-// read_state unknown, since no lease saw the message read or unread before the import. The target
-// starts unread: no handled position of the first lease passes it.
+// target, anchored at the earliest retained occurrence, with the decision's origin subject, with no
+// verified sending caller and with read_state unknown, since no lease saw the message read or
+// unread before the import. The target starts unread: no handled position of the first lease
+// passes it.
 func (d ImportDecision) ImportedRecord(record SendRecord) SendRecord {
 	target, anchor := d.Group.Target, d.Anchor
-	record.State, record.Message, record.Answer = SendStored, "", nil
+	record.State, record.Message, record.Answer, record.OriginSubject = SendStored, "", nil, d.OriginSubject
 	record.Copy, record.Anchor, record.Caller, record.ReadUnknown = &target, &anchor, nil, true
 	return record
 }
 
 // Batch is the move's import of the group and of its canonical target's SEND record, stored at
-// key, the record's admission key in the group's generation that the import driver supplies: one
-// ordinary atomic batch that creates the group, the target's index key and the record that
-// ImportedRecord makes of record, each only where its key holds no value. Like every write of the
-// move before its commit, the imported record has no effect until the commit.
+// key, the record's id-alone admission key, of ImportedKeyHash of its publication id, in the
+// group's generation: one ordinary atomic batch that creates the group, the target's index key and
+// the record that ImportedRecord makes of record, each only where its key holds no value. Like
+// every write of the move before its commit, the imported record has no effect until the commit.
 func (d ImportDecision) Batch(key string, record SendRecord) (Batch, error) {
 	group, err := keyOf(KindImportGroup, d.GroupKey)
 	if err != nil {

@@ -42,7 +42,7 @@ func clProjects() map[string]rolelease.ProjectState {
 		clOther: {
 			Handled: 7, Floor: 9, StreamID: leaseStream, ExposedThrough: 12, UncertainThrough: 3,
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-10", StreamID: leaseStream, Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
+				PublicationID: "pub-10", StreamID: leaseStream, Subject: leaseMailbox(clOther, "reviewer"), Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
 			}},
 		},
 	}

@@ -3,8 +3,8 @@
   "valid": [
     {
       "name": "control",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"control\",\"executor\":\"conn-17\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"kind\":\"control\",\"executor\":\"conn-17\"}"
     },
     {
       "name": "renewal",
@@ -24,84 +24,89 @@
     {
       "name": "clearing_reset",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\"}"
+      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\",\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\"}"
+    },
+    {
+      "name": "clearing_reset-of-a-renewal",
+      "key": "ctl.3.INFRA.reviewer.efefefefefefefefefefefefefefefef",
+      "value": "{\"id\":\"efefefefefefefefefefefefefefefef\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\",\"clears\":\"11111111111111111111111111111111\"}"
     }
   ],
   "malformed": [
     {
       "name": "no-executor",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"control\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"kind\":\"control\"}"
     },
     {
       "name": "no-kind",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\"}"
     },
     {
       "name": "no-id",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
       "value": "{\"executor\":\"conn-17\",\"kind\":\"control\"}"
     },
     {
       "name": "unknown-kind",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"release\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"release\"}"
     },
     {
       "name": "id-differs-from-key",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "caller-id-63",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee0\",\"kind\":\"control\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9\",\"kind\":\"control\"}"
     },
     {
       "name": "caller-id-65",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee000\",\"kind\":\"control\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b0\",\"kind\":\"control\"}"
     },
     {
       "name": "caller-id-uppercase",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00\",\"kind\":\"control\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"25584BC2D160D154A9E76B9E4F6A34B298059B75486D77C984C248C257A1FE9B\",\"kind\":\"control\"}"
     },
     {
       "name": "caller-id-non-hex",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee0g\",\"kind\":\"control\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9g\",\"kind\":\"control\"}"
     },
     {
       "name": "caller-id-32",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
       "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"control\"}"
     },
     {
       "name": "reset-id-31",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababa\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababa\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "reset-id-33",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"ababababababababababababababababa\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"ababababababababababababababababa\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "reset-id-uppercase",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"ABABABABABABABABABABABABABABABAB\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"ABABABABABABABABABABABABABABABAB\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "reset-id-non-hex",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababaz\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababaz\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "reset-id-64",
       "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"clearing_reset\"}"
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "caller-kind-under-a-random-id",
@@ -110,13 +115,58 @@
     },
     {
       "name": "reset-kind-under-an-id-hash",
-      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"clearing_reset\"}"
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"clears\":\"11111111111111111111111111111111\",\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "key-id-uppercase",
       "key": "ctl.3.INFRA.reviewer.ABABABABABABABABABABABABABABABAB",
-      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\"}"
+      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\",\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\"}"
+    },
+    {
+      "name": "reset-without-clears",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-on-a-renewal",
+      "key": "ctl.3.INFRA.reviewer.11111111111111111111111111111111",
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"executor\":\"conn-17\",\"id\":\"11111111111111111111111111111111\",\"kind\":\"renewal\"}"
+    },
+    {
+      "name": "clears-on-a-control",
+      "key": "ctl.3.INFRA.reviewer.25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b",
+      "value": "{\"clears\":\"11111111111111111111111111111111\",\"executor\":\"conn-17\",\"id\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "clears-31",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"1111111111111111111111111111111\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-33",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"111111111111111111111111111111111\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-63",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-65",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9b0\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-uppercase",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"25584BC2D160D154A9E76B9E4F6A34B298059B75486D77C984C248C257A1FE9B\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "clears-non-hex",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"clears\":\"25584bc2d160d154a9e76b9e4f6a34b298059b75486d77c984c248c257a1fe9g\",\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\"}"
     },
     {
       "name": "empty",
@@ -125,8 +175,8 @@
     }
   ],
   "largest_value": {
-    "name": "control",
-    "bytes": 111
+    "name": "clearing_reset",
+    "bytes": 162
   },
   "longest_key": {
     "name": "control",

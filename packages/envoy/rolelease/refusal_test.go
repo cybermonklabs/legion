@@ -24,10 +24,22 @@ func s2Refused(w *s2World, m s2Msg) error {
 	return errors.Join(
 		s2Expect(state.Handled == m.seq && state.Pending == nil, "the refusal left handled %d slot %+v, want %d and no slot", state.Handled, state.Pending, m.seq),
 		s2Expect(w.deadLetterCount(m.project) == 1, "%d dead-letter records are stored, want one", w.deadLetterCount(m.project)),
+		s2DeadLetterOf(w, m, m.copy.StreamID),
 		s2Notice(w, m, ""),
 		s2Expect(w.recordState(m) == rolelease.SendSettled, "the refused send's record is %s, not settled", w.recordState(m)),
 		s2Expect(w.credits == 0, "the refusal earned %d delivery credits", w.credits),
 	)
+}
+
+func s2DeadLetterOf(w *s2World, m s2Msg, streamID string) error {
+	var named int
+	for _, c := range w.deadLetters(context.Background(), m.project) {
+		stored, err := native.DecodeDeadLetter(c.Body)
+		if err == nil && stored.Identity.MailboxSubject == s2Subject(m.project) && stored.Identity.MailboxSeq == m.seq && stored.MailboxStreamID == streamID {
+			named++
+		}
+	}
+	return s2Expect(named == 1, "%d dead-letter records name the refused copy by stream %s, subject %s and sequence %d, want one", named, streamID, s2Subject(m.project), m.seq)
 }
 
 func s2Installed(w *s2World, d rolelease.ReceiptDecision, err error, m s2Msg) error {
@@ -37,8 +49,9 @@ func s2Installed(w *s2World, d rolelease.ReceiptDecision, err error, m s2Msg) er
 	if d.Outcome != rolelease.ReceiptRefusalInstalled {
 		return fmt.Errorf("the refusal of %d answers %q (help %q), want its install", m.seq, d.Outcome, d.Help)
 	}
-	if p := w.state(m.project).Pending; p == nil || p.Refusal == nil || p.Refusal.Sequence != m.seq || len(p.Refusal.Nonce) != 32 {
-		return fmt.Errorf("the install left the slot %+v", p)
+	if p := w.state(m.project).Pending; p == nil || p.Refusal == nil || p.Refusal.Sequence != m.seq || p.Refusal.Subject != m.copy.Subject ||
+		p.Refusal.StreamID != m.copy.StreamID || len(p.Refusal.Nonce) != 32 {
+		return fmt.Errorf("the install left the slot %+v, want the committed identity %s, %s, %d", p, m.copy.StreamID, m.copy.Subject, m.seq)
 	}
 	return nil
 }

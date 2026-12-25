@@ -302,6 +302,7 @@ func (b *Bucket) holds(op rolelease.KeyOp) error {
 		if !ok || current.revision != op.Revision {
 			return fmt.Errorf("%w: %q is not at revision %d", rolelease.ErrConditionFailed, op.Key, op.Revision)
 		}
+	case rolelease.OpPut:
 	default:
 		return fmt.Errorf("leasetest: %q is no key operation", op.Op)
 	}

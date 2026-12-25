@@ -58,15 +58,34 @@ func (w *lrWorld) moving() (rolelease.GenerationCopy, error) {
 	return read, err
 }
 
-func (w *lrWorld) startServeStep(outcome) (string, error) {
-	read, err := w.object.Read(w.ctx)
+func (w *lrWorld) startDecision() (rolelease.StartDecision, error) {
+	first, err := w.object.Read(w.ctx)
 	if err != nil {
-		return "", err
+		return rolelease.StartDecision{}, err
 	}
-	if answer := rolelease.DecideRightToAnswer(read.Body, 0, w.stampRead()); answer != rolelease.AnswerPermitted {
-		return string(answer), nil
+	leader, err := w.leaderRead()
+	if err != nil {
+		return rolelease.StartDecision{}, err
 	}
-	w.started = read.Body
+	stamp := w.stampRead()
+	second, err := w.object.Read(w.ctx)
+	if err != nil {
+		return rolelease.StartDecision{}, err
+	}
+	return rolelease.DecideStart(rolelease.StartReads{First: &first, Leader: leader, Stamp: stamp, Second: &second}, first.Token)
+}
+
+func (w *lrWorld) leaderRead() (rolelease.LeaderRead, error) {
+	absent, err := w.leases.Absent(w.ctx, rolelease.StampKey)
+	return rolelease.LeaderRead{LastSequence: w.leases.LastSequence(), StampAbsent: absent}, err
+}
+
+func (w *lrWorld) startServeStep(outcome) (string, error) {
+	d, err := w.startDecision()
+	if err != nil || d.Answer != rolelease.StartServe {
+		return string(d.Answer), err
+	}
+	w.started = d.Copy.Body
 	return "serving", nil
 }
 
@@ -107,18 +126,32 @@ func (w *lrWorld) advance(recoveryID string) error {
 }
 
 func (w *lrWorld) startRaiseStep(outcome) (string, error) {
-	read, err := w.object.Read(w.ctx)
+	d, err := w.startDecision()
+	switch {
+	case err != nil:
+		return "", err
+	case d.Answer == rolelease.StartServe:
+		return "serving", nil
+	case d.Answer != rolelease.StartFence:
+		return string(d.Answer), nil
+	}
+	if err := w.apply(d.Probe); err != nil {
+		return "", err
+	}
+	probe := w.leases.LastSequence()
+	absence, err := w.leaderRead()
 	if err != nil {
 		return "", err
 	}
-	if answer := rolelease.DecideRightToAnswer(read.Body, 0, w.stampRead()); answer == rolelease.AnswerPermitted {
-		return "serving", nil
+	again, err := w.object.Read(w.ctx)
+	if err != nil {
+		return "", err
 	}
-	stamp := "none"
-	if entry, ok := w.leases.Peek(rolelease.StampKey); ok && !entry.Deleted {
-		stamp = string(entry.Value)
+	raise, err := rolelease.DecideFencedStart(rolelease.FencedReads{First: d.Copy, Probe: probe, Stamp: w.stampRead(), Absence: absence, Again: &again})
+	if err != nil || raise.Answer != rolelease.StartRaise {
+		return string(raise.Answer), err
 	}
-	return "moving", w.advance(fmt.Sprintf("lease-bucket:%s:%d", stamp, read.Body.Generation))
+	return "moving", rolelease.RaiseStart(w.ctx, w.object, raise)
 }
 
 func (w *lrWorld) moveBeginStep(outcome) (string, error) {

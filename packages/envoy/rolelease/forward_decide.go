@@ -34,12 +34,14 @@ func ReadForward(key string, read Entry) (ForwardRead, error) {
 
 // StartForward is the forward decision of a serving attempt's start of generation at startedAt:
 // the first attempt, which finds no record, creates fwd.<generation> with that start as its barrier
-// and no outstanding action; an attempt that finds the record writes nothing.
+// and no outstanding action; an attempt that finds the record writes nothing. The creation is
+// outside the registry of write kinds: a refused one ends its serving attempt, and the next attempt
+// creates the record again.
 func StartForward(generation uint64, startedAt time.Time, existing *ForwardRead) (*Batch, error) {
 	if existing != nil {
 		return nil, nil
 	}
-	batch, err := forwardCreate(ForwardRecord{Generation: generation, Barrier: startedAt})
+	batch, err := forwardCreate(WriteForwardStart, ForwardRecord{Generation: generation, Barrier: startedAt})
 	return &batch, err
 }
 
@@ -55,10 +57,10 @@ type ForwardRebuild struct {
 	RecoveryStart time.Time
 }
 
-// RebuildForward is the forward record that a move into a generation creates. Its count is the
-// copied non-terminal legacy-form actions, never the source's stored count. A surviving switched
-// state stays with its evidence; a lossy recovery moves an unswitched barrier to its start at the
-// least; a missing record starts at the recovery's start.
+// RebuildForward is the forward record that a move into a generation creates, one of the move's
+// generation copies. Its count is the copied non-terminal legacy-form actions, never the source's
+// stored count. A surviving switched state stays with its evidence; a lossy recovery moves an
+// unswitched barrier to its start at the least; a missing record starts at the recovery's start.
 func RebuildForward(r ForwardRebuild) (ForwardRecord, Batch, error) {
 	record := ForwardRecord{Generation: r.Generation, Barrier: r.RecoveryStart, Outstanding: r.Outstanding}
 	if s := r.Source; s != nil {
@@ -67,7 +69,7 @@ func RebuildForward(r ForwardRebuild) (ForwardRecord, Batch, error) {
 			record.Barrier = r.RecoveryStart
 		}
 	}
-	batch, err := forwardCreate(record)
+	batch, err := forwardCreate(WriteGenerationCopy, record)
 	return record, batch, err
 }
 
@@ -93,7 +95,7 @@ func SwitchForward(read ForwardRead, now time.Time, evidence string) (Batch, err
 	return NewBatch(LeaseBucket, []WriteKind{WriteForwardTransition}, op), nil
 }
 
-func forwardCreate(record ForwardRecord) (Batch, error) {
+func forwardCreate(kind WriteKind, record ForwardRecord) (Batch, error) {
 	key, err := FormatKey(KeyInfo{Kind: KindForward, Generation: record.Generation})
 	if err != nil {
 		return Batch{}, err
@@ -102,7 +104,7 @@ func forwardCreate(record ForwardRecord) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteForwardTransition}, CreateOp(key, value)), nil
+	return NewBatch(LeaseBucket, []WriteKind{kind}, CreateOp(key, value)), nil
 }
 
 func forwardOp(record ForwardRecord, revision uint64) (KeyOp, error) {

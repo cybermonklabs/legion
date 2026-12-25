@@ -155,7 +155,8 @@ type GenerationCopy struct {
 // Object is the generation object's boundary. Read answers ErrNoObject or ErrObjectUnreadable
 // when it has no copy to give. Replace writes next on the condition that the object is still the
 // copy read: ErrObjectConflict otherwise, ErrLowerGeneration for a generation below the read's,
-// ErrObjectRefused for a body the object cannot hold. It returns the copy it wrote.
+// ErrObjectRefused for a body the object cannot hold, and ErrAnswerLost when whether it wrote is
+// unknown. It returns the copy it wrote.
 type Object interface {
 	Read(ctx context.Context) (GenerationCopy, error)
 	Replace(ctx context.Context, read GenerationCopy, next GenerationBody) (GenerationCopy, error)
@@ -171,10 +172,11 @@ const (
 	Settling Class = "settling"
 )
 
-// WriteKind names one kind of write that a decision describes. Its class is fixed by kind.
+// WriteKind names one kind of write that a decision describes. The registry of write kinds fixes
+// the class of each of its kinds; a kind outside the registry has no class.
 type WriteKind string
 
-// The write kinds of the role-lease core.
+// The write kinds of the registry.
 const (
 	WriteClaim                WriteKind = "claim"
 	WriteRelease              WriteKind = "release"
@@ -213,16 +215,32 @@ const (
 	WriteDeadLetter           WriteKind = "role_dead_letter"
 	WriteSuccessionLink       WriteKind = "succession_link"
 	WriteSuccessionEnd        WriteKind = "succession_end"
-	WriteSuccessionDelete     WriteKind = "succession_link_delete"
-	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
 	WriteLegacyBoundary       WriteKind = "legacy_boundary"
 	WriteAdmissionPurge       WriteKind = "admission_purge"
-	// A full store refuses the move's quiesce, stamp, copy and complete writes, and the move
-	// retries as a new attempt.
-	WriteMoveQuiesce        WriteKind = "move_quiesce"
-	WriteGenerationStamp    WriteKind = "generation_stamp"
-	WriteGenerationCopy     WriteKind = "generation_copy"
-	WriteGenerationComplete WriteKind = "generation_complete"
+	// A full store refuses the move's quiesce, and the move retries as a new attempt.
+	WriteMoveQuiesce WriteKind = "move_quiesce"
+)
+
+// The write kinds outside the registry. A description of one carries no class, and its writer
+// retries it from a new read: a refused probe put, generation stamp, generation copy or complete
+// key ends the start's or the move's attempt; a refused forward start ends its serving attempt; a
+// refused marker checkpoint, sweep watermark raise, succession checkpoint advance or link delete
+// leaves the earlier value to the next pass; a refused turn is a turn not taken; a refused release
+// leaves its turn to end at its stated end; and a refused move fence is read again and retried
+// within the move's deadline.
+const (
+	WriteProbe                WriteKind = "probe_put"
+	WriteGenerationStamp      WriteKind = "generation_stamp"
+	WriteGenerationCopy       WriteKind = "generation_copy"
+	WriteGenerationComplete   WriteKind = "generation_complete"
+	WriteForwardStart         WriteKind = "forward_start"
+	WriteMarkerCheckpoint     WriteKind = "marker_checkpoint"
+	WriteSweepWatermark       WriteKind = "sweep_watermark"
+	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
+	WriteSuccessionDelete     WriteKind = "succession_link_delete"
+	WriteRoleTurn             WriteKind = "role_turn"
+	WriteTurnRelease          WriteKind = "role_turn_release"
+	WriteMoveFence            WriteKind = "move_fence"
 )
 
 var writeClasses = [...]struct {
@@ -266,17 +284,12 @@ var writeClasses = [...]struct {
 	{WriteDeadLetter, Settling},
 	{WriteSuccessionLink, Ordinary},
 	{WriteSuccessionEnd, Settling},
-	{WriteSuccessionDelete, Settling},
-	{WriteSuccessionCheckpoint, Settling},
 	{WriteLegacyBoundary, Ordinary},
 	{WriteAdmissionPurge, Settling},
 	{WriteMoveQuiesce, Ordinary},
-	{WriteGenerationStamp, Ordinary},
-	{WriteGenerationCopy, Ordinary},
-	{WriteGenerationComplete, Ordinary},
 }
 
-// WriteKinds returns every write kind of the role-lease core.
+// WriteKinds returns every write kind of the registry.
 func WriteKinds() []WriteKind {
 	kinds := make([]WriteKind, len(writeClasses))
 	for i, row := range writeClasses {
@@ -285,7 +298,7 @@ func WriteKinds() []WriteKind {
 	return kinds
 }
 
-// Class returns the kind's class, or "" for a kind this package does not declare.
+// Class returns the kind's class in the registry, or "" for a kind outside it.
 func (k WriteKind) Class() Class {
 	for _, row := range writeClasses {
 		if row.kind == k {
@@ -295,18 +308,23 @@ func (k WriteKind) Class() Class {
 	return ""
 }
 
-// ClassOf returns the class of one write that holds writes of the given kinds: Settling only when
-// every kind is Settling, so a batch that mixes the classes, or names no known kind, is Ordinary.
+// ClassOf returns the class of one write that holds writes of the given kinds: none when one of
+// them is outside the registry, Settling when every kind is Settling, and Ordinary otherwise, so a
+// batch that mixes the two classes is Ordinary.
 func ClassOf(kinds ...WriteKind) Class {
-	if len(kinds) == 0 {
-		return Ordinary
-	}
+	settling := len(kinds) > 0
 	for _, kind := range kinds {
-		if kind.Class() != Settling {
-			return Ordinary
+		switch kind.Class() {
+		case "":
+			return ""
+		case Ordinary:
+			settling = false
 		}
 	}
-	return Settling
+	if settling {
+		return Settling
+	}
+	return Ordinary
 }
 
 // Write is one write description: a Batch or a Publish. Describe returns the class it states and
@@ -319,14 +337,15 @@ type Write interface {
 type OpKind string
 
 // The key operations. A create lands only where the key holds no value; an update and a delete
-// land only at the revision read. A delete stores a delete marker.
+// land only at the revision read; a put lands with no condition. A delete stores a delete marker.
 const (
 	OpCreate OpKind = "create"
 	OpUpdate OpKind = "update"
 	OpDelete OpKind = "delete"
+	OpPut    OpKind = "put"
 )
 
-// KeyOp is one key's operation in a batch, conditioned on the revision read.
+// KeyOp is one key's operation in a batch, conditioned on the revision read unless it is a put.
 type KeyOp struct {
 	Op       OpKind
 	Key      string
@@ -347,6 +366,11 @@ func UpdateOp(key string, value []byte, revision uint64) KeyOp {
 // DeleteOp deletes key at the revision read.
 func DeleteOp(key string, revision uint64) KeyOp {
 	return KeyOp{Op: OpDelete, Key: key, Revision: revision}
+}
+
+// PutOp writes key's value with no condition.
+func PutOp(key string, value []byte) KeyOp {
+	return KeyOp{Op: OpPut, Key: key, Value: value}
 }
 
 // Batch is one atomic batch of key operations on one bucket, with the kinds of write it holds and

@@ -104,17 +104,11 @@ type SendAdmission struct {
 // with no live holder, which is refused unclaimed, holder_lapsed or session_stopped and stores no
 // copy.
 func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
-	caller, route := in.Sender.Caller, RouteDirect
-	if in.Sender.Delegated != nil {
-		if caller.Kind != CallerListener {
-			return rejected(), nil
-		}
-		caller, route = *in.Sender.Delegated, RouteListener
-	}
-	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, caller.Kind) || (caller.Kind == CallerSession && caller.Session == "") {
+	caller, route, ok := SendingCallerOf(in.Sender)
+	if !ok {
 		return rejected(), nil
 	}
-	admission := SendAdmission{Caller: SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, Route: route}
+	admission := SendAdmission{Caller: caller.sending(), Route: route}
 	if !slices.Contains(caller.Projects, in.Project) {
 		admission.Choice, admission.Answer = ChooseRefusal, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonForbiddenCaller}
 		return admission, nil
@@ -133,6 +127,28 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 		return SendAdmission{}, fmt.Errorf("rolelease: %q is no role authority", in.Authority)
 	}
 	return admission, nil
+}
+
+// SendingCallerOf returns the verified sending caller of sender and its route: the delegated
+// caller, by the listener route, where an outer listener delegates, and otherwise the caller,
+// directly. ok is false for a delegation by any caller but an outer listener and for a caller of no
+// send kind, which admission rejects and no key names.
+func SendingCallerOf(sender VerifiedSender) (caller VerifiedCaller, route SenderRoute, ok bool) {
+	caller, route = sender.Caller, RouteDirect
+	if sender.Delegated != nil {
+		if caller.Kind != CallerListener {
+			return VerifiedCaller{}, "", false
+		}
+		caller, route = *sender.Delegated, RouteListener
+	}
+	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, caller.Kind) || (caller.Kind == CallerSession && caller.Session == "") {
+		return VerifiedCaller{}, "", false
+	}
+	return caller, route, true
+}
+
+func (c VerifiedCaller) sending() SendingCaller {
+	return SendingCaller{Kind: c.Kind, Identity: c.Identity, Session: c.Session}
 }
 
 func rejected() SendAdmission {
@@ -154,12 +170,14 @@ func holderRefusal(kind CallerKind, mode SendMode, holder *HolderSnapshot) *Sele
 	return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonSessionStopped, Holder: holder}
 }
 
-// CanonicalSend is a send as its admission record keeps it: the publication id, the stated sender
-// that the shared stated-sender reader gives, the verified sender kind, route and sending caller,
-// the role key and project, the canonical envelope, a daemon's notice fields, and the creation time
-// from the service's Clock at the record's first write.
+// CanonicalSend is a send as its admission record keeps it: the publication id, the origin subject
+// on which the send was published, the stated sender that the shared stated-sender reader gives,
+// the verified sender kind, route and sending caller, the role key and project, the canonical
+// envelope, a daemon's notice fields, and the creation time from the service's Clock at the
+// record's first write.
 type CanonicalSend struct {
 	PublicationID string
+	OriginSubject string
 	StatedSender  string
 	SenderKind    CallerKind
 	Route         SenderRoute
@@ -173,14 +191,15 @@ type CanonicalSend struct {
 
 func (s CanonicalSend) newRecord(state SendState) SendRecord {
 	return SendRecord{
-		State: state, PublicationID: s.PublicationID, StatedSender: s.StatedSender, SenderKind: s.SenderKind,
-		Route: s.Route, Caller: s.Caller, Role: s.Role, Project: s.Project, Path: PathCanonical,
+		State: state, PublicationID: s.PublicationID, OriginSubject: s.OriginSubject, StatedSender: s.StatedSender,
+		SenderKind: s.SenderKind, Route: s.Route, Caller: s.Caller, Role: s.Role, Project: s.Project, Path: PathCanonical,
 		Notice: s.Notice, CreatedAt: s.CreatedAt,
 	}
 }
 
 // AdmitSend is step 1 of a canonical send: the create-if-absent of its record at key, accepting
-// with its message. key is the admission key of the send's publication id.
+// with its message. key is the admission key that the send's verified sending caller and
+// publication id give.
 func AdmitSend(key string, send CanonicalSend) (SendRecord, Batch, error) {
 	record := send.newRecord(SendAccepting)
 	record.Message = string(send.Envelope)
@@ -205,15 +224,15 @@ func createSend(key string, record SendRecord) (SendRecord, Batch, error) {
 
 // SendCopy is step 2: the wrapped canonical copy of an accepting record's message, canonical or
 // converted by a move, on the role mailbox subject under the copy id, conditioned on the subject's
-// last sequence predecessor, and stopped at the record's creation time plus CopyWindow. origin is
-// the subject on which the send reached the role service, which the copy carries and its
-// publication digest covers; the record does not keep it.
-func SendCopy(record SendRecord, origin, mailboxStreamID string, predecessor uint64) (Publish, error) {
+// last sequence predecessor, and stopped at the record's creation time plus CopyWindow. The copy
+// carries the record's origin subject, which its publication digest covers, so every store of the
+// record, by any later request, names the first copy's id.
+func SendCopy(record SendRecord, mailboxStreamID string, predecessor uint64) (Publish, error) {
 	envelope, err := copyMessage(record)
 	if err != nil {
 		return Publish{}, err
 	}
-	subject, headers, err := roleCopyHeaders(record, origin, mailboxStreamID, predecessor)
+	subject, headers, err := roleCopyHeaders(record, mailboxStreamID, predecessor)
 	if err != nil {
 		return Publish{}, err
 	}
@@ -228,12 +247,12 @@ func SendCopy(record SendRecord, origin, mailboxStreamID string, predecessor uin
 
 // FindRoleCopy returns the first of found, leader-stored copies of the record's mailbox subject,
 // that is the record's copy: its subject, copy id and publication digest verify.
-func FindRoleCopy(record SendRecord, origin string, found []MailboxCopy) (StoredCopy, bool, error) {
+func FindRoleCopy(record SendRecord, found []MailboxCopy) (StoredCopy, bool, error) {
 	if _, err := copyMessage(record); err != nil {
 		return StoredCopy{}, false, err
 	}
 	for _, c := range found {
-		subject, headers, err := roleCopyHeaders(record, origin, c.StreamID, 0)
+		subject, headers, err := roleCopyHeaders(record, c.StreamID, 0)
 		if err != nil {
 			return StoredCopy{}, false, err
 		}
@@ -248,11 +267,11 @@ func FindRoleCopy(record SendRecord, origin string, found []MailboxCopy) (Stored
 // that the publication's answer names, a duplicate answer's included, and returns that copy with
 // its server-stored time. A copy of another subject, digest, id, stream or sequence verifies
 // nothing.
-func VerifyRoleCopy(record SendRecord, origin string, published Published, stored MailboxCopy) (StoredCopy, error) {
+func VerifyRoleCopy(record SendRecord, published Published, stored MailboxCopy) (StoredCopy, error) {
 	if stored.StreamID != published.StreamID || stored.Sequence != published.Sequence {
 		return StoredCopy{}, fmt.Errorf("%w: the answer names %s:%d and the leader read %s:%d", ErrCopyUnverified, published.StreamID, published.Sequence, stored.StreamID, stored.Sequence)
 	}
-	copy, ok, err := FindRoleCopy(record, origin, []MailboxCopy{stored})
+	copy, ok, err := FindRoleCopy(record, []MailboxCopy{stored})
 	if err != nil {
 		return StoredCopy{}, err
 	}
@@ -356,8 +375,8 @@ type PassDecision struct {
 // DecidePass decides an accepting record from found, the leader-stored copies of its mailbox subject
 // from its creation time: the record's copy completes it; with no copy, a record younger than
 // CopyWindow stores the copy, and one at or past OldRecordAge ends.
-func DecidePass(record SendRecord, origin string, found []MailboxCopy, now time.Time) (PassDecision, error) {
-	copy, ok, err := FindRoleCopy(record, origin, found)
+func DecidePass(record SendRecord, found []MailboxCopy, now time.Time) (PassDecision, error) {
+	copy, ok, err := FindRoleCopy(record, found)
 	switch {
 	case err != nil:
 		return PassDecision{}, err
@@ -470,7 +489,7 @@ func copyMessage(record SendRecord) ([]byte, error) {
 	return nil, fmt.Errorf("%w: an open legacy action stores no canonical copy", ErrRecordState)
 }
 
-func roleCopyHeaders(record SendRecord, origin, streamID string, predecessor uint64) (string, native.Headers, error) {
+func roleCopyHeaders(record SendRecord, streamID string, predecessor uint64) (string, native.Headers, error) {
 	claim, err := contracts.RoleClaimOf(record.Role)
 	if err != nil {
 		return "", nil, err
@@ -484,7 +503,7 @@ func roleCopyHeaders(record SendRecord, origin, streamID string, predecessor uin
 		project = ""
 	}
 	headers, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject: origin, Sender: record.StatedSender, PublicationID: native.MsgIDPublicationID(record.PublicationID),
+		OriginSubject: record.OriginSubject, Sender: record.StatedSender, PublicationID: native.MsgIDPublicationID(record.PublicationID),
 		OriginProject: project, MailboxSubject: subject, MailboxStreamID: streamID, Predecessor: predecessor,
 	})
 	return subject, headers, err

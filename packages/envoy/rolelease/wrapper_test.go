@@ -164,6 +164,55 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			w.PublicationID = longestKept
 			return wrapperRoundTrip(codec, w)
 		}},
+		{"imported-keeps-the-original-sender", func(codec wrapperCodec) error {
+			for _, stated := range []string{recSender, ""} {
+				envelope := `{"event_id":"e-1","source":"agent","source_event_id":"se-1","topic":"roles.INFRA.reviewer","dedupe_key":"dk-1","issued_at":1766597581,"payload_summary":"a summary","payload":"hello","trace_id":"t-1"}`
+				if stated != "" {
+					envelope = strings.TrimSuffix(envelope, "}") + `,"sender":{"session_id":"` + stated + `"}}`
+				}
+				imported := importedWrapper()
+				record := rolelease.SendRecord{
+					State: rolelease.SendAccepting, PublicationID: imported.PublicationID, OriginSubject: importSubject, StatedSender: stated,
+					SenderKind: imported.SenderKind, Route: imported.Route, Role: recRole, Project: recProject, Path: rolelease.PathCanonical,
+					Message: envelope, CreatedAt: recNow, Anchor: imported.Anchor,
+				}
+				publish, err := rolelease.SendCopy(record, recStream, 0)
+				if err != nil {
+					return err
+				}
+				body, w, err := rolelease.DecodeStoredRoleCopy(publish.Body)
+				if err != nil {
+					return err
+				}
+				data, err := codec.encode(body, w)
+				if err != nil {
+					return err
+				}
+				kept, decoded, err := codec.decode(data)
+				if err != nil {
+					return err
+				}
+				var origin string
+				for _, h := range publish.Headers {
+					if h.Name == native.HeaderOriginSubject {
+						origin = h.Value
+					}
+				}
+				digest, err := native.ComputePublicationDigest(native.StatedSender(kept), native.MsgIDPublicationID(decoded.PublicationID), origin)
+				if err != nil {
+					return err
+				}
+				switch {
+				case decoded.Caller != nil || decoded.Anchor == nil:
+					return fmt.Errorf("the imported wrapper decodes with caller %+v and anchor %+v, want no caller and its anchor", decoded.Caller, decoded.Anchor)
+				case native.RoleCopyMsgIDPrefix+digest.String() != publish.MsgID:
+					return fmt.Errorf("the digest over the kept envelope's sender %q is %s, and the copy is %s", native.StatedSender(kept), digest, publish.MsgID)
+				case bytes.Contains(data, []byte("origin")):
+					return fmt.Errorf("the wrapper %s holds an origin subject", data)
+				}
+			}
+			return nil
+		}},
 	}
 	faults := []recFault[wrapperCodec]{
 		{"duplicate-payload", "round-trip", wrapperCodec{
@@ -235,6 +284,21 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			},
 			bound: real.bound,
 		}},
+		{"rewrite-the-stated-sender-of-an-imported-envelope", "imported-keeps-the-original-sender", wrapperCodec{
+			encode: func(envelope []byte, w rolelease.StoredRoleWrapper) ([]byte, error) {
+				var fields map[string]any
+				if err := json.Unmarshal(envelope, &fields); err != nil {
+					return nil, err
+				}
+				fields["sender"] = map[string]any{"session_id": "ses_09rewritten"}
+				rewritten, err := json.Marshal(fields, json.Deterministic(true))
+				if err != nil {
+					return nil, err
+				}
+				return rolelease.EncodeStoredRoleCopy(rewritten, w)
+			},
+			decode: real.decode, bound: real.bound,
+		}},
 	}
 	recRunRows(t, real, rows, faults)
 
@@ -247,6 +311,8 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			data, err := rolelease.EncodeStoredRoleCopy([]byte(wrapperEnvelope), named.wrapper)
 			vectors.valid(named.name, "", data, err)
 		}
+		stating, err := rolelease.EncodeStoredRoleCopy([]byte(`{"event_id":"e-9","sender":{"session_id":"`+recSender+`"},"topic":"roles.INFRA.reviewer","payload":"hello"}`), importedWrapper())
+		vectors.valid("imported-stating-a-sender", "", stating, err)
 		base := recovery(t, sessionWrapper())
 		vectors.malformed("no-caller-no-anchor", "", string(storedCopy(noCallerNoAnchor)))
 		vectors.malformed("caller-and-anchor", "", string(storedCopy(recSet(t, base, "import_anchor", anchorJSON))))

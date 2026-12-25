@@ -18,14 +18,19 @@ type RefusalRequest struct {
 // DecideRefusal decides a recipient refusal's install on a read of the role's lease. It takes a
 // handled receipt's checks in the receipt's order: the holder and pair, the stored copy's or its
 // admission record's project and publication id against the token and the request, and a gone
-// copy's no-op answer, which installs nothing. A copy at or below the project's settled bound or
-// inside its descriptor is Settled with no write. A copy that the project's input owner binds is
-// InputClaimed: the host clears its claim first. A non-empty pending slot answers Retry, and so
-// does the stored-prefix rule as it does for a receipt. Otherwise one compare-and-set on the
-// revision read installs the refusal as the project's pending decision with its copy, its reason,
-// a random 128-bit nonce and the refusing holder's session and pair, answered RefusalInstalled;
-// from then on no expiry decides the copy, no later receipt passes it, no input claim gains
-// authority for it, and its own receipt waits. The refusal earns no delivery credit.
+// copy's no-op answer, which installs nothing; each failed check answers as the receipt's does,
+// NotOwed included. A copy at or below the project's settled bound or inside its descriptor is
+// Settled with no write. A copy that the project's input owner binds is InputClaimed, with no
+// write: the hold stays, and the refusal stays pending at its caller, which sends it again until
+// the host clears its claim. A non-empty pending slot answers Retry, and so does the stored-prefix
+// rule as it does for a receipt. Otherwise one compare-and-set on the revision read installs the
+// refusal as the project's pending decision with its copy's committed identity, its reason, a
+// random 128-bit nonce and the refusing holder's session and pair, answered RefusalInstalled. The
+// committed stream identity is the one stored with the copy, its Envoy-Mailbox-Stream-Id header,
+// or the one that the record keeps for its copy, never the stream's current identity, so a copy
+// that survived a lossy recovery is named as it was stored. From then on no expiry decides the
+// copy, no later receipt passes it, no input claim gains authority for it, and its own receipt
+// waits. The refusal earns no delivery credit.
 func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, scan PrefixScan) (ReceiptDecision, error) {
 	if !isRecordText(req.Reason) {
 		return ReceiptDecision{}, fmt.Errorf("%w: %q is no refusal reason", ErrInvalidRequest, req.Reason)
@@ -46,9 +51,13 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 	if d := c.prefix(req.Receipt, evidence, scan); d != nil {
 		return *d, nil
 	}
+	subject, err := roleMailbox(c.r.Lease.Role, c.project)
+	if err != nil {
+		return ReceiptDecision{}, err
+	}
 	state := c.state
 	state.Pending = &PendingSlot{Refusal: &PendingRefusal{
-		PublicationID: c.publication, StreamID: c.stream, Sequence: seq, Reason: req.Reason, Nonce: newNonce(),
+		PublicationID: c.publication, StreamID: c.stored, Subject: subject, Sequence: seq, Reason: req.Reason, Nonce: newNonce(),
 		Holder: req.Receipt.Session, Pair: req.Receipt.Pair,
 	}}
 	next := c.r.Lease.Active.clone()
@@ -61,9 +70,10 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 	return ReceiptDecision{Outcome: ReceiptRefusalInstalled, Write: write, Lease: &lease}, nil
 }
 
-// DeadLetterInput is what a recipient refusal's role dead-letter record holds beside the pending
-// refusal, whose holder and pair it names and whose refused copy's stream identity and sequence it
-// records: the role and project and the sender's routing. It holds no payload.
+// DeadLetterInput is what a recipient refusal's role dead-letter record holds: the pending
+// refusal, whose holder and pair the record names and whose refused copy it names by the
+// committed identity, the stream, subject and sequence of the slot, never by a recovery's marker;
+// the role and project; and the sender's routing. It holds no payload.
 type DeadLetterInput struct {
 	Role    string
 	Project string
@@ -76,17 +86,13 @@ func (in DeadLetterInput) record() (native.DeadLetter, string, error) {
 	if err != nil {
 		return native.DeadLetter{}, "", fmt.Errorf("%w: %q is no role key: %w", ErrInvalidRequest, in.Role, err)
 	}
-	mailbox, err := native.RoleMailboxSubject(in.Project, claim.Role)
-	if err != nil {
-		return native.DeadLetter{}, "", err
-	}
 	subject, err := native.RoleDeadLetterSubject(in.Project, claim.Role)
 	if err != nil {
 		return native.DeadLetter{}, "", err
 	}
 	return native.DeadLetter{
 		Form:      native.DeadLetterFormRole,
-		Identity:  native.DeadLetterCopyIdentity{MailboxSubject: mailbox, MailboxSeq: in.Refusal.Sequence},
+		Identity:  native.DeadLetterCopyIdentity{MailboxSubject: in.Refusal.Subject, MailboxSeq: in.Refusal.Sequence},
 		Recipient: native.DeadLetterRecipient{Project: in.Project, Role: claim.Role},
 		DeadLetterHolder: &native.DeadLetterHolder{
 			Holder: in.Refusal.Holder, HolderGeneration: in.Refusal.Pair.Generation, HolderEpoch: in.Refusal.Pair.Count,
@@ -116,7 +122,9 @@ func RefusalDeadLetter(in DeadLetterInput, lastSeq uint64) (Publish, error) {
 }
 
 // FindDeadLetter returns the first of found, the leader-read records of the refusal's dead-letter
-// subject, that records the same copy, or nil where none does.
+// subject, that records the same copy, by the DeadLetterIdentity of the slot's stream identity,
+// subject and sequence, or nil where none does; a record of the same subject and sequence under
+// another stream identity is another copy's.
 func FindDeadLetter(in DeadLetterInput, found []MailboxCopy) (*MailboxCopy, error) {
 	record, subject, err := in.record()
 	if err != nil {

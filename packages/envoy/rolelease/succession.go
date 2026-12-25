@@ -195,7 +195,8 @@ type SuccessionSweep struct {
 }
 
 // SweepSuccession computes the logical end of every link of the read. It writes back each end that
-// passes the recorded one and deletes each link that has ended, at the revision read. It refuses a
+// passes the recorded one and deletes each link that has ended, at the revision read. Each delete is
+// outside the registry of write kinds: a refused one leaves the link to the next pass. It refuses a
 // read that holds a link that does not decode.
 func SweepSuccession(read SuccessionRead) (SuccessionSweep, error) {
 	g, err := newSuccessionGraph(read)
@@ -244,7 +245,8 @@ type SuccessionPass struct {
 // DecideSuccessionCheckpoint decides the checkpoint write that ends a pass, from read, the
 // checkpoint as the pass read it before its sources, with found false when it was absent. Only a
 // complete pass writes, and only coverage past the checkpoint's: its coverage is its earliest source
-// read, kept apart from its completion, and the write lands only at the revision read.
+// read, kept apart from its completion, and the write lands only at the revision read. The write is
+// outside the registry of write kinds: a refused one leaves the earlier checkpoint to the next pass.
 func DecideSuccessionCheckpoint(read Entry, found bool, pass SuccessionPass) (Batch, bool, error) {
 	if found && read.Key != SuccessionCheckpointKey {
 		return Batch{}, false, malformed(KindSuccessionCheckpoint, read.Key, "the checkpoint read names another key")

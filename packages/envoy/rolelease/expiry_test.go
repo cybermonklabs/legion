@@ -56,10 +56,11 @@ func s2Expired(w *s2World, m s2Msg, handled uint64, readState rolelease.ReadStat
 
 func (w *s2World) admitImported(ctx context.Context, project string, anchorAt time.Time) (s2Msg, error) {
 	w.n++
-	key, pub := s3Key(w.n), fmt.Sprintf("pub-%d", w.n)
+	pub := fmt.Sprintf("pub-%d", w.n)
+	key := rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(pub))
 	record := rolelease.SendRecord{
 		State: rolelease.SendAccepting, PublicationID: pub, StatedSender: recSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
-		Role: recRole, Project: project, Path: rolelease.PathCanonical, Message: s3Envelope, CreatedAt: time.Now().UTC(),
+		Role: recRole, Project: project, Path: rolelease.PathCanonical, OriginSubject: s3Origin, Message: s3Envelope, CreatedAt: time.Now().UTC(),
 		Anchor: &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 5, StoredAt: anchorAt.UTC()},
 	}
 	value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
@@ -80,7 +81,7 @@ func (w *s2World) sendDaemon(ctx context.Context, project string) (s2Msg, error)
 	send.Project, send.SenderKind = project, rolelease.CallerDaemon
 	send.Caller = &rolelease.SendingCaller{Kind: rolelease.CallerDaemon, Identity: "daemon-1"}
 	send.Notice = &rolelease.DaemonNotice{Topic: "roles.INFRA.reviewer", Summary: "a summary", Payload: "a payload", DedupeKey: fmt.Sprintf("original-%d", w.n)}
-	return w.admit(ctx, s3Key(w.n), send, "")
+	return w.admit(ctx, s3KeyOf(send), send, "")
 }
 
 func (w *s2World) settleAll(ctx context.Context) error {
@@ -1298,7 +1299,7 @@ func (w *s2World) retrySend(ctx context.Context, m s2Msg) (rolelease.RoleSendAns
 	if err != nil {
 		return rolelease.RoleSendAnswer{}, err
 	}
-	d, err := rolelease.AnswerSendRetry(rolelease.AdmissionRecord{Send: &record}, rolelease.SendRetry{Caller: rolelease.CallerAdmitted, Projects: []string{m.project}})
+	d, err := rolelease.AnswerSendRetry(rolelease.AdmissionRecord{Send: &record}, rolelease.SendRetry{Projects: []string{m.project}})
 	return d.Answer, err
 }
 
@@ -1340,8 +1341,8 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 		}},
 	}, s2ICVRows()...)
 	deleteSettled := s2Real().with(func(i *s2Impl) {
-		i.settle = func(_ *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
-			record, _, err := rolelease.SettleSendRecord(key, read, lease)
+		i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
+			record, _, err := rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
 			return record, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionTransition}, rolelease.DeleteOp(key, read.Revision)), err
 		}
 	})
@@ -1474,7 +1475,7 @@ func (w *s2World) passOld(ctx context.Context, m s2Msg) error {
 	if err != nil || record.State != rolelease.SendAccepting {
 		return err
 	}
-	d, err := rolelease.DecidePass(record, s3Origin, w.subjectCopies(ctx, w.mailbox, s2Subject(m.project)), time.Now())
+	d, err := rolelease.DecidePass(record, w.subjectCopies(ctx, w.mailbox, s2Subject(m.project)), time.Now())
 	if err != nil || d.Step != rolelease.PassEnd {
 		return err
 	}
@@ -1579,7 +1580,7 @@ func s2LostNoticed(ctx context.Context, w *s2World, m s2Msg) error {
 	if err != nil {
 		return err
 	}
-	digest, err := rolelease.RecordDigest(record, s3Origin)
+	digest, err := rolelease.RecordDigest(record)
 	if err != nil {
 		return err
 	}

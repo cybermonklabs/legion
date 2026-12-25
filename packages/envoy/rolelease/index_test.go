@@ -268,6 +268,26 @@ func recordRegistryRows(t testing.TB) []registryKindRow {
 			}
 		}
 		out = append(out, row)
+		keyed := map[string]bool{row.key: true}
+		if r.kind != rolelease.KindAdmission {
+			continue
+		}
+		for _, v := range vectors.Valid {
+			if keyed[v.Key] || v.Key == "" {
+				continue
+			}
+			keyed[v.Key] = true
+			extra := registryKindRow{kind: r.kind, key: v.Key, valid: []byte(v.Value)}
+			for _, m := range vectors.Malformed {
+				if m.Key == v.Key {
+					extra.malformed = append(extra.malformed, kindVector{m.Name, []byte(m.Value)})
+				}
+			}
+			if len(extra.malformed) > 0 {
+				extra.unknown = slices.Concat(bytes.TrimSuffix(extra.valid, []byte("}")), []byte(`,"x_unknown":1}`))
+				out = append(out, extra)
+			}
+		}
 	}
 	return out
 }

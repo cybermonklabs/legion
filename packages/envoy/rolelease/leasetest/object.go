@@ -12,9 +12,10 @@ import (
 // GenerationObject is the in-memory fake of rolelease.Object with the semantics of
 // rolegeneration's object: Replace is a compare-and-set on the token of the copy read, refuses a
 // lower generation and refuses a body that the object cannot hold, a generation above 2^53-1
-// among them. Each write takes a new token, and no token is given twice. It also serves the
-// states that the protocol does not write: a missing object, an unreadable one, a rollback by a
-// writer outside the protocol and a creation after a delete.
+// among them. Each write takes a new token, and no token is given twice. It records each call of
+// Read and Replace, and can lose a Replace's answer. It also serves the states that the protocol
+// does not write: a missing object, an unreadable one, a rollback by a writer outside the protocol
+// and a creation after a delete.
 type GenerationObject struct {
 	mu         sync.Mutex
 	exists     bool
@@ -22,10 +23,41 @@ type GenerationObject struct {
 	body       rolelease.GenerationBody
 	token      string
 	tokens     uint64
+	calls      []ObjectCall
+	loseNext   int
+}
+
+// ObjectCall is one call of Read or Replace. A Read's Token is the token it answered, "" for none;
+// a Replace's is the token of the copy it read, Next the body it was to write and Landed whether it
+// wrote it.
+type ObjectCall struct {
+	Replace bool
+	Token   string
+	Next    rolelease.GenerationBody
+	Landed  bool
 }
 
 // NewGenerationObject returns a missing object.
 func NewGenerationObject() *GenerationObject { return &GenerationObject{} }
+
+// Calls returns every call of Read and Replace, in order.
+func (o *GenerationObject) Calls() []ObjectCall {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	calls := make([]ObjectCall, len(o.calls))
+	for i, call := range o.calls {
+		call.Next = cloneBody(call.Next)
+		calls[i] = call
+	}
+	return calls
+}
+
+// LoseNextAnswer lands the next Replace that the object accepts and answers it ErrAnswerLost.
+func (o *GenerationObject) LoseNextAnswer() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.loseNext++
+}
 
 func cloneBody(b rolelease.GenerationBody) rolelease.GenerationBody {
 	if b.From != nil {
@@ -84,12 +116,15 @@ func (o *GenerationObject) SetUnreadable(unreadable bool) {
 func (o *GenerationObject) Read(ctx context.Context) (rolelease.GenerationCopy, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	call := ObjectCall{}
+	defer func() { o.calls = append(o.calls, call) }()
 	switch {
 	case !o.exists:
 		return rolelease.GenerationCopy{}, rolelease.ErrNoObject
 	case o.unreadable:
 		return rolelease.GenerationCopy{}, rolelease.ErrObjectUnreadable
 	}
+	call.Token = o.token
 	return rolelease.GenerationCopy{Body: cloneBody(o.body), Token: o.token}, nil
 }
 
@@ -97,6 +132,8 @@ func (o *GenerationObject) Read(ctx context.Context) (rolelease.GenerationCopy, 
 func (o *GenerationObject) Replace(ctx context.Context, read rolelease.GenerationCopy, next rolelease.GenerationBody) (rolelease.GenerationCopy, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	call := ObjectCall{Replace: true, Token: read.Token, Next: cloneBody(next)}
+	defer func() { o.calls = append(o.calls, call) }()
 	if next.Generation < read.Body.Generation {
 		return rolelease.GenerationCopy{}, fmt.Errorf("%w: generation %d is below the %d read", rolelease.ErrLowerGeneration, next.Generation, read.Body.Generation)
 	}
@@ -106,7 +143,13 @@ func (o *GenerationObject) Replace(ctx context.Context, read rolelease.Generatio
 	if !o.exists || o.token != read.Token {
 		return rolelease.GenerationCopy{}, fmt.Errorf("%w: the token read was %q", rolelease.ErrObjectConflict, read.Token)
 	}
-	return o.writeLocked(next), nil
+	written := o.writeLocked(next)
+	call.Landed = true
+	if o.loseNext > 0 {
+		o.loseNext--
+		return rolelease.GenerationCopy{}, rolelease.ErrAnswerLost
+	}
+	return written, nil
 }
 
 func checkBody(b rolelease.GenerationBody) error {

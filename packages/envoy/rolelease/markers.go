@@ -1,6 +1,9 @@
 package rolelease
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // MarkerCheckpointVersion is the version of the collection checkpoint's form.
 const MarkerCheckpointVersion = 1
@@ -89,4 +92,62 @@ func DecodeMarkerCollectionCheckpoint(key string, data []byte) (MarkerCollection
 		return MarkerCollectionCheckpoint{}, c.err
 	}
 	return checkpoint, nil
+}
+
+// AdvanceMarkerCheckpoint describes a pass's write of the marker collection checkpoint next at
+// key, from read, the checkpoint as the pass read it: a create where read holds no value, and an
+// update at the revision read otherwise. It writes nothing where read already holds next's
+// frontier of the same stream history. It refuses a read value that does not decode, so no pass
+// rewrites a malformed checkpoint, and a frontier below the one read of the same history. The
+// write is outside the registry of write kinds: a refused one leaves the earlier checkpoint to the
+// next pass.
+func AdvanceMarkerCheckpoint(key string, read KeyRead, next MarkerCollectionCheckpoint) (*Batch, error) {
+	info, err := keyOf(KindMarkerCheckpoint, key)
+	if err != nil {
+		return nil, err
+	}
+	value, err := EncodeMarkerCollectionCheckpoint(key, next)
+	if err != nil {
+		return nil, err
+	}
+	op := CreateOp(key, value)
+	if stored, ok := read.value(); ok {
+		prior, err := DecodeMarkerCollectionCheckpoint(key, stored)
+		if err != nil {
+			return nil, err
+		}
+		if prior.StreamID == next.StreamID && prior.StreamCreated.Equal(next.StreamCreated) {
+			switch {
+			case next.Frontier == prior.Frontier:
+				return nil, nil
+			case next.Frontier < prior.Frontier:
+				return nil, fmt.Errorf("rolelease: the checkpoint at %s would lower its frontier from %d to %d", key, prior.Frontier, next.Frontier)
+			}
+		}
+		op = UpdateOp(key, value, read.Entry.Revision)
+	}
+	batch := NewBatch(info.Bucket, []WriteKind{WriteMarkerCheckpoint}, op)
+	return &batch, nil
+}
+
+// RaiseSweepWatermark describes the raise of the role's sweep watermark to through, by one
+// compare-and-set on the Active lease read. It writes nothing where the watermark of through's
+// stream identity is already at or above through, and restarts a watermark of another stream
+// identity at through. The raise is outside the registry of write kinds: a refused one leaves the
+// earlier watermark, and the next pass raises it again from what it reads.
+func RaiseSweepWatermark(read LeaseRead, through StreamPosition) (*Batch, error) {
+	r, err := read.Record()
+	if err != nil {
+		return nil, err
+	}
+	a := r.Authority()
+	switch {
+	case a == nil:
+		return nil, fmt.Errorf("rolelease: %s holds no Active lease whose sweep watermark could rise", read.Key)
+	case a.SweepWatermarkFor(through.StreamID) >= through.Sequence:
+		return nil, nil
+	}
+	raised := a.clone()
+	raised.SweepWatermark = &through
+	return r.write(WriteSweepWatermark, r.with(raised))
 }

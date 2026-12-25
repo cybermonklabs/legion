@@ -140,12 +140,6 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 	}
 	in := rolelease.RecoveryInput{
 		Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Notices: w.notes.Stored(),
-		Origin: func(rolelease.SendRecord) (string, error) { return lrOrigin, nil },
-		AdmissionKey: func(wrapper rolelease.StoredRoleWrapper) (string, error) {
-			pub := w.modelPub(wrapper.PublicationID)
-			w.records[pub] = lrAdmissionKey(r.basis.Generation, pub)
-			return w.records[pub], nil
-		},
 	}
 	if r.served {
 		return rolelease.DecideRecoveryNotices(in)
@@ -223,11 +217,19 @@ func (w *lrWorld) stepPub(step rolelease.RecoveryStep) int64 {
 		return w.modelPub(step.Slot.Notice.PublicationID)
 	case step.Write != nil:
 		for _, op := range step.Write.Ops {
-			if info, err := rolelease.ParseKey(op.Key); err == nil && info.Kind == rolelease.KindAdmission {
-				var pub int64
-				if _, err := fmt.Sscanf(info.IDHash, "%x", &pub); err == nil {
-					return pub
+			if info, err := rolelease.ParseKey(op.Key); err != nil || info.Kind != rolelease.KindAdmission {
+				continue
+			}
+			value := op.Value
+			if len(value) == 0 {
+				entry, ok := w.leases.Peek(op.Key)
+				if !ok || entry.Deleted {
+					continue
 				}
+				value = entry.Value
+			}
+			if record, err := rolelease.DecodeAdmissionRecord(op.Key, value); err == nil && record.Send != nil {
+				return w.modelPub(record.Send.PublicationID)
 			}
 		}
 	}
@@ -325,7 +327,7 @@ func (w *lrWorld) recoveryDoneStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) retrySendStep(o outcome) (string, error) {
-	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, fmt.Sprintf("%064x", o.Pub))
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
 	if err != nil {
 		return "", err
 	}
@@ -336,7 +338,7 @@ func (w *lrWorld) retrySendStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	d, err := rolelease.AnswerSendRetry(record, rolelease.SendRetry{Caller: rolelease.CallerAdmitted, Projects: []string{lrProject(o.Project)}})
+	d, err := rolelease.AnswerSendRetry(record, rolelease.SendRetry{Projects: []string{lrProject(o.Project)}})
 	switch {
 	case err != nil:
 		return "", err

@@ -39,6 +39,11 @@ func SuccessionLinkKey(successor, predecessor string) string {
 	return "link." + successor + "." + predecessor
 }
 
+var (
+	ImportedKeyHashOf = importedKeyHash
+	ControlKeyHashOf  = controlKeyHash
+)
+
 var FormatFixedTime = formatFixedTime
 
 const (

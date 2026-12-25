@@ -59,6 +59,12 @@ func TestAWriteOnAStaleRevisionFails(t *testing.T) {
 		if _, err := apply(t, b, claim, rolelease.CreateOp("lease.1.reviewer", []byte("d"))); err != nil {
 			t.Errorf("a create over a delete marker failed: %v", err)
 		}
+		for _, want := range []uint64{5, 6} {
+			applied, err := apply(t, b, []rolelease.WriteKind{rolelease.WriteProbe}, rolelease.PutOp(rolelease.ProbeKey, []byte("{}")))
+			if err != nil || len(applied.Revisions) != 1 || applied.Revisions[0] != want {
+				t.Errorf("a plain put answered %+v, %v; want it landed at revision %d whatever the key holds", applied, err, want)
+			}
+		}
 
 		var wins sync.WaitGroup
 		var mu sync.Mutex

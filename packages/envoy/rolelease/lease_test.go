@@ -125,6 +125,14 @@ func dropLeaseMember(t testing.TB, value []byte, pointer string) []byte {
 	})
 }
 
+func leaseMailbox(project, role string) string {
+	subject, err := native.RoleMailboxSubject(project, role)
+	if err != nil {
+		panic(err)
+	}
+	return subject
+}
+
 func everyMemberLease() rolelease.Lease {
 	pair := rolelease.Pair{Generation: 7, Count: 41}
 	return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: &rolelease.Active{
@@ -159,8 +167,8 @@ func everyMemberLease() rolelease.Lease {
 			"OTHER": {
 				Handled: 3, StreamID: leaseStream,
 				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-					PublicationID: "pub-9", StreamID: leaseStream, Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce,
-					Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 7, Count: 40},
+					PublicationID: "pub-9", StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4,
+					Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 7, Count: 40},
 				}},
 			},
 			"_": {StreamID: leaseStream},
@@ -218,8 +226,8 @@ func largestLease(projects int) rolelease.Lease {
 				Role: role, Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
 			},
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: escaped, StreamID: leaseStream, Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair,
-				Evidence: maxPos,
+				PublicationID: escaped, StreamID: leaseStream, Subject: leaseMailbox(project, strings.TrimPrefix(role, "ABCDEFGHIJ.")),
+				Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair, Evidence: maxPos,
 			}},
 			Retention: &rolelease.RetentionDescriptor{From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream, RangeID: keyHash64},
 		}
@@ -268,6 +276,13 @@ func leaseFixtures() []leaseFixture {
 	}}
 	copyless.Active.Projects["PROJ"] = lost
 
+	evidenced := everyMemberLease()
+	other := evidenced.Active.Projects["OTHER"]
+	refusal := *other.Pending.Refusal
+	refusal.Evidence = rolelease.StreamPosition{StreamID: leaseStream2, Sequence: 5}
+	other.Pending = &rolelease.PendingSlot{Refusal: &refusal}
+	evidenced.Active.Projects["OTHER"] = other
+
 	return []leaseFixture{
 		{"activating prepared by the operator", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
 			ActivationID: leaseNonce, Deadline: leaseTime(30), Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
@@ -281,6 +296,7 @@ func leaseFixtures() []leaseFixture {
 		{"active with a pending boundary whose gate closed", gateClosed},
 		{"active with a pending boundary whose issuers drained", drained},
 		{"active with the lost notice of a record with no copy", copyless},
+		{leaseEvidenced, evidenced},
 		{"largest active lease with one project", largestLease(1)},
 		{"largest active lease with two projects", largestLease(2)},
 	}
@@ -293,6 +309,7 @@ type leaseMalformation struct {
 
 const (
 	leaseEveryMember = "active held with every member"
+	leaseEvidenced   = "active with a recipient refusal that a recovery evidenced"
 	leaseOverMax     = 9007199254740992
 )
 
@@ -315,6 +332,7 @@ func leaseMalformations() []leaseMalformation {
 	project := "/active/projects/PROJ"
 	owner := project + "/owner"
 	notice := project + "/pending/notice"
+	refusal := "/active/projects/OTHER/pending/refusal"
 	return []leaseMalformation{
 		{"an empty value", everyMember, raw("")},
 		{"a value that is not JSON", everyMember, raw("lease")},
@@ -412,8 +430,14 @@ func leaseMalformations() []leaseMalformation {
 		{"a pending refusal at holder generation 0", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 0)},
 		{"a pending refusal above the key's generation", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 8)},
 		{"a pending refusal above the lease's pair", everyMember, set("/active/projects/OTHER/pending/refusal/holder_epoch", 42)},
-		{"a pending refusal with no stream identity", everyMember, drop("/active/projects/OTHER/pending/refusal/stream_id")},
-		{"a pending refusal whose stream identity is uppercase", everyMember, set("/active/projects/OTHER/pending/refusal/stream_id", strings.ToUpper(leaseStream))},
+		{"a pending refusal with no stream identity", everyMember, drop(refusal + "/stream_id")},
+		{"a pending refusal whose stream identity is uppercase", everyMember, set(refusal+"/stream_id", strings.ToUpper(leaseStream))},
+		{"a pending refusal with no subject", everyMember, drop(refusal + "/subject")},
+		{"a pending refusal whose subject is another project's mailbox", everyMember, set(refusal+"/subject", leaseMailbox("PROJ", "reviewer"))},
+		{"a pending refusal with no sequence", everyMember, drop(refusal + "/sequence")},
+		{"an evidenced pending refusal with no stream identity", leaseEvidenced, drop(refusal + "/stream_id")},
+		{"an evidenced pending refusal with no subject", leaseEvidenced, drop(refusal + "/subject")},
+		{"an evidenced pending refusal with no sequence", leaseEvidenced, drop(refusal + "/sequence")},
 		{"a pending refusal with evidence at sequence 0", everyMember, set("/active/projects/OTHER/pending/refusal/evidence", map[string]any{"stream_id": leaseStream, "sequence": 0})},
 		{"a pending refusal with evidence of no stream identity", everyMember, set("/active/projects/OTHER/pending/refusal/evidence", map[string]any{"stream_id": "", "sequence": 5})},
 		{"a time that is not UTC", everyMember, set("/active/holder/claimed_at", "2026-12-24T10:00:01.123456789+01:00")},

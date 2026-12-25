@@ -270,15 +270,18 @@ type PendingNotice struct {
 }
 
 // PendingRefusal is a recipient refusal installed as the project's pending decision: the refused
-// copy's publication id, stream identity and sequence, the recipient's reason, the 128-bit nonce,
-// and the holder session and pair that refused it, which its dead-letter record names after any
-// later holder change or release. Evidence, zero when absent, is the current-history lost marker
-// that a recovery stored for a refused copy that vanished beyond the recovered tail; where it is
-// set, the refusal's position move passes the marker's sequence, and the dead-letter record still
-// names the refused copy's stream identity and sequence.
+// copy's publication id and its committed identity, the stream identity, the mailbox subject and
+// the sequence that DeadLetterIdentity names, the recipient's reason, the 128-bit nonce, and the
+// holder session and pair that refused it, which its dead-letter record names after any later
+// holder change or release. Subject is the role mailbox subject of the lease's role and the
+// project. Evidence, zero when absent, is the current-history lost marker that a recovery stored
+// for a refused copy that vanished beyond the recovered tail; where it is set, the refusal's
+// position move passes the marker's sequence, and the dead-letter record still names the refused
+// copy's committed identity.
 type PendingRefusal struct {
 	PublicationID string         `json:"publication_id"`
 	StreamID      string         `json:"stream_id"`
+	Subject       string         `json:"subject"`
 	Sequence      uint64         `json:"sequence"`
 	Reason        string         `json:"reason"`
 	Nonce         string         `json:"nonce"`
@@ -654,6 +657,9 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		}
 		if !isStreamID(r.StreamID) {
 			return c.refuse("project %s's pending refusal names stream identity %q, not 32 lowercase hex characters", project, r.StreamID)
+		}
+		if subject, err := roleMailbox(c.lease.Role, project); err != nil || r.Subject != subject {
+			return c.refuse("project %s's pending refusal names subject %q, not the role mailbox subject of role %s and project %s", project, r.Subject, c.lease.Role, project)
 		}
 		if r.Sequence == 0 {
 			return c.refuse("project %s's pending refusal names sequence 0", project)

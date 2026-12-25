@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,7 +63,33 @@ func lrContext(s string) string {
 	return fmt.Sprintf("%064x", len(s)*1000+int(s[len(s)-1]))
 }
 
-func lrPub(n int64) string { return fmt.Sprintf("pub-%d", n) }
+// lrPubs names the model's publication n in the code. Recovery decides records in the order of
+// their admission keys and the model in the order of its publication numbers, so publication n
+// takes the first salt that puts its key's id-hash in the n-th of len(lrPubs) equal bands of
+// the first byte.
+var lrPubs = func() []string {
+	ids := make([]string, 64)
+	for n := range ids {
+		for salt := 0; ids[n] == ""; salt++ {
+			id := fmt.Sprintf("pub-%d-%d", n, salt)
+			first, err := strconv.ParseUint(rolelease.SendKeyHash(lrCaller(), id)[:2], 16, 8)
+			if err != nil {
+				panic(err)
+			}
+			if int(first)*len(ids)/256 == n {
+				ids[n] = id
+			}
+		}
+	}
+	return ids
+}()
+
+func lrPub(n int64) string {
+	if n < 0 || n >= int64(len(lrPubs)) {
+		panic(fmt.Sprintf("the replay names publications 0 to %d, not %d", len(lrPubs)-1, n))
+	}
+	return lrPubs[n]
+}
 
 func lrStream(history int64) string { return fmt.Sprintf("%032x", 0x5eed0000+history) }
 
@@ -96,8 +123,14 @@ func lrScope(who string) rolelease.ReadScope {
 	return scope
 }
 
+func lrCaller() rolelease.SendingCaller {
+	return rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: "agent-1", Session: lrSender}
+}
+
+func lrIDHash(pub int64) string { return rolelease.SendKeyHash(lrCaller(), lrPub(pub)) }
+
 func lrAdmissionKey(generation uint64, pub int64) string {
-	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: generation, IDHash: fmt.Sprintf("%064x", pub)})
+	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: generation, IDHash: lrIDHash(pub)})
 	if err != nil {
 		panic(err)
 	}
@@ -455,7 +488,7 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 		case "refused":
 			state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
 				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalKind, Nonce: w.fixtureNonce(sl.Nonce),
-				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(),
+				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)),
 			}}
 		}
 		if d := pr.Range; d.Through > 0 {
@@ -582,10 +615,10 @@ func (w *lrWorld) subjectCopies(project string) []rolelease.MailboxCopy {
 
 func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendRecord, string, error) {
 	key := lrAdmissionKey(w.gen, pub)
+	caller := lrCaller()
 	send := rolelease.CanonicalSend{
-		PublicationID: lrPub(pub), StatedSender: lrSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
-		Caller: &rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: "agent-1", Session: lrSender},
-		Role:   lrRole, Project: project, Envelope: []byte(lrEnvelope), CreatedAt: at,
+		PublicationID: lrPub(pub), OriginSubject: lrOrigin, StatedSender: lrSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
+		Caller: &caller, Role: lrRole, Project: project, Envelope: []byte(lrEnvelope), CreatedAt: at,
 	}
 	record, batch, err := rolelease.AdmitSend(key, send)
 	if err != nil {
@@ -603,7 +636,7 @@ func (w *lrWorld) store(pub int64, project string, at time.Time) (rolelease.Mail
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
-	p, err := rolelease.SendCopy(record, lrOrigin, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
+	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
@@ -617,7 +650,7 @@ func (w *lrWorld) store(pub int64, project string, at time.Time) (rolelease.Mail
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
-	copy, err := rolelease.VerifyRoleCopy(record, lrOrigin, published, stored)
+	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
@@ -690,7 +723,7 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 			return record, nil
 		}
 	}
-	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, fmt.Sprintf("%064x", pub))
+	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(pub))
 	switch {
 	case err != nil:
 		return rolelease.SendRecord{}, err
@@ -715,11 +748,7 @@ func (w *lrWorld) purgeRecord(pub int64) error {
 }
 
 func (w *lrWorld) modelPub(publication string) int64 {
-	var n int64
-	if _, err := fmt.Sscanf(publication, "pub-%d", &n); err != nil {
-		return 0
-	}
-	return n
+	return max(int64(slices.Index(lrPubs, publication)), 0)
 }
 
 func (w *lrWorld) digestOf(n rolelease.PendingNotice) (native.PublicationDigest, error) {
@@ -733,7 +762,7 @@ func (w *lrWorld) digestOf(n rolelease.PendingNotice) (native.PublicationDigest,
 	if record == nil {
 		return native.PublicationDigest{}, fmt.Errorf("no copy and no record of %s", n.PublicationID)
 	}
-	return rolelease.RecordDigest(*record, lrOrigin)
+	return rolelease.RecordDigest(*record)
 }
 
 func (w *lrWorld) noticeBody(slot rolelease.PendingSlot) []byte {
@@ -815,10 +844,19 @@ func (w *lrWorld) evidence(seq uint64) rolelease.CopyEvidence {
 		e.Record = w.recordOf(w.modelPub(c.PublicationID))
 		return e
 	}
-	for _, key := range w.records {
-		record, _, err := w.admission(key)
-		if err == nil && record.Copy != nil && record.Copy.Sequence == seq && record.Copy.StreamID == w.streamID() {
-			e.Record = &record
+	listing, err := w.leases.List(w.ctx, "seq.>")
+	if err != nil {
+		return e
+	}
+	for _, entry := range listing.Entries {
+		info, err := rolelease.ParseKey(entry.Key)
+		if err != nil || entry.Deleted || info.Generation != w.gen || info.Role != lrRole || info.Sequence != seq {
+			continue
+		}
+		if index, err := rolelease.DecodeIndexEntry(entry.Key, entry.Value); err == nil {
+			if record, _, err := w.admission(index.Admission); err == nil {
+				e.Record = &record
+			}
 		}
 	}
 	return e

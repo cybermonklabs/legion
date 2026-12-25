@@ -15,19 +15,31 @@ import (
 )
 
 type moveSteps struct {
-	raise   func(ctx context.Context, object rolelease.Object, read rolelease.GenerationCopy, putAck uint64, listing rolelease.Listing) (rolelease.GenerationCopy, error)
-	copy    func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
-	serving func(copy rolelease.GenerationCopy, stampRevision uint64, nonce string) (rolelease.Batch, rolelease.Stamp, error)
-	answer  func(started rolelease.GenerationBody, writeAck uint64, read rolelease.KeyRead) rolelease.RightToAnswer
-	keep    func(started rolelease.GenerationBody, read rolelease.GenerationCopy, err error) bool
+	raise      func(ctx context.Context, object rolelease.Object, read rolelease.GenerationCopy, putAck uint64, listing rolelease.Listing) (rolelease.GenerationCopy, error)
+	copy       func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
+	serving    func(copy rolelease.GenerationCopy, stampRevision uint64, nonce string) (rolelease.Batch, rolelease.Stamp, error)
+	answer     func(started rolelease.GenerationBody, writeAck uint64, read rolelease.KeyRead) rolelease.RightToAnswer
+	keep       func(started rolelease.GenerationBody, read rolelease.GenerationCopy, err error) bool
+	reads      func(r *replica, ctx context.Context) (rolelease.StartReads, error)
+	start      func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error)
+	fenced     func(f rolelease.FencedReads) (rolelease.StartDecision, error)
+	raiseStart func(ctx context.Context, object rolelease.Object, raise rolelease.StartDecision) error
+	serveFrom  func(copy rolelease.GenerationCopy, anchor string) rolelease.StartDecision
+	object     func(obj *leasetest.GenerationObject) rolelease.Object
 }
 
 var realMove = moveSteps{
-	raise:   rolelease.MoveRaise,
-	copy:    rolelease.MoveCopy,
-	serving: rolelease.MoveServingStamp,
-	answer:  rolelease.DecideRightToAnswer,
-	keep:    rolelease.KeepServing,
+	raise:      rolelease.MoveRaise,
+	copy:       rolelease.MoveCopy,
+	serving:    rolelease.MoveServingStamp,
+	answer:     rolelease.DecideRightToAnswer,
+	keep:       rolelease.KeepServing,
+	reads:      (*replica).attemptReads,
+	start:      rolelease.DecideStart,
+	fenced:     rolelease.DecideFencedStart,
+	raiseStart: rolelease.RaiseStart,
+	serveFrom:  rolelease.ServeFrom,
+	object:     func(obj *leasetest.GenerationObject) rolelease.Object { return obj },
 }
 
 func (s moveSteps) with(change func(*moveSteps)) moveSteps {
@@ -158,7 +170,21 @@ func (h *helper) serve(ctx context.Context, stamp rolelease.Stamp) error {
 }
 
 func (h *helper) run(ctx context.Context, nonce string) error {
-	for _, step := range []func(context.Context) error{h.begin, h.markMoving, h.copyNow, h.complete} {
+	if err := h.begin(ctx); err != nil {
+		return err
+	}
+	return h.finish(ctx, nonce)
+}
+
+func (h *helper) finish(ctx context.Context, nonce string) error {
+	if err := h.markMoving(ctx); err != nil {
+		return err
+	}
+	return h.end(ctx, nonce)
+}
+
+func (h *helper) end(ctx context.Context, nonce string) error {
+	for _, step := range []func(context.Context) error{h.copyNow, h.complete} {
 		if err := step(ctx); err != nil {
 			return err
 		}
@@ -168,6 +194,162 @@ func (h *helper) run(ctx context.Context, nonce string) error {
 		return err
 	}
 	return h.serve(ctx, stamp)
+}
+
+type replica struct {
+	steps      moveSteps
+	obj        *leasetest.GenerationObject
+	b          *leasetest.Bucket
+	leaders    []*leasetest.Bucket
+	stamps     []*leasetest.Bucket
+	early      *rolelease.LeaderRead
+	afterFirst func()
+	anchor     string
+	trace      []string
+	raises     []error
+}
+
+func newReplica(b *leasetest.Bucket, obj *leasetest.GenerationObject, steps moveSteps) *replica {
+	return &replica{steps: steps, obj: obj, b: b}
+}
+
+func nextBucket(queue *[]*leasetest.Bucket, leader *leasetest.Bucket) *leasetest.Bucket {
+	if len(*queue) == 0 {
+		return leader
+	}
+	next := (*queue)[0]
+	*queue = (*queue)[1:]
+	return next
+}
+
+func leaderReadOf(ctx context.Context, b *leasetest.Bucket) (rolelease.LeaderRead, error) {
+	listing, err := b.List(ctx, rolelease.StampKey)
+	if err != nil {
+		return rolelease.LeaderRead{}, err
+	}
+	read := rolelease.LeaderRead{LastSequence: listing.LastSequence, StampAbsent: true}
+	for _, entry := range listing.Entries {
+		read.StampAbsent = read.StampAbsent && entry.Deleted
+	}
+	return read, nil
+}
+
+func (r *replica) readObject(ctx context.Context) *rolelease.GenerationCopy {
+	r.trace = append(r.trace, "object")
+	read, err := r.steps.object(r.obj).Read(ctx)
+	if err != nil {
+		return nil
+	}
+	return &read
+}
+
+func (r *replica) readLeader(ctx context.Context) (rolelease.LeaderRead, error) {
+	r.trace = append(r.trace, "leader")
+	return leaderReadOf(ctx, nextBucket(&r.leaders, r.b))
+}
+
+func (r *replica) readStamp(ctx context.Context) (rolelease.KeyRead, error) {
+	r.trace = append(r.trace, "stamp")
+	entry, err := nextBucket(&r.stamps, r.b).Get(ctx, rolelease.StampKey)
+	switch {
+	case err == nil:
+		return rolelease.KeyRead{Entry: entry, Found: true}, nil
+	case errors.Is(err, rolelease.ErrNotFound):
+		return rolelease.KeyRead{}, nil
+	}
+	return rolelease.KeyRead{}, err
+}
+
+func (r *replica) attemptReads(ctx context.Context) (rolelease.StartReads, error) {
+	var reads rolelease.StartReads
+	var err error
+	reads.First = r.readObject(ctx)
+	if pause := r.afterFirst; pause != nil {
+		r.afterFirst = nil
+		pause()
+	}
+	if reads.Leader, err = r.readLeader(ctx); err != nil {
+		return reads, err
+	}
+	if reads.Stamp, err = r.readStamp(ctx); err != nil {
+		return reads, err
+	}
+	reads.Second = r.readObject(ctx)
+	return reads, nil
+}
+
+func (r *replica) attempt(ctx context.Context) (rolelease.StartDecision, error) {
+	reads, err := r.steps.reads(r, ctx)
+	if err != nil {
+		return rolelease.StartDecision{}, err
+	}
+	d, err := r.steps.start(reads, r.anchor)
+	if err != nil || d.Answer != rolelease.StartFence {
+		return d, err
+	}
+	ack, err := applyMoveBatch(ctx, r.b, *d.Probe)
+	if err != nil {
+		return d, err
+	}
+	for range 4 {
+		f := rolelease.FencedReads{First: d.Copy, Probe: ack}
+		if f.Stamp, err = r.readStamp(ctx); err != nil {
+			return d, err
+		}
+		if !f.Stamp.Found {
+			if f.Absence, err = r.readLeader(ctx); err != nil {
+				return d, err
+			}
+		}
+		f.Again = r.readObject(ctx)
+		fenced, err := r.steps.fenced(f)
+		if err != nil || fenced.Answer != rolelease.StartReadAgain {
+			return fenced, err
+		}
+	}
+	return d, errors.New("four fenced reads of stamp decide nothing")
+}
+
+func (r *replica) start(ctx context.Context) (rolelease.StartDecision, error) {
+	for range 6 {
+		d, err := r.attempt(ctx)
+		if err != nil {
+			return d, err
+		}
+		switch d.Answer {
+		case rolelease.StartRaise:
+			r.raises = append(r.raises, r.steps.raiseStart(ctx, r.steps.object(r.obj), d))
+		case rolelease.StartReadAgain, rolelease.StartNewAttempt:
+		default:
+			return d, nil
+		}
+	}
+	return rolelease.StartDecision{}, errors.New("six attempts of the start decide nothing")
+}
+
+func (r *replica) serve(ctx context.Context, generation uint64) error {
+	d, err := r.start(ctx)
+	if err != nil {
+		return err
+	}
+	if d.Answer != rolelease.StartNotReady {
+		return fmt.Errorf("the start with the anchor %q answers %+v, want not ready", r.anchor, d)
+	}
+	current, err := r.obj.Read(ctx)
+	if err != nil {
+		return err
+	}
+	if d.Token != current.Token {
+		return fmt.Errorf("the not-ready answer names the token %q, want %q, the token of the copy read", d.Token, current.Token)
+	}
+	r.anchor = d.Token
+	if d, err = r.start(ctx); err != nil {
+		return err
+	}
+	if d.Answer != rolelease.StartServe || d.Copy.Token != current.Token || !reflect.DeepEqual(d.Copy.Body, current.Body) || d.Copy.Body.Generation != generation {
+		return fmt.Errorf("with the anchor of %q the start answers %+v, want it to serve generation %d from the copy read, %+v", r.anchor, d, generation, current)
+	}
+	return nil
 }
 
 func putValue(t testing.TB, b *leasetest.Bucket, key string, value []byte, err error) uint64 {
@@ -275,7 +457,7 @@ func fullActive(generation uint64) *rolelease.Active {
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
 			},
 			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-9", StreamID: leaseStream, Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
+				PublicationID: "pub-9", StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
 			}}},
 		},
 	}
@@ -398,6 +580,430 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 		{"abort-an-active-lease", "committed-is-not-aborted", abortsActive},
 	}
 	recRunRows(t, realMove, rows, faults)
+}
+
+type startWorld struct {
+	b       *leasetest.Bucket
+	obj     *leasetest.GenerationObject
+	journal *leasetest.Journal
+}
+
+func newStartWorld(t testing.TB, generation uint64) startWorld {
+	t.Helper()
+	journal := leasetest.NewJournal()
+	b := leasetest.NewBucket(rolelease.LeaseBucket, journal)
+	stamp := rolelease.ServingStamp(generation, "40", leaseNonce)
+	putComplete(t, b, generation, generation-1)
+	putStamp(t, b, stamp)
+	putLease(t, b, rolelease.Lease{Generation: generation, Role: recRole, Active: heldActive(generation, 1, 10)})
+	return startWorld{b: b, obj: servingObject(t, generation, stamp, generation-1), journal: journal}
+}
+
+func (w startWorld) current() rolelease.GenerationCopy {
+	read, _ := w.obj.Read(context.Background())
+	return read
+}
+
+func (w startWorld) startRaises() []string {
+	var ids []string
+	for _, call := range w.obj.Calls() {
+		if call.Replace && call.Landed && call.Next.From == nil && call.Next.Stamp == nil {
+			ids = append(ids, call.Next.RecoveryID)
+		}
+	}
+	return ids
+}
+
+func (w startWorld) probePuts() int { return len(w.journal.Of(rolelease.WriteProbe)) }
+
+func (w startWorld) probeKept() error {
+	for _, landed := range w.journal.Landed() {
+		if slices.Contains(landed.Keys, rolelease.ProbeKey) && !slices.Equal(landed.Kinds, []rolelease.WriteKind{rolelease.WriteProbe}) {
+			return fmt.Errorf("a %v write of the move touches probe", landed.Kinds)
+		}
+	}
+	return nil
+}
+
+func expectAnswer(d rolelease.StartDecision, err error, want rolelease.StartAnswer, generation uint64) error {
+	switch {
+	case err != nil:
+		return err
+	case d.Answer != want:
+		return fmt.Errorf("the start answers %+v, want %s", d, want)
+	case want == rolelease.StartMove && (d.Copy.Body.Generation != generation || d.Copy.Body.State != rolelease.GenerationMoving):
+		return fmt.Errorf("the start moves from %+v, want the moving copy of generation %d", d.Copy.Body, generation)
+	}
+	return nil
+}
+
+func startOrderAndAnchor(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	other := newReplica(w.b, w.obj, s)
+	other.anchor = "another-token"
+	d, err := other.start(ctx)
+	if err := expectAnswer(d, err, rolelease.StartNotReady, 5); err != nil {
+		return fmt.Errorf("with the anchor of another token: %w", err)
+	}
+	if d.Token != w.current().Token {
+		return fmt.Errorf("with the anchor of another token the not-ready answer names %q, want %q", d.Token, w.current().Token)
+	}
+	r := newReplica(w.b, w.obj, s)
+	if err := r.serve(ctx, 5); err != nil {
+		return err
+	}
+	if want := []string{"object", "leader", "stamp", "object"}; !slices.Equal(r.trace[:4], want) {
+		return fmt.Errorf("an attempt reads %v, want %v", r.trace[:4], want)
+	}
+	if puts, raises := w.probePuts(), w.startRaises(); puts != 0 || len(raises) != 0 {
+		return fmt.Errorf("a serving start with the bucket's stamp put probe %d times and raised %q", puts, raises)
+	}
+	return nil
+}
+
+func startMovingAndMissing(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	advanced(w.obj, 6)
+	d, err := newReplica(w.b, w.obj, s).start(ctx)
+	if err := expectAnswer(d, err, rolelease.StartMove, 6); err != nil {
+		return fmt.Errorf("a start that reads the object moving: %w", err)
+	}
+	if puts, raises := w.probePuts(), w.startRaises(); puts != 0 || len(raises) != 0 {
+		return fmt.Errorf("a start that reads the object moving put probe %d times and raised %q", puts, raises)
+	}
+	missing := newStartWorld(t, 5)
+	missing.obj = leasetest.NewGenerationObject()
+	unreadable := newStartWorld(t, 5)
+	unreadable.obj.SetUnreadable(true)
+	for name, w := range map[string]startWorld{"missing": missing, "unreadable": unreadable} {
+		d, err := newReplica(w.b, w.obj, s).start(ctx)
+		if err := expectAnswer(d, err, rolelease.StartNoObject, 0); err != nil {
+			return fmt.Errorf("a start over a %s object: %w", name, err)
+		}
+		if landed := len(w.journal.Landed()); landed != 0 || slices.ContainsFunc(w.obj.Calls(), func(c leasetest.ObjectCall) bool { return c.Replace }) {
+			return fmt.Errorf("a start over a %s object wrote %d writes or replaced the object", name, landed)
+		}
+	}
+	return nil
+}
+
+func startTwoReplicas(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	older := rolelease.ServingStamp(4, "33", actID(4))
+	putStamp(t, w.b, older)
+	want := "lease-bucket:" + older.String() + ":" + w.current().Token
+	a, b := newReplica(w.b, w.obj, s), newReplica(w.b, w.obj, s)
+	da, errA := a.attempt(ctx)
+	db, errB := b.attempt(ctx)
+	for _, d := range []struct {
+		d   rolelease.StartDecision
+		err error
+	}{{da, errA}, {db, errB}} {
+		if err := expectAnswer(d.d, d.err, rolelease.StartRaise, 0); err != nil {
+			return err
+		}
+		if d.d.Next.RecoveryID != want || d.d.Next.Generation != 6 || d.d.Next.State != rolelease.GenerationMoving || d.d.Next.From != nil || d.d.Next.Stamp != nil {
+			return fmt.Errorf("a replica raises to %+v, want generation 6 moving with no from and no stamp and the recovery id %s", *d.d.Next, want)
+		}
+	}
+	w.obj.LoseNextAnswer()
+	errA = s.raiseStart(ctx, s.object(w.obj), da)
+	errB = s.raiseStart(ctx, s.object(w.obj), db)
+	if errA != nil || !errors.Is(errB, rolelease.ErrObjectConflict) {
+		return fmt.Errorf("the raise whose answer was lost settles as %v and the other raise answers %v; want it landed and the other's precondition failed", errA, errB)
+	}
+	if ids := w.startRaises(); len(ids) != 1 || ids[0] != want {
+		return fmt.Errorf("the object records the landed raises %q, want one with %s", ids, want)
+	}
+	ha, hb := newHelper(w.b, w.obj, s), newHelper(w.b, w.obj, s)
+	for _, step := range []struct {
+		r *replica
+		h *helper
+	}{{a, ha}, {b, hb}} {
+		d, err := step.r.start(ctx)
+		if err := expectAnswer(d, err, rolelease.StartMove, 6); err != nil {
+			return err
+		}
+		if err := step.h.begin(ctx); err != nil {
+			return err
+		}
+		if got := step.h.copy.Body; got.Generation != 6 || got.From == nil || *got.From != 5 {
+			return fmt.Errorf("the move's first step after the start's raise to 6 gives %+v; want generation 6 kept and from 5", got)
+		}
+	}
+	if err := ha.finish(ctx, actID(30)); err != nil {
+		return err
+	}
+	if got := w.current().Body; got.Generation != 6 || got.State != rolelease.GenerationServing {
+		return fmt.Errorf("after the two replicas the object is %+v, want generation 6 serving", got)
+	}
+	return w.probeKept()
+}
+
+func startSecondRecreation(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	t5 := w.current().Token
+	w.b.Recreate()
+	a, b := newReplica(w.b, w.obj, s), newReplica(w.b, w.obj, s)
+	da, errA := a.attempt(ctx)
+	db, errB := b.attempt(ctx)
+	if err := errors.Join(expectAnswer(da, errA, rolelease.StartRaise, 0), expectAnswer(db, errB, rolelease.StartRaise, 0)); err != nil {
+		return err
+	}
+	a.raises = append(a.raises, s.raiseStart(ctx, s.object(w.obj), da))
+	b.raises = append(b.raises, s.raiseStart(ctx, s.object(w.obj), db))
+	ha, hb := newHelper(w.b, w.obj, s), newHelper(w.b, w.obj, s)
+	for _, step := range []struct {
+		r *replica
+		h *helper
+	}{{a, ha}, {b, hb}} {
+		d, err := step.r.start(ctx)
+		if err := expectAnswer(d, err, rolelease.StartMove, 6); err != nil {
+			return err
+		}
+		if err := step.h.begin(ctx); err != nil {
+			return err
+		}
+	}
+	if err := ha.finish(ctx, actID(31)); err != nil {
+		return err
+	}
+	t6 := w.current().Token
+	if w.current().Body.Generation != 6 || t6 == t5 {
+		return fmt.Errorf("after the first recreation the object is %+v at token %q, want generation 6 at a new token", w.current().Body, t6)
+	}
+	w.b.Recreate()
+	d, err := b.start(ctx)
+	if err := expectAnswer(d, err, rolelease.StartMove, 7); err != nil {
+		return fmt.Errorf("after the second recreation: %w", err)
+	}
+	if err := newHelper(w.b, w.obj, s).run(ctx, actID(32)); err != nil {
+		return err
+	}
+	if err := b.serve(ctx, 7); err != nil {
+		return err
+	}
+	if ids, want := w.startRaises(), []string{"lease-bucket:none:" + t5, "lease-bucket:none:" + t6}; !slices.Equal(ids, want) {
+		return fmt.Errorf("the two recreations raise with %q, want %q", ids, want)
+	}
+	return w.probeKept()
+}
+
+func startStaleObject(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	w.b.Recreate()
+	var setup error
+	b := newReplica(w.b, w.obj, s)
+	b.afterFirst = func() {
+		d, err := newReplica(w.b, w.obj, s).start(ctx)
+		if setup = expectAnswer(d, err, rolelease.StartMove, 6); setup == nil {
+			setup = newHelper(w.b, w.obj, s).begin(ctx)
+		}
+	}
+	d, err := b.attempt(ctx)
+	if setup != nil {
+		return fmt.Errorf("replica A's raise and move: %w", setup)
+	}
+	if err := expectAnswer(d, err, rolelease.StartNewAttempt, 0); err != nil {
+		return fmt.Errorf("B after its object read at generation 5 went stale: %w", err)
+	}
+	if puts, raises := w.probePuts(), w.startRaises(); puts != 1 || len(raises) != 1 {
+		return fmt.Errorf("the stale-object run puts probe %d times and raises %q; want only A's put and raise", puts, raises)
+	}
+	d, err = b.start(ctx)
+	if err := expectAnswer(d, err, rolelease.StartMove, 6); err != nil {
+		return err
+	}
+	h := newHelper(w.b, w.obj, s)
+	if err := h.begin(ctx); err != nil {
+		return err
+	}
+	if h.copy.Body.Generation != 6 || w.current().Body.Generation != 6 {
+		return fmt.Errorf("B's move is to %d and the object at %d, want 6", h.copy.Body.Generation, w.current().Body.Generation)
+	}
+	return nil
+}
+
+func startPausedStart(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	w.b.Recreate()
+	paused := newReplica(w.b, w.obj, s)
+	raise, err := paused.attempt(ctx)
+	if err := expectAnswer(raise, err, rolelease.StartRaise, 0); err != nil {
+		return err
+	}
+	r := newReplica(w.b, w.obj, s)
+	for i, generation := range []uint64{6, 7} {
+		if i > 0 {
+			w.b.Recreate()
+		}
+		d, err := r.start(ctx)
+		if err := expectAnswer(d, err, rolelease.StartMove, generation); err != nil {
+			return err
+		}
+		if err := newHelper(w.b, w.obj, s).run(ctx, actID(33+i)); err != nil {
+			return err
+		}
+	}
+	if err := r.serve(ctx, 7); err != nil {
+		return err
+	}
+	if err := s.raiseStart(ctx, s.object(w.obj), raise); !errors.Is(err, rolelease.ErrObjectConflict) {
+		return fmt.Errorf("the paused start's raise from the copy of generation 5 answers %v, want its precondition failed", err)
+	}
+	if got := w.current().Body.Generation; got != 7 {
+		return fmt.Errorf("after the paused start resumes the object is at %d, want 7", got)
+	}
+	return paused.serve(ctx, 7)
+}
+
+func startMinority(t testing.TB, s moveSteps, absence bool) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 5)
+	deposed := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	deposed.Restore(w.b.Cut())
+	advanced(w.obj, 6)
+	if err := newHelper(w.b, w.obj, s).run(ctx, actID(35)); err != nil {
+		return err
+	}
+	c := newReplica(w.b, w.obj, s)
+	c.leaders = []*leasetest.Bucket{deposed}
+	c.stamps = []*leasetest.Bucket{deposed, deposed}
+	if absence {
+		empty := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+		empty.Skip(deposed.LastSequence())
+		c.leaders = append(c.leaders, empty)
+		c.stamps[1] = empty
+	}
+	if err := c.serve(ctx, 6); err != nil {
+		return err
+	}
+	if puts, raises := w.probePuts(), w.startRaises(); puts != 1 || len(raises) != 0 || w.current().Body.Generation != 6 {
+		return fmt.Errorf("the deposed leader's reads make C put probe %d times and raise %q, and leave the object at %d; want one put, no raise and 6", puts, raises, w.current().Body.Generation)
+	}
+	return nil
+}
+
+func startMisreads(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	notFound := newStartWorld(t, 6)
+	notFound.b.NotFoundOnce(rolelease.StampKey)
+	nf := newReplica(notFound.b, notFound.obj, s)
+
+	lagging := newStartWorld(t, 5)
+	behind := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	behind.Restore(lagging.b.Cut())
+	advanced(lagging.obj, 6)
+	if err := newHelper(lagging.b, lagging.obj, s).run(ctx, actID(36)); err != nil {
+		return err
+	}
+	lag := newReplica(lagging.b, lagging.obj, s)
+	lag.stamps = []*leasetest.Bucket{behind}
+
+	early := newStartWorld(t, 5)
+	advanced(early.obj, 6)
+	h := newHelper(early.b, early.obj, s)
+	for _, step := range []func(context.Context) error{h.begin, h.markMoving} {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	midMove := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	midMove.Restore(early.b.Cut())
+	earlyRead, err := leaderReadOf(ctx, early.b)
+	if err != nil {
+		return err
+	}
+	if err := h.end(ctx, actID(37)); err != nil {
+		return err
+	}
+	el := newReplica(early.b, early.obj, s)
+	el.early, el.stamps = &earlyRead, []*leasetest.Bucket{midMove}
+
+	for name, run := range map[string]struct {
+		w startWorld
+		r *replica
+	}{"not-found": {notFound, nf}, "lagging-replica": {lagging, lag}, "early-leader-read": {early, el}} {
+		if err := run.r.serve(ctx, 6); err != nil {
+			return fmt.Errorf("the %s misread: %w", name, err)
+		}
+		if puts, raises := run.w.probePuts(), run.w.startRaises(); puts != 0 || len(raises) != 0 {
+			return fmt.Errorf("the %s misread puts probe %d times and raises %q", name, puts, raises)
+		}
+	}
+	return nil
+}
+
+func startRollback(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 7)
+	stamp7 := rolelease.ServingStamp(7, "40", leaseNonce)
+	stamp3, from := rolelease.ServingStamp(3, "20", actID(3)).String(), uint64(2)
+	rolled := w.obj.Rollback(rolelease.GenerationBody{Generation: 3, RecoveryID: "operator-3", State: rolelease.GenerationServing, From: &from, Stamp: &stamp3})
+	d, err := newReplica(w.b, w.obj, s).start(ctx)
+	if err := expectAnswer(d, err, rolelease.StartMove, 4); err != nil {
+		return fmt.Errorf("the start over the rolled-back object: %w", err)
+	}
+	if ids, want := w.startRaises(), "lease-bucket:"+stamp7.String()+":"+rolled.Token; len(ids) != 1 || ids[0] != want {
+		return fmt.Errorf("the start over the rolled-back object raises with %q, want %s", ids, want)
+	}
+	h := newHelper(w.b, w.obj, s)
+	if err := h.run(ctx, actID(38)); err != nil {
+		return err
+	}
+	if got := h.copy.Body; got.Generation != 8 || got.From == nil || *got.From != 7 {
+		return fmt.Errorf("the move after the raise to 4 serves %+v; want generation 8 from 7, above the generation 7 that the bucket's keys name", got)
+	}
+	return w.probeKept()
+}
+
+func startMoveServe(t testing.TB, s moveSteps) error {
+	ctx := context.Background()
+	w := newStartWorld(t, 6)
+	earlier := w.current().Token
+	advanced(w.obj, 7)
+	h := newHelper(w.b, w.obj, s)
+	if err := h.run(ctx, actID(39)); err != nil {
+		return err
+	}
+	t7 := h.copy.Token
+	for _, anchor := range []string{"", earlier} {
+		if d := s.serveFrom(h.copy, anchor); d.Answer != rolelease.StartNotReady || d.Token != t7 {
+			return fmt.Errorf("the move's end with the anchor %q answers %+v, want not ready naming %q", anchor, d, t7)
+		}
+	}
+	if d := s.serveFrom(h.copy, t7); d.Answer != rolelease.StartServe || !reflect.DeepEqual(d.Copy, h.copy) {
+		return fmt.Errorf("the move's end with the anchor of %q answers %+v, want it to serve %+v", t7, d, h.copy)
+	}
+	return nil
+}
+
+func generationObjectRuns(t testing.TB, s moveSteps) error {
+	var errs []error
+	for name, run := range map[string]func(testing.TB, moveSteps) error{
+		"order-and-anchor":   startOrderAndAnchor,
+		"moving-and-missing": startMovingAndMissing,
+		"two-replica":        startTwoReplicas,
+		"second-recreation":  startSecondRecreation,
+		"stale-object":       startStaleObject,
+		"paused-start":       startPausedStart,
+		"minority-partition": func(t testing.TB, s moveSteps) error { return startMinority(t, s, false) },
+		"minority-404":       func(t testing.TB, s moveSteps) error { return startMinority(t, s, true) },
+		"misread":            startMisreads,
+		"rollback":           startRollback,
+		"move-serve":         startMoveServe,
+	} {
+		if err := run(t, s); err != nil {
+			errs = append(errs, fmt.Errorf("the %s run: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
@@ -762,23 +1368,22 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			carried := map[string]string{}
 			var dropped []string
 			stored := map[uint64]string{}
-			for i, form := range sendForms() {
-				hash := fmt.Sprintf("%064x", i+1)
+			for _, form := range sendForms() {
 				record := form.record
 				if form.name == "imported-read-unknown" {
 					record.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 89, StoredAt: record.Copy.StoredAt}
 				}
-				key := rolelease.AdmissionKey(from, hash)
+				key := recKey(from, record)
 				value := encodeSend(t, key, record)
 				b.Put(key, value)
 				switch record.State {
 				case rolelease.SendAccepting, rolelease.SendStored, rolelease.SendUncertain:
-					carried[rolelease.AdmissionKey(to, hash)] = string(value)
+					carried[recKey(to, record)] = string(value)
 					if record.State == rolelease.SendStored && (record.Path == rolelease.PathCanonical || record.Converted()) {
-						stored[record.Copy.Sequence] = rolelease.AdmissionKey(to, hash)
+						stored[record.Copy.Sequence] = recKey(to, record)
 					}
 				default:
-					dropped = append(dropped, rolelease.AdmissionKey(to, hash))
+					dropped = append(dropped, recKey(to, record))
 				}
 				if record.State == rolelease.SendStored {
 					indexKey := rolelease.IndexKey(from, record.Role, record.Project, record.Copy.Sequence)
@@ -786,12 +1391,11 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 					putValue(t, b, indexKey, indexValue, err)
 				}
 			}
-			for i, state := range []rolelease.ControlState{rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown} {
-				hash := fmt.Sprintf("%064x", 100+i)
+			for _, state := range []rolelease.ControlState{rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown} {
 				control := controlRecord(state)
-				value, err := rolelease.EncodeAdmissionRecord(rolelease.AdmissionKey(from, hash), rolelease.AdmissionRecord{Control: &control})
-				putValue(t, b, rolelease.AdmissionKey(from, hash), value, err)
-				carried[rolelease.AdmissionKey(to, hash)] = string(value)
+				value, err := rolelease.EncodeAdmissionRecord(recControlKey(from, control), rolelease.AdmissionRecord{Control: &control})
+				putValue(t, b, recControlKey(from, control), value, err)
+				carried[recControlKey(to, control)] = string(value)
 			}
 			group := importGroup()
 			groupValue, err := rolelease.EncodeImportGroup(importGroupKey(from, group), group)
@@ -845,8 +1449,8 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				}
 			}
 			for _, batch := range h.plan.Batches {
-				if batch.Class != rolelease.Ordinary || !slices.Equal(batch.Kinds, []rolelease.WriteKind{rolelease.WriteGenerationCopy}) {
-					return fmt.Errorf("a copy batch describes itself as %s %v", batch.Class, batch.Kinds)
+				if batch.Class != "" || !slices.Equal(batch.Kinds, []rolelease.WriteKind{rolelease.WriteGenerationCopy}) {
+					return fmt.Errorf("a copy batch describes itself as %q %v, want a generation copy with no class", batch.Class, batch.Kinds)
 				}
 				index, admission := -1, -1
 				for i, op := range batch.Ops {
@@ -884,6 +1488,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			}
 			return nil
 		}},
+		{"generation-object", func(s moveSteps) error { return generationObjectRuns(t, s) }},
 	}
 	faults := []recFault[moveSteps]{
 		{"use-only-the-rolled-back-object-generation", "move-raises-above-bucket-keys", onlyObjectGeneration},
@@ -893,5 +1498,193 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"skip-post-write-stamp-validation", "right-to-answer", skipsValidation},
 		{"ignore-changed-object-fields", "minute-read", ignoresFields},
 	}
+	for _, fault := range startFaults(onlyObjectGeneration) {
+		faults = append(faults, recFault[moveSteps]{fault.name, "generation-object", fault.variant})
+	}
 	recRunRows(t, realMove, rows, faults)
+}
+
+type startFault struct {
+	name    string
+	variant moveSteps
+}
+
+func startFaults(onlyObjectGeneration moveSteps) []startFault {
+	start := func(change func(d rolelease.StartDecision, reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error)) moveSteps {
+		return realMove.with(func(s *moveSteps) {
+			s.start = func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error) {
+				d, err := rolelease.DecideStart(reads, anchor)
+				if err != nil {
+					return d, err
+				}
+				return change(d, reads, anchor)
+			}
+		})
+	}
+	reads := func(change func(reads *rolelease.StartReads)) moveSteps {
+		return realMove.with(func(s *moveSteps) {
+			s.start = func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error) {
+				change(&reads)
+				return rolelease.DecideStart(reads, anchor)
+			}
+		})
+	}
+	fenced := func(change func(f *rolelease.FencedReads), out func(d *rolelease.StartDecision, f rolelease.FencedReads)) moveSteps {
+		return realMove.with(func(s *moveSteps) {
+			s.fenced = func(f rolelease.FencedReads) (rolelease.StartDecision, error) {
+				change(&f)
+				d, err := rolelease.DecideFencedStart(f)
+				if err == nil {
+					out(&d, f)
+				}
+				return d, err
+			}
+		})
+	}
+	keep := func(*rolelease.FencedReads) {}
+	same := func(*rolelease.StartDecision, rolelease.FencedReads) {}
+	attempts := 0
+	anchorHeld := func(reads rolelease.StartReads) string {
+		if reads.First == nil {
+			return ""
+		}
+		return reads.First.Token
+	}
+	return []startFault{
+		{"raise-the-generation-only-at-the-start-never-in-a-move-s-first-step", onlyObjectGeneration},
+		{"derive-the-recovery-id-per-replica-or-per-attempt", fenced(keep, func(d *rolelease.StartDecision, _ rolelease.FencedReads) {
+			if d.Next != nil {
+				attempts++
+				d.Next.RecoveryID += fmt.Sprintf(":attempt-%d", attempts)
+			}
+		})},
+		{"derive-the-recovery-id-without-the-read-token", fenced(keep, func(d *rolelease.StartDecision, f rolelease.FencedReads) {
+			if d.Next != nil {
+				d.Next.RecoveryID = strings.TrimSuffix(d.Next.RecoveryID, ":"+f.First.Token)
+			}
+		})},
+		{"serve-or-write-with-no-object", reads(func(reads *rolelease.StartReads) {
+			if reads.First == nil || reads.Second == nil {
+				invented := rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: 1, RecoveryID: "invented", State: rolelease.GenerationServing}, Token: "invented"}
+				reads.First, reads.Second = &invented, &invented
+			}
+		})},
+		{"let-the-fake-s-replace-land-from-a-token-that-another-write-superseded", realMove.with(func(s *moveSteps) {
+			s.object = func(obj *leasetest.GenerationObject) rolelease.Object { return supersededReplace{obj} }
+		})},
+		{"raise-by-advance-from-the-copy-that-a-read-at-the-time-of-the-write-gives", realMove.with(func(s *moveSteps) {
+			s.raiseStart = func(ctx context.Context, object rolelease.Object, raise rolelease.StartDecision) error {
+				current, err := object.Read(ctx)
+				if err != nil || raise.Next == nil {
+					return err
+				}
+				next := *raise.Next
+				next.Generation = current.Body.Generation + 1
+				_, err = object.Replace(ctx, current, next)
+				return err
+			}
+		})},
+		{"raise-by-a-replace-not-conditioned-on-the-first-read-copy-s-token", realMove.with(func(s *moveSteps) {
+			s.raiseStart = func(_ context.Context, object rolelease.Object, raise rolelease.StartDecision) error {
+				if raise.Next != nil {
+					object.(*leasetest.GenerationObject).Rollback(*raise.Next)
+				}
+				return nil
+			}
+		})},
+		{"raise-on-the-mismatch-path-without-the-probe-put", start(func(d rolelease.StartDecision, _ rolelease.StartReads, _ string) (rolelease.StartDecision, error) {
+			if d.Answer != rolelease.StartFence {
+				return d, nil
+			}
+			next := rolelease.GenerationBody{Generation: d.Copy.Body.Generation + 1, RecoveryID: "lease-bucket:unfenced:" + d.Copy.Token, State: rolelease.GenerationMoving}
+			return rolelease.StartDecision{Answer: rolelease.StartRaise, Copy: d.Copy, Next: &next}, nil
+		})},
+		{"accept-a-stamp-read-below-the-probe-put-s-acknowledged-sequence", fenced(func(f *rolelease.FencedReads) {
+			if f.Stamp.Found {
+				f.Probe = 0
+			}
+		}, same)},
+		{"accept-an-absence-check-below-the-probe-put-s-acknowledged-sequence", fenced(func(f *rolelease.FencedReads) {
+			if f.Absence.StampAbsent {
+				f.Absence.LastSequence = max(f.Absence.LastSequence, f.Probe)
+			}
+		}, same)},
+		{"read-stamp-again-after-a-fenced-read-that-shows-the-object-s-stamp", fenced(keep, func(d *rolelease.StartDecision, _ rolelease.FencedReads) {
+			if d.Answer == rolelease.StartNewAttempt {
+				d.Answer = rolelease.StartReadAgain
+			}
+		})},
+		{"serve-without-naming-the-copy-s-token", start(func(d rolelease.StartDecision, _ rolelease.StartReads, _ string) (rolelease.StartDecision, error) {
+			if d.Answer == rolelease.StartServe {
+				d.Copy = rolelease.GenerationCopy{}
+			}
+			return d, nil
+		})},
+		{"serve-without-naming-the-copy-s-token", start(func(d rolelease.StartDecision, reads rolelease.StartReads, _ string) (rolelease.StartDecision, error) {
+			if d.Answer == rolelease.StartNotReady {
+				return rolelease.DecideStart(reads, anchorHeld(reads))
+			}
+			return d, nil
+		})},
+		{"serve-without-naming-the-copy-s-token", realMove.with(func(s *moveSteps) {
+			s.serveFrom = func(copy rolelease.GenerationCopy, _ string) rolelease.StartDecision {
+				return rolelease.ServeFrom(copy, copy.Token)
+			}
+		})},
+		{"answer-not-ready-without-the-token-whose-anchor-infra-8538-must-set-up", start(func(d rolelease.StartDecision, _ rolelease.StartReads, _ string) (rolelease.StartDecision, error) {
+			if d.Answer == rolelease.StartNotReady {
+				d.Token = ""
+			}
+			return d, nil
+		})},
+		{"answer-not-ready-without-the-token-whose-anchor-infra-8538-must-set-up", realMove.with(func(s *moveSteps) {
+			s.serveFrom = func(copy rolelease.GenerationCopy, anchor string) rolelease.StartDecision {
+				d := rolelease.ServeFrom(copy, anchor)
+				if d.Answer == rolelease.StartNotReady {
+					d.Token = "another-token"
+				}
+				return d
+			}
+		})},
+		{"copy-or-delete-the-probe-key", realMove.with(func(s *moveSteps) {
+			s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+				plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+				for _, entry := range listing.Entries {
+					if entry.Key == rolelease.ProbeKey {
+						plan.Batches = append(plan.Batches, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteGenerationCopy}, rolelease.DeleteOp(rolelease.ProbeKey, entry.Revision)))
+					}
+				}
+				return plan, err
+			}
+		})},
+		{"raise-on-a-stamp-read-that-no-leader-confirmed", reads(func(reads *rolelease.StartReads) {
+			reads.Leader = rolelease.LeaderRead{StampAbsent: true}
+		})},
+		{"raise-on-a-stamp-compared-with-an-object-copy-read-before-it", reads(func(reads *rolelease.StartReads) {
+			reads.Second = reads.First
+		})},
+		{"confirm-a-stamp-against-a-leader-read-taken-before-the-object-read", realMove.with(func(s *moveSteps) {
+			s.reads = func(r *replica, ctx context.Context) (rolelease.StartReads, error) {
+				reads, err := r.attemptReads(ctx)
+				if r.early != nil {
+					reads.Leader = *r.early
+				}
+				return reads, err
+			}
+		})},
+	}
+}
+
+type supersededReplace struct{ *leasetest.GenerationObject }
+
+func (o supersededReplace) Replace(ctx context.Context, read rolelease.GenerationCopy, next rolelease.GenerationBody) (rolelease.GenerationCopy, error) {
+	written, err := o.GenerationObject.Replace(ctx, read, next)
+	if !errors.Is(err, rolelease.ErrObjectConflict) {
+		return written, err
+	}
+	current, readErr := o.GenerationObject.Read(ctx)
+	if readErr != nil {
+		return written, err
+	}
+	return o.GenerationObject.Replace(ctx, current, next)
 }

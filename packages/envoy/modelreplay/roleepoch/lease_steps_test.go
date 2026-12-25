@@ -123,7 +123,7 @@ func (w *lrWorld) publishStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p, err := rolelease.SendCopy(record, lrOrigin, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
+	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
 	if err != nil {
 		return "", err
 	}
@@ -140,7 +140,7 @@ func (w *lrWorld) publishStep(o outcome) (string, error) {
 	if err != nil {
 		return "retry", nil
 	}
-	copy, err := rolelease.VerifyRoleCopy(record, lrOrigin, published, stored)
+	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
 	if errors.Is(err, rolelease.ErrCopyUnverified) {
 		return "retry", nil
 	}
@@ -215,7 +215,7 @@ func lrReceiptResult(d rolelease.ReceiptDecision) string {
 		return "success"
 	case rolelease.ReceiptRetry:
 		return "retry"
-	case rolelease.ReceiptOtherHolder, rolelease.ReceiptOtherPair, rolelease.ReceiptUnseen, rolelease.ReceiptMismatched, rolelease.ReceiptUnknownCopy:
+	case rolelease.ReceiptOtherHolder, rolelease.ReceiptOtherPair, rolelease.ReceiptNotOwed:
 		return "refused"
 	}
 	return string(d.Outcome)

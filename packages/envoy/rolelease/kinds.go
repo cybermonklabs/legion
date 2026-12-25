@@ -20,6 +20,7 @@ const (
 // SuccessionCheckpointKey are keys of envoy_role_succession.
 const (
 	StampKey                = "stamp"
+	ProbeKey                = "probe"
 	AccountsMovedKey        = "accounts.moved"
 	SuccessionMarkersKey    = "markers"
 	SuccessionCheckpointKey = "checkpoint"
@@ -28,6 +29,9 @@ const (
 	WakeKey                 = "wake-key"
 	RolesFenceKey           = "roles-fence"
 )
+
+// KindProbe is the kind of the key probe, which the start puts to fence its reads.
+const KindProbe Kind = "probe"
 
 // KindUnknownForm is the kind that a refusal names for a key of no form this package knows.
 const KindUnknownForm Kind = "unknown"
@@ -70,6 +74,8 @@ func parseKey(key string) (KeyInfo, error) {
 	switch {
 	case key == StampKey:
 		return KeyInfo{Key: key, Kind: KindStamp, Bucket: LeaseBucket}, nil
+	case key == ProbeKey:
+		return KeyInfo{Key: key, Kind: KindProbe, Bucket: LeaseBucket}, nil
 	case key == AccountsMovedKey:
 		return KeyInfo{Key: key, Kind: KindAccountsMoved, Bucket: LeaseBucket}, nil
 	case key == SuccessionMarkersKey:
@@ -120,6 +126,8 @@ func FormatKey(info KeyInfo) (string, error) {
 		key = "seq." + g + "." + info.Role + "." + info.Project + "." + strconv.FormatUint(info.Sequence, 10)
 	case KindStamp:
 		key = StampKey
+	case KindProbe:
+		key = ProbeKey
 	case KindComplete:
 		key = "complete." + g
 	case KindForward:

@@ -105,6 +105,27 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 	return turn, nil
 }
 
+// RoleTurnWrite describes a message of the role fence on its subject F(R): a turn, its release or
+// a move's fence, conditioned on the subject's last sequence being expect, the sequence that the
+// writer read and the turn decision admitted. It is outside the registry of write kinds: a refused
+// turn is a turn not taken, which its writer acquires again from a new read of F(R); a refused
+// release leaves its turn to end at its stated end; and a refused move fence is read again and
+// retried within the move's deadline.
+func RoleTurnWrite(subject string, turn RoleTurn, expect uint64) (Publish, error) {
+	body, err := EncodeRoleTurn(turn)
+	if err != nil {
+		return Publish{}, err
+	}
+	kind := WriteRoleTurn
+	switch turn.Kind {
+	case TurnRelease:
+		kind = WriteTurnRelease
+	case TurnFence:
+		kind = WriteMoveFence
+	}
+	return NewPublish(kind, subject, "", nil, body).WithExpectedLastSubjectSequence(expect), nil
+}
+
 // BindingKind is the kind of a legacy SEND's binding on its binding subject B(A).
 type BindingKind string
 

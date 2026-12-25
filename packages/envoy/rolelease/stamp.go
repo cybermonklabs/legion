@@ -111,6 +111,23 @@ func DecodeStamp(key string, value []byte) (Stamp, error) {
 	return ParseStamp(text)
 }
 
+// Probe is the value of the key probe, the empty JSON object: the start uses only the acknowledged
+// sequence of its put.
+type Probe struct{}
+
+// DecodeProbe strictly decodes the value of the key probe, refusing any member and any value that
+// is not the empty JSON object.
+func DecodeProbe(key string, value []byte) (Probe, error) {
+	if key != ProbeKey {
+		return Probe{}, malformed(KindProbe, key, "the key is not %q", ProbeKey)
+	}
+	var p Probe
+	if err := decodeStrict(KindProbe, key, value, &p); err != nil {
+		return Probe{}, err
+	}
+	return p, nil
+}
+
 // Complete is the value of complete.<generation>: a move's copy into Generation ended, and it
 // copied from From, the highest earlier complete generation, or 0.
 type Complete struct {
