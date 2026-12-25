@@ -1,0 +1,54 @@
+name: infra-8350-carry-internal
+
+on:
+  push:
+    branches: [scratch/INFRA-8350-carry-internal-gh-*]
+
+permissions:
+  contents: read
+
+jobs:
+  carry-internal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Test the carry shards beside other tests
+        run: |
+          nproc
+          git rev-parse HEAD
+          bazel test --config=ci --nocache_test_results --keep_going \
+            //tools/moves/internal/... //tools/moves/cmd/legion-carry:all
+
+      - name: Case times of the carry shards
+        if: always()
+        run: |
+          logs=$(bazel info --config=ci bazel-testlogs)/tools/moves/internal/carry
+          mkdir -p "$RUNNER_TEMP/carry-testlogs"
+          cp -rL "$logs/." "$RUNNER_TEMP/carry-testlogs/" || true
+          for log in "$logs"/carry_test*/test.log; do
+            echo "== $log"
+            tr -d '\026' < "$log" | grep -E -- '^ *--- (PASS|FAIL|SKIP)|^=== RUN' || true
+          done
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: carry-testlogs
+          path: ${{ runner.temp }}/carry-testlogs
+          if-no-files-found: warn
