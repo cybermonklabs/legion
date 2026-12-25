@@ -8,32 +8,63 @@ pinned=$PWD/$4
 out=$PWD/$5
 main=$6
 depth=$7
-source=$8
-source_sha256=$9
-release=${10}
-release_sha256=${11}
+shift 7
+if (($# == 0)); then
+  echo 'baseline history: no pin given' >&2
+  exit 2
+fi
+pins=()
+sums=()
+for pin in "$@"; do
+  pins+=("${pin%%=*}")
+  sums+=("${pin#*=}")
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/baseline-history.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/home" "$work/module" "$out"
+mkdir -p "$work/home" "$out/goproxy"
 export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 
+# The pins lie hundreds of commits apart, so main is fetched without file contents, and the
+# contents the pins need are fetched in one request, as a partial clone's lazy fetch asks for them.
 repo=$work/repo
 upstream=$work/upstream
 "$git" init -q --bare --template= "$upstream"
-"$git" -C "$upstream" fetch -q --no-tags --depth="$depth" https://github.com/cybermonklabs/legion.git "$main"
-"$git" init -q --bare --template= "$repo"
+"$git" -C "$upstream" config core.repositoryformatversion 1
+"$git" -C "$upstream" config extensions.partialClone origin
+"$git" -C "$upstream" config remote.origin.url https://github.com/cybermonklabs/legion.git
+"$git" -C "$upstream" config remote.origin.promisor true
+"$git" -C "$upstream" config remote.origin.partialCloneFilter blob:none
+"$git" -C "$upstream" fetch -q --no-tags --depth="$depth" --filter=blob:none origin "$main"
+# Every later read of a missing object fails rather than fetch it on its own: a pin below the depth
+# or off main would otherwise fetch its history before the check below refuses it, and a blob the
+# one request below missed would be fetched one request at a time.
+export GIT_NO_LAZY_FETCH=1
 
+for pin in "${pins[@]}"; do
+  if ! "$git" -C "$upstream" merge-base --is-ancestor "$pin" "$main"; then
+    printf 'baseline history: %s is not an ancestor of pinned main %s at depth %s\n' "$pin" "$main" "$depth" >&2
+    exit 1
+  fi
+done
+
+attributes() {
+  "$git" -C "$upstream" ls-tree --object-only "$1" -- .gitattributes
+  "$git" -C "$upstream" ls-tree --object-only "$1:packages" -- .gitattributes
+}
+for pin in "${pins[@]}"; do
+  attributes "$pin"
+  "$git" -C "$upstream" rev-list --objects --no-object-names --missing=print "$pin:packages/envoy" | sed -n 's/^?//p'
+done | LC_ALL=C sort -u |
+  "$git" -C "$upstream" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+    --recurse-submodules=no --filter=blob:none --stdin origin
+
+"$git" init -q --bare --template= "$repo"
 {
   "$git" -C "$upstream" rev-list "$main"
-  for pin in "$source" "$release"; do
-    if ! "$git" -C "$upstream" merge-base --is-ancestor "$pin" "$main"; then
-      printf 'baseline history: %s is not an ancestor of pinned main %s at depth %s\n' "$pin" "$main" "$depth" >&2
-      exit 1
-    fi
+  for pin in "${pins[@]}"; do
     "$git" -C "$upstream" rev-parse "$pin^{tree}"
     "$git" -C "$upstream" ls-tree -r -d --object-only "$pin"
-    "$git" -C "$upstream" ls-tree --object-only "$pin" -- .gitattributes
-    "$git" -C "$upstream" ls-tree --object-only "$pin:packages" -- .gitattributes
+    attributes "$pin"
     "$git" -C "$upstream" rev-list --objects --no-object-names "$pin:packages/envoy"
   done
 } | LC_ALL=C sort -u |
@@ -42,24 +73,25 @@ upstream=$work/upstream
 cp "$upstream/shallow" "$repo/shallow"
 "$git" -C "$repo" update-ref refs/remotes/origin/main "$main"
 
-check_archive() {
-  local commit=$1 sum=$2
-  if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
-    sha256sum --check --status <(printf '%s  -\n' "$sum"); then
-    printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
-    exit 1
-  fi
-}
-check_archive "$source" "$source_sha256"
-check_archive "$release" "$release_sha256"
-
-tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/repo.tar" repo
-
-for file in go.mod go.sum; do
-  "$git" -C "$repo" show "$source:packages/envoy/$file" > "$work/module/$file"
-  if ! "$git" -C "$repo" show "$release:packages/envoy/$file" | cmp - "$work/module/$file"; then
-    printf 'baseline history: %s differs between %s and %s; they need separate module proxies\n' "$file" "$source" "$release" >&2
+for i in "${!pins[@]}"; do
+  if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "${pins[i]}" -- packages/envoy |
+    sha256sum --check --status <(printf '%s  -\n' "${sums[i]}"); then
+    printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "${pins[i]}" "${sums[i]}" >&2
     exit 1
   fi
 done
-bash "$downloader" "$go" "$pinned" "$work/module" "$out/goproxy" baseline_history released
+
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/repo.tar" repo
+
+for pin in "${pins[@]}"; do
+  module=$work/module/$pin
+  mkdir -p "$module"
+  for file in go.mod go.sum; do
+    "$git" -C "$repo" show "$pin:packages/envoy/$file" > "$module/$file"
+  done
+  proxy=$work/proxy/$(cat "$module/go.mod" "$module/go.sum" | sha256sum | cut -c1-64)
+  if [[ ! -d $proxy ]]; then
+    bash "$downloader" "$go" "$pinned" "$module" "$proxy" baseline_history released
+    tar -C "$proxy" -cf - . | tar -C "$out/goproxy" --skip-old-files -xf -
+  fi
+done

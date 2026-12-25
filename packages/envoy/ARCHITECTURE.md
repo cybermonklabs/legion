@@ -44,6 +44,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+  An empty database gets the optional indexes its newest baseline covers inside that baseline, and on a database that records versions the background run then records a baseline that covers one the database lacked, in one short transaction under the migration key.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

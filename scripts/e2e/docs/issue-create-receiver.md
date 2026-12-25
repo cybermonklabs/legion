@@ -119,6 +119,7 @@ The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+The `backfill` patch also sets the pin of migration `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 
 | Patch | Required failed assertion |
 | --- | --- |

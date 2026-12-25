@@ -26555,8 +26555,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheProveRefusesItsInputs"]	300	-
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheRecomputeStatementsFollowTheRunOfIndexes"]	300	-
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheSourceDriverReadsAppliedTextsAtACommit"]	300	-
-//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test	go	["TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound"]	180	-
-//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test	go	["TestAColdMigrationOfTheWholeSetStaysUnderTheBound"]	180	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestADPoPProofIsUsedOncePerTargetURI"]	300	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestAnExpiredRecordIsTakenOver"]	300	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented"]	300	-

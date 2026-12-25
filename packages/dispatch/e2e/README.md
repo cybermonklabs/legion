@@ -485,10 +485,10 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
-`e2e_multiprocess_dashboard_12`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
-three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
+The suite contains twenty-four same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
+`e2e_multiprocess_dashboard_24`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
+seven previous-release web app shards (`e2e_multiprocess_two_builds_1` through
+`e2e_multiprocess_two_builds_7`). Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:

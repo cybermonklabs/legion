@@ -70,6 +70,73 @@
       "url": "postgres://tester:@127.0.0.1/postgres",
       "password": null,
       "bare": "postgres://tester:@127.0.0.1/postgres"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres? password=not-a-secret&sslmode=require",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password =not-a-secret&application_name=a+b",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?application_name=a+b"
+    },
+    {
+      "url": "postgres://tester: not-a-secret @127.0.0.1:5999/postgres?sslmode=require",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres? pass%77ord = %20not-a-secret%20 &sslmode=require",
+      "password": " not-a-secret ",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://tester:%20not-a-secret%20@127.0.0.1:5999/postgres",
+      "password": " not-a-secret ",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester: not-a-secret+fixture @127.0.0.1:5999/postgres? password= not-a-secret+fixture%2B &sslmode=require",
+      "password": "not-a-secret+fixture+",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://tester:not-a-secret@127.0.0.1:5999/postgres? password=not-a-secret-first&password = &sslmode=require",
+      "password": "",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://tester:not-a-secret?fixture@127.0.0.1:5999/postgres?sslmode=require",
+      "password": "not-a-secret?fixture",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?sslmode=require"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999?user=tester&password=not-a-secret%40fixture&sslmode=require",
+      "password": "not-a-secret@fixture",
+      "bare": "postgres://127.0.0.1:5999?user=tester&sslmode=require"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999?password=not-a-secret@fixture&sslmode=require",
+      "password": "not-a-secret@fixture",
+      "bare": "postgres://tester@127.0.0.1:5999?sslmode=require",
+      "validator_refuses": "it holds an \"@\" after its user name and password"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999/postgres?user=tester&password=not-a-secret@fixture&sslmode=require",
+      "password": "not-a-secret@fixture",
+      "bare": "postgres://127.0.0.1:5999/postgres?user=tester&sslmode=require",
+      "validator_refuses": "it holds an \"@\" after its user name and password"
+    },
+    {
+      "url": "postgres://tester:   @127.0.0.1:5999/postgres",
+      "password": "",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret&",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?"
     }
   ],
   "refused": [
@@ -108,6 +175,30 @@
     {
       "url": "postgres://tester:not-a-secret/x@127.0.0.1:5999/postgres",
       "fault": "an @ sits between the first / and the ?"
+    },
+    {
+      "url": "postgres://127.0.0.1?user=tester&password=not-a-secret@fixture",
+      "fault": "a raw ? before @ makes the user information ambiguous; encode it as %3F"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999?user=tester&password=not-a-secret@fixture",
+      "fault": "a raw ? before @ makes the user information ambiguous; encode it as %3F"
+    },
+    {
+      "url": "postgres://tester?name:not-a-secret@127.0.0.1/postgres",
+      "fault": "a raw ? before @ makes the user information ambiguous; encode it as %3F"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1/postgres?sslpassword=not-a-secret&sslmode=require&sslkey=client.key",
+      "fault": "sslpassword cannot be passed separately from the URL"
+    },
+    {
+      "url": "postgres://tester:not-a-secret@127.0.0.1/postgres? sslpass%77ord =not-a-secret&sslmode=verify-full",
+      "fault": "sslpassword cannot be passed separately from the URL"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1/postgres?sslpassword=&sslmode=verify-full",
+      "fault": "sslpassword cannot be passed separately from the URL"
     }
   ]
 }

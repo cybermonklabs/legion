@@ -15,11 +15,7 @@ def _baseline_history_impl(ctx):
             fixture.path,
             ctx.attr.main,
             str(ctx.attr.depth),
-            ctx.attr.source,
-            ctx.attr.source_sha256,
-            ctx.attr.release,
-            ctx.attr.release_sha256,
-        ],
+        ] + ["%s=%s" % (commit, sha256) for commit, sha256 in ctx.attr.pins.items()],
         inputs = depset(
             [ctx.file._script, ctx.file._git, ctx.file._downloader, ctx.file._pinned, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [git.default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
@@ -37,10 +33,8 @@ baseline_history = rule(
     attrs = {
         "depth": attr.int(mandatory = True),
         "main": attr.string(mandatory = True),
-        "release": attr.string(mandatory = True),
-        "release_sha256": attr.string(mandatory = True),
-        "source": attr.string(mandatory = True),
-        "source_sha256": attr.string(mandatory = True),
+        # Each commit the proof builds or reads, with the SHA-256 of its packages/envoy archive.
+        "pins": attr.string_dict(mandatory = True, allow_empty = False),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True),
         "_git": attr.label(default = Label("//bazel/tools:git"), allow_single_file = True, cfg = "exec"),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True),

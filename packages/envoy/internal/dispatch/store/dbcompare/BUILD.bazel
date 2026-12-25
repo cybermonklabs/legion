@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dbcompare",
@@ -7,7 +7,24 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pmezard_go_difflib//difflib",
+    ],
+)
+
+go_test(
+    name = "dbcompare_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["dbcompare_test.go"],
+    embed = [":dbcompare"],
+    # The test dumps the database of the Postgres server its services start, whose URL carries the
+    # password that server checks by SCRAM, with the postgresql tool's pg_dump.
+    services = ["postgres"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/pgdsn",
     ],
 )

@@ -99,8 +99,11 @@ CORPUS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/scripts/f
 
 
 class CorpusTest(unittest.TestCase):
+    call = RunTest.call
+
     def setUp(self):
         self.corpus = json.loads(CORPUS.read_text())
+        RunTest.setUp(self)
 
     def test_the_corpus_has_accepted_and_refused_cases(self):
         self.assertTrue(self.corpus["accepted"])
@@ -110,6 +113,12 @@ class CorpusTest(unittest.TestCase):
         for case in self.corpus["accepted"]:
             with self.subTest(url=case["bare"]):
                 self.assertEqual(pg.split_dsn(case["url"]), (case["bare"], case["password"]))
+                self.calls.unlink(missing_ok=True)
+                call = self.call(case["url"])
+                self.assertEqual(call["argv"][0], case["bare"])
+                self.assertEqual(call["PGPASSWORD"],
+                                 case["password"] if case["password"] is not None
+                                 else "the-callers-own-not-a-secret")
 
     def test_each_refused_case_is_refused_naming_its_fault(self):
         for case in self.corpus["refused"]:
@@ -118,6 +127,9 @@ class CorpusTest(unittest.TestCase):
                     pg.split_dsn(case["url"])
                 self.assertEqual(str(refused.exception),
                                  f"pg: refused a Postgres URL: {case['fault']} (the URL is not printed)")
+                with self.assertRaises(SystemExit):
+                    pg.run(case["url"], "-c", "select 1")
+                self.assertFalse(self.calls.exists())
 
 
 class RunSearchTest(unittest.TestCase):

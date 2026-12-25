@@ -615,27 +615,31 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string): Promise<string[]> => {
+  const carded = async (address: string, message: string, cards: string[]) => {
     await page.goto(address);
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    return page
-      .locator("[data-board-card]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          page
+            .locator("[data-board-card]")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
+            ),
+        { message }
+      )
+      .toEqual(cards);
   };
   await openIssuesTab(page, "CORE", "Board");
-  expect(await carded("/projects/CORE/issues?label=backend"), "the Board's ?label=").toEqual([
+  await carded("/projects/CORE/issues?label=backend", "the Board's ?label=", [
     "CORE-2",
     "CORE-4",
     "CORE-6",
   ]);
-  expect(await carded("/projects/CORE/issues?q=Ledger"), "the Board's ?q=").toEqual(["CORE-3"]);
-  expect(await carded("/projects/CORE/issues?needs-you=1"), "the Board's ?needs-you=").toEqual(
-    every
-  );
-  expect(await carded("/projects/CORE/issues?unread=1"), "the Board's ?unread=").toEqual(every);
-  expect(await carded("/projects/CORE/issues?unclaimed=1"), "the Board's ?unclaimed=").toEqual(
-    every
-  );
+  await carded("/projects/CORE/issues?q=Ledger", "the Board's ?q=", ["CORE-3"]);
+  await carded("/projects/CORE/issues?needs-you=1", "the Board's ?needs-you=", every);
+  await carded("/projects/CORE/issues?unread=1", "the Board's ?unread=", every);
+  await carded("/projects/CORE/issues?unclaimed=1", "the Board's ?unclaimed=", every);
 
   await setLiveSessions([plannerSession, reviewerSession]);
   await page.goto("/agents?q=Reviewer");

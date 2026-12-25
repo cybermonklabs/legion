@@ -45,6 +45,15 @@ func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
 }
 
+func (b Baseline) Header() string {
+	var text strings.Builder
+	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + b.From + "\n" + directivePrefix + "release " + b.Release + "\n")
+	for _, c := range b.Covers {
+		text.WriteString(c.Line() + "\n")
+	}
+	return text.String()
+}
+
 func IsBaselineText(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == baselineMarker

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // pg_dump writes the quoted SQL function before the table its body reads, so loading the dump
@@ -46,27 +50,33 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	a1, a2 := migrated(t, server, set), migrated(t, server, set)
 	b := migrated(t, server, withBaseline)
 	c0 := migrated(t, server, set.without("0004_reads.up.sql"))
-	c0Rows, err := readVersionRows(ctx, c0.url, nil)
+	c0Rows, err := readVersionRows(ctx, c0.URL(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := copyDatabase(t, server, c0)
-	cMigrated := migrateWithTexts(t, c.url, head)
+	cMigrated := migrateWithTexts(t, c.URL(), head)
 	fresh1, fresh2 := migrated(t, server, head), migrated(t, server, head)
 
-	history := func(t *testing.T, b scratchDatabase, bMigrated error, baseline string) ([]finding, string) {
+	history := func(t *testing.T, b testdb.Scratch, bMigrated error, baseline string) ([]finding, string) {
 		t.Helper()
 		var log strings.Builder
-		findings := compareHistory(ctx, &log, a1.url, a2.url, b.url, bMigrated, source, migration(t, set.with(crafted{name: baseline}).load(t), name))
-		t.Logf("history log:\n%sfindings:%s", log.String(), findingsOf(findings))
-		return findings, log.String()
+		o, err := compareHistory(ctx, &log, a1.URL(), a2.URL(), b.URL(), bMigrated, source, migration(t, set.with(crafted{name: baseline}).load(t), name))
+		t.Logf("history log:\n%sfindings:%s", log.String(), findingsOf(o.findings))
+		if err != nil {
+			t.Fatalf("the history half has no answer: %v", err)
+		}
+		return o.findings, log.String()
 	}
-	upgrade := func(t *testing.T, c scratchDatabase, cMigrated error, fresh1, fresh2 scratchDatabase, baseline string, head crafted) []finding {
+	upgrade := func(t *testing.T, c testdb.Scratch, cMigrated error, fresh1, fresh2 testdb.Scratch, baseline string, head crafted) []finding {
 		t.Helper()
 		var log strings.Builder
-		findings := compareUpgrade(ctx, &log, c.url, c0Rows, cMigrated, fresh1.url, fresh2.url, source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t))
-		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
-		return findings
+		o, err := compareUpgrade(ctx, &log, c.URL(), c0Rows, cMigrated, fresh1.URL(), fresh2.URL(), source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t))
+		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(o.findings))
+		if err != nil {
+			t.Fatalf("the upgrade half has no answer: %v", err)
+		}
+		return o.findings
 	}
 
 	t.Run("the unchanged baseline", func(t *testing.T) {
@@ -84,7 +94,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 
 	t.Run("a column of B's schema_migrations alone", func(t *testing.T) {
 		extra := copyDatabase(t, server, b)
-		execOn(t, extra.url, "alter table schema_migrations add column extra text")
+		execOn(t, extra.URL(), "alter table schema_migrations add column extra text")
 		findings, log := history(t, extra, nil, text)
 		if len(findings) > 0 {
 			t.Errorf("the history half finds:%s", findingsOf(findings))
@@ -96,7 +106,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 
 	t.Run("a column of C's schema_migrations alone", func(t *testing.T) {
 		extra := copyDatabase(t, server, c)
-		execOn(t, extra.url, "alter table schema_migrations add column extra text")
+		execOn(t, extra.URL(), "alter table schema_migrations add column extra text")
 		if findings := upgrade(t, extra, nil, fresh1, fresh2, text, head); len(findings) > 0 {
 			t.Errorf("the upgrade half finds:%s", findingsOf(findings))
 		}
@@ -104,7 +114,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 
 	t.Run("a C0 row's applied_at changed in C", func(t *testing.T) {
 		changed := copyDatabase(t, server, c)
-		execOn(t, changed.url, "update schema_migrations set applied_at = applied_at + interval '1 second' where version = 1")
+		execOn(t, changed.URL(), "update schema_migrations set applied_at = applied_at + interval '1 second' where version = 1")
 		if findings := upgrade(t, changed, nil, fresh1, fresh2, text, head); !hasFinding(findings, "versions", "version 1", "applied_at") {
 			t.Errorf("the upgrade half does not name version 1's applied_at; findings:%s", findingsOf(findings))
 		}
@@ -112,9 +122,22 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 
 	t.Run("one of B's ordinary rows' checksum changed", func(t *testing.T) {
 		changed := copyDatabase(t, server, b)
-		execOn(t, changed.url, "update schema_migrations set checksum = repeat('0', 64) where version = 10")
+		execOn(t, changed.URL(), "update schema_migrations set checksum = repeat('0', 64) where version = 10")
 		if findings, _ := history(t, changed, nil, text); !hasFinding(findings, "versions", "version 10", "checksum") {
 			t.Errorf("the history half does not name version 10's checksum; findings:%s", findingsOf(findings))
+		}
+	})
+
+	t.Run("an extension version differs", func(t *testing.T) {
+		changed := copyDatabase(t, server, b)
+		execOn(t, changed.URL(), "update pg_extension set extversion = '0.0-probe' where extname = 'plpgsql'")
+		if findings, _ := history(t, changed, nil, text); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
+			t.Errorf("the history half does not name plpgsql's changed version; findings:%s", findingsOf(findings))
+		}
+		upgraded := copyDatabase(t, server, c)
+		execOn(t, upgraded.URL(), "update pg_extension set extversion = '0.0-probe' where extname = 'plpgsql'")
+		if findings := upgrade(t, upgraded, nil, fresh1, fresh2, text, head); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
+			t.Errorf("the upgrade half does not name plpgsql's changed version; findings:%s", findingsOf(findings))
 		}
 	})
 
@@ -131,7 +154,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			doctored := removeLine(t, text, row.line)
 			bad := testDatabase(t, server)
-			badMigrated := migrateWithTexts(t, bad.url, set.with(crafted{name: doctored}))
+			badMigrated := migrateWithTexts(t, bad.URL(), set.with(crafted{name: doctored}))
 			if row.check != "coverage" && badMigrated != nil {
 				t.Fatalf("the runner does not load the doctored baseline: %v", badMigrated)
 			}
@@ -153,7 +176,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		doctored := strings.Replace(removeLine(t, text, built), byName, byName+built, 1)
 		bad := testDatabase(t, server)
-		if err := migrateWithTexts(t, bad.url, set.with(crafted{name: doctored})); err != nil {
+		if err := migrateWithTexts(t, bad.URL(), set.with(crafted{name: doctored})); err != nil {
 			t.Fatalf("the runner does not load the doctored baseline: %v", err)
 		}
 		if findings, _ := history(t, bad, nil, doctored); !hasFinding(findings, "indexes", "a_t_v", "a_t_id_v") {
@@ -166,7 +189,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Run("a baseline that updates its tables before their indexes", func(t *testing.T) {
 		doctored := updatesBeforeThePostData(t, text)
 		bad := testDatabase(t, server)
-		if err := migrateWithTexts(t, bad.url, set.with(crafted{name: doctored})); err != nil {
+		if err := migrateWithTexts(t, bad.URL(), set.with(crafted{name: doctored})); err != nil {
 			t.Fatalf("the runner does not load the doctored baseline: %v", err)
 		}
 		if findings, _ := history(t, bad, nil, doctored); !hasFinding(findings, "indexes", "stamp_t_pkey", "indcheckxmin", "A1") {
@@ -184,14 +207,18 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		higher := crafted{"20261213000000_higher.up.sql": "create index a_t_higher on a_t (v desc);\n"}
 		late := withBaseline.with(lower).with(higher)
 		released := migrated(t, server, set.with(higher))
-		releasedRows, err := readVersionRows(ctx, released.url, nil)
+		releasedRows, err := readVersionRows(ctx, released.URL(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		lateMigrated := migrateWithTexts(t, released.url, late)
+		lateMigrated := migrateWithTexts(t, released.URL(), late)
 		var log strings.Builder
-		findings := compareUpgrade(ctx, &log, released.url, releasedRows, lateMigrated, migrated(t, server, late).url, migrated(t, server, late).url, source, migration(t, late.load(t), name), late.load(t))
+		o, err := compareUpgrade(ctx, &log, released.URL(), releasedRows, lateMigrated, migrated(t, server, late).URL(), migrated(t, server, late).URL(), source, migration(t, late.load(t), name), late.load(t))
+		findings := o.findings
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
+		if err != nil {
+			t.Fatalf("the upgrade half has no answer: %v", err)
+		}
 		if len(findings) > 0 {
 			t.Errorf("the upgrade half refuses a database that built a_t_lower after a_t_higher:%s", findingsOf(findings))
 		}
@@ -200,16 +227,16 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Run("a later file that writes clock_timestamp()", func(t *testing.T) {
 		clocked := withBaseline.with(crafted{"20261211000000_clock.up.sql": "create table clock_t (id integer primary key, at timestamptz not null default clock_timestamp());\ninsert into clock_t (id) values (1);\n"})
 		over := copyDatabase(t, server, c0)
-		overMigrated := migrateWithTexts(t, over.url, clocked)
+		overMigrated := migrateWithTexts(t, over.URL(), clocked)
 		clocked1, clocked2 := migrated(t, server, clocked), migrated(t, server, clocked)
 		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); len(findings) > 0 {
 			t.Errorf("the upgrade half refuses clock_t.at, which its file's clock wrote:%s", findingsOf(findings))
 		}
-		execOn(t, over.url, "update clock_t set at = (select applied_at from schema_migrations where version = 20261211000000) - interval '1 microsecond'")
+		execOn(t, over.URL(), "update clock_t set at = (select applied_at from schema_migrations where version = 20261211000000) - interval '1 microsecond'")
 		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
 			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies before its file ran; findings:%s", findingsOf(findings))
 		}
-		execOn(t, over.url, "update clock_t set at = clock_timestamp() + interval '1 day'")
+		execOn(t, over.URL(), "update clock_t set at = clock_timestamp() + interval '1 day'")
 		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
 			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies after the check; findings:%s", findingsOf(findings))
 		}
@@ -217,10 +244,134 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 
 	t.Run("the baseline's text run over C0", func(t *testing.T) {
 		over := copyDatabase(t, server, c0)
-		ran := execInTransaction(ctx, over.url, text)
+		ran := execInTransaction(ctx, over.URL(), text)
 		findings := upgrade(t, over, ran, fresh1, fresh2, text, head)
 		if !hasFinding(findings, "migration", "42P07", "a_t") {
 			t.Errorf("the upgrade half does not fail on the existing table a_t; findings:%s", findingsOf(findings))
+		}
+	})
+}
+
+// The history half over B dropped before it reads B: the first check that reads B, assertion, has
+// no answer, no check after it runs, and nothing is found; each comparison that reads B answers an
+// error and no finding. A proof whose upgrade half cannot read C's version table, which the head's
+// runner drops after it migrates, exits 2 with no answer for that check.
+func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+
+	t.Run("the history half", func(t *testing.T) {
+		t.Parallel()
+		set := comparisonSet(t)
+		repo := newScratchRepo(t)
+		commit := repo.commit(set)
+		repo.setMain(commit)
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, guards: guards})
+		if err != nil {
+			t.Fatalf("cut: %v", err)
+		}
+		withBaseline := set.with(crafted{baselineName(cutVersion): text})
+		head := withBaseline.load(t)
+		source := set.load(t)
+		baseline := migration(t, head, baselineName(cutVersion))
+		a1, a2 := migrated(t, server, set), migrated(t, server, set)
+		b := migrated(t, server, withBaseline)
+		if err := b.Drop(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+
+		log := &testLog{t: t}
+		o, err := compareHistory(ctx, log, a1.URL(), a2.URL(), b.URL(), nil, source, baseline)
+		if err == nil || !strings.Contains(err.Error(), " in B: ") {
+			t.Errorf("compareHistory answers the error %v; want one that names a read of B", err)
+		}
+		if len(o.findings) > 0 {
+			t.Errorf("compareHistory finds:%s", findingsOf(o.findings))
+		}
+		var printed strings.Builder
+		(&proof{log: &printed}).report("the history", historyChecks, o, err)
+		t.Logf("report:\n%s", printed.String())
+		var got []string
+		for line := range strings.Lines(printed.String()) {
+			if rest, ok := strings.CutPrefix(line, "prove: the history: "); ok {
+				check, status, _ := strings.Cut(strings.TrimSpace(rest), ": ")
+				status, _, _ = strings.Cut(status, ":")
+				got = append(got, check+": "+status)
+			}
+		}
+		want := []string{"coverage: ok", "migration: ok", "varying: ok", "kind: ok", "assertion: no answer",
+			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "versions: not run"}
+		if !slices.Equal(got, want) {
+			t.Errorf("report prints %q; want %q", got, want)
+		}
+
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds, _, _ := kindsOf(source, varying)
+		a1Rows, err := readVersionRows(ctx, a1.URL(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range []step{
+			{"checkKinds", func() ([]finding, error) { return checkKinds(ctx, [][2]string{{"B", b.URL()}}, varying, kinds) }},
+			{"compareRows", func() ([]finding, error) { return compareRows(ctx, "A1", a1.URL(), "B", b.URL(), varying) }},
+			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
+			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
+			{"compareIndexUse", func() ([]finding, error) { return compareIndexUse(ctx, "B", b.URL(), "A1", a1.URL()) }},
+			{"compareHistoryVersions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1.URL(), b.URL(), baseline) }},
+			{"compareUpgradeVersions", func() ([]finding, error) { return compareUpgradeVersions(ctx, log, b.URL(), a1Rows, head) }},
+			{"checkNothingOwed", func() ([]finding, error) { return checkNothingOwed(ctx, "B", b.URL(), head) }},
+		} {
+			if found, err := read.run(); err == nil || len(found) > 0 {
+				t.Errorf("%s over a database it cannot read answers the error %v and finds:%s; want an error and no finding", read.name, err, findingsOf(found))
+			}
+		}
+	})
+
+	t.Run("a proof whose read fails", func(t *testing.T) {
+		t.Parallel()
+		set := crafted{"0001_a.up.sql": "create table a (id integer primary key);\n"}
+		repo := newScratchRepo(t)
+		commit := repo.commit(set)
+		repo.setMain(commit)
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
+		if err != nil {
+			t.Fatalf("cut: %v", err)
+		}
+		files := set.with(crafted{baselineName(cutVersion): text}).fs()
+		unreadable := func() (headSet, error) {
+			migrations, err := pgmigrate.Load(files, "migrations")
+			if err != nil {
+				return headSet{}, err
+			}
+			return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
+				if err := opened.MigrateSet(ctx, files); err != nil {
+					return err
+				}
+				_, err := opened.Pool.Exec(ctx, "drop table schema_migrations")
+				return err
+			}}, nil
+		}
+		var stdout, stderr bytes.Buffer
+		code := runProve([]string{"--database-url", server, "--repo", repo.dir}, &stdout, &stderr, unreadable)
+		t.Logf("baseline prove exited %d\nstdout:\n%sstderr:\n%s", code, stdout.String(), stderr.String())
+		if code != exitNoAnswer {
+			t.Errorf("prove exited %d; want %d", code, exitNoAnswer)
+		}
+		if !strings.Contains(stderr.String(), "prove: no answer: the upgrade: ") {
+			t.Error("prove prints no line saying the upgrade has no answer")
+		}
+		versions := "prove: the upgrade from " + commit + ": versions: "
+		if !strings.Contains(stdout.String(), versions+"no answer: ") {
+			t.Error("prove prints no answer for the upgrade half's versions check")
+		}
+		for _, status := range []string{versions + "FAILED", versions + "ok"} {
+			if strings.Contains(stdout.String(), status) {
+				t.Errorf("prove prints %q for a check whose read failed", status)
+			}
 		}
 	})
 }
@@ -238,7 +389,7 @@ func removeLine(t *testing.T, text, line string) string {
 func execOn(t *testing.T, databaseURL, statement string) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +400,7 @@ func execOn(t *testing.T, databaseURL, statement string) {
 }
 
 func execInTransaction(ctx context.Context, databaseURL, text string) error {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}

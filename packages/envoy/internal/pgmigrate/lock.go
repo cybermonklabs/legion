@@ -80,13 +80,15 @@ const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
 
 const IndexBuildMaintenanceWorkMem = "1GB"
 
+// ClearTimeoutsSQL is the select-list items that set a session's statement_timeout to 0 and, on a
+// server that has it (PostgreSQL 17 and later), its transaction_timeout to 0.
+const ClearTimeoutsSQL = `set_config('statement_timeout', '0', false), case when current_setting('transaction_timeout', true) is null then null else set_config('transaction_timeout', '0', false) end`
+
 const indexBuildSettings = `select set_config('maintenance_work_mem',
          case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
        set_config('max_parallel_maintenance_workers', '0', false),
-       set_config('statement_timeout', '0', false),
-       case when current_setting('transaction_timeout', true) is null then null
-            else set_config('transaction_timeout', '0', false) end,
+       ` + ClearTimeoutsSQL + `,
        set_config('client_min_messages', 'error', false)`
 
 var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_maintenance_workers", "statement_timeout", "transaction_timeout", "client_min_messages"}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestColumnSourcesReadTheShippedSet(t *testing.T) {
@@ -98,7 +99,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
 	replay := migrated(t, server, set)
-	conn, err := connect(ctx, replay.url)
+	conn, err := testdb.Connect(ctx, urlFlag, replay.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,17 +115,17 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{&transactionTime, written}, "select at::text from stamped_t where id = 1"},
 		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{&clockTime, written}, "select at::text from clocked_t where id = 1"},
 	}
-	load := func(t *testing.T, text string) scratchDatabase {
+	load := func(t *testing.T, text string) testdb.Scratch {
 		t.Helper()
 		database := testDatabase(t, server)
-		if err := migrateWithTexts(t, database.url, set.with(crafted{name: text})); err != nil {
+		if err := migrateWithTexts(t, database.URL(), set.with(crafted{name: text})); err != nil {
 			t.Fatalf("the runner does not load the baseline: %v", err)
 		}
 		return database
 	}
 	loaded := load(t, text)
 	for _, cell := range cells {
-		findings, err := checkKind(ctx, loaded.url, "the loaded baseline", cell.column, cell.kind, keys)
+		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", cell.column, cell.kind, keys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +148,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		} {
 			t.Run(cell.column.String()+" "+variant.name, func(t *testing.T) {
 				t.Parallel()
-				findings, err := checkKind(ctx, load(t, variant.text).url, "the frozen baseline", cell.column, cell.kind, keys)
+				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", cell.column, cell.kind, keys)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -192,21 +193,19 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		t.Fatalf("cut: %v", err)
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
-	escape := func(t *testing.T) scratchDatabase {
+	escape := func(t *testing.T) testdb.Scratch {
 		t.Helper()
 		database := testDatabase(t, server)
-		if err := admin(ctx, server, "alter database "+database.name+" set bytea_output = 'escape'"); err != nil {
-			t.Fatal(err)
-		}
+		execOn(t, server, "alter database "+database.Name+" set bytea_output = 'escape'")
 		return database
 	}
 
 	refused := escape(t)
-	err = migrateWithTexts(t, refused.url, set.with(crafted{name: text}))
+	err = migrateWithTexts(t, refused.URL(), set.with(crafted{name: text}))
 	if err == nil || !strings.Contains(err.Error(), "dispatch-test: bytea_output is escape, not hex") {
 		t.Fatalf("the baseline on an escape database: %v; want the guard's refusal", err)
 	}
-	conn, err := connect(ctx, refused.url)
+	conn, err := testdb.Connect(ctx, urlFlag, refused.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +219,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		t.Errorf("the refused baseline left guarded_t (%t) and %d rows of schema_migrations; want neither", tableExists, rows)
 	}
 
-	if err := migrateWithTexts(t, testDatabase(t, server).url, set.with(crafted{name: text})); err != nil {
+	if err := migrateWithTexts(t, testDatabase(t, server).URL(), set.with(crafted{name: text})); err != nil {
 		t.Errorf("the baseline on a plain database: %v", err)
 	}
 
@@ -239,7 +238,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		}
 		unguarded = strings.Replace(unguarded, statement+";\n", "", 1)
 	}
-	if err := migrateWithTexts(t, escape(t).url, set.with(crafted{name: unguarded})); err != nil {
+	if err := migrateWithTexts(t, escape(t).URL(), set.with(crafted{name: unguarded})); err != nil {
 		t.Errorf("the baseline without the guard's statements on an escape database: %v", err)
 	}
 

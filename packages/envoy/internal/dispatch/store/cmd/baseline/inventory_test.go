@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestTheInventoryJudgesARecordedTable(t *testing.T) {
@@ -24,12 +25,11 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var covers strings.Builder
+	var covers []pgmigrate.Covered
 	for _, m := range loaded[:2] {
-		covers.WriteString(pgmigrate.CoveredRecord(m).Line() + "\n")
+		covers = append(covers, pgmigrate.CoveredRecord(m))
 	}
-	set := ordinary.with(crafted{"0004_baseline.up.sql": "-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) +
-		"\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" + covers.String() +
+	set := ordinary.with(crafted{"0004_baseline.up.sql": pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: covers}.Header() +
 		"create table inv_a (id integer primary key);\ncreate table inv_b (id integer primary key);\n"})
 	dir := t.TempDir()
 	migrations := filepath.Join(dir, "migrations")
@@ -43,7 +43,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	}
 	database := testDatabase(t, server)
 	ctx := context.Background()
-	opened, err := store.Open(ctx, database.url)
+	opened, err := store.Open(ctx, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := connect(ctx, database.url)
+	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,22 +85,25 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		{"every version recorded", recorded, exitDone, []string{
 			"inventory crafted: 4 rows\n",
 			"inventory crafted: baseline 0004_baseline.up.sql names 2 files\n",
+			"inventory crafted: the next run applies no file\n",
+			"inventory crafted: baseline 0004_baseline.up.sql is recorded already\n",
 			"inventory crafted: every ordinary file qualifies, through version 3\n",
 			"inventory crafted: eligible\n",
 		}, nil},
 		{"a covered version missing", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
+			"inventory crafted: the next run applies 1 file: 0002_b.up.sql\n",
 			"inventory crafted: the highest eligible cut is version 1; version 2 is the first ordinary file this table lacks or refuses\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, nil},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
 			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
-			"inventory crafted: the next boot refuses this table, so it applies and records nothing\n",
+			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, []string{"the next boot applies", "the next boot records", "the next boot runs"}},
+		}, []string{"the next run applies", "the next run records", "the next run runs"}},
 		{"an empty table", "", exitDone, []string{
 			"inventory crafted: 0 rows\n",
-			"inventory crafted: the next boot runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
+			"inventory crafted: the next run runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
 			"inventory crafted: no row bounds a cut\n",
 			"inventory crafted: eligible\n",
 		}, nil},
@@ -119,7 +122,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			}
 			for _, words := range row.absent {
 				if strings.Contains(stdout, words) {
-					t.Errorf("the inventory prints %q, which this table's next boot does not do:\n%s", words, stdout)
+					t.Errorf("the inventory prints %q, which this table's next run does not do:\n%s", words, stdout)
 				}
 			}
 			if row.code == exitNoAnswer && !strings.Contains(stderr, `\t`) {

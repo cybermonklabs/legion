@@ -304,6 +304,117 @@ func URLHasPassword(dsn string) bool {
 	return false
 }
 
+func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
+	userinfo, hasUserinfo, location, isURL := cutURL(dsn)
+	if !isURL {
+		return urlRefused("it is not a postgres:// or postgresql:// URL")
+	}
+	scheme, afterScheme, _ := strings.Cut(dsn, "://")
+	beforeQuery, _, _ := strings.Cut(afterScheme, "?")
+	if _, path, slashed := strings.Cut(beforeQuery, "/"); slashed && strings.Contains(path, "@") {
+		return urlRefused("an @ sits between the first / and the ?")
+	}
+	user := ""
+	if hasUserinfo {
+		name, encoded, _ := strings.Cut(userinfo, ":")
+		if query := strings.IndexByte(userinfo, '?'); query >= 0 &&
+			(strings.Contains(name, "?") || strings.ContainsAny(userinfo[query+1:], "=&")) {
+			return urlRefused("a raw ? before @ makes the user information ambiguous; encode it as %3F")
+		}
+		user = userinfo + "@"
+		if encoded != "" {
+			decoded, ok := libpqDecoded(encoded)
+			if !ok {
+				return urlRefused("its password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, user = decoded, true, name+"@"
+		}
+	}
+	hosts := location
+	if end := strings.IndexAny(location, "/?"); end >= 0 {
+		hosts = location[:end]
+	}
+	if strings.Contains(hosts, "@") {
+		return urlRefused("a host holds a raw @")
+	}
+	tail := location
+	for {
+		if after, bracketed := strings.CutPrefix(tail, "["); bracketed {
+			_, past, closed := strings.Cut(after, "]")
+			if !closed {
+				return urlRefused("a host's [ has no ]")
+			}
+			tail = past
+		} else if end := strings.IndexAny(tail, ":/?,"); end >= 0 {
+			tail = tail[end:]
+		} else {
+			tail = ""
+		}
+		if port, ported := strings.CutPrefix(tail, ":"); ported {
+			tail = ""
+			if end := strings.IndexAny(port, "/?,"); end >= 0 {
+				tail = port[end:]
+			}
+		}
+		next, more := strings.CutPrefix(tail, ",")
+		if !more {
+			break
+		}
+		tail = next
+	}
+	if tail != "" && tail[0] != '/' && tail[0] != '?' {
+		return urlRefused("a host's ] is followed by something other than :, /, ? or ,")
+	}
+	if strings.HasPrefix(tail, "/") {
+		if at := strings.IndexByte(tail, '?'); at >= 0 {
+			tail = tail[at:]
+		} else {
+			tail = ""
+		}
+	}
+	head := location[:len(location)-len(tail)]
+	if query, asked := strings.CutPrefix(tail, "?"); asked {
+		var kept []string
+		removed := false
+		for _, param := range strings.Split(query, "&") {
+			key, value, valued := strings.Cut(param, "=")
+			name, ok := libpqDecoded(key)
+			if valued && ok && name == "sslpassword" {
+				return urlRefused("sslpassword cannot be passed separately from the URL")
+			}
+			if !valued || !ok || name != "password" {
+				kept = append(kept, param)
+				continue
+			}
+			decoded, ok := libpqDecoded(value)
+			if !ok {
+				return urlRefused("its query string's password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, removed = decoded, true, true
+		}
+		if removed {
+			tail = ""
+			if len(kept) > 0 {
+				tail = "?" + strings.Join(kept, "&")
+			}
+		}
+	}
+	return scheme + "://" + user + head + tail, password, given, nil
+}
+
+func libpqDecoded(text string) (string, bool) {
+	text = strings.Trim(text, " ")
+	decoded, err := url.PathUnescape(text)
+	if err != nil || strings.Contains(decoded, "\x00") {
+		return "", false
+	}
+	return decoded, true
+}
+
+func urlRefused(fault string) (bare, password string, given bool, err error) {
+	return "", "", false, errors.New("refused a Postgres URL: " + fault + " (the URL is not printed)")
+}
+
 func ConnectError(setting, dsn string, err error) error {
 	var unparsed *pgconn.ParseConfigError
 	switch {

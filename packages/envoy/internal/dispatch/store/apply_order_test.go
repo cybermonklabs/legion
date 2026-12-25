@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -307,7 +308,7 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
-	tables, err := comparedTableNames(ctx, first.Pool)
+	tables, err := dbcompare.TableNames(ctx, first.Pool)
 	if err != nil {
 		t.Fatalf("list the tables to read run-varying columns from: %v", err)
 	}
@@ -355,7 +356,7 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	t.Helper()
 	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
 	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
-	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
+	if diff := dbcompare.SchemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
@@ -869,7 +870,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		join pg_type t on t.oid = a.atttypid
 		left join information_schema.columns i
 			on i.table_schema = n.nspname and i.table_name = c.relname and i.column_name = a.attname
-		where `+comparedRelations+`
+		where `+dbcompare.ComparedRelations()+`
 		order by c.oid::regclass::text, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read the columns of the tables to seed: %w", err)
@@ -1860,16 +1861,20 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	if one, other := appliedAt(first), appliedAt(second); one.Equal(other) {
 		t.Fatalf("both clones recorded 0002 at %s, so the test shows no applied_at left out", one)
 	}
-	program, err := exec.LookPath("pg_dump")
-	if err != nil {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and this test dumps each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	unrestricted := func(store *Store) string {
-		dump, err := exec.Command(program, "--schema-only", "--dbname="+store.Pool.Config().ConnString()).Output()
+		dump, err := dbcompare.Client(ctx, dbcompare.Command{
+			Program:     "pg_dump",
+			Shown:       "--schema-only with no --restrict-key",
+			DatabaseURL: store.Pool.Config().ConnString(),
+			Args:        []string{"--schema-only"},
+		})
 		if err != nil {
-			t.Fatalf("pg_dump --schema-only with no --restrict-key: %v", err)
+			t.Fatal(err)
 		}
-		return string(dump)
+		return dump
 	}
 	if unrestricted(first) == unrestricted(second) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")

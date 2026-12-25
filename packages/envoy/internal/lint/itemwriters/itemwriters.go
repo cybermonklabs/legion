@@ -205,8 +205,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/cmd/baseline/cut.go": {
-		"freezeVarying":    baselineCutException,
-		"recomputeVarying": baselineCutException,
+		"varyingUpdates": baselineCutException,
 	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,

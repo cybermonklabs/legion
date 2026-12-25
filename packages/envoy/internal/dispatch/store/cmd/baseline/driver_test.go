@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const driverCommitEnv = "BASELINE_DRIVER_COMMIT"
@@ -30,7 +31,7 @@ func TestTheDriverBuildsAtACommit(t *testing.T) {
 	t.Logf("built the driver of %s in %s", commit, time.Since(began).Round(time.Millisecond))
 	database := testDatabase(t, server)
 	began = time.Now()
-	if err := runDriver(ctx, driver, database.url); err != nil {
+	if err := runDriver(ctx, driver, database.URL()); err != nil {
 		t.Fatalf("the driver of %s: %v", commit, err)
 	}
 	t.Logf("the driver of %s migrated an empty database in %s", commit, time.Since(began).Round(time.Millisecond))
@@ -42,7 +43,7 @@ func TestTheDriverBuildsAtACommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := connect(ctx, database.url)
+	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,14 +106,6 @@ func main() {
 
 var driverBuildMu sync.Mutex
 
-func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
-}
-
-func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
-}
-
 func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()

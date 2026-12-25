@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -40,11 +39,21 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	if err != nil || !requiredOnly {
 		return check, err
 	}
+	pending := make(map[string]bool, len(check.Pending))
+	for _, name := range check.Pending {
+		pending[name] = true
+	}
+	recorded := make(map[int]bool, len(migrations))
 	for _, migration := range migrations {
-		if deferredIndexVersion(migration.Version) {
-			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == migration.Name })
+		if !pending[migration.Name] {
+			recorded[migration.Version] = true
 		}
 	}
+	var required []string
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		required = append(required, migration.Name)
+	}
+	check.Pending = required
 	return check, nil
 }
 
@@ -58,10 +67,21 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 		return nil, err
 	}
 	var unapplied []int
-	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) {
-			unapplied = append(unapplied, migration.Version)
-		}
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		unapplied = append(unapplied, migration.Version)
 	}
 	return unapplied, nil
+}
+
+// requiredUnrecorded is each migration of migrations, in their order, that recorded lacks and that a
+// step-off boot needs before it serves: neither an optional index migration (deferredIndexVersion)
+// nor a baseline that waits for one (waitsForDeferredIndex).
+func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
+	var required []pgmigrate.Migration
+	for _, migration := range migrations {
+		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
+			required = append(required, migration)
+		}
+	}
+	return required
 }

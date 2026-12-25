@@ -33,6 +33,7 @@ stop_stack() {
     wait "$STACK_PID" 2>/dev/null || true
   fi
   STACK_PID=""
+  [ -z "${STACK_DIR:-}" ] || rm -f -- "$STACK_DIR/revoke-url"
 }
 trap stop_stack EXIT
 echo "approve-check: work directory $WORK" >&2
@@ -43,6 +44,8 @@ echo "approve-check: work directory $WORK" >&2
 . "$SCRIPT_DIR/lib/go-overlay.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$SCRIPT_DIR/lib/pg-url.sh"
 
 build_with_patch() {
   local patch="$1" out="$2" package="$3" scratch
@@ -131,7 +134,7 @@ sign_in_box() {
   if ! grep -qF -- "$PERSON is signed in" "$BOX/login.out"; then
     stop_unknown "sign-in" "$PERSON's agent-secrets login did not sign in: $(tr '\n' ' ' <"$BOX/login.err")"
   fi
-  psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
+  pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
 }
 
 run_on_box() {
@@ -147,8 +150,8 @@ session() { run_on_box session.ts "$@"; }
 
 session_scan_paths() { printf '%s\n' "$BOX" "$STACK_DIR/session.err" "$STACK_DIR/session.out"; }
 
-broker_sql() { psql "$BROKER_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
-dispatch_sql() { psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
+broker_sql() { pg_url_run "$BROKER_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
+dispatch_sql() { pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
 
 body_count() { jq --arg member "$1" '[.body | if type == "array" then .[] else (.[$member] // [])[] end] | length'; }
 
@@ -229,7 +232,8 @@ if [[ "$(jq -r .status <<<"$box_comment")" == 2?? ]]; then
 else
   result "1b control: the box's token comments" FAIL "$(jq -c 'del(.body)' <<<"$box_comment")"
 fi
-REVOKE_COMMAND="psql '$BROKER_DB_URL' -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
+(umask 077 && printf '%s\n' "$BROKER_DB_URL" >"$STACK_DIR/revoke-url")
+REVOKE_COMMAND=". '$SCRIPT_DIR/lib/pg-url.sh' && pg_url_run \"\$(<'$STACK_DIR/revoke-url')\" psql -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
 revoked="$(session approve-then-revoked)"
 if [[ "$(jq -r .first.status <<<"$revoked")" == 2?? ]] && [ "$(jq -r .second.status <<<"$revoked")" = 407 ]; then
   result "1a control: the grant revoked" PASS "the review $(jq -r .first.status <<<"$revoked"), then on the same placeholder after the sign-in's credential was revoked 407 $(jq -r .second.proxy_code <<<"$revoked")"
@@ -237,6 +241,7 @@ else
   result "1a control: the grant revoked" FAIL "$(jq -c 'del(.second.body)' <<<"$revoked")"
 fi
 REVOKE_COMMAND=""
+rm -f -- "$STACK_DIR/revoke-url"
 mapfile -t scan_paths < <(session_scan_paths)
 run_scan "${scan_paths[@]}"
 if [ "$(jq '(.hash_matches // []) + (.key_matches // []) | length' <<<"$scan")" != 0 ]; then

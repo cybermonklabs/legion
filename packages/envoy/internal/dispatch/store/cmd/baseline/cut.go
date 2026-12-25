@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -10,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type cutInputs struct {
@@ -51,7 +51,7 @@ func runCut(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cut: %s, --repo, --from, --release, --cut and --version are required\n", urlFlag)
 		return exitNoAnswer
 	}
-	if _, err := serverOf(*server); err != nil {
+	if _, err := testdb.ServerOf(urlFlag, *server); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
 		return exitNoAnswer
 	}
@@ -91,9 +91,11 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// The replay is one deterministic run, the literals stand in for every value that varies, and the
-// rewrite fixes each keyed table's row order, so identical inputs, with the same pg_dump and server
-// major versions, give identical bytes.
+// cutBaseline replays the files of in.from through in.cut twice, each on a database copied from
+// template0, which holds no object a file did not make, and dumps the first, whose varying cells
+// it freezes and whose keyed tables it rewrites in key order. The replay is one deterministic run,
+// the literals stand in for every value that varies, and the rewrite fixes each keyed table's row
+// order, so identical inputs give identical bytes on the same pg_dump and server major versions.
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
 	if err != nil {
@@ -114,31 +116,16 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	sourceDir := filepath.Join(scratch, "source")
-	files, err := archivedSet(ctx, in.repo, from, sourceDir)
-	if err != nil {
-		return "", err
-	}
-	source, err := pgmigrate.Load(files, "migrations")
-	if err != nil {
-		return "", fmt.Errorf("the set of %s: %w", from, err)
-	}
-	if _, _, err := coveredBy(source, in.cut, in.version); err != nil {
-		return "", err
-	}
 	began := time.Now()
-	driver, err := buildSourceDriver(ctx, in.repo, from, filepath.Join(scratch, "driver"))
+	files, source, built, err := sourceSet(ctx, in.repo, from, sourceDir, &sourceBuilds{dir: scratch}, "auto", func(set []pgmigrate.Migration) error {
+		_, err := replayedFiles(set, in.cut, in.version)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
-	applied, err := driverAppliedTexts(ctx, driver)
-	if err != nil {
-		return "", err
-	}
-	if err := applySourceTexts(source, applied); err != nil {
-		return "", fmt.Errorf("the source runner of %s: %w", from, err)
-	}
-	_, _ = fmt.Fprintf(log, "cut: built the source driver of %s and read %d applied texts in %s\n", from, len(applied), time.Since(began).Round(time.Millisecond))
-	covers, prefix, err := coveredBy(source, in.cut, in.version)
+	_, _ = fmt.Fprintf(log, "cut: read the set of %s and the %d texts its runner applied in %s\n", from, len(built.applied), time.Since(began).Round(time.Millisecond))
+	prefix, err := replayedFiles(source, in.cut, in.version)
 	if err != nil {
 		return "", err
 	}
@@ -151,29 +138,35 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		return "", err
 	}
 
-	first, err := createDatabase(ctx, in.server, "baseline_cut")
+	first, err := testdb.CreateScratch(ctx, in.server, "template0", "baseline_cut")
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = first.drop(ctx, in.server) }()
-	second, err := createDatabase(ctx, in.server, "baseline_cut")
+	defer func() { _ = first.Drop(ctx, in.server) }()
+	second, err := testdb.CreateScratch(ctx, in.server, "template0", "baseline_cut")
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = second.drop(ctx, in.server) }()
-	public, err := readPublicSchema(ctx, first.url)
+	defer func() { _ = second.Drop(ctx, in.server) }()
+	public, err := readPublicSchema(ctx, first.URL())
 	if err != nil {
 		return "", err
 	}
-	for _, database := range []scratchDatabase{first, second} {
-		if err := replay(ctx, database.url, os.DirFS(prefixDir)); err != nil {
+	for _, database := range []testdb.Scratch{first, second} {
+		if err := refuseHeldObjects(ctx, database.URL()); err != nil {
+			return "", err
+		}
+		if err := replay(ctx, database.URL(), os.DirFS(prefixDir)); err != nil {
 			return "", err
 		}
 	}
 	_, _ = fmt.Fprintf(log, "cut: replayed the %d files of %s through version %d twice\n", len(prefix), from, in.cut)
-	varying, err := varyingColumns(ctx, first.url, second.url)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL())
 	if err != nil {
 		return "", err
+	}
+	if problem != "" {
+		return "", errors.New(problem)
 	}
 	found, records, problems := kindsOf(prefix, varying)
 	for _, record := range records {
@@ -182,34 +175,31 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if len(problems) > 0 {
 		return "", errors.Join(problems...)
 	}
-	if err := freezeVarying(ctx, first.url, varying, found); err != nil {
+	if err := freezeVarying(ctx, first.URL(), varying, found); err != nil {
 		return "", err
 	}
-	if err := clusterInKeyOrder(ctx, first.url); err != nil {
+	if err := clusterInKeyOrder(ctx, first.URL()); err != nil {
 		return "", err
 	}
-	if err := refuseWhatTheDumpDrops(ctx, first.url, public); err != nil {
+	if err := refuseWhatTheDumpDrops(ctx, first.URL(), public); err != nil {
 		return "", err
 	}
-	updates, err := recomputeVarying(ctx, first.url, varying, found)
+	updates, err := recomputeVarying(ctx, first.URL(), varying, found)
 	if err != nil {
 		return "", err
 	}
 	var sections [3]string
 	for i, section := range []string{"pre-data", "data"} {
-		if sections[i], err = dumpSection(ctx, first.url, section); err != nil {
+		if sections[i], err = dumpSection(ctx, first.URL(), section); err != nil {
 			return "", err
 		}
 	}
-	if sections[2], err = dumpPostData(ctx, first.url, updates); err != nil {
+	if sections[2], err = dumpPostData(ctx, first.URL(), updates); err != nil {
 		return "", err
 	}
 
 	var text strings.Builder
-	text.WriteString("-- pgmigrate:baseline\n-- pgmigrate:from " + from + "\n-- pgmigrate:release " + release + "\n")
-	for _, c := range covers {
-		text.WriteString(c.Line() + "\n")
-	}
+	text.WriteString(pgmigrate.Baseline{From: from, Release: release, Covers: expectedCovers(source, in.cut)}.Header())
 	// LANGUAGE sql bodies are checked at creation, but pg_dump puts functions before tables.
 	text.WriteString("SET LOCAL check_function_bodies = false;\n")
 	text.WriteString(sections[0])
@@ -242,46 +232,22 @@ func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error
 	return resolved, nil
 }
 
-func coveredBy(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Covered, []pgmigrate.Migration, error) {
-	older := map[int]pgmigrate.Covered{}
-	var cutFile bool
-	for _, m := range source {
-		if m.Baseline != nil {
-			for _, c := range m.Baseline.Covers {
-				older[c.Version] = c
-			}
-		} else if m.Version == cut {
-			cutFile = true
-		}
-	}
-	if !cutFile {
-		return nil, nil, fmt.Errorf("--cut %d is no ordinary file's version in the source commit's set", cut)
+// replayedFiles is the files of source through cut, which the cut replays, older baselines among
+// them. It refuses a cut that is no ordinary file's version, and a version that is not above every
+// version of source or is no UTC second.
+func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Migration, error) {
+	if !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
+		return nil, fmt.Errorf("--cut %d is no ordinary file's version in the source commit's set", cut)
 	}
 	if highest := source[len(source)-1].Version; version <= highest {
-		return nil, nil, fmt.Errorf("--version %d is not above %d, the highest version of the source commit's set", version, highest)
+		return nil, fmt.Errorf("--version %d is not above %d, the highest version of the source commit's set", version, highest)
 	}
 	if timestamp := strconv.Itoa(version); len(timestamp) != 14 {
-		return nil, nil, fmt.Errorf("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	} else if _, err := time.Parse("20060102150405", timestamp); err != nil {
-		return nil, nil, fmt.Errorf("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	}
-	var covers []pgmigrate.Covered
-	var prefix []pgmigrate.Migration
-	for _, m := range source {
-		if m.Version > cut {
-			continue
-		}
-		prefix = append(prefix, m)
-		if m.Baseline != nil {
-			continue
-		}
-		pinned, ok := older[m.Version]
-		if !ok {
-			pinned = pgmigrate.CoveredRecord(m)
-		}
-		covers = append(covers, pinned)
-	}
-	return covers, prefix, nil
+	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Version > cut }), nil
 }
 
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {
@@ -319,11 +285,31 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 	return nil
 }
 
+// varyingUpdates is the UPDATE statement of each varying column of the database q reads, in
+// sortedColumns order: it sets each of the column's varying cells, each named by its key, to value
+// of the column's kind.
+func varyingUpdates(ctx context.Context, q pgmigrate.Querier, varying map[column][]key, found map[column]varyingKind, value func(varyingKind) string) ([]string, error) {
+	var updates []string
+	for _, c := range sortedColumns(varying) {
+		table, err := describeTable(ctx, q, c.Schema, c.Table)
+		if err != nil {
+			return nil, err
+		}
+		cell, _ := table.column(c.Column)
+		where, err := table.keyClause(varying[c])
+		if err != nil {
+			return nil, err
+		}
+		updates = append(updates, "UPDATE "+table.sql+" SET "+cell.sql+" = "+value(found[c])+" WHERE "+where+";")
+	}
+	return updates, nil
+}
+
 // freezeVarying sets each varying cell of the database databaseURL names to its kind's fixed
 // literal, in one transaction in which no trigger fires: a trigger on such a table writes rows of
 // its own, as graph_nodes' and graph_tuples' write revision rows, which the dump would then carry.
 func freezeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) error {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
@@ -332,17 +318,12 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 		if _, err := tx.Exec(ctx, "set local session_replication_role = replica"); err != nil {
 			return fmt.Errorf("fire no trigger in the freeze of the varying cells: %w", err)
 		}
-		for _, c := range sortedColumns(varying) {
-			table, err := describeTable(ctx, tx, c.Schema, c.Table)
-			if err != nil {
-				return err
-			}
-			cell, _ := table.column(c.Column)
-			where, err := table.keyClause(varying[c])
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "update "+table.sql+" set "+cell.sql+" = "+found[c].literal+" where "+where); err != nil {
+		updates, err := varyingUpdates(ctx, tx, varying, found, func(k varyingKind) string { return k.literal })
+		if err != nil {
+			return err
+		}
+		for i, c := range sortedColumns(varying) {
+			if _, err := tx.Exec(ctx, updates[i]); err != nil {
 				return fmt.Errorf("set the varying cells of %s to %s: %w", c, found[c].literal, err)
 			}
 		}
@@ -354,25 +335,12 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 // databaseURL names: it sets each varying cell to its kind's expression, so the load's transaction
 // computes it again. dumpPostData says where the baseline runs them.
 func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) ([]string, error) {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	var updates []string
-	for _, c := range sortedColumns(varying) {
-		table, err := describeTable(ctx, conn, c.Schema, c.Table)
-		if err != nil {
-			return nil, err
-		}
-		cell, _ := table.column(c.Column)
-		where, err := table.keyClause(varying[c])
-		if err != nil {
-			return nil, err
-		}
-		updates = append(updates, "UPDATE "+table.sql+" SET "+cell.sql+" = "+found[c].expression+" WHERE "+where+";")
-	}
-	return updates, nil
+	return varyingUpdates(ctx, conn, varying, found, func(k varyingKind) string { return k.expression })
 }
 
 // clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
@@ -382,7 +350,7 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 // order, and Postgres refuses to clear a mark on a partitioned parent. It refuses a database in
 // which any index is still marked clustered.
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
@@ -391,9 +359,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
-		where c.relkind = 'r' and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		where c.relkind = 'r' and `+dbcompare.UserSchema("n.nspname")+`
 			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-			and not exists (select from pg_depend e where e.classid = 'pg_class'::regclass and e.objid = c.oid and e.deptype = 'e')
+			and `+noExtensionMember("'pg_class'::regclass", "c.oid")+`
 		order by 1`)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
@@ -434,7 +402,7 @@ type publicSchema struct {
 }
 
 func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, error) {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return publicSchema{}, err
 	}
@@ -450,12 +418,17 @@ func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, er
 // madeObjects is the condition, over the object of the catalog class, an oid expression, and the
 // oid object, in the schema schema names, that picks an object the replay made and pg_dump writes:
 // an oid of at least 16384 (FirstNormalObjectId: the built-in objects, schema public among them,
-// carry their own comments and privileges), outside information_schema and every schema named
-// pg_*, which only Postgres makes (the temporary schemas among them), and no extension's member,
+// carry their own comments and privileges), in a schema dbcompare.UserSchema admits, which leaves
+// out those only Postgres makes (the temporary schemas among them), and no extension's member,
 // whose comments and privileges its extension's script writes.
 func madeObjects(class, object, schema string) string {
-	return object + " >= 16384 and " + schema + " <> 'information_schema' and " + schema + " !~ '^pg_' " +
-		"and not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
+	return object + " >= 16384 and " + dbcompare.UserSchema(schema) + " and " + noExtensionMember(class, object)
+}
+
+// noExtensionMember is the condition that object, an oid expression of the catalog class, is no
+// extension's member.
+func noExtensionMember(class, object string) string {
+	return "not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
 }
 
 // privilegesDiffer is the condition that acl, a non-null ACL, is not acldefault(kind, owner) as a
@@ -497,20 +470,20 @@ var whatTheDumpDrops = []string{
 		from pg_default_acl d`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and c.relowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and c.relowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of ' || pg_describe_object('pg_proc'::regclass, p.oid, 0) || ' is ' || p.proowner::regrole::text || ', not ' || current_user
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where ` + madeObjects("'pg_proc'::regclass", "p.oid", "n.nspname") + ` and p.proowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_proc'::regclass", "p.oid", "n.nspname") + ` and p.proowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of ' || pg_describe_object('pg_type'::regclass, t.oid, 0) || ' is ' || t.typowner::regrole::text || ', not ' || current_user
 		from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		where ` + madeObjects("'pg_type'::regclass", "t.oid", "n.nspname") + ` and t.typowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_type'::regclass", "t.oid", "n.nspname") + ` and t.typowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of schema ' || n.nspname || ' is ' || n.nspowner::regrole::text || ', not ' || current_user
 		from pg_namespace n
-		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
 func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publicSchema) error {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
@@ -541,199 +514,42 @@ func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publ
 	return nil
 }
 
-// sessionLine matches, a whole line, each line pg_dump writes that names a session's setting, its
-// restrict key or the servers' versions: the settings are the runner's, the key is no SQL, and the
-// versions would make two cuts on two minor versions differ. A function's SET clause is indented,
-// so it stays.
-var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + restrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
+// heldObjects names each object of a database that a replay on it would carry into the dump with
+// no file having made it: each extension but plpgsql, which every database holds, and each
+// relation, function and type, but an extension's member (its extension named instead), a
+// relation's row type and an array type, in a schema dbcompare.UserSchema admits.
+var heldObjects = `select 'extension ' || quote_ident(extname) from pg_extension where extname <> 'plpgsql'
+	union all
+	select pg_describe_object('pg_class'::regclass, c.oid, 0) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_class'::regclass", "c.oid") + `
+	union all
+	select pg_describe_object('pg_proc'::regclass, p.oid, 0) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_proc'::regclass", "p.oid") + `
+	union all
+	select pg_describe_object('pg_type'::regclass, t.oid, 0) from pg_type t join pg_namespace n on n.oid = t.typnamespace
+		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_type'::regclass", "t.oid") + `
+			and t.typrelid = 0 and not exists (select from pg_type e where e.typarray = t.oid)
+	order by 1`
 
-func dumpSection(ctx context.Context, databaseURL, section string) (string, error) {
-	dump, err := pgDump(ctx, databaseURL, "--section="+section)
+// refuseHeldObjects refuses the database databaseURL names where it holds an object heldObjects
+// names, naming each: the copy of a template that holds one, such as a server's template1 that an
+// extension was created in, would carry it into a baseline that no covered file makes it in.
+func refuseHeldObjects(ctx context.Context, databaseURL string) error {
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
-		return "", err
-	}
-	return withoutSessionLines(dump), nil
-}
-
-func withoutSessionLines(dump string) string {
-	var kept strings.Builder
-	for line := range strings.Lines(dump) {
-		if !sessionLine.MatchString(strings.TrimSuffix(line, "\n")) {
-			kept.WriteString(line)
-		}
-	}
-	return kept.String()
-}
-
-// dumpPostData is the post-data section of the database databaseURL names, as dumpSection writes
-// it but with each index, and each constraint that builds one, in the order of the indexes' OIDs:
-// the order the replayed files built them in. pg_dump writes them by name, and the planner reads a
-// table's indexes in OID order and keeps the first of two plans of equal cost, so a database the
-// baseline built would plan some queries otherwise than every database the files migrated. The
-// section goes through an archive, whose list (pg_restore --list) names each entry by its catalog
-// row, and comes back as text in the list's new order (pg_restore --use-list).
-//
-// It holds recompute, the baseline's UPDATE statements (recomputeVarying), after the last of those
-// indexes and before every entry after them, the triggers and foreign keys among them
-// (afterTheIndexes). Before its indexes exist, an UPDATE of a table can be HOT, and an index built
-// later in the same transaction over a row it updated so gets indcheckxmin: the planner leaves that
-// index out of a statement's plans while a transaction that holds a transaction ID older than the
-// index's pg_index row runs, in any database of the server. After the indexes, no index is built
-// over a row the load updated; before the triggers, no trigger fires on the UPDATEs.
-func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (string, error) {
-	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	archive, listFile := filepath.Join(scratch, "post-data.dump"), filepath.Join(scratch, "post-data.list")
-	// pg_dump takes a restrict key for a plain dump alone; pg_restore writes the text with it.
-	flags := slices.DeleteFunc(slices.Clone(dumpFlags), func(flag string) bool { return strings.HasPrefix(flag, "--restrict-key=") })
-	if _, err := postgresClient(ctx, "pg_dump", "--section=post-data --format=custom of the database",
-		append(flags, "--section=post-data", "--format=custom", "--file="+archive, "--dbname="+databaseURL)...); err != nil {
-		return "", err
-	}
-	list, err := postgresClient(ctx, "pg_restore", "--list of the post-data archive", "--list", archive)
-	if err != nil {
-		return "", err
-	}
-	built, err := indexesBuilt(ctx, databaseURL)
-	if err != nil {
-		return "", err
-	}
-	ordered, indexes, err := inIndexOrder(list, built)
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(listFile, []byte(ordered), 0o644); err != nil {
-		return "", err
-	}
-	dump, err := postgresClient(ctx, "pg_restore", "--use-list of the post-data archive",
-		"--no-owner", "--no-privileges", "--no-comments", "--restrict-key="+restrictKey, "--use-list="+listFile, "--file=-", archive)
-	if err != nil {
-		return "", err
-	}
-	return afterTheIndexes(withoutSessionLines(dump), indexes, recompute)
-}
-
-// entryHeader matches the comment pg_restore writes above each entry of a text dump, and holds the
-// entry's type, such as INDEX, CONSTRAINT, CHECK CONSTRAINT or TRIGGER.
-var entryHeader = regexp.MustCompile(`(?m)^--\n-- Name: .*; Type: ([A-Z ]+); Schema: .*\n--\n`)
-
-// dumpComplete is the comment pg_restore writes at the end of a text dump.
-const dumpComplete = "--\n-- PostgreSQL database dump complete\n--\n"
-
-// afterTheIndexes is post, the text of a post-data list whose indexes and the constraints that
-// build one stand in one run of indexes entries (inIndexOrder), with statements after the run:
-// before the next entry's header, or before the dump's closing comment where no entry follows.
-// With no index, they come before the first entry. It refuses a text whose entries of type INDEX
-// or CONSTRAINT are not one run of indexes entries, since a statement could then come before an
-// index, and one that holds a trigger or a rule before the statements, which would fire on them.
-func afterTheIndexes(post string, indexes int, statements []string) (string, error) {
-	if len(statements) == 0 {
-		return post, nil
-	}
-	headers := entryHeader.FindAllStringSubmatchIndex(post, -1)
-	kindOf := func(at int) string { return post[headers[at][2]:headers[at][3]] }
-	var run []int
-	for at := range headers {
-		if kind := kindOf(at); kind == "INDEX" || kind == "CONSTRAINT" {
-			run = append(run, at)
-		}
-	}
-	if len(run) != indexes || (indexes > 0 && run[indexes-1]-run[0] != indexes-1) {
-		return "", fmt.Errorf("the post-data text holds %d entries of type INDEX or CONSTRAINT among its %d entries, not its %d indexes in one run", len(run), len(headers), indexes)
-	}
-	next := 0
-	if indexes > 0 {
-		next = run[indexes-1] + 1
-	}
-	for at := range next {
-		if kind := kindOf(at); kind == "TRIGGER" || kind == "RULE" {
-			return "", fmt.Errorf("the post-data text's entry %d, of type %s, comes before its indexes' end, so it would fire on the baseline's UPDATE statements", at+1, kind)
-		}
-	}
-	end := strings.Index(post, dumpComplete)
-	if next < len(headers) {
-		end = headers[next][0]
-	}
-	if end < 0 {
-		return "", errors.New("the post-data text holds no closing comment of a dump")
-	}
-	var text strings.Builder
-	text.WriteString(post[:end])
-	for _, statement := range statements {
-		text.WriteString(statement + "\n")
-	}
-	text.WriteString(post[end:])
-	return text.String(), nil
-}
-
-// catalogRow names a row of a system catalog as pg_restore --list does: the catalog's OID and the
-// row's.
-type catalogRow struct{ catalog, row uint32 }
-
-// indexesBuilt maps each index of the database databaseURL names, and each primary key, unique and
-// exclusion constraint, which builds one, to the OID of its index.
-func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint32, error) {
-	conn, err := connect(ctx, databaseURL)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	rows, err := conn.Query(ctx, `select 'pg_class'::regclass::oid, indexrelid, indexrelid from pg_index
-		union all
-		select 'pg_constraint'::regclass::oid, oid, conindid from pg_constraint where contype in ('p', 'u', 'x')`)
+	rows, err := conn.Query(ctx, heldObjects)
 	if err != nil {
-		return nil, fmt.Errorf("read the indexes' OIDs: %w", err)
+		return fmt.Errorf("read the objects of a replay's database: %w", err)
 	}
-	built := map[catalogRow]uint32{}
-	var row catalogRow
-	var index uint32
-	if _, err := pgx.ForEachRow(rows, []any{&row.catalog, &row.row, &index}, func() error {
-		built[row] = index
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the indexes' OIDs: %w", err)
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the objects of a replay's database: %w", err)
 	}
-	return built, nil
-}
-
-// inIndexOrder is list, a pg_restore --list, with each entry whose catalog row built maps moved to
-// where the first of them stands, in the order of the OIDs built maps them to, and the number of
-// such entries. Every other entry keeps its order: before them where it stood before the first,
-// after them where it stood after. Nothing an index needs comes after the first index of the list,
-// and whatever needs an index (a foreign key, an attachment) already comes after the last.
-func inIndexOrder(list string, built map[catalogRow]uint32) (string, int, error) {
-	type entry struct {
-		line  string
-		index uint32
+	if len(held) > 0 {
+		return fmt.Errorf("a replay's database holds what no file it replays made, which its dump would carry into the baseline: %s", strings.Join(held, ", "))
 	}
-	var before, after strings.Builder
-	var found []entry
-	for line := range strings.Lines(list) {
-		var index uint32
-		var ok bool
-		if !strings.HasPrefix(line, ";") && strings.TrimSpace(line) != "" {
-			var id int
-			var row catalogRow
-			if _, err := fmt.Sscanf(line, "%d; %d %d", &id, &row.catalog, &row.row); err != nil {
-				return "", 0, fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
-			}
-			index, ok = built[row]
-		}
-		switch {
-		case ok:
-			found = append(found, entry{line, index})
-		case len(found) == 0:
-			before.WriteString(line)
-		default:
-			after.WriteString(line)
-		}
-	}
-	slices.SortStableFunc(found, func(a, b entry) int { return cmp.Compare(a.index, b.index) })
-	for _, e := range found {
-		before.WriteString(e.line)
-	}
-	return before.String() + after.String(), len(found), nil
+	return nil
 }

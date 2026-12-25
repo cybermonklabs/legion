@@ -4,13 +4,20 @@ load(":history_fixture.bzl", "baseline_history")
 go_library(
     name = "baseline_lib",
     srcs = [
+        "catalog.go",
         "compare.go",
         "cut.go",
         "driver.go",
+        "dump.go",
         "inventory.go",
         "main.go",
+        "manifest.go",
+        "postdata.go",
         "prove.go",
+        "source.go",
+        "tables.go",
         "varying.go",
+        "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
@@ -19,9 +26,10 @@ go_library(
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )
 
@@ -38,9 +46,11 @@ go_test(
         "cut_test.go",
         "driver_fixture_test.go",
         "driver_test.go",
+        "dump_test.go",
         "helpers_test.go",
         "inventory_test.go",
         "main_test.go",
+        "postdata_test.go",
         "prove_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
@@ -55,6 +65,7 @@ go_test(
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
+    data = glob(["testdata/**"]),
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     tags = [
@@ -73,26 +84,31 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
-# Keep the real commits from a fixed, independently chosen point on upstream main to the oldest
-# pin. The source and release pins come from the embedded baseline SQL; for each one the digest is
+# Keep the real commits from a fixed commit of upstream main whose history holds every pin, down
+# to the oldest pin. The pins are each baseline's source commit and the newest baseline's release,
+# from the embedded baseline SQL; for each one the digest is
 # `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum`.
 # keep
 baseline_history(
     name = "baseline_history",
-    depth = 11,
-    main = "055ea8883d68512432aa89faf5919e96b39781fa",
-    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
-    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
-    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
-    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+    depth = 1271,
+    main = "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed",
+    pins = {
+        # The source of 20261222175100_baseline.up.sql.
+        "7c48ad0bb8411ccfb5e97c869093519b7da4fb32": "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+        # The source of 20261223055711_baseline.up.sql.
+        "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed": "bad682d3688a45c501b6dd7b2dec767d0892d985d8e34a0a803e5b7622e454f9",
+        # The release of 20261223055711_baseline.up.sql.
+        "16c114567a3ccfe59a8850ad2d3a5793959e2a5b": "857e06cf1a032a742b5b3e2e5287dfaf710c0ef2271eeeed99ae45bf627f32e8",
+    },
     tags = ["manual"],
 )
 
-# The proof builds both historical drivers from the declared Git fixture and its Go module proxy.
-# It runs in every merge group, not on each pull request that reaches the store.
+# The proof builds every historical driver from the declared Git fixture and its Go module proxy.
 # keep
 go_test_part(
     name = "baseline_prove_test",

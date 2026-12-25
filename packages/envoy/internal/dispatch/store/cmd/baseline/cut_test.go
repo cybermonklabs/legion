@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,18 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const cutVersion = 20261210000000
 
-// cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
-// so its heap holds its rows out of key order, with a NOT VALID check, a trigger and a table whose
-// foreign key names it, entries the post-data writes after its indexes; a partitioned table with
-// a primary key and its rows out of key order in its default partition, so the rewrite in key
-// order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
-// each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
@@ -35,58 +32,17 @@ func cutSet(t *testing.T) crafted {
 			"create table part_t_a partition of part_t for values in ('a');\n" +
 			"create table part_t_rest partition of part_t default;\n" +
 			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n" +
-			"create temporary table scratch_rows (id integer) on commit drop;\n",
+			"create temporary table scratch_rows (id integer) on commit drop;\n" +
+			"create table session_text (id integer primary key, body text);\n" +
+			"insert into session_text values (1, 'first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config(''search_path'', '''', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast');\n" +
+			"create function session_body() returns text language plpgsql as $body$\nbegin\nSET lock_timeout = '5s';\nreturn current_setting('lock_timeout');\nend\n$body$;\n" +
+			"create table \"quoted\nSET lock_timeout = 5;\nidentifier\" (id integer primary key);\n" +
+			"insert into \"quoted\nSET lock_timeout = 5;\nidentifier\" values (1);\n" +
+			"create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast');\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
 	})
-}
-
-// afterTheIndexes puts the statements after the run of index entries, whatever stands before
-// the run, and refuses a text in which they could come before an index or after a trigger.
-func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
-	t.Parallel()
-	entry := func(name, kind, sql string) string {
-		return "--\n-- Name: " + name + "; Type: " + kind + "; Schema: public; Owner: -\n--\n\n" + sql + "\n\n\n"
-	}
-	open, end := "--\n-- PostgreSQL database dump\n--\n\n", "--\n-- PostgreSQL database dump complete\n--\n\n"
-	check := entry("t t_n_check", "CHECK CONSTRAINT", "ALTER TABLE public.t ADD CONSTRAINT t_n_check CHECK ((n > 0)) NOT VALID;")
-	key := entry("t t_pkey", "CONSTRAINT", "ALTER TABLE ONLY public.t ADD CONSTRAINT t_pkey PRIMARY KEY (id);")
-	index := entry("t_n", "INDEX", "CREATE INDEX t_n ON public.t USING btree (n);")
-	trigger := entry("t t_touch", "TRIGGER", "CREATE TRIGGER t_touch BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.touch();")
-	foreign := entry("u u_t_fkey", "FK CONSTRAINT", "ALTER TABLE ONLY public.u ADD CONSTRAINT u_t_fkey FOREIGN KEY (t) REFERENCES public.t(id);")
-	update := "UPDATE public.t SET at = now() WHERE id IN ('1'::integer);"
-	for _, row := range []struct {
-		name    string
-		entries []string
-		indexes int
-		want    []string // the entries with the update placed, or none where the text is refused
-	}{
-		{"before the trigger that follows the indexes", []string{key, index, trigger, foreign}, 2, []string{key, index, update + "\n", trigger, foreign}},
-		{"after a check that stands before the indexes", []string{check, key, index, trigger}, 2, []string{check, key, index, update + "\n", trigger}},
-		{"before the closing comment where no entry follows", []string{key, index}, 2, []string{key, index, update + "\n"}},
-		{"before the first entry where no index stands", []string{trigger}, 0, []string{update + "\n", trigger}},
-		{"a trigger before the indexes", []string{trigger, key, index}, 2, nil},
-		{"an index apart from the others", []string{key, trigger, index}, 2, nil},
-		{"more index entries than the list moved", []string{key, index}, 1, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			post := open + strings.Join(row.entries, "") + end
-			got, err := afterTheIndexes(post, row.indexes, []string{update})
-			switch {
-			case row.want == nil && err == nil:
-				t.Errorf("afterTheIndexes placed the statement in a text it should refuse:\n%s", got)
-			case row.want != nil && err != nil:
-				t.Errorf("afterTheIndexes refuses: %v", err)
-			case row.want != nil && got != open+strings.Join(row.want, "")+end:
-				t.Errorf("afterTheIndexes wrote:\n%s\nwant:\n%s", got, open+strings.Join(row.want, "")+end)
-			}
-			if unchanged, err := afterTheIndexes(post, row.indexes, nil); err != nil || unchanged != post {
-				t.Errorf("afterTheIndexes with no statement changed the text or refused it: %v", err)
-			}
-		})
-	}
 }
 
 func cutArgs(server, repo, from, release string, cut, version int, out string) []string {
@@ -168,6 +124,44 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	}
 
+	t.Run("session-looking SQL survives the cut", func(t *testing.T) {
+		database := migrated(t, server, set.with(crafted{name: text}))
+		var log strings.Builder
+		o, err := compareHistory(context.Background(), &log, migrated(t, server, set).URL(), migrated(t, server, set).URL(), database.URL(), nil, source, baseline)
+		if err != nil || len(o.findings) > 0 {
+			t.Fatalf("the cut's history comparison answered %v with findings:%s\n%s", err, findingsOf(o.findings), log.String())
+		}
+		ctx := context.Background()
+		conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var body, timeout string
+		if err := conn.QueryRow(ctx, "select body, session_body() from session_text where id = 1").Scan(&body, &timeout); err != nil {
+			t.Fatal(err)
+		}
+		if want := "first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config('search_path', '', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast"; body != want {
+			t.Errorf("the baseline's seed row is %q; want %q", body, want)
+		}
+		if timeout != "5s" {
+			t.Errorf("the baseline's function sets lock_timeout to %q; want 5s", timeout)
+		}
+		var id int
+		if err := conn.QueryRow(ctx, "select id from \"quoted\nSET lock_timeout = 5;\nidentifier\"").Scan(&id); err != nil || id != 1 {
+			t.Errorf("the multiline identifier's row is %d, %v; want 1", id, err)
+		}
+		if _, err := conn.Exec(ctx, "delete from session_text where id = 1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRow(ctx, "select body from session_text where id = 2").Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if want := "rule\nSET lock_timeout = 5;\nlast"; body != want {
+			t.Errorf("the baseline's rule writes %q; want %q", body, want)
+		}
+	})
+
 	// seeded holds two rows on one page with room and an index on no column the UPDATE statements
 	// set, so they are HOT where they run before the index is built.
 	t.Run("the UPDATE statements follow the indexes", func(t *testing.T) {
@@ -185,10 +179,10 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 				t.Errorf("the baseline writes an entry of type %s before its last UPDATE", kind)
 			}
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).url); len(held) > 0 {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).URL()); len(held) > 0 {
 			t.Errorf("a database the baseline built holds indexes with indcheckxmin: %v", held)
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).url); !slices.Contains(held, "seeded_pkey") {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).URL()); !slices.Contains(held, "seeded_pkey") {
 			t.Errorf("a database the baseline built with its UPDATE statements before its indexes holds indexes with indcheckxmin %v; want seeded_pkey among them", held)
 		}
 	})
@@ -268,6 +262,53 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	}
 }
 
+func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	database := testDatabase(t, server)
+	role := database.Name + ` Pro "be`
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	execOn(t, server, "create role "+quotedRole+" superuser login password 'baseline-role-test'")
+	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
+	parsed, err := testdb.ServerOf(urlFlag, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Del("user")
+	query.Del("password")
+	parsed.RawQuery = query.Encode()
+	parsed.User = url.UserPassword(role, "baseline-role-test")
+	asRole := parsed.String()
+	set := refusalSet(t)
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
+	if err != nil {
+		t.Fatalf("cut as the quoted role: %v", err)
+	}
+	migrated(t, asRole, set.with(crafted{baselineName(cutVersion): text}))
+	for _, row := range []struct {
+		name, statement, want string
+	}{
+		{"table", "alter table t owner to pg_database_owner", "owner of table t is pg_database_owner"},
+		{"function", "alter function f() owner to pg_database_owner", "owner of function f() is pg_database_owner"},
+		{"type", "alter type ty owner to pg_database_owner", "owner of type ty is pg_database_owner"},
+		{"schema", "alter schema s owner to pg_database_owner", "owner of schema s is pg_database_owner"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
+			from := repo.commit(changed)
+			repo.setMain(from)
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
+			}
+		})
+	}
+}
+
 func refusalSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text);\n" +
@@ -282,7 +323,7 @@ func refusalSet(t *testing.T) crafted {
 func loginOf(t *testing.T, server string) string {
 	t.Helper()
 	database := testDatabase(t, server)
-	conn, err := connect(context.Background(), database.url)
+	conn, err := testdb.Connect(context.Background(), urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +333,47 @@ func loginOf(t *testing.T, server string) string {
 		t.Fatal(err)
 	}
 	return login
+}
+
+// A copy of template0 holds no object, and a copy of a database that holds an extension or a
+// table refuses, naming each.
+func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	if err := refuseHeldObjects(ctx, copyOf(t, server, "template0").URL()); err != nil {
+		t.Errorf("refuseHeldObjects refuses a copy of template0: %v", err)
+	}
+	held := copyOf(t, server, "template0")
+	execOn(t, held.URL(), "create extension btree_gin")
+	execOn(t, held.URL(), "create table public.stray (x int)")
+	err := refuseHeldObjects(ctx, held.URL())
+	if err == nil {
+		t.Fatal("refuseHeldObjects passes a database that holds btree_gin and the table stray")
+	}
+	for _, name := range []string{"extension btree_gin", "table stray"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the refusal names no %s: %v", name, err)
+		}
+	}
+}
+
+// The cut judges --cut against the source commit's set before it builds that commit's driver,
+// which takes about a minute. The source commit's store does not compile, so a cut that built the
+// driver first would answer with that build's failure and name no flag.
+func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	broken := filepath.Join(repo.dir, "packages", "envoy", "internal", "dispatch", "store", "store.go")
+	if err := os.WriteFile(broken, []byte("package store\n\nthis does not compile\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	from := repo.commit(cutSet(t))
+	repo.setMain(from)
+	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
+	if err == nil || !strings.Contains(err.Error(), "--cut 7 is no ordinary file's version") {
+		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of --cut before any build", err)
+	}
 }
 
 func equalCovers(a, b []pgmigrate.Covered) bool {

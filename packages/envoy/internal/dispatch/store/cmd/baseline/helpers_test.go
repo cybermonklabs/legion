@@ -84,41 +84,31 @@ func testServer(t *testing.T) string {
 	return server
 }
 
-func testDatabase(t *testing.T, server string) scratchDatabase {
+func testDatabase(t *testing.T, server string) testdb.Scratch {
 	t.Helper()
-	database, err := createDatabase(context.Background(), server, "baseline_test")
+	return copyOf(t, server, "template1")
+}
+
+// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
+func copyDatabase(t *testing.T, server string, from testdb.Scratch) testdb.Scratch {
+	t.Helper()
+	return copyOf(t, server, from.Name)
+}
+
+// copyOf is a database of the server made of template's files (testdb.CreateScratch), dropped
+// when the test ends.
+func copyOf(t *testing.T, server, template string) testdb.Scratch {
+	t.Helper()
+	database, err := testdb.CreateScratch(context.Background(), server, template, "baseline_test")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("copy the database %s: %v", template, err)
 	}
 	t.Cleanup(func() {
-		if err := database.drop(context.Background(), server); err != nil {
+		if err := database.Drop(context.Background(), server); err != nil {
 			t.Error(err)
 		}
 	})
 	return database
-}
-
-// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
-func copyDatabase(t *testing.T, server string, from scratchDatabase) scratchDatabase {
-	t.Helper()
-	ctx := context.Background()
-	name, err := testdb.NewDatabaseName("baseline_test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := admin(ctx, server, "create database "+name+" template "+from.name+" strategy file_copy"); err != nil {
-		t.Fatalf("copy the database %s: %v", from.name, err)
-	}
-	copied := scratchDatabase{name: name, url: databaseURLOf(server, name)}
-	t.Cleanup(func() {
-		if err := copied.drop(context.Background(), server); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := admin(ctx, server, testdb.WithoutJIT(name)); err != nil {
-		t.Fatal(err)
-	}
-	return copied
 }
 
 func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
@@ -132,10 +122,10 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
 }
 
-func migrated(t *testing.T, server string, set crafted) scratchDatabase {
+func migrated(t *testing.T, server string, set crafted) testdb.Scratch {
 	t.Helper()
 	database := testDatabase(t, server)
-	if err := migrateWithTexts(t, database.url, set); err != nil {
+	if err := migrateWithTexts(t, database.URL(), set); err != nil {
 		t.Fatalf("migrate the crafted set: %v", err)
 	}
 	return database
@@ -203,6 +193,16 @@ func editedFixtureFile() crafted {
 	const name = "0010_edited.up.sql"
 	const original = "select 1;\n"
 	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original + "-- an accepted comment edit\n"}
+}
+
+// buildDriver and buildSourceDriver build a scratch repository's drivers with Go's automatic
+// toolchain, as the cut builds its source commit's (buildDriverMain).
+func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
+}
+
+func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
 }
 
 type scratchRepo struct {
@@ -313,9 +313,9 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	return false
 }
 
-// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to where the cut
-// wrote them before it held them after the indexes: right before the post-data section, the last
-// dump the baseline holds, so every index is built after them.
+// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to right before
+// its post-data section, the first dump after its last row of data, so every index is built after
+// them.
 func updatesBeforeThePostData(t *testing.T, text string) string {
 	t.Helper()
 	var updates, rest strings.Builder
@@ -328,10 +328,12 @@ func updatesBeforeThePostData(t *testing.T, text string) string {
 	}
 	const postData = "--\n-- PostgreSQL database dump\n--\n"
 	kept := rest.String()
-	at := strings.LastIndex(kept, postData)
-	if updates.Len() == 0 || at < 0 {
-		t.Fatalf("the baseline holds no UPDATE statement or no dump to put them before:\n%s", text)
+	data := strings.LastIndex(kept, "\nINSERT INTO ")
+	at := strings.Index(kept[data+1:], postData)
+	if updates.Len() == 0 || data < 0 || at < 0 {
+		t.Fatalf("the baseline holds no UPDATE statement or no post-data dump after a row to put them before:\n%s", text)
 	}
+	at += data + 1
 	return kept[:at] + updates.String() + kept[at:]
 }
 

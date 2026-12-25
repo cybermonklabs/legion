@@ -66,13 +66,24 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
-	database := storetest.OpenFrom(t, "Dispatch serving schema without deferred indexes", func(url string) error {
+	deferred := []int{20261221100612, 20261221120305, 20261221211037, 20261222175303, 20261222175305, 20261222175310}
+	database := storetest.OpenFrom(t, "Dispatch serving schema of a database that applied each file, without deferred indexes", func(url string) error {
 		db, err := store.Open(ctx, url)
 		if err != nil {
 			return err
 		}
 		defer db.Pool.Close()
-		if err := db.MigrateForServing(ctx); err != nil {
+		set, err := store.EmbeddedMigrations()
+		if err != nil {
+			return err
+		}
+		var versions []int
+		for _, migration := range set {
+			if migration.Baseline == nil && !slices.Contains(deferred, migration.Version) {
+				versions = append(versions, migration.Version)
+			}
+		}
+		if err := db.MigrateVersions(ctx, nil, versions); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)
