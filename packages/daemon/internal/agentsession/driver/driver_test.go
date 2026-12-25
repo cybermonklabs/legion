@@ -3369,8 +3369,8 @@ func TestFullTreeRefusesBothChildrenWithoutWaitingForASlot(t *testing.T) {
 		result := decode[event.ToolResult](t, ev)
 		if result.Status != event.StatusError || len(result.Result.Content) != 1 ||
 			!strings.Contains(result.Result.Content[0].Text, "limit 2") ||
-			!strings.Contains(result.Result.Content[0].Text, "2 descendants are open") ||
-			!strings.Contains(result.Result.Content[0].Text, "Ending one frees a slot") {
+			!strings.Contains(result.Result.Content[0].Text, "2 descendants have work") ||
+			!strings.Contains(result.Result.Content[0].Text, "A slot frees when a descendant has no work") {
 			t.Fatalf("worker %s got %+v; want the full-tree refusal, current count and how to free a slot", child, result)
 		}
 	}

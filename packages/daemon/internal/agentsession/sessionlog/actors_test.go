@@ -98,9 +98,13 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 
 	parents := []uuid.UUID{left, right}
 	epochs := []int64{acquire(t, l, left, "left-driver"), acquire(t, l, right, "right-driver")}
+	// A descendant holds a slot while it has work: each parent's running turn holds one.
+	for j, parent := range parents {
+		mustWrite(t, l, parent, epochs[j], mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	}
 	type result struct {
-		id  uuid.UUID
-		err error
+		id, parent uuid.UUID
+		err        error
 	}
 	const tries = 16
 	start, results := make(chan struct{}), make(chan result, tries)
@@ -109,17 +113,17 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 			<-start
 			j := i % len(parents)
 			id, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &parents[j], Key: fmt.Sprint(i), Detached: i%2 == 0}, epochs[j], "work")
-			results <- result{id, err}
+			results <- result{id, parents[j], err}
 		}()
 	}
 	close(start)
-	var admitted []uuid.UUID
+	var admitted []result
 	denied := 0
 	for range tries {
 		r := <-results
 		switch {
 		case r.err == nil:
-			admitted = append(admitted, r.id)
+			admitted = append(admitted, r)
 		case strings.Contains(r.err.Error(), "active descendant limit"):
 			denied++
 		default:
@@ -133,8 +137,66 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 		t.Fatalf("replaying a creation with a full budget = %s, %v; want %s", id, err, left)
 	}
 	createAs(t, l, owner, SessionSpec{Parent: &other, Key: "different-root"})
-	mustEnd(t, l, admitted[0])
+	endAndPublish(t, l, admitted[0].id, admitted[0].parent)
 	createAs(t, l, owner, SessionSpec{Parent: &root, Key: "freed-slot"})
+}
+
+// endAndPublish ends the child sid and records its end as delivered to its parent, after which it
+// has no work left.
+func endAndPublish(t *testing.T, l *PG, sid, parent uuid.UUID) {
+	t.Helper()
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: parent, DeliveryID: event.ChildEndDeliveryID(sid)}))
+}
+
+// TestCapacityCountsDescendantsWithWork: a descendant holds a slot of its root's budget while it
+// has work, not while it is merely open. Four idle children leave room for a fifth; four children
+// with running turns fill the budget, a retry of an admitted child's key still succeeds, an ended
+// child holds its slot until its end is delivered, and then frees it.
+func TestCapacityCountsDescendantsWithWork(t *testing.T) {
+	l := migratedActorLog(t)
+	l.maxActiveDescendants = 4
+	owner := event.Person("owner@example.com")
+	root := createAs(t, l, owner, SessionSpec{})
+	children := make([]uuid.UUID, 4)
+	epochs := make([]int64, len(children))
+	for i := range children {
+		children[i] = createAs(t, l, owner, SessionSpec{Parent: &root, Key: fmt.Sprintf("child-%d", i)})
+		epochs[i] = acquire(t, l, children[i], "driver")
+		mustWrite(t, l, children[i], epochs[i],
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
+	}
+	ctx := testwait.Context(t)
+	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-idle"}); err != nil {
+		t.Fatalf("creating a fifth child beside four idle ones: %v; an idle child must hold no slot", err)
+	}
+	for i, child := range children {
+		mustWrite(t, l, child, epochs[i], mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 2}))
+	}
+	full := func(what string) {
+		t.Helper()
+		_, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"})
+		if !errors.Is(err, ErrForbidden) || err == nil ||
+			!strings.Contains(err.Error(), "active descendant limit 4: 4 descendants have work") {
+			t.Fatalf("creating a child %s: %v; want the limit's refusal naming 4 descendants with work", what, err)
+		}
+	}
+	full("beside four children with running turns")
+	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "child-0"}); err != nil || id != children[0] {
+		t.Fatalf("retrying an admitted child's create key at capacity = %s, %v; want %s", id, err, children[0])
+	}
+	mustWrite(t, l, children[0], epochs[0],
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}),
+		mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	full("while an ended child's end is not yet delivered")
+	mustWrite(t, l, children[0], epochs[0], mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: root, DeliveryID: event.ChildEndDeliveryID(children[0])}))
+	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"}); err != nil {
+		t.Fatalf("creating a child once an ended child's end was delivered: %v; want its slot free", err)
+	}
 }
 
 func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {

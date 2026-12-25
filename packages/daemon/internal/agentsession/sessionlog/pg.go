@@ -32,7 +32,9 @@ const DSNSetting = "harness.postgres_dsn_file"
 // DefaultLease is how long an Acquire or a Renew holds a lease when Config names no Lease.
 const DefaultLease = 30 * time.Second
 
-// DefaultMaxActiveDescendants is the budget of each root's entire tree.
+// DefaultMaxActiveDescendants is the budget of each root's entire tree: how many of its
+// descendants may have work (a turn, open calls, or waiting wake inputs, compaction or close) when
+// another is created.
 const DefaultMaxActiveDescendants = 32
 
 // Config is the log's configuration. Lease is how long an Acquire or a Renew holds a lease, by the
@@ -45,8 +47,8 @@ type Config struct {
 	// DriverRevision is the running driver's build revision. Unstamped
 	// drivers share one revision so restarting them cannot reset the budget.
 	DriverRevision string
-	// MaxActiveDescendants includes every depth and detached descendants. A zero Go Config
-	// uses DefaultMaxActiveDescendants; deployment settings must give a positive integer.
+	// MaxActiveDescendants counts descendants with work at every depth, detached ones included. A
+	// zero Go Config uses DefaultMaxActiveDescendants; deployment settings must give a positive integer.
 	MaxActiveDescendants int
 }
 
@@ -378,19 +380,20 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
 				s.Workspace.Dir == parentDir
 			ancestors = append(ancestors, *s.Parent)
-			var open int
+			var working int
 			var noSlot bool
-			// A retry of an admitted child consumes no new slot, even at capacity.
+			// A descendant holds a slot while it has work (unfinished); an idle or ended one holds
+			// none. A retry of an admitted child consumes no new slot, even at capacity.
 			if err := tx.QueryRow(ctx, pg.Read(`select n, n >= $2 and not exists (
 				select 1 from sessions where parent_id = $3 and create_key = $4
 			) from (select count(*) as n from sessions
-				where root_id = $1 and parent_id is not null and state = 'open') as active`,
-				root, l.maxActiveDescendants, *s.Parent, key)).Scan(&open, &noSlot); err != nil {
+				where root_id = $1 and parent_id is not null and unfinished) as active`,
+				root, l.maxActiveDescendants, *s.Parent, key)).Scan(&working, &noSlot); err != nil {
 				return err
 			}
 			if noSlot {
-				return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants are open. Ending one frees a slot: %w",
-					l.maxActiveDescendants, open, ErrForbidden)
+				return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants have work. A slot frees when a descendant has no work: %w",
+					l.maxActiveDescendants, working, ErrForbidden)
 			}
 		}
 		if s.Workspace != nil && !inheritedWorkspace {
