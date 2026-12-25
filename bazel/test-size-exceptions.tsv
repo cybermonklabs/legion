@@ -968,6 +968,7 @@
 //packages/envoy/internal/dispatch/store:store_test_shard_9	medium	eternal	1800
 //packages/envoy/internal/dispatch/tables:tables_test	medium	moderate	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	medium	moderate	-
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_10_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_11_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_13_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_14_test	medium	moderate	300

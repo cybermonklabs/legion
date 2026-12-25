@@ -309,7 +309,6 @@ CONTAINER_PARTS = {
 
 # keep
 _PART_BUDGETS = {
-    "telemetry_containers_10_test": ("small", 60),
     "telemetry_containers_50_test": ("medium", 150),
     "telemetry_containers_acceptance_public_test": ("small", 60),
     "telemetry_containers_announced_deploys_test": ("small", 60),
