@@ -100,7 +100,7 @@ func TestAnItemsBlockHoldsToItsItemsRule(t *testing.T) {
 		{"bob, with the server's viewer", itemServerViewed, []string{privateBlock, conversationBlock, messageBlock}},
 		{"alice, held", accessInsider, []string{reservedBlock, privateBlock, conversationBlock, messageBlock}},
 	} {
-		nodes, err := resolveNodes(ctx, pool, read.who, false, rows)
+		nodes, err := resolveNodes(ctx, pool, read.who, false, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the item blocks for %s: %v", read.name, err)
 		}
@@ -158,7 +158,7 @@ func TestAnItemsBlockHoldsToItsItemsRule(t *testing.T) {
 		{"bob, not held", graphstore.KindIssue + " " + accessIssue, openOutsider},
 		{"alice, held", BlockNodeKind + " " + reservedBlock, accessInsider},
 	} {
-		nodes, err := resolveNodes(ctx, pool, read.who, false, []edgeRow{{otherKind: graphstore.KindComment, otherID: itemReservedReply}})
+		nodes, err := resolveNodes(ctx, pool, read.who, false, allScopes, []edgeRow{{otherKind: graphstore.KindComment, otherID: itemReservedReply}})
 		if err != nil {
 			t.Fatalf("resolve the reply for %s: %v", read.name, err)
 		}

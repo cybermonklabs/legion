@@ -375,7 +375,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		for _, id := range slices.Concat(kindCase.hidden, kindCase.readable) {
 			rows = append(rows, edgeRow{otherKind: kindCase.kind, otherID: id})
 		}
-		if _, err := resolveNodes(ctx, recorder, kindCase.outsider, kindCase.byRefKey, rows); err != nil {
+		if _, err := resolveNodes(ctx, recorder, kindCase.outsider, kindCase.byRefKey, allScopes, rows); err != nil {
 			t.Fatalf("resolve the %s nodes for %s: %v", kindCase.kind, kindCase.outsider.ID, err)
 		}
 	}
@@ -396,7 +396,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		for _, id := range slices.Concat(kindCase.hidden, kindCase.readable) {
 			rows = append(rows, edgeRow{otherKind: kindCase.kind, otherID: id})
 		}
-		if _, err := resolveNodes(ctx, recorder, openOutsider, false, rows); err != nil {
+		if _, err := resolveNodes(ctx, recorder, openOutsider, false, allScopes, rows); err != nil {
 			t.Fatalf("resolve the %s nodes for bob, not held: %v", kindCase.kind, err)
 		}
 	}
@@ -407,7 +407,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	}
 	for _, who := range []model.Actor{accessOutsider, openOutsider} {
 		for _, rows := range [][]edgeRow{fewBlocks, manyBlocks} {
-			if _, err := resolveNodes(ctx, recorder, who, false, rows); err != nil {
+			if _, err := resolveNodes(ctx, recorder, who, false, allScopes, rows); err != nil {
 				t.Fatalf("resolve %d blocks for %s: %v", len(rows), who.ID, err)
 			}
 		}

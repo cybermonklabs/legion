@@ -215,7 +215,7 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 		{"the outsider " + c.outsider.ID, c.outsider, c.readable},
 		{"the insider " + c.insider.ID, c.insider, slices.Concat(c.hidden, c.readable)},
 	} {
-		nodes, err := resolveNodes(ctx, q, reader.who, c.byRefKey, rows)
+		nodes, err := resolveNodes(ctx, q, reader.who, c.byRefKey, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the %s nodes for %s: %v", c.kind, reader.name, err)
 		}

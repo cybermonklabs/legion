@@ -203,7 +203,7 @@ func TestTheNamesPassWithholdsEachNameTheReaderMayNotRead(t *testing.T) {
 	}
 	resolve := func(t *testing.T, who model.Actor, rows []edgeRow) map[[2]string]resolvedNode {
 		t.Helper()
-		nodes, err := resolveNodes(ctx, pool, who, false, rows)
+		nodes, err := resolveNodes(ctx, pool, who, false, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the nodes for %s: %v", who.ID, err)
 		}

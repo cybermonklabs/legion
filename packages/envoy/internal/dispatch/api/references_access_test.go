@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -80,6 +81,81 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 		compared.compare(t, fullWorld, apitest.SeedReferencesAuthorHalfWithout(t, withoutClient, without, fullWorld), fullClient, withoutClient)
 	})
 	compared.check(t)
+}
+
+//nolint:paralleltest // two seeded servers settle the rooms their uploads opened on the shared pool at shutdown, as the test above does
+func TestAnAnchoredReferencesNodeKeepsItsScopeWithinTheReadersAccess(t *testing.T) {
+	full, fullClient := referencesAccessServer(t)
+	without, withoutClient := referencesAccessServer(t)
+	fullWorld := apitest.SeedReferencesAccess(t, fullClient, full)
+	withoutWorld := apitest.SeedReferencesAccessWithout(t, withoutClient, without, fullWorld)
+	paired := map[string]apitest.ReferencesAccessRead{}
+	for _, read := range withoutWorld.Reads() {
+		paired[read.Name] = read
+	}
+	type observed struct {
+		read                      apitest.ReferencesAccessRead
+		fullStatus, withoutStatus int
+		fullBody, withoutBody     []byte
+	}
+	var answers []observed
+	for _, read := range fullWorld.Reads() {
+		if !strings.Contains(read.Name, "=anchored comment as ") || read.Login == apitest.ReferencesAccessThirdReader {
+			continue
+		}
+		other, found := paired[read.Name]
+		if !found {
+			t.Fatalf("the other world holds no read of %s", read.Name)
+		}
+		status, body := fullClient.Do(t, read.Method, read.Path, nil, read.Login, read.Header)
+		otherStatus, otherBody := withoutClient.Do(t, other.Method, other.Path, nil, other.Login, other.Header)
+		t.Logf("%s: full status=%d body=%s; without status=%d body=%s", read.Name, status, body, otherStatus, otherBody)
+		if status != http.StatusOK || otherStatus != http.StatusOK {
+			t.Fatalf("%s: statuses %d and %d, want 200", read.Name, status, otherStatus)
+		}
+		var answer struct {
+			Node struct {
+				Scope *string `json:"question_document"`
+			} `json:"node"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if read.Login == apitest.ReferencesAccessFirstReader && answer.Node.Scope == nil {
+			t.Errorf("%s loses the document its reader may read", read.Name)
+		}
+		answers = append(answers, observed{read, status, otherStatus, body, otherBody})
+		query, err := url.Parse(read.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := query.Query().Get("to")
+		if address == "" {
+			continue
+		}
+		namesPath := strings.Replace(query.Path, "/references", "/reference-targets", 1) + "?ref=" + url.QueryEscape(address)
+		namesStatus, names := fullClient.Do(t, http.MethodGet, namesPath, nil, read.Login, read.Header)
+		if namesStatus != http.StatusOK || bytes.Contains(names, []byte(`"question_document"`)) {
+			t.Errorf("%s: names-only read answers %d %s, want 200 without source scopes", read.Name, namesStatus, names)
+		}
+	}
+	if len(answers) == 0 {
+		t.Fatal("the existing access seed holds no anchored-comment read")
+	}
+	apitest.PrepareReferencesAccessScalars(t, fullWorld, withoutWorld)
+	for _, answer := range answers {
+		if answer.read.Login != apitest.ReferencesAccessSecondReader {
+			continue
+		}
+		full := fullWorld.Normalize(answer.fullStatus, answer.fullBody)
+		without := withoutWorld.Normalize(answer.withoutStatus, answer.withoutBody)
+		if bytes.Contains(full, []byte("{UNLABELLED")) || bytes.Contains(without, []byte("{UNLABELLED")) {
+			t.Errorf("%s has an uninventoried scalar: full=%s without=%s", answer.read.Name, full, without)
+		}
+		if !bytes.Equal(full, without) {
+			t.Errorf("%s differs with the inaccessible document present: %s", answer.read.Name, referencesAccessDifference(full, without))
+		}
+	}
 }
 
 func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccessWorld, client apitest.Client) {

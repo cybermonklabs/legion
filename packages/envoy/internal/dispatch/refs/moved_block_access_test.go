@@ -157,7 +157,7 @@ func TestAWithheldBlockDecidesNoVisibleMovedBlock(t *testing.T) {
 		for _, id := range ids {
 			rows = append(rows, edgeRow{otherKind: kind, otherID: id})
 		}
-		nodes, err := resolveNodes(ctx, pool, who, false, rows)
+		nodes, err := resolveNodes(ctx, pool, who, false, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the %s nodes %v for %s: %v", kind, ids, who.ID, err)
 		}
