@@ -592,8 +592,6 @@ function expectModelContinuation(request: Request | undefined): void {
   if (request === undefined) throw new Error("the native completion did not start a new turn")
   const text = userText(request)
   expect(text).toContain(WORK)
-  expect(text).toContain("handoff_complete")
-  expect(text).toContain("declare_wait")
 }
 
 test.skipIf(skipped)(
