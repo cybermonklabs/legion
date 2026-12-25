@@ -222,6 +222,14 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 		}
 		frame.seq = seq
 		if !standIn.silent.Load() && answer != nil {
+			if t.Name() == "TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt" && strings.HasPrefix(sessionID, "ses_two_") {
+				select {
+				case forced5200 <- struct{}{}:
+					fmt.Println("FORCED 5200: s2's first receipt waits 5 s, past the listener's 3 s receipt wait")
+					time.Sleep(5 * time.Second)
+				default:
+				}
+			}
 			for _, reply := range answer(frame) {
 				standIn.reply(frame, reply)
 			}
@@ -302,6 +310,8 @@ func (s *sessionStandIn) receive(t *testing.T, n int) []relayedFrame {
 	}
 	return frames
 }
+
+var forced5200 = make(chan struct{}, 1)
 
 func (s *sessionStandIn) noneBefore(t *testing.T, marker contracts.Envelope) relayedFrame {
 	t.Helper()
