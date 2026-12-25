@@ -61,28 +61,30 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       collections.dispose();
     }
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
-  }, 120_000);
 
-  test("--daemon-contract 7 packs a pi-legion whose package.json and bundle both declare contract 7", () => {
-    const out = path.join(work, "declared");
-    const pack = Bun.spawnSync(
-      ["bash", path.join(REPO_ROOT, PACK_SCRIPT), "pi-legion", out, "--daemon-contract", "7"],
+    const declaredPack = Bun.spawnSync(
+      [
+        "bash",
+        path.join(REPO_ROOT, PACK_SCRIPT),
+        "pi-legion",
+        path.join(work, "declared"),
+        "--daemon-contract",
+        "7",
+      ],
       { stderr: "pipe" }
     );
     expect({
-      exit: pack.exitCode,
-      stderr: pack.exitCode === 0 ? "" : pack.stderr.toString(),
+      exit: declaredPack.exitCode,
+      stderr: declaredPack.exitCode === 0 ? "" : declaredPack.stderr.toString(),
     }).toEqual({ exit: 0, stderr: "" });
-    const tarball = pack.stdout.toString().trim();
-    const packed = JSON.parse(
-      Bun.spawnSync(["tar", "xzOf", tarball, "package/package.json"]).stdout.toString()
+    const declaredTarball = declaredPack.stdout.toString().trim();
+    const declared = JSON.parse(
+      Bun.spawnSync(["tar", "xzOf", declaredTarball, "package/package.json"]).stdout.toString()
     ) as PluginManifest & { omp?: { extensions?: string[] } };
-    expect(packed.legion?.daemonApiVersion).toBe(7);
+    expect(declared.legion?.daemonApiVersion).toBe(7);
     const bundle = Bun.spawnSync(
-      ["tar", "xzOf", tarball, `package/${packed.omp?.extensions?.[0]}`],
-      {
-        stderr: "pipe",
-      }
+      ["tar", "xzOf", declaredTarball, `package/${declared.omp?.extensions?.[0]}`],
+      { stderr: "pipe" }
     );
     expect({ exit: bundle.exitCode, stderr: bundle.stderr.toString() }).toEqual({
       exit: 0,
