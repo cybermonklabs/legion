@@ -38,6 +38,27 @@ func DispatchCIFilterSubjects() []string {
 
 const CIRepairSource = "dispatch-repair"
 
+const BuildTargetReportsKind = "build_target_reports"
+
+const (
+	BuildTargetReportChunkBytes = 32 << 10
+	MaxBuildTargetReportChunks  = (1 << 30) / BuildTargetReportChunkBytes
+)
+
+// BuildTargetReportChunk is a byte range of the JSON batch from one accepted staging run.
+type BuildTargetReportChunk struct {
+	Run    string `json:"run"`
+	Digest string `json:"digest"`
+	Index  int    `json:"index"`
+	Count  int    `json:"count"`
+	Data   []byte `json:"data"`
+}
+
+// MessageID identifies a segment even when it is published again after a restart.
+func (c BuildTargetReportChunk) MessageID(repo string) string {
+	return fmt.Sprintf("build-target-reports:%s:%s:%s:%d", repo, c.Run, c.Digest, c.Index)
+}
+
 const (
 	RepairOverdue     = "overdue"
 	RepairBodyOmitted = "body_omitted"

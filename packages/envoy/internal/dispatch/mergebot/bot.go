@@ -121,6 +121,7 @@ type Bot struct {
 	Stagings      StagingStore
 	StagingGitHub StagingReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	GroupTargets  func(context.Context, Staging, int) (GroupTargetEvidence, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -130,6 +131,10 @@ type Bot struct {
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
+	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names
+	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
+	BuildTester      *BuildTester
+	NewStagingTester string
 
 	stagingLogs stagingLogState
 

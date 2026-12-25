@@ -220,8 +220,9 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 
 The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
 In legacy serving, the bot uses the merge window's snapshot of that head's checks, not a separate GitHub listing.
-After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that CI proves (`ci_check`) instead reads Dispatch's CI record of that head.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that names a CI job in `ci_check` reads Dispatch's CI record of that head.
 It uses the same selection as the results routes and the stored check states and makes no GitHub check-run listing.
+
 Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill:
 
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
@@ -249,6 +250,17 @@ requests and of branches, stay `read_failed`, which leaves the results not read.
 read decides is logged at INFO as
 `dispatch: merge gate: a read that failed decides a check, so the issue's results are not read`,
 with the check, the read that decided it (`at head`) and the `cause` that read carries.
+
+For a check that the build-service staging run must prove, set
+`ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
+`ci_check="bazel://package:target#TestCase"`. Use the case name from the target report,
+including its class prefix when present. The check still needs a `negative_control`.
+Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
+The build-service bot takes eligible heads without a direct result for this staging check.
+Before its first merge, it reads each applicable check whose target the accepted staging run selected.
+A reached failure or missing result holds the member at its tested head.
+If landing resumes after a merge, it stops when a remaining member's staging checks differ
+from the checks recorded before the first merge.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -753,6 +765,13 @@ derive infrastructure retry deadlines; the current staging API does not return t
 `GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
 recorded verdict used no base run.
 Roll back the reader before running the down migration that removes `base_runs`.
+Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
+and a restart tests the same commit under that tester. The build-service tester writes each run
+to `merge_bot_build_journal`, one insert-only row per event: each Job's name and run token before
+its create, the manager and worker UIDs, each pod Dispatch saw on the worker and its end, each
+loss, each delete it sent, each delete it refused because the Job was not its own, the evidence a
+result took and the result. `GET /api/v2/merge-bot/staging` returns each staging's `tester` and,
+for each push of a `build` staging, `build`: its Jobs and pods and its `result` with `recorded_at`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the

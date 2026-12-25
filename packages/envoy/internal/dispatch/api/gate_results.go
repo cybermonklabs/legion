@@ -221,6 +221,18 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
 		}
+		_, readable := checkapply.RepoScope(check.CIRepo)
+		if target, test, ok := docs.StagingTargetSelector(check.CICheck); ok {
+			if readable {
+				results.GroupTargets = append(results.GroupTargets, mergebot.GroupTargetCheck{
+					ID: check.BlockID, Target: target, Test: test,
+				})
+			} else {
+				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
+			}
+			results.Failing = append(results.Failing, check.BlockID)
+			continue
+		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
@@ -228,7 +240,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
-			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}

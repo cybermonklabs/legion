@@ -302,17 +302,26 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	if !l.restReady {
 		wait := false
+		var targets []memberGroupTargets
 		for _, m := range rest {
-			if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+			checks, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+			if err != nil {
 				if errors.Is(err, errPeerReadPending) {
 					wait = true
 					continue
 				}
 				return false, "", l.failFor(ctx, m, err.Error())
 			}
+			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
 		if wait {
 			return false, "", nil
+		}
+		if l.s.Tester == TesterBuild {
+			ok, err := l.bindGroupTargets(ctx, targets, first)
+			if err != nil || !ok {
+				return false, "", err
+			}
 		}
 		l.restReady = true
 	}

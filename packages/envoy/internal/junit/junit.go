@@ -1,0 +1,203 @@
+// Package junit reads Bazel test.xml reports.
+package junit
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// Case is one result from a JUnit testcase element.
+type Case struct {
+	Name   string
+	Class  string
+	Status string
+}
+
+// Parse reads the cases in a single JUnit suite or suite list.
+func Parse(raw []byte) ([]Case, error) {
+	decoder := xml.NewTokenDecoder(&namespaceTokens{
+		raw:   xml.NewDecoder(bytes.NewReader(raw)),
+		bound: make(map[string]int),
+	})
+	var cases []Case
+	var parents []string
+	root := false
+	for {
+		token, err := nextToken(decoder)
+		if err == io.EOF && root && len(parents) == 0 {
+			return cases, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("unreadable JUnit: %w", err)
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			name := localName(element.Name)
+			if len(parents) == 0 {
+				if root || name != "testsuite" && name != "testsuites" {
+					return nil, errors.New("the report must contain one JUnit suite or suite list")
+				}
+				root = true
+			}
+			if name == "testsuite" || name == "testsuites" {
+				if err := validateSuiteOutcomes(element); err != nil {
+					return nil, err
+				}
+			}
+			if name != "testcase" {
+				parents = append(parents, name)
+				continue
+			}
+			if parents[len(parents)-1] != "testsuite" {
+				return nil, errors.New("the report contains a JUnit testcase outside a suite")
+			}
+			c, err := readCase(decoder, element)
+			if err != nil {
+				return nil, err
+			}
+			cases = append(cases, c)
+		case xml.EndElement:
+			parents = parents[:len(parents)-1]
+		case xml.CharData:
+			if len(parents) == 0 && len(bytes.TrimSpace(element)) > 0 {
+				return nil, errors.New("the report contains text outside the JUnit suite")
+			}
+		}
+	}
+}
+
+func nextToken(decoder *xml.Decoder) (xml.Token, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	// encoding/xml does not apply DTD attribute defaults. Reject directives so no
+	// outcome can be supplied outside the attributes that this reader observes.
+	if _, ok := token.(xml.Directive); ok {
+		return nil, errors.New("JUnit XML directives, including DOCTYPE, are unsupported")
+	}
+	if start, ok := token.(xml.StartElement); ok {
+		seen := make(map[xml.Name]bool, len(start.Attr))
+		for _, attr := range start.Attr {
+			if seen[attr.Name] {
+				return nil, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, attr.Name.Local)
+			}
+			seen[attr.Name] = true
+		}
+	}
+	return token, nil
+}
+
+// localName is the same decision for outcome attributes and child elements.
+// Prefixes and default namespaces have already been resolved by encoding/xml.
+func localName(name xml.Name) string { return strings.ToLower(name.Local) }
+
+func validateSuiteOutcomes(element xml.StartElement) error {
+	for _, attr := range element.Attr {
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch field := localName(attr.Name); field {
+		case "status", "result", "outcome", "state", "executed", "enabled":
+			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
+		case "disabled", "skipped":
+			// Suites use these names for counts. Their values do not apply to individual cases.
+			if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
+				return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
+			}
+		}
+	}
+	return nil
+}
+
+// suppression reports whether a supported testcase attribute says the case did
+// not run. An unknown attribute or outcome value leaves the testcase unreadable.
+func suppression(attr xml.Attr) (bool, error) {
+	field := localName(attr.Name)
+	switch field {
+	case "status", "result", "disabled", "skipped":
+	case "name", "classname", "file", "line", "time", "timestamp",
+		"assertions", "type_param", "value_param", "note":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", attr.Name.Local)
+	}
+	value := attr.Value
+	switch {
+	case field == "status" && value == "run", field == "result" && value == "completed",
+		(field == "disabled" || field == "skipped") && (value == "false" || value == "0"):
+		return false, nil
+	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"),
+		(field == "disabled" || field == "skipped") && (value == "true" || value == "1"):
+		return true, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
+	}
+}
+
+func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
+	var c Case
+	var failed, skipped bool
+	for _, attr := range start.Attr {
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch attr.Name {
+		case xml.Name{Local: "name"}:
+			c.Name = attr.Value
+		case xml.Name{Local: "classname"}:
+			c.Class = attr.Value
+		default:
+			suppressed, err := suppression(attr)
+			if err != nil {
+				return Case{}, err
+			}
+			skipped = skipped || suppressed
+		}
+	}
+	if c.Name == "" {
+		return Case{}, errors.New("the report contains a JUnit testcase without a name")
+	}
+	for depth := 1; depth > 0; {
+		token, err := nextToken(decoder)
+		if err != nil {
+			return Case{}, fmt.Errorf("unreadable JUnit testcase: %w", err)
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			name := localName(element.Name)
+			if name == "testcase" {
+				return Case{}, errors.New("the report contains a nested JUnit testcase")
+			}
+			if depth == 1 {
+				switch name {
+				case "failure", "error":
+					failed = true
+				case "skipped", "disabled":
+					skipped = true
+				case "properties", "system-out", "system-err":
+					// These carry metadata or output, not a testcase outcome.
+				default:
+					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s>", element.Name.Local)
+				}
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+		}
+	}
+	switch {
+	case failed:
+		c.Status = "FAILED"
+	case skipped:
+		c.Status = "SKIPPED"
+	default:
+		c.Status = "PASSED"
+	}
+	return c, nil
+}

@@ -59,6 +59,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
 		Results:       gate.ResultsAt,
+		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        api.NewMergeBotTeller(deps),
@@ -70,6 +71,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	if worker != nil {
 		bot.Builder = worker
 	}
+	withBuildTester(bot, boot, records)
 	return bot
 }
 

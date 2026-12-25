@@ -4,6 +4,7 @@ go_library(
     name = "mergebotstore",
     srcs = [
         "bot_view.go",
+        "build_journal.go",
         "design_gate.go",
         "discard.go",
         "doc.go",
@@ -24,6 +25,7 @@ go_library(
         "staging_halves.go",
         "staging_progress.go",
         "store.go",
+        "target_reports.go",
         "tells.go",
         "tested_bases.go",
         "unknown_stagings.go",
@@ -51,6 +53,7 @@ go_test(
     name = "mergebotstore_test",
     srcs = [
         "acceptance_gap_regression_test.go",
+        "build_journal_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
         "group_judgement_order_test.go",

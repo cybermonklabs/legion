@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each staging in the Dispatch version 2 merge-bot staging response names its
+  `tester`, `github` or `build`. Each push of a `build` staging carries `build`:
+  the build-service run from the tester's journal, with each Job's name, role,
+  run token, manager and worker UIDs, the pods Dispatch saw and their ends, the
+  manifest a result took, and the result with its `recorded_at`.
+time: 2026-12-25T12:31:15Z
+custom:
+  Issue: INFRA-7964

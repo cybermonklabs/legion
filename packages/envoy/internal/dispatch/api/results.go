@@ -845,6 +845,9 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 
 func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
+	if _, _, staging := docs.StagingTargetSelector(attributes.CICheck); staging {
+		return false
+	}
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 

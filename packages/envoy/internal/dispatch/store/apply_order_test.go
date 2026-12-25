@@ -621,6 +621,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"merge_bot_build_journal.kind":  {meets: "merge_bot_build_journal_kind_check", literal: "'refusal'"},
 	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
 	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
@@ -630,6 +631,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
 	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_target_report_chunks": {
+		meets: "the report chunk CHECKs require a positive push, an index below the count, and nonempty bytes",
+		rows:  []map[string]string{{"push": "1", "chunk_index": "0", "chunk_count": "1", "data": "decode('7b7d', 'hex')"}},
+	},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
