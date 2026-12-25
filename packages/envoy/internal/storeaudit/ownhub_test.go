@@ -81,7 +81,8 @@ func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
 
 // servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName, one of
 // ownHubRuns, on an account of its own.
-func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
+func servesOnItsOwnHub(t testing.TB, name, runName, grant string, b build) {
+	t = late{t}
 	list, p, c := soleRun(t, name)
 	runs := ownHubRuns(list, p)
 	i := slices.IndexFunc(runs, func(hr ownHubRun) bool { return hr.name == runName })
@@ -95,7 +96,7 @@ func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
 // hub, and judges each condition of an own-hub run. The run lasts two retry intervals of each store
 // the hub lacks that p needs (waitFloor) and, in the untagged pass, the readiness probe's period
 // times its failure threshold (probeFloor), its start and restart together.
-func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.Process, hr ownHubRun, grant string, b build) {
+func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.Process, hr ownHubRun, grant string, b build) {
 	t.Helper()
 	release, err := storesites.R()
 	if err != nil {
@@ -130,7 +131,7 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 // together from their serving points, and the report's note of it: its readiness probe's period
 // times its failure threshold, the span of reads production's probe fails a pod over; none for a
 // process with no probe.
-func probeFloor(t *testing.T, p storesites.Process) (time.Duration, string) {
+func probeFloor(t testing.TB, p storesites.Process) (time.Duration, string) {
 	t.Helper()
 	probe := p.Readiness
 	if probe == nil {
@@ -150,7 +151,7 @@ func probeFloor(t *testing.T, p storesites.Process) (time.Duration, string) {
 // made beyond those, before it subscribes, and waits for each store's copies to settle, so the
 // process meets no store without a leader. It answers the stores held and what each maker and the
 // admin did.
-func (c *cluster) fillOwnHub(t *testing.T, list storesites.List, release storesites.Release, acc *runAccount, p storesites.Process, run storesites.Settings) ([]string, []string) {
+func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesites.Release, acc *runAccount, p storesites.Process, run storesites.Settings) ([]string, []string) {
 	t.Helper()
 	production := p.Settings
 	var made, stepped []string
@@ -206,7 +207,7 @@ func (c *cluster) fillOwnHub(t *testing.T, list storesites.List, release storesi
 // operatorStep makes store as its operator-step maker does, over conn, the account's admin. The
 // session consumers' selection bucket is made with its sentinel at the cutover's end, the state
 // the fresh names need to start.
-func operatorStep(t *testing.T, conn *nats.Conn, store string, maker storesites.Maker) string {
+func operatorStep(t testing.TB, conn *nats.Conn, store string, maker storesites.Maker) string {
 	t.Helper()
 	switch maker.Command {
 	case "consumernames.CreateSessionBucket":
@@ -223,7 +224,7 @@ func operatorStep(t *testing.T, conn *nats.Conn, store string, maker storesites.
 // releaseGrant is the grant the release's auth callout answers id with (natscallout's
 // serviceGrant): the kind's grant, with Dispatch's writes of the private-projects bucket and each
 // listener's reads of it.
-func releaseGrant(t *testing.T, id identity) natsgrant.Permissions {
+func releaseGrant(t testing.TB, id identity) natsgrant.Permissions {
 	t.Helper()
 	var grant natsgrant.Permissions
 	var private []string
@@ -246,7 +247,7 @@ func releaseGrant(t *testing.T, id identity) natsgrant.Permissions {
 // lists as needed by p under run. A subject is on a store when a token names it: the stream's name,
 // or a bucket's own after $KV. It answers the directory, a line of what it took out, and whether it
 // took out any subject.
-func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string, bool) {
+func lessAbsentGrants(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string, bool) {
 	t.Helper()
 	id := identityOf(p, run)
 	kept := append(slices.Clone(held), release.Needed(p.Name, run)...)
@@ -326,7 +327,7 @@ type watchedStart struct {
 }
 
 // watch answers the watch of acc, whose stores held are, whose sample and during the run calls.
-func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWatch {
+func (c *cluster) watch(t testing.TB, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
 	return &ownHubWatch{acc: acc, held: held, conn: c.admin(t, acc, 0), pulled: map[string]bool{}, sessionOf: map[string]string{}}
 }
@@ -342,7 +343,7 @@ const sampleEvery = 2 * time.Second
 
 // sample reads, at one time of a start's window, each durable a pull subscriber's request waits on
 // (num_waiting), which during counts as bound in the start.
-func (w *ownHubWatch) sample(t *testing.T) {
+func (w *ownHubWatch) sample(t testing.TB) {
 	t.Helper()
 	for name, info := range w.durables(t) {
 		if info.NumWaiting > 0 {
@@ -354,7 +355,7 @@ func (w *ownHubWatch) sample(t *testing.T) {
 // during reads, at the end of a start's window while the process runs, each durable consumer of a
 // store the hub holds that a subscriber holds: one a push subscriber is bound to (push_bound), or
 // one a pull subscriber's request waits on (num_waiting) at this read or at a sample of the window.
-func (w *ownHubWatch) during(t *testing.T, _ int, s *started) {
+func (w *ownHubWatch) during(t testing.TB, _ int, s *started) {
 	t.Helper()
 	bound := w.pulled
 	w.pulled = map[string]bool{}
@@ -370,7 +371,7 @@ func (w *ownHubWatch) during(t *testing.T, _ int, s *started) {
 // the session of each that is a session's (sessionOf). A cluster's consumer list names as missing
 // each consumer whose leader did not answer the server in time, such as one being made or deleted,
 // so a store's list is made again until it names none.
-func (w *ownHubWatch) durables(t *testing.T) map[string]nats.ConsumerInfo {
+func (w *ownHubWatch) durables(t testing.TB) map[string]nats.ConsumerInfo {
 	t.Helper()
 	durables := map[string]nats.ConsumerInfo{}
 	for _, stream := range w.held {
@@ -468,7 +469,7 @@ const freshSuffix = "~<fresh>"
 // bindName is a bind's durable in a run of the identity id, as "<stream>/<name>": the register
 // writes the machine's id as <ENVOY_MACHINE_ID>, and a fresh-mode durable's suffix as freshSuffix,
 // which the name keeps for bindMatches.
-func bindName(t *testing.T, bind storesites.Bind, id identity) string {
+func bindName(t testing.TB, bind storesites.Bind, id identity) string {
 	t.Helper()
 	name := strings.ReplaceAll(bind.Name, "<ENVOY_MACHINE_ID>", id.machineID)
 	if strings.ContainsAny(strings.TrimSuffix(name, freshSuffix), "<>") {
@@ -497,7 +498,7 @@ func bindMatches(bind, bound string) bool {
 // publishes an issue event after its serving point; no durable or publisher the register does not
 // record, but the consumers of the sessions the run's events registered (sessionsBound), which the
 // watch's report line names. judgeRun judges the readiness reads and the stores requested.
-func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
+func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
 	if res.Build == storeaudit {
@@ -577,7 +578,7 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 // site of such a store marked start fails, and one marked after-readiness fails where a start
 // served no point. The order of a request and the serving point's first answer is no part of the
 // judgement.
-func judgeMarks(t *testing.T, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result) {
+func judgeMarks(t testing.TB, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result) {
 	t.Helper()
 	startSet := release.StartSet(p.Name, run)
 	var unserved []int

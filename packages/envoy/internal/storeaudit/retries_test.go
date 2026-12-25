@@ -93,7 +93,7 @@ type retryObserver struct {
 	startedAt time.Time
 }
 
-func newRetryObserver(t *testing.T, database, store string, names func(line string) bool) *retryObserver {
+func newRetryObserver(t testing.TB, database, store string, names func(line string) bool) *retryObserver {
 	t.Helper()
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
@@ -125,14 +125,14 @@ func (o *retryObserver) close() {
 	_ = o.conn.Close(ctx)
 }
 
-func (o *retryObserver) beginStart(t *testing.T) {
+func (o *retryObserver) beginStart(t testing.TB) {
 	t.Helper()
 	if err := o.conn.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&o.startedAt); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (o *retryObserver) track(t *testing.T, issue string) {
+func (o *retryObserver) track(t testing.TB, issue string) {
 	t.Helper()
 	if err := o.conn.QueryRow(testwait.Context(t), `select id from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&o.eventID); err != nil {
 		t.Fatalf("identify the driven role-routed comment's event on %s: %v", issue, err)
@@ -143,7 +143,7 @@ func (o *retryObserver) track(t *testing.T, issue string) {
 // on the database's clock, and retryMargin: a restart names the store only at that attempt, which
 // the first start's attempts may have put past the window. After it, it is when the next two retries
 // after the naming attempt are due at the latest (retryWindow), which a restart inherits.
-func (o *retryObserver) holdUntil(t *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
+func (o *retryObserver) holdUntil(t testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
 	t.Helper()
 	if !namedAt.IsZero() {
 		if len(proof) == 1 && proof[0].Initial > 0 {
@@ -164,7 +164,7 @@ func (o *retryObserver) holdUntil(t *testing.T, proof []retryProgress, namedAt t
 	return due.Add(retryMargin), true
 }
 
-func (o *retryObserver) baseline(t *testing.T, output string) []retryProgress {
+func (o *retryObserver) baseline(t testing.TB, output string) []retryProgress {
 	t.Helper()
 	namedAt, err := namingMoment(output, o.store, o.names)
 	if err != nil {
@@ -175,7 +175,7 @@ func (o *retryObserver) baseline(t *testing.T, output string) []retryProgress {
 }
 
 // read counts the retries of the driven event in this start, whose output is output.
-func (o *retryObserver) read(t *testing.T, proof []retryProgress, output string) []retryProgress {
+func (o *retryObserver) read(t testing.TB, proof []retryProgress, output string) []retryProgress {
 	t.Helper()
 	if len(proof) != 1 || o.eventID == 0 {
 		return proof
@@ -235,7 +235,7 @@ var eventRetries = map[string]retryKind{
 // repeatedEventsReaching are the events that reach process's open of store under settings and that
 // it retries (eventRetries), sorted: the retries a run that lacks store waits for. It fails t on an
 // event the rig knows no retry behavior of.
-func repeatedEventsReaching(t *testing.T, list storesites.List, process string, settings storesites.Settings, store string) []string {
+func repeatedEventsReaching(t testing.TB, list storesites.List, process string, settings storesites.Settings, store string) []string {
 	t.Helper()
 	var repeated []string
 	for _, site := range list.Sites {
@@ -271,19 +271,19 @@ func retryDescription(event string) string {
 // event that opens the store again: retryObserver for the outbox's, redeliveryObserver for the
 // relay's.
 type retryWatch interface {
-	beginStart(t *testing.T)
-	baseline(t *testing.T, output string) []retryProgress
-	read(t *testing.T, proof []retryProgress, output string) []retryProgress
+	beginStart(t testing.TB)
+	baseline(t testing.TB, output string) []retryProgress
+	read(t testing.TB, proof []retryProgress, output string) []retryProgress
 	// holdUntil is how long the start must run for the retries the run waits for: before the naming
 	// line (namedAt zero), for the retry that names the store; after it, for the next two retries
 	// after the naming attempt of proof. It answers false where it knows of none.
-	holdUntil(t *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool)
+	holdUntil(t testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool)
 	close()
 }
 
 // watchRetries is the watch of the retries of r's retryEvents, by the one kind they retry in
 // (eventRetries), on acc or on database, Dispatch's: nil where r names none.
-func (c *cluster) watchRetries(t *testing.T, acc *runAccount, r run, database string) retryWatch {
+func (c *cluster) watchRetries(t testing.TB, acc *runAccount, r run, database string) retryWatch {
 	t.Helper()
 	if len(r.retryEvents) == 0 {
 		return nil
@@ -320,7 +320,7 @@ type redeliveryObserver struct {
 	startedAt time.Time
 }
 
-func newRedeliveryObserver(t *testing.T, conn *nats.Conn, store string, names func(line string) bool) *redeliveryObserver {
+func newRedeliveryObserver(t testing.TB, conn *nats.Conn, store string, names func(line string) bool) *redeliveryObserver {
 	t.Helper()
 	o := &redeliveryObserver{conn: conn, names: names}
 	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+store, func(*nats.Msg) {
@@ -338,7 +338,7 @@ func newRedeliveryObserver(t *testing.T, conn *nats.Conn, store string, names fu
 
 func (o *redeliveryObserver) close() { o.conn.Close() }
 
-func (o *redeliveryObserver) beginStart(*testing.T) {
+func (o *redeliveryObserver) beginStart(testing.TB) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.startedAt = time.Now()
@@ -347,14 +347,14 @@ func (o *redeliveryObserver) beginStart(*testing.T) {
 // holdUntil is, after the naming line, when the relay's next two redeliveries are due at the
 // latest. Before it, it knows no time: the session's consumer, which the rig does not read, holds
 // when the reference comes again.
-func (o *redeliveryObserver) holdUntil(_ *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
+func (o *redeliveryObserver) holdUntil(_ testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
 	if namedAt.IsZero() || len(proof) != 1 || proof[0].Initial == 0 {
 		return time.Time{}, false
 	}
 	return namedAt.Add(2*relayRedeliveryMax + retryMargin), true
 }
 
-func (o *redeliveryObserver) baseline(t *testing.T, output string) []retryProgress {
+func (o *redeliveryObserver) baseline(t testing.TB, output string) []retryProgress {
 	t.Helper()
 	lines, err := relayNamingLines(output, o.names)
 	if err != nil {
@@ -366,7 +366,7 @@ func (o *redeliveryObserver) baseline(t *testing.T, output string) []retryProgre
 	return o.read(t, []retryProgress{{NamedAt: lines[0].at.Format(time.RFC3339Nano)}}, output)
 }
 
-func (o *redeliveryObserver) read(t *testing.T, proof []retryProgress, output string) []retryProgress {
+func (o *redeliveryObserver) read(t testing.TB, proof []retryProgress, output string) []retryProgress {
 	t.Helper()
 	if len(proof) != 1 {
 		return proof

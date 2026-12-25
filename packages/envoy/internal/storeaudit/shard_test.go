@@ -26,7 +26,7 @@ var shardCluster *cluster
 var binaryBegan = time.Now()
 
 // clusterOfShard is shardCluster, on which t's run takes an account of its own.
-func clusterOfShard(t *testing.T) *cluster {
+func clusterOfShard(t testing.TB) *cluster {
 	t.Helper()
 	if shardCluster == nil {
 		t.Fatal("TestMain started no cluster: its command line selected no top-level test that makes a run (runShard)")
@@ -114,15 +114,17 @@ func runShard(harness func(run func() int) int, run func() int) int {
 // takes seconds on the target's Postgres server.
 var databaseLeftOut bool
 
-// alarmSpare is how long before the test binary's alarm the waits that end a run give up (late),
-// and the cluster's monitor reads with them (mainTB.Deadline), in place of testwait's margin, a
-// quarter of the binary's timeout, 13 s of a target's 60 s: a run's last waits come after its
-// windows, and the margin would take the time the windows leave. Once one gives up, what is left
-// is its failure's log, so the test still ends before the alarm.
+// alarmSpare is how long before the test binary's alarm each wait of a run gives up (late), and the
+// cluster's monitor reads with them (mainTB.Deadline), in place of testwait's margin, a quarter of
+// the binary's timeout, 13 s of a target's 60 s: a run's windows end that close to the alarm, and
+// its stop, drain, reads and judgments come after them. Once one gives up, what is left is its
+// failure's log, so the test still ends before the alarm, which would end it with a stack dump in
+// place of the wait it names.
 const alarmSpare = 5 * time.Second
 
-// late is a test whose waits give up alarmSpare before the test binary's alarm, which a run's
-// stop, its calloutd's stop and its drain take, rather than testwait's margin before it.
+// late is a test whose waits give up alarmSpare before the test binary's alarm, rather than
+// testwait's margin before it. Each scenario's helper takes its test as one once, and a subtest's
+// run takes its subtest as one, so no wait gives up later than that.
 type late struct{ testing.TB }
 
 // Deadline is the test's deadline less alarmSpare, plus testwait's margin, which a wait under l

@@ -50,13 +50,13 @@ type siteRecord struct {
 }
 
 // readRecords is each line of path; a start that sent no stream request leaves no file.
-func readRecords(t *testing.T, path string) []siteRecord {
+func readRecords(t testing.TB, path string) []siteRecord {
 	t.Helper()
 	return parseRecords(t, path, recordFile(t, path))
 }
 
 // recordFile is the record file at path, nil where there is none.
-func recordFile(t *testing.T, path string) []byte {
+func recordFile(t testing.TB, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -69,7 +69,7 @@ func recordFile(t *testing.T, path string) []byte {
 }
 
 // parseRecords is each line of data, lines of the record file at path.
-func parseRecords(t *testing.T, path string, data []byte) []siteRecord {
+func parseRecords(t testing.TB, path string, data []byte) []siteRecord {
 	t.Helper()
 	var records []siteRecord
 	for line := range bytes.Lines(data) {
@@ -89,7 +89,7 @@ func terminal(event string) bool {
 
 // openCandidates is each candidate of the record file at path that no terminal line ends yet, in
 // order. A last line the recorder is still writing is left for the next read.
-func openCandidates(t *testing.T, path string) []siteRecord {
+func openCandidates(t testing.TB, path string) []siteRecord {
 	t.Helper()
 	data := recordFile(t, path)
 	open := map[uint64]siteRecord{}
@@ -347,7 +347,7 @@ func frameCall(pkg, fn string) string {
 // leads to a request in the function that makes it, at each level. It answers each site found, and
 // the call path of each record none of whose frames holds a listed site, once each: a request from
 // a path the register does not list.
-func attribute(t *testing.T, list storesites.List, p storesites.Process, records []siteRecord) (map[storesites.SiteKey]bool, []string) {
+func attribute(t testing.TB, list storesites.List, p storesites.Process, records []siteRecord) (map[storesites.SiteKey]bool, []string) {
 	t.Helper()
 	mainPackage := modulePath + "/cmd/listener"
 	if p.Command[0] == "envoy-dispatch" {

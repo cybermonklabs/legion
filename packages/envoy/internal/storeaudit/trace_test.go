@@ -85,7 +85,7 @@ func parseIngress(member string, offset int, line string) (streamObservation, bo
 }
 
 // memberPorts names each member by its client port, the remote port of a recorded socket.
-func (c *cluster) memberPorts(t *testing.T) map[string]string {
+func (c *cluster) memberPorts(t testing.TB) map[string]string {
 	t.Helper()
 	members := map[string]string{}
 	for i, raw := range c.URLs {
@@ -102,7 +102,7 @@ func (c *cluster) memberPorts(t *testing.T) map[string]string {
 // process since marks, each tied by its member and connection id to its account in /connz, and a
 // problem for each line it cannot read or tie: the rig's own connections (rigConnection) are left
 // out by who they are, never by what they ask.
-func (c *cluster) streamIngress(t *testing.T, marks []int, acc *runAccount) ([]streamObservation, []string) {
+func (c *cluster) streamIngress(t testing.TB, marks []int, acc *runAccount) ([]streamObservation, []string) {
 	t.Helper()
 	type connectionKey struct {
 		member string

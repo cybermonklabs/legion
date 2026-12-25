@@ -303,7 +303,7 @@ func CleanEnvironment() []string {
 // once it is ready and its subscription reaches every member. Every calloutd queue-subscribes to
 // $SYS.REQ.USER.AUTH in one group, so two at once would each answer some connects: while a
 // calloutd of the hub still runs, StartCallout starts nothing and returns ErrCalloutRuns.
-func (h *Hub) StartCallout(t *testing.T, args ...string) error {
+func (h *Hub) StartCallout(t testing.TB, args ...string) error {
 	t.Helper()
 	if h.callout != nil {
 		select {
