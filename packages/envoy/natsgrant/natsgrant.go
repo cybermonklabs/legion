@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -1115,13 +1116,28 @@ func operatorHeld() []string {
 	return publish
 }
 
-func Operator(phase OperatorPhase) Permissions {
+// PauseSubject is the JetStream request that pauses and resumes consumer, and false where either
+// of its names is not one subject token: a wildcard there would reach other consumers.
+func PauseSubject(consumer signedrecord.PausedConsumer) (string, bool) {
+	return jsAPI + "CONSUMER.PAUSE." + consumer.Stream + "." + consumer.Consumer,
+		native.ValidSubjectToken(consumer.Stream) && native.ValidSubjectToken(consumer.Consumer)
+}
+
+// Operator is the operator's grant while the hold row holds phase. Under held alone it adds the
+// PauseSubject of each consumer in paused, the row's list, so a hold that resumes one consumer
+// can pause no other.
+func Operator(phase OperatorPhase, paused ...signedrecord.PausedConsumer) Permissions {
 	var publish []string
 	switch phase {
 	case OperatorPhasePrepare:
 		publish = operatorPrepare()
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
+		for _, consumer := range paused {
+			if subject, ok := PauseSubject(consumer); ok {
+				publish = append(publish, subject)
+			}
+		}
 	default:
 		publish = operatorReleased()
 	}

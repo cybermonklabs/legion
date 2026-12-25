@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "authreplicas",
+    srcs = [
+        "authreplicas.go",
+        "pausedfloor.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/authreplicas",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes",
+    ],
+)
+
+go_test(
+    name = "authreplicas_test",
+    size = "small",
+    srcs = [
+        "authreplicas_test.go",
+        "pausedfloor_test.go",
+    ],
+    deadline = 60,  # keep
+    services = ["postgres"],
+    deps = [
+        ":authreplicas",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
+        "//packages/envoy/natsgrant",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes/fake",
+    ],
+)

@@ -49,6 +49,7 @@ go_test(
         "journal_test.go",
         "journal_wayout_test.go",
         "limits_test.go",
+        "paused_consumers_test.go",
         "table_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep

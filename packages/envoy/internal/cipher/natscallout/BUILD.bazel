@@ -88,6 +88,7 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
+        "paused_consumers_test.go",
         "private_projects_test.go",
         "proof_frontier_test.go",
         "queue_test.go",

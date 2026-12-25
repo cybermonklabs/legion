@@ -150,7 +150,11 @@ A row lost mid-hold is restored `held` with its hold id (`RestoreRow`, which sen
 follows `restore_gen` once when it has seen no row); `RestoreRow` reads the hold's journal first and
 refuses `held` for a hold whose `hold release` or `hold abort` is done, and the route stores `held`
 only after a verified `prepare` or `held` entry of the same hold id, so a hold that `hold abort`
-from `prepare` ended, which leaves no journal entry, is not held again. A row lost after a hold
+from `prepare` ended, which leaves no journal entry, is not held again. A `held` row that listed
+paused consumers is restored with the list its hold's latest verified `held` log entry carries: the
+route answers any other list, or none, 409 `paused_mismatch` with that entry, and `RestoreRow`
+verifies the entry and signs the row with its list, once `Config.PausedConsumersGate` passes. A row
+lost after a hold
 ended, or before the first, is restored `released`: take the gen the `RestoreGenError` names and run
 `RestoreRow` with it, `released` and no hold id (or the ended hold's), which reads no journal and
 sends the row once at that gen. A row lost while the hold is `prepare`, before its journal starts

@@ -910,6 +910,9 @@ func routes() []apiRoute {
 		// an earlier hold held; prepare to held with the same hold id; prepare or held to released
 		// with the same hold id, which the row keeps. The body is signed by a key of
 		// BROKER_NATS_HOLD_SIGNING_KEYS over the gen it will store (400 bad_signature otherwise).
+		// A held row alone may list the paused consumers its hold resumes, which the signature
+		// covers (400 bad_request for a list on any other phase, or an entry that names more than
+		// one consumer), and a move that lists none leaves the row with none.
 		// A move from an older row put back is 409 gen_mismatch with no row, and one from another
 		// row at the gen the floor took (a fork), or whose gen the log already holds (a row put back
 		// below the log), 409 below_floor with no row; a gen the row no longer holds is 409
@@ -928,7 +931,9 @@ func routes() []apiRoute {
 		// a prepare entry of the hold id it names (409 hold_mismatch otherwise, naming that hold,
 		// so the prepared hold is not left where no command reaches it), or a held one whose hold's
 		// signed journal shows it ended (400 bad_transition otherwise, so no restore frees the
-		// clients mid-hold, and a hold the log shows ended is not held again); and, whatever the
+		// clients mid-hold, and a hold the log shows ended is not held again); a held row only with
+		// the paused consumers of that hold's latest verified held entry, or none where it has no
+		// such entry (409 paused_mismatch otherwise, with that entry); and, whatever the
 		// latest entry, never while any hold's journal, an ended hold's included, is below the
 		// record floor, does not verify, or holds an entry whose hold row the verified log does
 		// not hold or that names none (409 below_floor), nor while a hold's journal shows hold set

@@ -2,6 +2,7 @@ package signedrecord
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,14 +47,47 @@ func (e *UnlistedKeyError) Unwrap() error { return ErrBadSignature }
 
 const (
 	holdRowTag         = "nats-hold-v1"
+	holdRowPausedTag   = "nats-hold-v2"
 	recordTag          = "nats-hold-record-v1"
 	recordDeleteTag    = "nats-hold-record-delete-v1"
 	cutoverTag         = "nats-cutover-v1"
 	recordsManifestTag = "envoy-kv-records-manifest-v1"
 )
 
-func HoldRow(gen uint64, phase, holdID string, signedAt time.Time) []string {
-	return []string{holdRowTag, strconv.FormatUint(gen, 10), phase, holdID, signedAt.UTC().Format(time.RFC3339Nano)}
+// PausedConsumer is one consumer of one stream that a hold resumes: while the hold is held, the
+// operator may send that consumer's PAUSE and no other's.
+type PausedConsumer struct {
+	// The stream's name.
+	Stream string `json:"stream"`
+	// The consumer's name on that stream.
+	Consumer string `json:"consumer"`
+}
+
+// HoldRow is the signed lines of the hold row. A row that lists no paused consumer has the five
+// lines of nats-hold-v1, so a row signed before the list existed verifies unchanged. A row that
+// lists any has them under nats-hold-v2, followed by each consumer's stream and name in order, so
+// a build that knows no list reads it as unknown rather than as a row with none.
+func HoldRow(gen uint64, phase, holdID string, signedAt time.Time, paused ...PausedConsumer) []string {
+	lines := []string{holdRowTag, strconv.FormatUint(gen, 10), phase, holdID, signedAt.UTC().Format(time.RFC3339Nano)}
+	if len(paused) == 0 {
+		return lines
+	}
+	lines[0] = holdRowPausedTag
+	for _, consumer := range sortedPaused(paused) {
+		lines = append(lines, consumer.Stream, consumer.Consumer)
+	}
+	return lines
+}
+
+// SamePausedConsumers reports whether a and b list the same consumers, in any order.
+func SamePausedConsumers(a, b []PausedConsumer) bool {
+	return slices.Equal(sortedPaused(a), sortedPaused(b))
+}
+
+func sortedPaused(paused []PausedConsumer) []PausedConsumer {
+	return slices.SortedFunc(slices.Values(paused), func(a, b PausedConsumer) int {
+		return cmp.Or(cmp.Compare(a.Stream, b.Stream), cmp.Compare(a.Consumer, b.Consumer))
+	})
 }
 
 func Record(holdID, kind, key string, gen uint64, value []byte) []string {

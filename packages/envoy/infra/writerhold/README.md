@@ -440,7 +440,9 @@ decides, not the journal.
   With no `--hold` the refusal says the broker refused a released restore while a hold is held,
   names the route's answer, and says the hold's id is the one `hold prepare` and `hold set` printed:
   no route lists the log, and `hold status` reads the lost row first. When the route admits the
-  held restore, its message names the hold's id too. No row is written.
+  held restore, its message names the hold's id too. No row is written. A lost `held` row that
+  listed paused consumers is not restored: the command holds no gate for a list
+  ([Paused consumers a hold resumes](../docs/writer-hold.md#paused-consumers-a-hold-resumes)).
 - After any other entry the row comes back `released`: with the hold's id when `--hold` names a hold
   that has not ended (a row lost in `prepare`, before `hold set`'s move, after an abort from
   `prepare`, or before the hold's journal was written), and the output says whether the hold's
@@ -576,5 +578,5 @@ change reaches none of these targets runs none of them.
   record the broker answers below its floor; no hold row for `hold status` to verify; a daemon
   store left unreconciled; a monitoring page missing.
 
-The operator's grant per phase is `natsgrant.Operator(phase)`. Only the clustered hub is built: no
+The operator's grant per phase is `natsgrant.Operator`. Only the clustered hub is built: no
 VM hub path, no `compute.instances.*` read, and no IAP forwarding.
