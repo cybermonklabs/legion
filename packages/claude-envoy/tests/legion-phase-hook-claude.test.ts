@@ -87,7 +87,7 @@ test.skipIf(skipped)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  ROW_TIMEOUT_MS,
+  60_000,
 )
 
 test.skipIf(skipped)(

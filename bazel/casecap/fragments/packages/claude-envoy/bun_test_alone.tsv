@@ -30,7 +30,6 @@
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a completed turn with a background task running defers the worker prompt until its result starts a turn"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a role loads a community skill by its package's plugin name, and a skill's script runs its sibling skill's script by its path"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool"]	180
-["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the real binary reports Stop activity and prompts the same session after native completion"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the tester's row loads ce-dogfood and the implementer's row refuses it"]	180
 ["packages/claude-envoy/tests/open-asks-hook.test.ts","a DISPATCH_TOKEN_FILE with no DISPATCH_URL names the lost URL and still where the old file belongs"]	150
 ["packages/claude-envoy/tests/open-asks-hook.test.ts","a SessionStart carrying a session title records it, and one carrying none removes it"]	150
