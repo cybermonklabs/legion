@@ -13,6 +13,9 @@ import (
 //nolint:paralleltest // this test reports migration timings without another test's database load.
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	ctx := context.Background()
+	// Keep a copy before issue_sessions so tests that seed pre-trigger events
+	// can start there instead of replaying the prefix used by this fixture.
+	migratedTemplates.template(t, adminDatabaseURL(t), migrationBefore(t, issueSessionsTable))
 	db := openMigratedTestStore(t, migrationBefore(t, 20261212070412))
 	const issueCount = 96
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MIG', 'Migration', 'alice')`); err != nil {
