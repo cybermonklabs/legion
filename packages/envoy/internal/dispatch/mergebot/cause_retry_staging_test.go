@@ -107,10 +107,18 @@ func TestMergeBotRedGroupDoesNotDependOnUnusedFailureTimestamp(t *testing.T) {
 		r.b.StagingGitHub = noFailureTimestamp{r.g}
 		requireNoRetry(t, r, mergebot.StagingLeaves)
 	})
-	t.Run("database refuses the timestamp write", func(t *testing.T) {
+	t.Run("database has no timestamp column", func(t *testing.T) {
 		r := retryRig(t)
-		if _, err := r.p.Exec(t.Context(), `alter table merge_bot_stagings add constraint no_unused_failure_timestamp check(first_failure is null)`); err != nil {
+		var present bool
+		if err := r.p.QueryRow(t.Context(), `select exists (
+			select from pg_attribute
+			where attrelid = 'public.merge_bot_stagings'::regclass
+				and attname = 'first_failure' and not attisdropped
+		)`).Scan(&present); err != nil {
 			t.Fatal(err)
+		}
+		if present {
+			t.Fatal("merge_bot_stagings still has the first_failure column")
 		}
 		requireNoRetry(t, r, mergebot.StagingLeaves)
 	})

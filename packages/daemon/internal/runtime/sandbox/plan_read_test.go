@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var errPlanUnread = errors.New("the database is not answering")
@@ -36,6 +37,26 @@ func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testin
 				t.Errorf("the pod's slots with the plan unread = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestALaunchWhoseClaimsCannotBeReadKeepsTheSlotsOfItsPlan(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
+		"implementer": claim.RoleImplementer, "implementer-2": claim.RoleImplementer, "tester-2": claim.RoleTester,
+	}))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: claim.Token("legion-legion-legion-208-reviewer-2"), Project: testProject,
+		Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, State: supervise.StateLaunching, Generation: 2})
+	g.store.mu.Unlock()
+	g.store.failIssueClaims(errPlanUnread)
+	loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+	}
+	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2", "tester-2"); !slices.Equal(got, want) {
+		t.Errorf("the pod's slots with the claims unread = %v, want %v: the plan's agents' slots, and none of the claim the plan does not name", got, want)
 	}
 }
 
