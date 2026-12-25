@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -886,6 +887,65 @@ func TestVirtualSkipsWatchman(t *testing.T) {
 	runSetup(t, working.Dir, "jj", "config", "set", "--repo", "fsmonitor.backend", "watchman", "-R", working.Dir, "--ignore-working-copy")
 	if found := fsmonitorSettings(t, working.Dir, working.Clone); len(found) == 0 {
 		t.Fatal("control: the reading did not see the fsmonitor.backend the test planted")
+	}
+}
+
+type metadataWarmRunner struct {
+	Runner
+	mu       sync.Mutex
+	calls    map[string]int
+	parallel chan struct{}
+}
+
+func (r *metadataWarmRunner) Run(ctx context.Context, command Command) (Result, error) {
+	if len(command.Argv) != 5 || !slices.Equal(command.Argv[:4], []string{"git", "hash-object", "--no-filters", "--"}) {
+		return r.Runner.Run(ctx, command)
+	}
+	worktree, err := readGitdir(filepath.Join(command.Dir, ".git"))
+	if err != nil {
+		return Result{}, err
+	}
+	dir := strings.TrimSpace(strings.TrimPrefix(worktree, "gitdir:"))
+	if _, err := os.Stat(filepath.Join(dir, "legion-vws-base")); err != nil {
+		return Result{}, err
+	}
+	if command.Timeout <= 0 || command.Timeout >= 30*time.Second {
+		return Result{}, errors.New("warm read did not bound a slow mount access")
+	}
+	path := command.Argv[4]
+	r.mu.Lock()
+	r.calls[path]++
+	n := r.calls[path]
+	if n == 1 && len(r.calls) == 2 {
+		close(r.parallel)
+	}
+	r.mu.Unlock()
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	select {
+	case <-r.parallel:
+	case <-wait.Done():
+		return Result{}, errors.New("metadata reads did not overlap")
+	}
+	return Result{TimedOut: path == ".gitignore" && n == 1}, nil
+}
+
+func TestVirtualProvisionWarmsGitMetadataAfterSeeding(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRig(t)
+	ignore, attributes, content := "scratch\n", ".gitignore text=auto\n", "unrelated\n"
+	r.history.write(map[string]*string{
+		".gitignore":            &ignore,
+		"nested/.gitattributes": &attributes,
+		"nested/file":           &content,
+	}, "add Git metadata")
+	r.history.push("HEAD:main")
+	mock := &metadataWarmRunner{Runner: r.run, calls: make(map[string]int), parallel: make(chan struct{})}
+	if _, err := r.tryWith(mock); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{".gitignore": 2, "nested/.gitattributes": 1}; !maps.Equal(mock.calls, want) {
+		t.Fatalf("warm reads = %v, want %v", mock.calls, want)
 	}
 }
 

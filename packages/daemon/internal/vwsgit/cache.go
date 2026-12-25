@@ -24,15 +24,12 @@ type lowerEntry struct {
 }
 
 type lowerTree struct {
-	files map[string]lowerEntry
-	dirs  map[string][]string
+	files    map[string]lowerEntry
+	dirs     map[string][]string
+	metadata []string
 }
 
-func seedCaches(ctx context.Context, w Workspace, index gitIndex, record []Change, config map[string]string, mode UntrackedMode) (*monitorState, []indexExtension, error) {
-	tree, err := readTree(ctx, w)
-	if err != nil {
-		return nil, nil, err
-	}
+func seedCaches(ctx context.Context, w Workspace, tree lowerTree, index gitIndex, record []Change, config map[string]string, mode UntrackedMode) (*monitorState, []indexExtension, error) {
 	state := &monitorState{Base: w.Base, BootID: w.BootID, Token: newToken(), LowerDirs: make(paths), IndexChanges: make(paths)}
 	for dir := range tree.dirs {
 		if dir != "" {
@@ -68,6 +65,7 @@ func seedCaches(ctx context.Context, w Workspace, index gitIndex, record []Chang
 		return state, extensions, nil
 	}
 	if config == nil {
+		var err error
 		config, err = readConfig(ctx, w)
 		if err != nil {
 			return nil, nil, err
@@ -120,6 +118,9 @@ func readTree(ctx context.Context, w Workspace) (lowerTree, error) {
 			entry := lowerEntry{mode: uint32(mode)}
 			_, _ = hex.Decode(entry.oid[:], []byte(fields[2]))
 			tree.files[path] = entry
+			if (mode == 0o100644 || mode == 0o100755) && (name == ignoreFile || name == ".gitattributes") {
+				tree.metadata = append(tree.metadata, path)
+			}
 		default:
 			return tree, fmt.Errorf("unsupported mounted Git tree entry %q", row)
 		}

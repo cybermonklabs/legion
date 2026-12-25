@@ -144,21 +144,24 @@ func (s *monitorState) invalidations(record []Change) invalidation {
 	return result
 }
 
-// Seed seeds the caches in an index prepared by Git and records the mounted base.
-func Seed(ctx context.Context, w Workspace) error {
+// Seed seeds an index prepared by Git, records the mounted base and returns the
+// unchanged attribute and ignore paths Git can still read on a cache hit.
+func Seed(ctx context.Context, w Workspace) ([]string, error) {
 	if base, err := LoadBase(w.GitDir); err == nil && base != w.Base {
-		return fmt.Errorf("virtual Git base changed from %s to %s", base, w.Base)
+		return nil, fmt.Errorf("virtual Git base changed from %s to %s", base, w.Base)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	return update(ctx, w, true)
+	var warm []string
+	err := update(ctx, w, &warm)
+	return warm, err
 }
 
 // Prepare repairs stale caches and clears stat data before Git reads the working tree.
 // Git then checks contents for paths first reported during its own monitor query,
 // including when it falls back after the hook refuses that query.
 func Prepare(ctx context.Context, w Workspace) error {
-	return update(ctx, w, false)
+	return update(ctx, w, nil)
 }
 
 // Query writes a Git fsmonitor v2 reply containing a token and NUL-terminated paths.
@@ -227,7 +230,7 @@ func validateWorkspace(w Workspace) error {
 	return nil
 }
 
-func update(ctx context.Context, w Workspace, seed bool) error {
+func update(ctx context.Context, w Workspace, warm *[]string) error {
 	if err := validateWorkspace(w); err != nil {
 		return err
 	}
@@ -270,7 +273,7 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 			mode = UntrackedNormal
 		}
 	}
-	stale := seed || !state.matches(w, monitorToken(index.extension("FSMN"), len(index.entries))) ||
+	stale := warm != nil || !state.matches(w, monitorToken(index.extension("FSMN"), len(index.entries))) ||
 		(mode != UntrackedNone && !matchesUntrackedCache(w.Dir, index.extension("UNTR"), mode))
 	if !stale {
 		changes := state.invalidations(record)
@@ -283,7 +286,11 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 		}
 		return nil
 	}
-	state, extensions, err := seedCaches(ctx, w, index, record, config, mode)
+	tree, err := readTree(ctx, w)
+	if err != nil {
+		return err
+	}
+	state, extensions, err := seedCaches(ctx, w, tree, index, record, config, mode)
 	if err != nil {
 		return err
 	}
@@ -293,11 +300,16 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 	if err := indexLock.commit(index.encode(true, extensions...)); err != nil {
 		return err
 	}
-	if seed {
-		return replaceFile(w.GitDir, baseMarker, func(f io.Writer) error {
+	if warm != nil {
+		if err := replaceFile(w.GitDir, baseMarker, func(f io.Writer) error {
 			_, err := io.WriteString(f, w.Base+"\n")
 			return err
-		})
+		}); err != nil {
+			return err
+		}
+		if mode != UntrackedNone {
+			*warm = slices.DeleteFunc(tree.metadata, state.Observed.covers)
+		}
 	}
 	return nil
 }

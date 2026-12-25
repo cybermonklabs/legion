@@ -99,7 +99,7 @@ func (f *gitFixture) replaceIndex(tree string) {
 
 func (f *gitFixture) seed() {
 	f.t.Helper()
-	if err := Seed(f.t.Context(), f.w); err != nil {
+	if _, err := Seed(f.t.Context(), f.w); err != nil {
 		f.t.Fatal(err)
 	}
 	base, err := LoadBase(f.w.GitDir)
@@ -575,7 +575,7 @@ func TestSeedRejectsUnsupportedIndexAndQueryRejectsInvalidRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := Seed(t.Context(), f.w); err == nil {
+		if _, err := Seed(t.Context(), f.w); err == nil {
 			t.Fatal("Seed accepted an unsupported compressed index")
 		}
 		got, err := os.ReadFile(path)
@@ -603,7 +603,7 @@ func TestSeedRespectsIndexLock(t *testing.T) {
 	if err := os.WriteFile(lock, []byte("owned by Git"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Seed(t.Context(), f.w); err == nil {
+	if _, err := Seed(t.Context(), f.w); err == nil {
 		t.Fatal("Seed took another command's index lock")
 	}
 	if got, err := os.ReadFile(lock); err != nil || string(got) != "owned by Git" {

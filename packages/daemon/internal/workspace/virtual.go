@@ -279,7 +279,15 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		return "", err
 	}
 	steps.Begin("virtual-git")
-	return "", provisionVirtualGit(ctx, run, workspace, vws, fork, newMount, issue.log)
+	warm, err := provisionVirtualGit(ctx, run, workspace, vws, fork, newMount, issue.log)
+	if err != nil {
+		return "", err
+	}
+	if len(warm) != 0 {
+		steps.Begin("virtual-git-warm")
+		warmVirtualGitMetadata(ctx, run, workspace.Dir, warm, issue.log)
+	}
+	return "", nil
 }
 
 func virtualClone(ctx context.Context, run Runner, clone string, log func(string)) (dir string, fresh bool, err error) {
