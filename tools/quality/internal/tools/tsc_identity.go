@@ -67,9 +67,6 @@ type tscInput struct {
 }
 
 func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tscExecution, error) {
-	if err := tscBuild(ctx, compiler, root, true, steps.Clean); err != nil {
-		return nil, err
-	}
 	if err := tscBuild(ctx, compiler, root, false, steps.Build); err != nil {
 		return nil, err
 	}

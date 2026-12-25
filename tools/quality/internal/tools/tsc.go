@@ -76,7 +76,7 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 	if err != nil {
 		return run.Plan{}, err
 	}
-	var units, unread []string
+	var units []string
 	for i, side := range []struct {
 		name  string
 		root  string
@@ -113,7 +113,7 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 			return run.Plan{}, err
 		}
 		discovery[i] = tscDiscovery{root: side.root, compiler: compiler, configs: configs}
-		lists, err := tscListFiles(ctx, compiler, side.root, tscChecked(programs, configs))
+		lists, err := tscListFiles(ctx, compiler, side.root, tscUnsettled(tscChecked(programs, configs), configs, units))
 		if err != nil {
 			return run.Plan{}, err
 		}
@@ -121,12 +121,10 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		if err != nil {
 			return run.Plan{}, err
 		}
-		unread = append(unread, tscUnlisted(lists, real, side.files)...)
 		units = tscUnion(units, tscReferrers(configs, tscSelect(lists, real, side.files)))
 	}
-	slices.Sort(unread)
 	t.discovery = discovery
-	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
+	return run.Plan{Pin: pin, Units: units, Whole: whole}, nil
 }
 
 func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (result run.Result, err error) {
@@ -137,7 +135,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 		}
 	}
 	if len(programs) == 0 {
-		return run.Result{Version: plan.Pin}, nil
+		return run.Result{Version: plan.Pin, Unread: slices.Sorted(slices.Values(side.Files))}, nil
 	}
 	if err := PrepareJS(ctx, env.HeadRoot); err != nil {
 		return run.Result{}, err
@@ -157,19 +155,13 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	}
 	steps := tscStepsFor(programs, configs)
 	if len(steps.Check) == 0 {
-		return run.Result{Version: version}, nil
+		return run.Result{Version: version, Unread: slices.Sorted(slices.Values(side.Files))}, nil
 	}
-	twin, snapshotErr := tscSnapshot(ctx, side.Root)
-	roots := []string{side.Root}
-	if twin != "" {
-		roots = append(roots, twin)
-	}
+	var twin string
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
 		defer cancel()
-		cleanErr := tscEach(roots, func(_ int, root string) error {
-			return tscBuild(cleanCtx, compiler, root, true, steps.Clean)
-		})
+		cleanErr := tscBuild(cleanCtx, compiler, side.Root, true, steps.Clean)
 		if twin != "" {
 			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
 			if removeErr == nil && out.Exit != 0 {
@@ -183,6 +175,11 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 			result, err = run.Result{}, cleanErr
 		}
 	}()
+	if err := tscBuild(ctx, compiler, side.Root, true, steps.Clean); err != nil {
+		return run.Result{}, err
+	}
+	var snapshotErr error
+	twin, snapshotErr = tscSnapshot(ctx, side.Root)
 	if snapshotErr != nil && ctx.Err() != nil {
 		return run.Result{}, snapshotErr
 	}
@@ -205,7 +202,17 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	if err != nil {
 		return run.Result{}, err
 	}
-	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired)}, nil
+	real, err := filepath.EvalSymlinks(side.Root)
+	if err != nil {
+		return run.Result{}, err
+	}
+	lists := make(map[string][]string, len(steps.Check))
+	for i, check := range steps.Check {
+		for _, file := range original[i].Files {
+			lists[check.Program] = append(lists[check.Program], file.Path)
+		}
+	}
+	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired), Unread: tscUnlisted(lists, real, side.Files)}, nil
 }
 
 func (t *tsc) configs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
@@ -393,6 +400,16 @@ func tscReferrers(configs map[string]tscConfig, selected []string) []string {
 	}
 	sort.Strings(programs)
 	return programs
+}
+
+func tscUnsettled(checked []string, configs map[string]tscConfig, units []string) []string {
+	var unsettled []string
+	for _, p := range checked {
+		if slices.ContainsFunc(tscReferrers(configs, []string{p}), func(r string) bool { return !slices.Contains(units, r) }) {
+			unsettled = append(unsettled, p)
+		}
+	}
+	return unsettled
 }
 
 func tscUnlisted(lists map[string][]string, root string, changed []string) []string {

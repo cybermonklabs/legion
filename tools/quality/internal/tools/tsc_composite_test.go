@@ -97,6 +97,34 @@ func TestTscSelectionAddsTheProgramsThatReferenceASelectedOne(t *testing.T) {
 	}
 }
 
+func TestTscPlanListsOnlyTheProgramsWhoseSelectionIsOpen(t *testing.T) {
+	solution, err := tscConfigParse("tsconfig.json", tscCaptured(t, "showconfig-solution.json.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := map[string]tscConfig{
+		"web/tsconfig.app.json":     {Composite: true},
+		"web/tsconfig.scripts.json": {Composite: true, References: []string{"web/tsconfig.app.json"}},
+		"web/tsconfig.test.json":    {Composite: true, References: []string{"web/tsconfig.scripts.json"}},
+		"e2e/tsconfig.json":         {Composite: true, References: []string{"web/tsconfig.test.json"}},
+		"tsconfig.json":             solution,
+		"plain/tsconfig.json":       {},
+	}
+	checked := tscChecked([]string{"e2e/tsconfig.json", "plain/tsconfig.json", "tsconfig.json", "web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"}, configs)
+	for _, c := range []struct {
+		units, want []string
+	}{
+		{nil, checked},
+		{[]string{"web/tsconfig.app.json", "web/tsconfig.scripts.json"}, checked},
+		{[]string{"e2e/tsconfig.json", "web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"}, []string{"plain/tsconfig.json"}},
+		{[]string{"e2e/tsconfig.json", "plain/tsconfig.json"}, []string{"web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"}},
+	} {
+		if got := tscUnsettled(checked, configs, c.units); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("tscUnsettled with units %v = %v, want %v", c.units, got, c.want)
+		}
+	}
+}
+
 func TestTscTS6379IsUnreadable(t *testing.T) {
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts6379.out"), Exit: 2})
 	var u *run.Unreadable
