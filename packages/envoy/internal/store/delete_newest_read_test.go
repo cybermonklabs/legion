@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,12 +23,12 @@ func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func
 		t.Fatalf("subscribe to %s's consumer-created advisories: %v", stream, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the advisory subscription: %v", err)
 	}
 	return func() int64 {
 		t.Helper()
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush before reading the advisories: %v", err)
 		}
 		return created.Load()
