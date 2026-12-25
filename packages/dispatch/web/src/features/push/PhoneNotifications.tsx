@@ -1,8 +1,10 @@
-import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { ApiError, apiErrorMessage } from "../../api/client";
+import { anyPendingMutation, useKeyedMutationState } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { heldChoice } from "../../components/held-press";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -16,18 +18,18 @@ import {
   pushUnsupportedReason,
 } from "./browser-push";
 
-type PushTurn = "on" | "off";
-
-interface PushTurnPress {
-  readonly turn: PushTurn;
-  readonly key: string;
+type PushTurnPress = {
   readonly login: string;
   readonly current: PushDevice;
-}
-
-function pushTurnKey(login: string) {
-  return ["push-device", login] as const;
-}
+  readonly writeOut: () => void;
+} & (
+  | { readonly turn: "on"; readonly key: string }
+  | {
+      readonly turn: "off";
+      readonly registration: ServiceWorkerRegistration;
+      readonly subscription: PushSubscription;
+    }
+);
 
 export function PhoneNotifications(): ReactNode {
   const queries = useQueryClient();
@@ -35,24 +37,25 @@ export function PhoneNotifications(): ReactNode {
   const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
-  const mutationKey = pushTurnKey(login ?? "");
-  const running = useMutationState({
-    filters: { mutationKey, exact: true, status: "pending" },
+  const running = useKeyedMutationState({
+    filters: { exact: true, mutationKey: deviceQuery.queryKey, status: "pending" },
     select: (mutation) => (mutation.state.variables as PushTurnPress | undefined)?.turn,
   }).at(-1);
   const turnChange = useMutation({
-    mutationKey,
+    mutationKey: deviceQuery.queryKey,
+    networkMode: "always",
     retry: false,
-    mutationFn: ({ current, key, login: pressedBy, turn }: PushTurnPress) =>
-      turn === "off" && current.subscription && current.registration
-        ? disablePush(current.registration, current.subscription, pressedBy)
-        : enablePush(key, pressedBy),
+    mutationFn: (press: PushTurnPress) =>
+      press.turn === "off"
+        ? disablePush(press.registration, press.subscription, press.login)
+        : enablePush(press.key, press.login),
     onError: (error, press) => {
       queries.setQueryData(pushDeviceQuery(press.login).queryKey, { ...press.current, error });
     },
     onSuccess: (next, press) => {
       queries.setQueryData(pushDeviceQuery(press.login).queryKey, next);
     },
+    onSettled: (_next, _error, press) => press.writeOut(),
   });
   const failure = device.data?.error;
   if (
@@ -98,8 +101,22 @@ export function PhoneNotifications(): ReactNode {
           className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
           {...heldChoice(held, () => {
             if (!key || !current) return;
-            const turn = on && current.subscription && current.registration ? "off" : "on";
-            turnChange.mutate({ current, key, login, turn });
+            if (anyPendingMutation(queries, { exact: true, mutationKey: deviceQuery.queryKey })) {
+              return;
+            }
+            const writeOut = pressWriteOut(pressOfWrite());
+            turnChange.mutate(
+              on && current.subscription && current.registration
+                ? {
+                    turn: "off",
+                    registration: current.registration,
+                    subscription: current.subscription,
+                    login,
+                    current,
+                    writeOut,
+                  }
+                : { turn: "on", key, login, current, writeOut }
+            );
           })}
           type="checkbox"
         />

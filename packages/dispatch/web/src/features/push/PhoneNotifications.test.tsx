@@ -1,10 +1,15 @@
-import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expect, jest, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { holdNotifications } from "../../__tests__/commits";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
-import { api, NetworkError } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import * as push from "./browser-push";
 import { PhoneNotifications } from "./PhoneNotifications";
 
@@ -163,5 +168,89 @@ test("Notify me on this device, whose change fails, makes one call, says why in 
     expect(change, "a failed change is not tried again").toHaveBeenCalledTimes(1);
   } finally {
     restore();
+  }
+});
+
+test("Notify me on this device, pressed while the browser is offline, makes its one call at once, and its failure frees the box", async () => {
+  const user = userEvent.setup();
+  const { answer, change, draw, restore } = heldChange(false);
+  const failure = new NetworkError(
+    "/api/v2/me/push-subscriptions",
+    new TypeError("Failed to fetch")
+  );
+  try {
+    draw();
+    const box = await screen.findByRole("checkbox", { name: NAME });
+    onlineManager.setOnline(false);
+    await user.tab();
+    await user.keyboard(" ");
+    expect(change, "the change runs at once, offline too").toHaveBeenCalledTimes(1);
+    await act(async () => answer.reject(failure));
+    await waitFor(() =>
+      expect(box, "the failed change releases the box").not.toHaveAttribute("aria-disabled")
+    );
+    expect(box).toHaveAccessibleDescription(failure.message);
+    expect(change).toHaveBeenCalledTimes(1);
+  } finally {
+    onlineManager.setOnline(true);
+    restore();
+  }
+});
+
+test("Notify me on this device, pressed twice before React hears of the first press, starts one change", async () => {
+  const user = userEvent.setup();
+  const { change, draw, restore } = heldChange(false);
+  try {
+    draw();
+    await screen.findByRole("checkbox", { name: NAME });
+    await user.tab();
+    const notifications = holdNotifications();
+    try {
+      await user.keyboard(" ");
+      await user.keyboard(" ");
+    } finally {
+      notifications.tell();
+    }
+    expect(change, "the second press finds the first change running").toHaveBeenCalledTimes(1);
+  } finally {
+    restore();
+  }
+});
+
+test("Notify me on this device, refused as off on this server after its write deadline, hands the focus to a control that stays", async () => {
+  jest.useFakeTimers();
+  const { answer, change, client, restore } = heldChange(false);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <main>
+          <button type="button">Back</button>
+          <PhoneNotifications />
+        </main>
+      </QueryClientProvider>
+    );
+    await tick(0);
+    const user = userOnFakeClock();
+    const box = screen.getByRole("checkbox", { name: NAME });
+    await user.tab();
+    await user.tab();
+    expect(box).toHaveFocus();
+    await user.keyboard(" ");
+    expect(change).toHaveBeenCalledTimes(1);
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    expect(box, "the change still runs past the write deadline").toHaveFocus();
+    await act(async () =>
+      answer.reject(new ApiError(404, { code: "PUSH_OFF", error: "Push is off on this server." }))
+    );
+    await tick(0);
+    expect(screen.queryByRole("checkbox", { name: NAME })).toBeNull();
+    expect(document.activeElement, "the focus goes to a control that stays").toBe(
+      screen.getByRole("button", { name: "Back" })
+    );
+  } finally {
+    stopFocusFixup();
+    restore();
+    realClock();
   }
 });
