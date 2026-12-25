@@ -286,6 +286,23 @@ func TestACallStraceLostAtAThreadsDeathKeepsTheRecordComplete(t *testing.T) {
 	}
 }
 
+func TestAnEnvironmentStraceCutMakesTheRecordIncomplete(t *testing.T) {
+	layout := layoutOf(t, nil)
+	const run = `100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/run/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/end/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+`
+	whole := reduceText(t, layout, `100 execve("@ROOT@/lib.test", ["@ROOT@/lib.test"], ["HOME=/h", "LONG=aaaa", "TESTKEYS_MARKS=1"]) = 0
+`+run).Tests["TestA"]
+	if whole == nil || !whole.Complete || whole.EnvMap()["LONG"] == "" {
+		t.Fatalf("a run whose environment strace printed in full recorded %+v, want a complete record with LONG", whole)
+	}
+	cut := reduceText(t, layout, `100 execve("@ROOT@/lib.test", ["@ROOT@/lib.test"], ["HOME=/h", "LONG=aaaa"..., "TESTKEYS_MARKS=1"]) = 0
+`+run).Tests["TestA"]
+	if cut == nil || cut.Complete || !strings.Contains(cut.Reason, "environment in full") {
+		t.Fatalf("a run whose environment strace cut recorded %+v, want an incomplete record that says why", cut)
+	}
+}
+
 func TestWhatTheRecordCannotShowMakesItIncomplete(t *testing.T) {
 	layout := layoutOf(t, map[string]string{"lib/x": "x"})
 	const head = `100 execve("@ROOT@/lib.test", ["@ROOT@/lib.test"], ["HOME=/h"]) = 0

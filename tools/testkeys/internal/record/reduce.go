@@ -61,6 +61,7 @@ type proc struct {
 	parent  *proc
 	cwd     string
 	env     []string
+	envCut  bool
 	exe     string
 	owners  []*node
 	inTest  bool
@@ -433,9 +434,8 @@ func (r *reducer) access(c *call, p *proc, owners []*node) {
 			if c.name == "execveat" {
 				idx = 3
 			}
-			if env, ok := c.strings(idx); ok {
-				p.env = env
-			}
+			env, ok := c.strings(idx)
+			p.env, p.envCut = env, !ok
 		}
 	case "chdir":
 		if path, ok := r.pathArg(c, p, -1, 0); ok && !c.failed() {
@@ -694,6 +694,9 @@ func (r *reducer) network(c *call, owners []*node) {
 }
 
 func (r *reducer) records() *Reduced {
+	if r.testProc != nil && r.testProc.envCut {
+		r.lose("strace did not print the test process's environment in full, so the record cannot hold it")
+	}
 	env := r.environment()
 	r.scratch = nil
 	for _, name := range scratchVars {

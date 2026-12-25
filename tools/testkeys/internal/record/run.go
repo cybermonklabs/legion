@@ -20,7 +20,7 @@ func straceFlags(marks bool) []string {
 	if !marks {
 		calls += ",write"
 	}
-	return []string{"-f", "-qq", "-y", "-e", "abbrev=!execve", "-I", "3", "-s", "4096", "--seccomp-bpf", "-e", calls}
+	return []string{"-f", "-qq", "-y", "-e", "abbrev=!execve", "-I", "3", "-s", "65536", "--seccomp-bpf", "-e", calls}
 }
 
 // Options is one recording run of a Go test binary: strace, the binary with its arguments and
