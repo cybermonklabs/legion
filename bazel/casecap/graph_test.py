@@ -265,6 +265,7 @@ class CaseGraphTests(unittest.TestCase):
                 ),
                 "a/b_test.go": "package a\nfunc TestReused(t *testing.T) {}\n",
             })
+            graph = RuleGraph([test_rule(A)])
             for names, reuse, expected_warnings in (
                 (["TestKept"], False, 18),
                 (["TestKept", "TestReused"], True, 18),
@@ -281,14 +282,50 @@ class CaseGraphTests(unittest.TestCase):
                 ):
                     problems, warnings = [], []
                     stale.check_go(
-                        RuleGraph([test_rule(A)]), root, head,
+                        graph, root, head,
                         {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        base=base, before=retained, base_graph=graph,
                     )
                     self.assertEqual(len(warnings), expected_warnings, warnings)
                     self.assertEqual(len(problems), int(reuse), problems)
                     if problems:
                         self.assertIn("TestReused", problems[0])
+
+    def test_go_case_cap_survives_a_target_or_file_move(self):
+        before = rows(row(case='["TestKept"]', limit=300))
+        for label, path, changes in (
+            (B, "b/b_test.go", {"bazel/test-case-exceptions.tsv": "M"}),
+            (A, "a/renamed_test.go", {"a/a_test.go": "D", "a/renamed_test.go": "A"}),
+        ):
+            with self.subTest(label=label, path=path), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {
+                    "a/a_test.go": "package a\nfunc TestKept(t *testing.T) {}\n",
+                    "a/owner_test.go": "package a\nfunc TestOther(t *testing.T) {}\n",
+                })
+                shard = A + "_shard_2"
+                old_files = {A: "a/owner_test.go", shard: "a/a_test.go"}
+                old_graph = RuleGraph([test_rule(target, tags=["go-case-cap"]) for target in old_files])
+                graph = RuleGraph([test_rule(label)])
+                files_by_graph = {old_graph: old_files, graph: {label: path}}
+                head = before if label == A else rows(row(
+                    label, '["TestKept"]', 300, origin='["//a:test","go",["TestKept"]]',
+                ))
+                problems, warnings = [], []
+                with (
+                    mock.patch.object(
+                        stale, "go_census_request",
+                        side_effect=lambda rules, root, target, files=files_by_graph: {
+                            "Label": target, "Files": [files[rules][target]],
+                        },
+                    ),
+                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
+                ):
+                    stale.check_go(
+                        graph, root, head, changes, {label}, {}, problems, warnings,
+                        base=base, before=before, base_graph=old_graph,
+                    )
+                self.assertEqual((problems, warnings), ([], []))
 
     def test_a_capped_case_in_another_packages_test_file_is_found_at_the_base(self):
         retained = rows(row(case='["TestKept"]', limit=300))
@@ -307,15 +344,16 @@ class CaseGraphTests(unittest.TestCase):
                     path: "package b\n" + "".join(f"func {test}(t *testing.T) {{}}\n" for test in names)
                     for path, names in base_files.items()
                 })
+                graph = RuleGraph([test_rule(A)])
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
                     mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
                 ):
                     stale.check_go(
-                        RuleGraph([test_rule(A)]), root, retained,
+                        graph, root, retained,
                         {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        base=base, before=retained, base_graph=graph,
                     )
                 self.assertEqual(warnings, [])
                 self.assertEqual(len(problems), want, problems)
