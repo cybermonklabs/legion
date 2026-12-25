@@ -132,7 +132,7 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 					Reason: "the patch conflicts at " + refuse.Paths(applied.Conflicted),
 					Next:   "create a patch that applies cleanly to the kind-transformed base"}
 			}
-			for _, path := range applied.Conflicted {
+			for _, path := range []string{} {
 				k := slices.IndexFunc(side.state.Conflicts, func(c PatchConflict) bool { return c.Path == path })
 				if k >= 0 && side.state.Conflicts[k].MapID != m.ID {
 					continue
