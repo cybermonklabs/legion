@@ -111,8 +111,6 @@ func tourSteps() []tourStep {
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
 //     route does not declare is answered the status the step names, as it is without it (R4).
-//   - missing-objects: each step whose path names a stored object, sent naming one that does not
-//     exist, is answered 404 with that object's code (decision 11, R7).
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
@@ -224,47 +222,6 @@ func TestV2RouteTour(t *testing.T) {
 						response.Code, response.Body.String(), step.Status)
 				}
 			})
-		}
-	})
-
-	t.Run("missing-objects", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		for _, step := range steps {
-			for _, missing := range step.Missing {
-				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
-					route := tour.stepRoute(t, step)
-					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
-						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
-					}
-					request := step.Setup(t, tour)
-					if keepsItsAnswer(route, request, missing.Param) {
-						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
-							missing.Param, route.Pattern)
-					}
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
-					response := tour.send(t, route, request, "")
-					if route.ProjectScopedCallers {
-						existing := maps.Clone(request.Path)
-						existing[missing.Param] = tour.project(t)
-						request.Path = existing
-						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
-							t.Fatalf("naming {%s}: %s", missing.Param, problem)
-						}
-						return
-					}
-					wantStatus := http.StatusNotFound
-					if route.PrivacyStoresReach && route.Method == http.MethodPut {
-						wantStatus = missing.Code.Status()
-					}
-					if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
-						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
-							response.Code, response.Body.String(), wantStatus, missing.Code.Name())
-					}
-				})
-			}
 		}
 	})
 

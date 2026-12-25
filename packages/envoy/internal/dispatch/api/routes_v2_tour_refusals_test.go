@@ -248,6 +248,7 @@ var tourRefusals = map[string][]tourRefusal{
 }
 
 // Each non-public route must also answer 401 with NO_IDENTITY when given no credential.
+// Missing stored objects must answer 404 unless the route has its own refusal contract.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -279,10 +280,27 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
+						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
+					}
+					if keepsItsAnswer(route, setup, missing.Param) {
+						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
+							missing.Param, route.Pattern)
+					}
 					request := setup
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
-					contract.holdRefusal(t, route, tour.send(t, route, request, ""), missing.Code)
+					response := tour.send(t, route, request, "")
+					switch {
+					case route.ProjectScopedCallers:
+						request.Path[missing.Param] = tour.project(t)
+						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
+							t.Fatalf("naming {%s}: %s", missing.Param, problem)
+						}
+					case !(route.PrivacyStoresReach && route.Method == http.MethodPut) && response.Code != http.StatusNotFound:
+						t.Fatalf("naming {%s} %q: answered %d %s, want 404", missing.Param, missing.Value, response.Code, response.Body.String())
+					}
+					contract.holdRefusal(t, route, response, missing.Code)
 				})
 			}
 		})
