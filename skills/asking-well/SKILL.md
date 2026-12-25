@@ -53,7 +53,7 @@ Draft in this order:
    State a limit as either a shared threshold or its consequence for an option, not both.
    In an ask block, give each condition a short sentence in a paragraph of its own, linked on its value: Dispatch reserves its final list for options.
    For standalone conditions and steps, follow the list rules of `skill://asd-ste100`.
-   Records hold background: locations, methods, timing, past events and how a number was found.
+   Records hold background: locations, methods, history, how a number was found, and implementation schedules that do not change the answer.
 
 3. **Add the decision-support list.**
    Include every valid `skill://dispatch-decision-support` item as one short dated sentence, linking the words stating the earlier answer or principle.
@@ -68,16 +68,17 @@ Draft in this order:
    If the person cannot open the source, link a readable record with the same evidence.
    If access is unknown, keep every needed fact in the ask.
 
-5. **Apply strict English to the whole ask.**
-   Follow the strict mode, scan checklist and revision process of `skill://asd-ste100` for the question, each option label and description, each condition and each approval summary.
+5. **Count, cut and restore.**
+   Count visible words in the question, options and link labels; hidden addresses add none, bare displayed addresses add one.
+   Above about 60 words, cut background, duplicates and inferable words. Recount after each cut.
+   Exceed about 80 words only for content priority 2 protects.
+   Verify every choice, cost, risk, condition, uncertainty, changed limit, new bound, new protection and list item; restore cut content.
+
+6. **Check English and count.**
+   Use `skill://asd-ste100`'s strict mode, checklist and revision process on the final question, labels, descriptions, conditions and approval summaries.
    Each has a subject and a verb, except that a label may be a name or value without a verb.
    A needed technical term keeps its name and gets a short definition.
-
-6. **Count, cut and check.**
-   Count visible words in the question, options and link labels; hidden addresses add none, bare displayed addresses add one.
-   Above about 60 words, cut background, duplicate facts and inferable words, recounting after each cut.
-   Exceed about 80 words only for content priority 2 protects.
-   Before the fresh reading, verify every choice, cost, risk, condition, uncertainty, changed limit, new bound, new protection and list item stays present; restore any cut item.
+   Count the final ask, including English-pass changes.
 
 - **Check facts:** measure claims that need measurements. Call an approach unavailable only with evidence that its precondition fails.
 - **Request an act:** explain what only the person can do, its effect and how to do it. Offer no options, or `Done` and `Can't` as completion responses.
