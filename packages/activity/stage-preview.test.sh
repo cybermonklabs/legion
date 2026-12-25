@@ -95,6 +95,8 @@ refuse 'a commit that was never pushed' "$unpushed"
 refuse 'a commit that was never pushed, named with a branch' "$unpushed" local-only
 refuse 'a commit of another branch' "$reviewed"
 refuse 'a short commit name' "${expected:0:12}"
+# A branch whose name is an option is refused, even when the remote has a branch of that name.
+git push -q origin "$expected:refs/heads/--upload-pack=touch"
 refuse 'a branch name that is an option' "$expected" --upload-pack=touch
 printf '# changed\n' >> "$releases/$expected/activity-server"
 refuse 'an executable that does not match the build record' "$expected"
@@ -122,7 +124,8 @@ third=$(git rev-parse HEAD)
 printf 'fourth\n' > source.txt
 commit -am fourth
 fourth=$(git rev-parse HEAD)
-git push -q origin INFRA-9398/activity-v4 "$reviewed:refs/heads/z/refs/heads/INFRA-9398/activity-v4"
+# The decoy sorts before the branch, so taking the first line that ls-remote prints would build it.
+git push -q origin INFRA-9398/activity-v4 "$reviewed:refs/heads/A/refs/heads/INFRA-9398/activity-v4"
 printf 'unpublished\n' > source.txt
 
 # A local replacement object must not change what is built for a pushed commit.
@@ -159,6 +162,10 @@ printf '%s\n%s\n' "$expected" "$first" > "$XDG_STATE_HOME/legion-activity-previe
 # A malformed record of the active release stops pruning: no release is removed.
 before=$(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
 printf 'not-a-commit\n' > "$XDG_STATE_HOME/legion-activity-preview/current"
+[[ $(bash "$script" "$first") == "$first" ]]
+[[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort) == "$before" ]]
+# So does a record whose active release is not staged.
+printf '%s\n%s\n' 0123456789abcdef0123456789abcdef01234567 "$first" > "$XDG_STATE_HOME/legion-activity-preview/current"
 [[ $(bash "$script" "$first") == "$first" ]]
 [[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort) == "$before" ]]
 printf '%s\n%s\n' "$expected" "$first" > "$XDG_STATE_HOME/legion-activity-preview/current"
