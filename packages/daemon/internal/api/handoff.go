@@ -663,18 +663,27 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return onReadFailure(err)
 	}
-	if readOnly && recorded == nil && len(pulls) > 1 {
+	var named *record.StepPullRequest
+	if readOnly {
+		named = record.RunPullRequestOf(position.run)
+	}
+	if named != nil {
+		matches := func(repo string, number int) bool {
+			return number == named.Number && s.renames.Same(repo, named.Repo)
+		}
+		pulls = slices.DeleteFunc(pulls, func(pull githubrest.PullRequest) bool {
+			return !matches(issue.GitHubRepo, pull.Number)
+		})
+		if recorded != nil && !matches(recorded.Repo, recorded.Number) {
+			recorded = nil
+		}
+	} else if readOnly && len(pulls) > 1 {
 		s.writeFailure(w, r, http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE",
 			"your run has no recorded pull request and more than one open pull request uses its branch; nothing was recorded. Call handoff_complete again with the same report once the branch has one open pull request")
 		return false, false
 	}
-	if readOnly && recorded != nil {
-		pulls = slices.DeleteFunc(pulls, func(pull githubrest.PullRequest) bool {
-			return pull.Number != recorded.Number || !s.renames.Same(issue.GitHubRepo, recorded.Repo)
-		})
-	}
 	if len(pulls) == 0 {
-		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
+		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen && (!readOnly || named != nil) {
 			if readOnly && recorded.HeadSHA != commit {
 				s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 					"pull request %s#%d merged at %s, not at this completion's commit %s; nothing was recorded. Send the report for the work at the merged head",
@@ -682,6 +691,12 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				return false, false
 			}
 			return true, false
+		}
+		if named != nil {
+			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
+				"could not verify the head of pull request %s#%d for the served run; nothing was recorded. Send the report again when that pull request is open on the task's branch or its merge is recorded",
+				named.Repo, named.Number))
+			return false, false
 		}
 		var message string
 		if record.OnNextChange(*issue) && issue.Merge.Merged() {

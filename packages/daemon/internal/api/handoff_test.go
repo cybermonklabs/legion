@@ -699,24 +699,32 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 		}
 	})
 	t.Run("served task with a different merged pull request", func(t *testing.T) {
-		testHandoffOfServedImplementation(t, false, false)
+		testHandoffOfServedImplementation(t, servedImplementationFixture{})
 	})
 }
 
 func TestALateImplementationHandoffChecksTheServedPullRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("merged pull request with a newer open pull on the same branch", func(t *testing.T) {
-		testHandoffOfServedImplementation(t, true, false)
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true})
 	})
 	t.Run("open pull request", func(t *testing.T) {
-		testHandoffOfServedImplementation(t, true, true)
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true, open: true})
+	})
+	t.Run("saved pull request with no row", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true, clearPullRequest: true})
 	})
 }
 
 var HandoffProjectionForTest func(string) StateSource
 
-func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
+type servedImplementationFixture struct {
+	late, open, clearPullRequest bool
+}
+
+func testHandoffOfServedImplementation(t *testing.T, fixture servedImplementationFixture) {
 	t.Helper()
+	late, open := fixture.late, fixture.open
 	const (
 		key, repo        = "LEGION-208", "acme/widgets"
 		own, sibling     = "work", "combine"
@@ -727,6 +735,7 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 	var lists atomic.Int32
 	var unavailable atomic.Bool
 	var ambiguous atomic.Bool
+	var namedPullReturns atomic.Bool
 	livePR, liveHead := ownPR, headSHA
 	if !open {
 		livePR, liveHead = newerPR, pushedSHA
@@ -748,6 +757,10 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 				return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":%q}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
 					number, repo, ownBranch, head, repo)
 			}
+			if namedPullReturns.Load() {
+				_, _ = fmt.Fprintf(w, "[%s]", pull(ownPR, headSHA))
+				return
+			}
 			if ambiguous.Load() {
 				_, _ = fmt.Fprintf(w, "[%s,%s]", pull(livePR, liveHead), pull(newerPR, pushedSHA))
 				return
@@ -768,11 +781,16 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 	}
 	given := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	step := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	ownPullState := record.PullRequestMerged
+	if fixture.clearPullRequest {
+		ownPullState = record.PullRequestOpen
+	}
 	pulls := []struct {
 		task, head string
 		number     int
 		entry      int64
-	}{{sibling, pushedSHA, siblingPR, 2}, {own, headSHA, ownPR, 1}}
+		state      record.PullRequestState
+	}{{sibling, pushedSHA, siblingPR, 2, record.PullRequestMerged}, {own, headSHA, ownPR, 1, ownPullState}}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
 			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: given}
@@ -804,9 +822,13 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 			}
 			started := given.Add(time.Duration(pull.entry) * time.Second)
 			if pull.task != own || !open {
-				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: pull.number,
-					Branch: branch, Base: "main", HeadSHA: pull.head, State: record.PullRequestMerged, Generation: 1,
-					HeadUpdatedAt: started, MergedAt: started, MergedAsOwn: true}); err != nil {
+				pr := record.PullRequest{Issue: key, Repo: repo, Number: pull.number,
+					Branch: branch, Base: "main", HeadSHA: pull.head, State: pull.state, Generation: 1,
+					HeadUpdatedAt: started}
+				if pull.state == record.PullRequestMerged {
+					pr.MergedAt, pr.MergedAsOwn = started, true
+				}
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
 				}
 			}
@@ -845,13 +867,13 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 		return view
 	}
 	view := readRecord()
-	assertPull := func(where string, got *PullRequestView, number int, head string) {
+	assertPull := func(where string, got *PullRequestView, number int, head string, state record.PullRequestState) {
 		t.Helper()
-		if got == nil || got.Repo != repo || got.Number != number || got.Head != head || got.State != "merged" {
-			t.Fatalf("%s pull request = %+v, want merged %s#%d at %s", where, got, repo, number, head)
+		if got == nil || got.Repo != repo || got.Number != number || got.Head != head || got.State != string(state) {
+			t.Fatalf("%s pull request = %+v, want %s %s#%d at %s", where, got, state, repo, number, head)
 		}
 	}
-	assertPull("issue", view.PullRequest, siblingPR, pushedSHA)
+	assertPull("issue", view.PullRequest, siblingPR, pushedSHA, record.PullRequestMerged)
 	if len(view.Tasks) != len(pulls) {
 		t.Fatalf("issue record has %d tasks, want two", len(view.Tasks))
 	}
@@ -865,7 +887,7 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 				t.Fatalf("the open pull request is not recorded yet, got %+v", view.Tasks[at].PullRequest)
 			}
 		} else {
-			assertPull(pull.task, view.Tasks[at].PullRequest, pull.number, pull.head)
+			assertPull(pull.task, view.Tasks[at].PullRequest, pull.number, pull.head, pull.state)
 		}
 	}
 
@@ -886,6 +908,17 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 			}
 			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
+			}
+			if fixture.clearPullRequest {
+				tag, err := tx.Exec(ctx, `delete from pull_requests where issue = $1 and repo = $2 and number = $3`, key, repo, ownPR)
+				if err != nil || tag.RowsAffected() != 1 {
+					return fmt.Errorf("clear the served run's pull request row: %v (removed %d)", err, tag.RowsAffected())
+				}
+				saved, found, err := records.LatestRun(ctx, tx, key, run.Ref.Place())
+				if err != nil || !found || !saved.PullRequest.Names(repo, ownPR) {
+					return fmt.Errorf("read the served run's saved pull request: got %+v, want %s#%d (found %t, err %v)",
+						saved.PullRequest, repo, ownPR, found, err)
+				}
 			}
 			task := storedTaskID(t, tx, records, key, 1, own)
 			return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
@@ -949,6 +982,9 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 		t.Fatalf("the refused handoff wrote %+v to Dispatch, want no writes", h.handoffs.written)
 	}
 	assertHandoffs("", "")
+	if fixture.clearPullRequest {
+		namedPullReturns.Store(true)
+	}
 
 	wantReads := int32(3)
 	if open {
@@ -979,11 +1015,20 @@ func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
 		}
 
 		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := records.PullRequestByNumber(ctx, tx, repo, livePR)
-			if err == nil && pr != nil {
-				return fmt.Errorf("the late comparison recorded an open pull request: %+v", pr)
+			numbers := []int{livePR}
+			if fixture.clearPullRequest {
+				numbers = append(numbers, ownPR)
 			}
-			return err
+			for _, number := range numbers {
+				pr, err := records.PullRequestByNumber(ctx, tx, repo, number)
+				if err != nil {
+					return err
+				}
+				if pr != nil {
+					return fmt.Errorf("the late comparison recorded an open pull request: %+v", pr)
+				}
+			}
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
