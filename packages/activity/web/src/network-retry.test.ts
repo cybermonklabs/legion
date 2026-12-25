@@ -110,20 +110,54 @@ test.each([
   }
 );
 
-test("a read sent again after no answer checks the revision of the answer it gets", async () => {
+test("the reload notice waits for the answer that a read sent again gets", async () => {
   let updates = 0;
   const stop = watchActivityRevision(() => updates++);
   const tagged = (revision: string) =>
     Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
-  const fetch = answers(tagged("build-a"), new TypeError("Failed to fetch"), tagged("build-b"));
+  const held = Promise.withResolvers<Response>();
+  const results: (Response | Error | Promise<Response>)[] = [
+    tagged("build-a"),
+    new TypeError("Failed to fetch"),
+    held.promise,
+  ];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () => {
+        const next = results.shift() ?? Response.json({ receipt });
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
   try {
     await readActivity("/api/example", schema, selection, new AbortController().signal);
+    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    await until("the read to be sent again", () => fetch.mock.calls.length === 3);
     expect(updates).toBe(0);
-    expect(
-      await readActivity("/api/example", schema, selection, new AbortController().signal)
-    ).toEqual({ receipt });
-    expect(fetch).toHaveBeenCalledTimes(3);
+    held.resolve(tagged("build-b"));
+    expect(await read).toEqual({ receipt });
     expect(updates).toBe(1);
+  } finally {
+    stop();
+    fetch.mockRestore();
+  }
+});
+
+test("a read is not sent again after an answer, also when its revision check fails", async () => {
+  const stop = watchActivityRevision(() => {
+    throw new Error("The revision check failed.");
+  });
+  const tagged = (revision: string) =>
+    Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
+  const fetch = answers(tagged("build-a"), tagged("build-b"));
+  try {
+    await readActivity("/api/example", schema, selection, new AbortController().signal);
+    await expect(
+      readActivity("/api/example", schema, selection, new AbortController().signal)
+    ).rejects.toThrow("The revision check failed.");
+    expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     stop();
     fetch.mockRestore();

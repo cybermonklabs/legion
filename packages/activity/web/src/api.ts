@@ -21,11 +21,14 @@ export function watchActivityRevision(onUpdate: () => void): () => void {
   };
 }
 
-export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(url, init);
+function noteRevision(response: Response): Response {
   const revision = response.headers.get(revisionHeader);
   if (revision !== null) for (const observe of activityRevisions) observe(revision);
   return response;
+}
+
+export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
+  return noteRevision(await fetch(url, init));
 }
 
 export class ActivityReadError extends Error {
@@ -104,14 +107,17 @@ const noAnswerWaitsMs = [250, 750];
 async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
   const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
   for (let attempt = 0; ; attempt++) {
+    let response: Response;
     try {
-      return await fetchActivity(url, init);
+      response = await fetch(url, init);
     } catch (error) {
       init.signal.throwIfAborted();
       const ms = noAnswerWaitsMs[attempt];
       if (!repeatable || ms === undefined) throw error;
       await wait(ms, init.signal);
+      continue;
     }
+    return noteRevision(response);
   }
 }
 
