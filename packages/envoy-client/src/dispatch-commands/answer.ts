@@ -9,12 +9,14 @@ import { refuseAskOffRef } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
+  optionalNumber,
   optionalString,
   optionalStringArray,
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { askId, normalizeUUID } from "./refs";
+import { exactEditDecisionLines } from "./render-item";
 import { askOwnerDetails, withWriteRecipients } from "./results";
 
 async function askOwner(
@@ -58,14 +60,34 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   }
   const owner = await askOwner(client, ask);
   const text = optionalString(args, "text");
+  const choice = optionalStringArray(args, "options") ?? [];
+  const exactEditVersion = optionalNumber(args, "exact_edit_version");
+  if (ask.options?.some((option) => option.exact_edit !== undefined)) {
+    if (exactEditVersion === undefined || choice.length !== 1 || goTrimSpace(text ?? "") !== "") {
+      throw new ToolInputError(
+        input.tool,
+        [
+          "Read the exact edits with dispatch read. To answer, pass --exact-edit-version 1 and one --option, without --text.",
+        ],
+        { aboutAFlag: false }
+      );
+    }
+  } else if (exactEditVersion !== undefined) {
+    throw new ToolInputError(
+      input.tool,
+      ["Dispatch did not show exact edits for this ask. Read the ask again before answering."],
+      { aboutAFlag: false }
+    );
+  }
   const editedAt = stringArg(args, "edited_at");
   const read = editedAt === "null" ? null : editedAt;
   let answered: AskWithTrees;
   try {
     answered = await client.answerAsk(id, {
-      selected: optionalStringArray(args, "options") ?? [],
+      selected: choice,
       text: text === undefined || goTrimSpace(text) === "" ? null : text,
       expected_edited_at: read,
+      ...(exactEditVersion === undefined ? {} : { exact_edit_version: exactEditVersion }),
       actor,
     });
   } catch (error) {
@@ -89,6 +111,7 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
         `Answered ask ${answered.id}${where} as ${actorActText(`user ${answer.user}`, answer.act)}.`,
         ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
         ...(answer.text === null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
+        ...exactEditDecisionLines(answer),
       ].join("\n"),
       details: { ...owner.details, state: answered.state },
     },

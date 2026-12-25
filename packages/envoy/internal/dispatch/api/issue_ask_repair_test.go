@@ -353,6 +353,53 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 }
 
+func TestRepairPreservesExactOffersOnAClosedIssue(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	f.served.deps.ExactEditOffers = true
+	registerExactEditTestProcess(t, f.database.Pool, f.served.deps.BuildCommit)
+	issue := createInteractionIssue(t, f.handler, "EXACT", "Closed with an outstanding choice", "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n")
+	verification := uploadFormDocument(t, f.handler, issue.Key, "verification.md", "# Verification\n\nRead the release.\n")
+	for _, artifact := range []string{issue.PrimaryArtifactID, verification.ID} {
+		review := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]any{"state": "approved"}, "alice")
+		if review.Code != http.StatusCreated {
+			t.Fatalf("approve %s: %d %s", artifact, review.Code, review.Body.String())
+		}
+	}
+	opened := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", exactEditTestOffer())
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("offer: %d %s", opened.Code, opened.Body.String())
+	}
+	held := decodeBody[model.Ask](t, opened)
+	plain := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	closer := repairActor("session-test-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	if ask := readBlockAsk(t, f.handler, held.ID); ask.State != "open" || len(ask.Options) == 0 || ask.Options[0].ExactEdit == nil {
+		t.Fatalf("seeded ask %s is not an open exact offer on the closed issue", held.ID)
+	}
+	if ask := readBlockAsk(t, f.handler, plain); ask.State != "open" {
+		t.Fatalf("seeded ask %s = %s, want open on the closed issue", plain, ask.State)
+	}
+	before := askRowTexts(t, f.database, held.ID)
+	if closed, reopened, err := IssueAsksOwed(t.Context(), f.database); err != nil || closed != 1 || reopened != 0 {
+		t.Fatalf("repair owed before the pass = (%d, %d), %v; want (1, 0)", closed, reopened, err)
+	}
+
+	if repair := repairNow(t, f); repair.Withdrawn != 1 || repair.Restored != 0 {
+		t.Fatalf("repair = %+v, want only the ordinary ask withdrawn", repair)
+	}
+	requireWithdrawn(t, f.handler, issue.Key, plain, closer)
+	if after := askRowTexts(t, f.database, held.ID); !slices.Equal(after, before) {
+		t.Fatalf("repair changed the exact offer %s", held.ID)
+	}
+	if n := askEventCount(t, f.database, held.ID, "ask.resolved"); n != 0 {
+		t.Fatalf("the exact offer has %d resolution events, want none", n)
+	}
+	if closed, reopened, err := IssueAsksOwed(t.Context(), f.database); err != nil || closed != 0 || reopened != 0 {
+		t.Fatalf("repair owed with only the exact offer open = (%d, %d), %v; want (0, 0)", closed, reopened, err)
+	}
+}
+
 // Two repairs started together serialise on the issue's row: each ask is withdrawn once.
 func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	t.Parallel()

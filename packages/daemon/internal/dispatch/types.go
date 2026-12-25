@@ -716,12 +716,34 @@ type Caller struct {
 }
 
 type Error struct {
-	Status   int
-	Code     string
-	Message  string
-	Issues   []ForeignChild
-	Echoed   bool
-	Replayed bool
+	Status     int
+	Code       string
+	Message    string
+	Issues     []ForeignChild
+	ExactOffer *ExactCloseGuard
+	Echoed     bool
+	Replayed   bool
+}
+
+type ExactCloseGuard struct {
+	AskID string `json:"ask_id"`
+	Issue string `json:"issue_key"`
+	Basis string `json:"basis"`
+}
+
+const (
+	ExactOfferOpen  = "EXACT_OFFER_OPEN"
+	ExactCloseStale = "EXACT_CLOSE_STALE"
+)
+
+func BlockedExactClose(err error) (ExactCloseGuard, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict ||
+		refusal.Code != ExactOfferOpen || refusal.ExactOffer == nil {
+		return ExactCloseGuard{}, false
+	}
+	guard := *refusal.ExactOffer
+	return guard, guard.AskID != "" && guard.Issue != "" && guard.Basis != ""
 }
 
 type ForeignChild struct {

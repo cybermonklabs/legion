@@ -332,10 +332,7 @@ var (
 	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
 	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
 	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
-	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
-	// while another item's outage is open, and an end of an item whose join has not opened its
-	// issue. Each is answered again by the same write once the other has landed, so its answer
-	// releases the request key rather than being kept for a repeat under it.
+	// OutageNotYet is retryable under the same request key once the condition clears.
 	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
 	// issue creation is enforced and the deployment grants that project no outage issue
@@ -613,8 +610,12 @@ var (
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
 // followers.
 var (
-	AskNotOpenToEdit = Condition{"reword of an ask that is not open"}
-	AskKindChange    = Condition{"reword of an approval ask"}
+	AskNotOpenToEdit       = Condition{"reword of an ask that is not open"}
+	AskKindChange          = Condition{"reword of an approval ask"}
+	ExactEditUnavailable   = Condition{"exact-edit offer or answer unavailable"}
+	ExactEditPackageMoved  = Condition{"exact-edit approval package moved"}
+	IssueHasExactEditOffer = Condition{"issue close would withdraw an exact-edit offer"}
+	ExactCloseBasisMoved   = Condition{"the original exact-offer close basis changed"}
 	// AskAnsweredBefore is a resolve or a decline of an ask already answered.
 	AskAnsweredBefore = Condition{"ask answered before"}
 	// AnsweredFirstByAnother is a first answer to an ask somebody answered first.

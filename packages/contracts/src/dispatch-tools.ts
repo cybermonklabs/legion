@@ -1332,13 +1332,15 @@ export const dispatchToolSpecs = [
       `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
       "Open a to-do or permission only a human can give, or a decision that has no document to " +
       "live in. Ask for a decision only when two or more choices are real. Where only one is " +
-      "real, make it, and tell the person what you did and why. A question about the design an " +
-      "issue's document records is not this tool: write " +
-      "it into that document as an ask block (dispatch doc-edit inserting an ask block at the " +
-      "end of the section it concerns), at every phase, approved spec or not; the block reaches " +
-      "the Inbox and its answer lands next to its context. Never give an ask an Approve option: a " +
-      "document is approved through dispatch request-approval. Do not use this tool for a status " +
-      "update or discussion; use dispatch message instead. Never create an issue to park a " +
+      "real, make it, and tell the person what you did and why. Put a question about the design " +
+      "an issue's document records in that document as an ask block: use dispatch doc-edit to " +
+      "insert it at the end of the section it concerns. To offer an exact edit to an approved " +
+      "spec, put it on an issue ask instead: use --options-json with a label and " +
+      "exact_edit.replacements for each option that changes the spec. Only the selected edit " +
+      "can carry the existing approval. Do not give an ordinary ask an Approve option: " +
+      "approve a document on its own through dispatch request-approval. " +
+      "Do not use this tool for a status update or discussion; use dispatch message instead. " +
+      "Never create an issue to park a " +
       "question: the question is an ask on the issue it concerns. " +
       ASK_QUESTION_CONTRACT +
       " " +
@@ -1378,11 +1380,26 @@ export const dispatchToolSpecs = [
           z.object({
             label: z.string().describe("Selectable option label."),
             description: z.string().optional().describe("What this option costs."),
+            exact_edit: z
+              .object({
+                replacements: z.array(
+                  z.object({
+                    block_id: z
+                      .string({ min: 1 })
+                      .describe("ID of a requirement block in the spec."),
+                    before: z.string({ min: 1 }).describe("The exact text the edit replaces."),
+                    after: z.string().describe("The exact text that replaces it."),
+                  }),
+                  { min: 1 }
+                ),
+              })
+              .describe("Exact replacements in the currently approved spec, for this option only.")
+              .optional(),
           }),
           { max: 8 }
         )
         .optional()
-        .describe(`${ASK_OPTIONS_CONTRACT} Up to 8 objects { label, description? }.`),
+        .describe(`${ASK_OPTIONS_CONTRACT} Put exact edits in --options-json.`),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Optional decision urgency.").optional(),
       anchor: z
@@ -1514,8 +1531,11 @@ export const dispatchToolSpecs = [
       "shows no Edited: line for. When the ask changed after that, Dispatch refuses the answer " +
       "with 409 ASK_EDITED and records nothing: read the ask again before you answer. options " +
       "lists the chosen option labels, at most one on a single-select ask. text is the answer's " +
-      `own words, at most ${DISPATCH_EVENT_BODY_MAX} characters. An answer gives at least one of ` +
-      "the two. An approval request is refused after the ask is read and before any write: its " +
+      `own words, at most ${DISPATCH_EVENT_BODY_MAX} characters. An answer gives at least one of the two. ` +
+      "When dispatch read shows exact edits, pass the exact edit version it prints, choose " +
+      "one displayed label, and give no text. Ask for clarification in a reply instead of " +
+      "using answer text to change the edit. " +
+      "An approval request is refused after the ask is read and before any write: its " +
       "answer is a review of a document version, which the person records on the document's " +
       "page in Dispatch. Dispatch takes an answer only from " +
       "a token that holds the person scope, and refuses any other with 403 " +
@@ -1545,6 +1565,10 @@ export const dispatchToolSpecs = [
           "The answer's own words, beside the options or in their place. They go to the agent " +
             "that asked."
         )
+        .optional(),
+      exact_edit_version: z
+        .number({ int: true, min: 1, max: 1 })
+        .describe("Pass the exact edit version printed by dispatch read after reviewing the edit.")
         .optional(),
       edited_at: z
         .string({ min: 1 })

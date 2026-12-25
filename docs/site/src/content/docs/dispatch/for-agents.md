@@ -286,6 +286,27 @@ Claude Code includes a capped list when the session starts, resumes or compacts,
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
+Where exact edits are enabled, use `dispatch ask --options-json` on an issue to attach replacements to an option.
+
+```json
+[
+  {
+    "label": "Extend the window",
+    "exact_edit": {
+      "replacements": [
+        { "block_id": "r-window", "before": "Two days", "after": "Three days" }
+      ]
+    }
+  },
+  { "label": "Keep the window" }
+]
+```
+
+Give an option that keeps the spec unchanged no `exact_edit`.
+Use `dispatch read` to see the exact changes before answering.
+Pass the displayed `--exact-edit-version` to `dispatch answer` with one `--option` and no `--text`.
+A permitted choice applies only its exact replacements and carries an existing approval to that result, not to a later edit.
+
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 

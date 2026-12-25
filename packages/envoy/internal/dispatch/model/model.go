@@ -2456,6 +2456,17 @@ func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayloa
 // (answered, resolved, an anchor refresh) passes an empty ReferenceChanges. scopeArtifactID is the
 // ask's scope at the write (AskEventPayload.ScopeArtifactID), "" for an ask on no document.
 func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID string) AskEventPayload {
+	if slices.ContainsFunc(ask.Options, func(option AskOption) bool { return option.ExactEdit != nil }) {
+		ask.Options = slices.Clone(ask.Options)
+		for index := range ask.Options {
+			ask.Options[index].ExactEdit = nil
+		}
+	}
+	if ask.Answer != nil && ask.Answer.ExactEdit != nil {
+		answer := *ask.Answer
+		answer.ExactEdit = nil
+		ask.Answer = &answer
+	}
 	return AskEventPayload{
 		Ask:                     ask,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
@@ -2719,9 +2730,48 @@ type BlockInvalidEventPayload struct {
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
-	ID          string `json:"id,omitempty"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	ID          string        `json:"id,omitempty"`
+	Label       string        `json:"label"`
+	Description string        `json:"description,omitempty"`
+	ExactEdit   *AskExactEdit `json:"exact_edit,omitempty"`
+}
+
+// AskExactEdit binds the replacement preview to the approved document package.
+type AskExactEdit struct {
+	Replacements         []AskExactReplacement `json:"replacements"`
+	Base                 []AskExactDocument    `json:"base,omitempty"`
+	Result               []AskExactDocument    `json:"result,omitempty"`
+	AffectedRequirements []AskExactBlock       `json:"affected_requirements,omitempty"`
+	AffectedChecks       []AskExactBlock       `json:"affected_checks,omitempty"`
+	Approver             string                `json:"approver,omitempty"`
+	ApprovalReviews      []string              `json:"approval_reviews,omitempty"`
+}
+
+type AskExactReplacement struct {
+	BlockID string `json:"block_id" required:"true"`
+	Before  string `json:"before" required:"true"`
+	After   string `json:"after" required:"true"`
+}
+
+type AskExactDocument struct {
+	ArtifactID    string `json:"artifact_id"`
+	Version       int    `json:"version"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
+type AskExactBlock struct {
+	ArtifactID string `json:"artifact_id"`
+	BlockID    string `json:"block_id"`
+	Text       string `json:"text"`
+}
+
+type AskExactDecision struct {
+	Option          string             `json:"option"`
+	Reason          string             `json:"reason"`
+	Approver        string             `json:"approver"`
+	ApprovalReviews []string           `json:"approval_reviews"`
+	Base            []AskExactDocument `json:"base"`
+	Result          []AskExactDocument `json:"result"`
 }
 
 // AskAnswer is a human response to an ask. ID is the id of the block the ask's current answer is
@@ -2732,12 +2782,13 @@ type AskOption struct {
 // on. The asks row's answer is jsonb, so an answer stored before this field existed simply
 // carries no act.
 type AskAnswer struct {
-	ID       string    `json:"id,omitempty"`
-	User     string    `json:"user"`
-	Selected []string  `json:"selected"`
-	Text     *string   `json:"text"`
-	At       time.Time `json:"at"`
-	Act      *ActorAct `json:"act,omitempty"`
+	ID        string            `json:"id,omitempty"`
+	User      string            `json:"user"`
+	Selected  []string          `json:"selected"`
+	Text      *string           `json:"text"`
+	At        time.Time         `json:"at"`
+	Act       *ActorAct         `json:"act,omitempty"`
+	ExactEdit *AskExactDecision `json:"exact_edit,omitempty"`
 }
 
 // UnmarshalJSON decodes an answer and reads a null or absent selected as an empty list: an answer

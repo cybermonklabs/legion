@@ -161,6 +161,14 @@ export const ASK_RECORD_WORDS = Object.freeze({
   previous_versions: Object.freeze({ after: "previous versions", before: "Show" } as const),
   reworded_by: "Reworded by",
   option_selected: "Selected",
+  exact_edit: Object.freeze({
+    approved_base: "Approved base:",
+    result: "Result:",
+    before: "Before",
+    after: "After",
+    requirement: "Requirement",
+    check: "Check",
+  } as const),
 } as const);
 
 export const ASK_SHARED_WORDS = Object.freeze({

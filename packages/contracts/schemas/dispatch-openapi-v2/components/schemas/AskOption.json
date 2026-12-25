@@ -4,6 +4,9 @@
     "description": {
       "type": "string"
     },
+    "exact_edit": {
+      "$ref": "#/components/schemas/AskExactEdit"
+    },
     "id": {
       "type": "string"
     },

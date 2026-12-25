@@ -74,6 +74,58 @@ function OptionText({
           })}
         </span>
       )}
+      {option.exact_edit === undefined ? null : (
+        <span className={`mt-2 block space-y-2 text-sm ${tones.description}`}>
+          {(
+            [
+              [ASK_RECORD_WORDS.exact_edit.approved_base, option.exact_edit.base],
+              [ASK_RECORD_WORDS.exact_edit.result, option.exact_edit.result],
+            ] as const
+          ).map(([label, documents]) =>
+            documents && documents.length > 0 ? (
+              <span className="block break-all" key={label}>
+                {label}{" "}
+                {documents
+                  .map(({ artifact_id, version }) => `${artifact_id}@v${version}`)
+                  .join(", ")}
+              </span>
+            ) : null
+          )}
+          {(option.exact_edit.replacements ?? []).map(({ block_id, before, after }) => (
+            <span className="block" key={`${block_id}:${before}`}>
+              <span className="block font-medium">{block_id}</span>
+              <span className="block">{ASK_RECORD_WORDS.exact_edit.before}</span>
+              <span className="block whitespace-pre-wrap break-words">{before}</span>
+              <span className="block">{ASK_RECORD_WORDS.exact_edit.after}</span>
+              <span className="block whitespace-pre-wrap break-words">{after}</span>
+            </span>
+          ))}
+          {(option.exact_edit.affected_requirements ?? []).map(
+            ({ artifact_id, block_id, text }) => (
+              <span
+                className="block whitespace-pre-wrap break-words"
+                key={`${artifact_id}:${block_id}`}
+              >
+                <span className="block font-medium">
+                  {ASK_RECORD_WORDS.exact_edit.requirement} {artifact_id}#{block_id}
+                </span>
+                {text}
+              </span>
+            )
+          )}
+          {(option.exact_edit.affected_checks ?? []).map(({ artifact_id, block_id, text }) => (
+            <span
+              className="block whitespace-pre-wrap break-words"
+              key={`${artifact_id}:${block_id}`}
+            >
+              <span className="block font-medium">
+                {ASK_RECORD_WORDS.exact_edit.check} {artifact_id}#{block_id}
+              </span>
+              {text}
+            </span>
+          ))}
+        </span>
+      )}
     </span>
   );
 }

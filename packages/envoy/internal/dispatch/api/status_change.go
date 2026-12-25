@@ -59,9 +59,10 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 
 // and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
-	Code    string              `json:"code"`
-	Error   string              `json:"error"`
-	Changed []statusChangeEntry `json:"changed"`
+	Code       string              `json:"code"`
+	Error      string              `json:"error"`
+	Changed    []statusChangeEntry `json:"changed"`
+	ExactOffer *exactCloseGuard    `json:"exact_offer,omitempty"`
 }
 
 type statusChangeConflict struct {
@@ -384,6 +385,11 @@ func (s *server) planStatusChangeUnderLocks(
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	if conflict == nil && change.status == "done" {
+		if err := refusePlannedWithdrawal(ctx, tx, steps); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	var reopens []statusChangeEntry
 	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
 		var above []string
@@ -400,6 +406,32 @@ func (s *server) planStatusChangeUnderLocks(
 		}
 	}
 	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
+}
+
+func refusePlannedWithdrawal(ctx context.Context, q queryer, steps []statusChangeStep) error {
+	closing := make([]string, 0, len(steps))
+	for _, step := range steps {
+		if step.statusAfter != nil {
+			closing = append(closing, step.key)
+		}
+	}
+	if len(closing) == 0 {
+		return nil
+	}
+	var issue, askID string
+	var options []model.AskOption
+	err := q.QueryRow(ctx, `
+		select a.issue_key, a.id, a.options from asks a where a.issue_key = any($1) and `+openIssueAsk+` and `+exactIssueAsk+`
+		order by a.issue_key, a.id limit 1
+	`, closing).Scan(&issue, &askID, &options)
+	switch {
+	case err == nil:
+		return exactOfferBlocksClose(issue, askID, exactEditOf(options))
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	default:
+		return err
+	}
 }
 
 type statusChangeRun struct {

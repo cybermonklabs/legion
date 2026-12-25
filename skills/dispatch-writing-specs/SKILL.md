@@ -113,6 +113,7 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 - After approval, version only a change to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision, all at once.
   Put other fixes, such as order, staging or test procedure, in the plan or a comment.
   An exact undo can restore approval.
+  To carry a current approval to an exact change through an ask, attach that edit to the option as `skill://asking-well` describes.
 
 ## The plan
 

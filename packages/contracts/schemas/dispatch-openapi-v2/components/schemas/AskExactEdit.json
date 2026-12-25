@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "affected_checks": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactBlock"
+      },
+      "type": "array"
+    },
+    "affected_requirements": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactBlock"
+      },
+      "type": "array"
+    },
+    "approval_reviews": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "approver": {
+      "type": "string"
+    },
+    "base": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactDocument"
+      },
+      "type": "array"
+    },
+    "replacements": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactReplacement"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "result": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactDocument"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "replacements"
+  ],
+  "type": "object"
+}

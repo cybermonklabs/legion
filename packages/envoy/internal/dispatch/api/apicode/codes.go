@@ -110,6 +110,8 @@ var (
 	AskEdited                      = both("ASK_EDITED", http.StatusConflict)
 	AskIDInput                     = both("ASK_ID_INPUT", http.StatusBadRequest)
 	AskKindFixed                   = both("ASK_KIND_FIXED", http.StatusConflict)
+	ExactOfferOpen                 = both("EXACT_OFFER_OPEN", http.StatusConflict)
+	ExactCloseStale                = both("EXACT_CLOSE_STALE", http.StatusConflict)
 	AskKindInput                   = both("ASK_KIND_INPUT", http.StatusBadRequest)
 	AskNotDeclinable               = both("ASK_NOT_DECLINABLE", http.StatusConflict)
 	AskNotOpen                     = both("ASK_NOT_OPEN", http.StatusConflict)
@@ -1050,12 +1052,7 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
-	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
-	// project's state does not take yet: a join of an item while another item's outage is open,
-	// and an end of an item whose join has not opened its issue. The same write lands once the
-	// other has: it is a 503 so the request key is released (storedStatus), and the daemon's
-	// repeat under the key of the effect that raised it runs the write again rather than being
-	// answered this refusal from the key for as long as the key is kept.
+	// OutageNotReady releases the request key so the daemon can retry the same effect.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
 )
 

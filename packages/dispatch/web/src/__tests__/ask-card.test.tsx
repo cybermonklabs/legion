@@ -700,6 +700,56 @@ test("AskCard submits the selected single option with the revision the human rev
   }
 });
 
+test("AskCard sends an exact selection without converting it to an ordinary answer", async () => {
+  const user = userEvent.setup();
+  const submitted: AnswerAskInput[] = [];
+  const input = ask({
+    options: [
+      {
+        label: "Replace the schedule",
+        exact_edit: {
+          replacements: [{ block_id: "r-schedule", before: "Monday", after: "Friday" }],
+          base: [{ artifact_id: "spec-doc", version: 2, content_sha256: "a".repeat(64) }],
+          result: [{ artifact_id: "spec-doc", version: 3, content_sha256: "b".repeat(64) }],
+          affected_requirements: [
+            { artifact_id: "spec-doc", block_id: "r-schedule", text: "Start on Monday." },
+          ],
+          affected_checks: [
+            { artifact_id: "spec-doc", block_id: "c-schedule", text: "Check the planned start." },
+            { artifact_id: "checks-doc", block_id: "c-schedule", text: "Check the actual start." },
+          ],
+        },
+      },
+      { label: "Leave it unchanged" },
+    ],
+  });
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    submitted.push(submission);
+    return answered(input, submission.selected);
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+  try {
+    const choice = await view.findByRole("radio", {
+      name: /Replace the schedule.*Check spec-doc#c-schedule.*Check checks-doc#c-schedule/,
+    });
+    await user.click(choice);
+    expect(view.queryByRole("radio", { name: "Other" })).toBeNull();
+    expect(view.queryByRole("textbox")).toBeNull();
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(submitted).toEqual([
+        {
+          selected: ["Replace the schedule"],
+          expected_edited_at: null,
+          exact_edit_version: 1,
+        },
+      ])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 function png(name: string): File {
   return new File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
 }

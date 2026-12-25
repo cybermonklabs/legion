@@ -55,9 +55,11 @@ export function useAskCardMenu({
     answerOut,
     answerRefusal,
     changing,
+    clearChoice,
     clarificationRefusal,
     completed,
     displayedAsk,
+    exactChoices,
     isApproval,
     otherSelected,
     pickHeld,
@@ -72,10 +74,13 @@ export function useAskCardMenu({
   const [handOnOpen, setHandOnOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
-  const handOn = useCardAskHandOn(displayedAsk, completed === null);
+  const handOn = useCardAskHandOn(displayedAsk, completed === null && !exactChoices);
   const handOnHeld = useHeldThroughAnswer(handOn.pending);
   const isOpen = displayedAsk.state === "open";
-  const declinable = isOpen && displayedAsk.kind === "question";
+  const rewritable = isOpen && !isApproval && !exactChoices;
+  const declinable = isOpen && displayedAsk.kind === "question" && !exactChoices;
+  const canHandOn = isOpen && !exactChoices;
+  const asksForClarificationInstead = exactChoices && selected.length > 0;
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
   const asksBack =
     isOpen &&
@@ -89,6 +94,10 @@ export function useAskCardMenu({
   useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
   const askBackNow = (keyTarget: Element | null = null) => {
     if (refusing || uploading) return;
+    if (asksForClarificationInstead) {
+      clearChoice();
+      return;
+    }
     if (clarificationRefusal !== null) {
       askBackRefused?.();
       return;
@@ -154,11 +163,10 @@ export function useAskCardMenu({
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
-          handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
+          handOn: canHandOn && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
-          rewriteWithInstructions:
-            isApproval || !isOpen ? undefined : rewriting.startWithInstructions,
+          rewrite: rewritable ? rewriting.start : undefined,
+          rewriteWithInstructions: rewritable ? rewriting.startWithInstructions : undefined,
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
@@ -168,9 +176,8 @@ export function useAskCardMenu({
     ? []
     : [
         [
-          ...(isApproval
-            ? []
-            : [
+          ...(rewritable
+            ? [
                 {
                   hotkey: "r",
                   id: "rewrite",
@@ -185,7 +192,8 @@ export function useAskCardMenu({
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
                   run: rewriting.startWithInstructions,
                 },
-              ]),
+              ]
+            : []),
           ...(asksBack
             ? []
             : [
@@ -197,17 +205,23 @@ export function useAskCardMenu({
                     ? ASK_MENU_WORDS.ask_back_held
                     : uploading
                       ? ASK_MENU_WORDS.ask_back_uploading
-                      : (clarificationRefusal ?? undefined),
+                      : asksForClarificationInstead
+                        ? undefined
+                        : (clarificationRefusal ?? undefined),
                   run: () => askBackNow(),
                 },
               ]),
-          {
-            hotkey: "a",
-            id: "hand-on",
-            label: ASK_MENU_WORDS.hand_on,
-            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
-            run: () => setHandOnOpen(true),
-          },
+          ...(canHandOn
+            ? [
+                {
+                  hotkey: "a",
+                  id: "hand-on",
+                  label: ASK_MENU_WORDS.hand_on,
+                  refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
+                  run: () => setHandOnOpen(true),
+                },
+              ]
+            : []),
         ],
         declinable
           ? [

@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "ask_id": {
+      "type": "string"
+    },
+    "basis": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ask_id",
+    "issue_key",
+    "basis"
+  ],
+  "type": "object"
+}

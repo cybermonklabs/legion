@@ -31,6 +31,7 @@ type askTransition struct {
 	ReplacesAnswer *time.Time
 	Apply          func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error)
 	Payload        func(model.AskEventPayload) any
+	BeforeEvents   *[]*model.Event
 	After          func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error)
 }
 
@@ -43,6 +44,7 @@ type answerOptions struct {
 	ReplacesAnswer *time.Time
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
+	ExactDecision  func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) (*model.AskExactDecision, error)
 }
 
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
@@ -56,6 +58,19 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 					apicode.AskEdited,
 					"the question changed after you reviewed it; review the latest version and confirm your answer",
 				)
+			}
+			var exact *model.AskExactDecision
+			if exactEditOf(ask.Options) != nil {
+				if options.ExactDecision == nil {
+					return model.Ask{}, exactConsumerRequired()
+				}
+				var err error
+				exact, err = options.ExactDecision(ctx, tx, ledger, ask)
+				if err != nil {
+					return model.Ask{}, err
+				}
+			} else if options.ExactDecision != nil {
+				return model.Ask{}, errorf(apicode.InvalidAnswer, "exact_edit_version is only valid on an exact-edit ask")
 			}
 			if ask.State == "answered" {
 				switch {
@@ -92,7 +107,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			if err != nil {
 				return model.Ask{}, err
 			}
-			answer := model.AskAnswer{User: actor.ID, Selected: selected, Text: text, At: answeredAt.UTC(), Act: actor.Act}
+			answer := model.AskAnswer{User: actor.ID, Selected: selected, Text: text, At: answeredAt.UTC(), Act: actor.Act, ExactEdit: exact}
 			if options.WriteBlock != nil {
 				if err := options.WriteBlock(ctx, tx, ask, answer); err != nil {
 					return model.Ask{}, err
@@ -147,6 +162,7 @@ type answerAskInput struct {
 	Text             *string         `json:"text"`
 	ExpectedEditedAt json.RawMessage `json:"expected_edited_at" required:"true"`
 	ExpectedAnswerAt json.RawMessage `json:"expected_answer_at"`
+	ExactEditVersion *int            `json:"exact_edit_version,omitempty"`
 	Actor            *model.Actor    `json:"actor"`
 }
 
@@ -207,7 +223,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
-	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
+	var exactEvents *[]*model.Event
+	opts := answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
 		NamedTargets:   named.targets,
@@ -225,7 +242,20 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			// kept for one release: stored-ask-state
 			return s.deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
 		},
-	})
+	}
+	if input.ExactEditVersion != nil {
+		if actor.Act != nil {
+			actor.Act = new(*actor.Act)
+		}
+		exactEvents = new([]*model.Event)
+		opts.ExactDecision = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (*model.AskExactDecision, error) {
+			decision, written, err := s.answerExactOffer(ctx, tx, ledger, ask, actor, input)
+			*exactEvents = written
+			return decision, err
+		}
+	}
+	transition := answerTransition(actor, input.Selected, input.Text, opts)
+	transition.BeforeEvents = exactEvents
 	applyAnswer := transition.Apply
 	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
@@ -358,7 +388,18 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	pod := personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
-		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			if offer := exactEditOf(ask.Options); offer != nil {
+				if kind != "retracted" {
+					return model.Ask{}, errorf(apicode.AskKindFixed, "an exact-edit ask must be answered or explicitly retracted")
+				}
+				if !ask.Author.SameAs(actor) && directPersonLogin(actor) != offer.Approver {
+					return model.Ask{}, errorf(apicode.NotAuthor, "only the author or the approver may retract an exact-edit ask")
+				}
+				if err := queueExactAskPermit(ledger, "retract", ask.ID); err != nil {
+					return model.Ask{}, err
+				}
+			}
 			if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
 				if pod {
 					return model.Ask{}, errorf(apicode.PersonPodToken,
@@ -440,6 +481,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			if exactEditOf(ask.Options) != nil {
+				return model.Ask{}, errorf(apicode.AskNotDeclinable, "an exact-edit ask must be answered or explicitly retracted")
+			}
 			if ask.Kind == "approval" {
 				return model.Ask{}, errorf(apicode.AskNotDeclinable,
 					"an approval request is answered with %s or %s; it is not declined",
@@ -527,6 +571,9 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		return model.Ask{}, nil, err
 	}
 	events := []*model.Event{event}
+	if transition.BeforeEvents != nil && len(*transition.BeforeEvents) != 0 {
+		events = append(*transition.BeforeEvents, event)
+	}
 	if transition.After != nil {
 		more, err := transition.After(ctx, tx, ledger, ask)
 		if err != nil {

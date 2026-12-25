@@ -200,7 +200,14 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 }
 
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
+	if _, err := tx.Exec(ctx, `with pending as materialized (
+		select id, payload ? 'exactClose' as held from outbox where kind = $1 and issue = $2 for update
+	), superseded as (
+		update outbox o set payload = jsonb_set(o.payload, '{exactClose,superseded}', 'true'),
+			lease_token = '', lease_until = null from pending p where o.id = p.id and p.held
+	)
+	delete from outbox o using pending p where o.id = p.id and not p.held`,
+		string(OutboxKindDispatchStatus), issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil

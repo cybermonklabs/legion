@@ -291,6 +291,15 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   } = context;
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
+  const options = Array.isArray(args.options)
+    ? (args.options as NonNullable<CreateAskInput["options"]>)
+    : undefined;
+  const exact = options?.some((option) => option.exact_edit !== undefined) ?? false;
+  if (exact && owner.kind === "project") {
+    throw new ToolInputError(input.tool, ["An exact edit must be offered on an issue."], {
+      aboutAFlag: false,
+    });
+  }
   const artifactReference =
     optionalString(args, "artifact") ??
     (anchorArgs === null ? undefined : optionalString(anchorArgs, "artifact"));
@@ -300,16 +309,14 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
         ? await resolveDocument(owner, artifactReference)
         : undefined
       : await resolveDocument(owner, artifactReference);
-  const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
   const question = await writePictures(resolved, askQuestionWithRef(args));
   const askInput = {
     question,
-    ...(Array.isArray(options)
-      ? { options: options as NonNullable<CreateAskInput["options"]> }
-      : {}),
+    ...(options === undefined ? {} : { options }),
+    ...(exact ? { kind: "exact_edit" } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),

@@ -60,7 +60,7 @@ import {
 import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
-import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
+import { answerAskInput, hasExactAskOptions, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
@@ -160,6 +160,8 @@ export interface AskAnswerForm {
   readonly formRefusal: ApiError | null;
   readonly inInbox: boolean;
   readonly onFormAttached: (form: HTMLFormElement) => void;
+  readonly exactChoices: boolean;
+  readonly clearChoice: () => void;
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
@@ -602,9 +604,11 @@ export function useAskAnswerForm({
     setAnswerText((note) => withRefusalReason(reason, note));
   }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
+  const exactChoices = hasExactAskOptions(displayedAsk);
   const canChangeAnswer =
     recordedAsk !== null &&
     recordedAsk.kind !== "approval" &&
+    !hasExactAskOptions(recordedAsk) &&
     recordedAsk.state === "answered" &&
     recordedAsk.answer !== null &&
     isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
@@ -682,6 +686,7 @@ export function useAskAnswerForm({
   const reasonRequiredFor = selected.find(requiresReason);
   const reasonRequired = reasonRequiredFor !== undefined;
   function canSubmitAnswer(): boolean {
+    if (exactChoices) return selected.length === 1;
     if (isApproval) {
       return selected.length > 0 && (!reasonRequired || boxHoldsWords);
     }
@@ -778,7 +783,7 @@ export function useAskAnswerForm({
   const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
     if (answerRefusal !== null) return;
-    const text = words.read();
+    const text = exactChoices ? "" : words.read();
     if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
       choiceFocus.grant();
       setQuestionChoice(true);
@@ -910,6 +915,7 @@ export function useAskAnswerForm({
     displayedAsk,
     edits,
     formRefusal: formRefusal ?? null,
+    exactChoices,
     inInbox,
     isApproval,
     mutation: answerMutation,
@@ -923,6 +929,7 @@ export function useAskAnswerForm({
     reasonRequired,
     requiresReason,
     refusing,
+    clearChoice: () => setSelected([]),
     selectRealOption,
     selected,
     sendAnswer,

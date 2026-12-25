@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 		"needs_review, retro) and done. An option applies even if the rule does not require it. " +
 		childReopenRuleText +
 		childStatusRightsText +
+		exactEditCloseDescription +
 		"Dispatch checks each planned status change before writing anything and checks again under each step's locks. " +
 		"unlink_children makes each open direct child a root without changing its status. Issue writes record " +
 		"the caller. The system actor {kind: \"system\", id: \"parent-status-rule\"} comments on each affected " +

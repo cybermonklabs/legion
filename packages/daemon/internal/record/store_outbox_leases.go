@@ -199,6 +199,28 @@ func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTok
 	return nil
 }
 
+func (s *Postgres) HoldExactClose(ctx context.Context, tx pgx.Tx, row OutboxRow, wait ExactCloseWait, nextAt time.Time, reason string) error {
+	if row.Kind != OutboxKindDispatchStatus || wait.Guard.Issue != row.Issue || wait.Guard.AskID == "" || wait.Guard.Basis == "" {
+		return fmt.Errorf("hold the close of outbox row %d: incomplete close identity", row.ID)
+	}
+	basis, err := json.Marshal(wait)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update outbox
+		set payload = case when payload ? 'exactClose' then payload else jsonb_set(payload, '{exactClose}', $3::jsonb) end,
+		    next_at = $4, last_error = $5, attempts = attempts + 1, lease_token = '', lease_until = null
+		where id = $1 and `+heldUnder("$2")+` and payload->>'kind' = 'close'`,
+		row.ID, row.LeaseToken, string(basis), nextAt, storetext.FarSideError(reason))
+	if err != nil {
+		return fmt.Errorf("hold the close of outbox row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("hold the close of outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
 	var text string
 	err := tx.QueryRow(ctx, `select last_error from core_start_errors

@@ -280,7 +280,7 @@ decided or marked. An answer carries an approval that already stands; it never a
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
 version is compared with that one: a check can gain one mark in an edit and the other in a later
 edit, carrying the approval each time.
-Any other change leaves the document `changed since`, and the next request shows you the diff:
+A direct document edit outside those cases leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
 changed beside its marks, an ask block added or removed, a decided ask block whose question or
 options were changed, or a request for changes newer than the approval.
@@ -290,6 +290,11 @@ When the architect adds an ask block to a document you approved, that version le
 approve scope, carries your approval again when it is the whole change since the version you
 approved. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
+
+An ask can offer an exact change to the approved spec.
+The chosen edit and its approval are saved together, but only while the approved spec and verification are still the versions shown on the ask.
+The document's review history links the approval to the chosen option.
+An unshown edit or a withdrawn approval cannot carry through an ask.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

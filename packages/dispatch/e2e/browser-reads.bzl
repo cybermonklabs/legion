@@ -6,6 +6,7 @@ E2E_READS = {
         "//packages/claude-envoy:reads_dispatch",
         "//packages/claude-envoy:reads_dispatch_reasoning_open",
     ],
+    "e2e/approval.e2e.ts": ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",

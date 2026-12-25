@@ -90,6 +90,8 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 		return askRewriteStart{}, project, true, err
 	}
 	switch {
+	case exactEditOf(ask.Options) != nil:
+		return askRewriteStart{}, project, true, errorf(apicode.AskKindFixed, "an exact-edit ask cannot be rewritten")
 	case s.deps.RewriteDefine == nil:
 		return askRewriteStart{}, project, true, errorf(apicode.RewriteNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")

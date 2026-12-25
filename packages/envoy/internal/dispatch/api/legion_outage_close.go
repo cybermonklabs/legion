@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -59,6 +60,9 @@ func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project strin
 		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx),
 		outageEnd: &outageEndWrite{project: project, issue: issue, input: input},
 	})
+	if refusal, ok := errors.AsType[*exactOfferCloseError](err); ok {
+		err = errorf(apicode.OutageNotReady, "%s", refusal.Error())
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

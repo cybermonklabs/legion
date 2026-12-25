@@ -339,20 +339,40 @@ func deref(value *string) string {
 }
 
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
-	return c.setStatus(ctx, issue, status, "")
+	return c.setStatus(ctx, issue, status, "", nil)
 }
 
 func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error) {
-	return c.setStatus(ctx, issue, status, key)
+	return c.setStatus(ctx, issue, status, key, nil)
 }
 
-func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
+func (c *HTTPClient) CloseAtExactBasis(ctx context.Context, issue Issue, guard ExactCloseGuard) (Issue, error) {
+	return c.setStatus(ctx, issue, "done", "", &guard)
+}
+
+func (c *HTTPClient) ExactCloseState(ctx context.Context, guard ExactCloseGuard) (string, error) {
+	var response struct {
+		Close *struct {
+			Guard ExactCloseGuard `json:"guard"`
+			State string          `json:"state"`
+		} `json:"exact_close"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/asks/"+url.PathEscape(guard.AskID)+"?close_basis=true", nil, &response); err != nil {
+		return "", err
+	}
+	if response.Close == nil || response.Close.Guard != guard {
+		return "", fmt.Errorf("Dispatch did not identify the original close basis of ask %s", guard.AskID)
+	}
+	return response.Close.State, nil
+}
+
+func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string, guard *ExactCloseGuard) (Issue, error) {
 	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
-		Status:           status,
-		ExpectedSequence: issue.LastSeq,
-		Actor:            c.actor(issue.Key),
-	}, &response); err != nil {
+	write := daemonWrite{Status: status, ExpectedSequence: issue.LastSeq, ExactClose: guard, Actor: c.actor(issue.Key)}
+	if guard != nil {
+		write.Status = "done_with_exact_basis"
+	}
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, write, &response); err != nil {
 		return Issue{}, err
 	}
 	answered := response.issue()
@@ -1262,9 +1282,10 @@ func sessionActor(session string) actor {
 
 func dispatchError(status int, statusText string, payload []byte) *Error {
 	var response struct {
-		Code   string          `json:"code"`
-		Error  string          `json:"error"`
-		Issues json.RawMessage `json:"issues"`
+		Code       string           `json:"code"`
+		Error      string           `json:"error"`
+		Issues     json.RawMessage  `json:"issues"`
+		ExactOffer *ExactCloseGuard `json:"exact_offer"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		response.Error = strings.TrimSpace(string(payload))
@@ -1272,7 +1293,7 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 	if response.Error == "" {
 		response.Error = statusText
 	}
-	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
+	refusal := &Error{Status: status, Code: response.Code, Message: response.Error, ExactOffer: response.ExactOffer}
 	if len(response.Issues) == 0 {
 		return refusal
 	}

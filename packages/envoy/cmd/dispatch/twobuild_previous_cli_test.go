@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -359,4 +361,175 @@ func nodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID st
 		}
 	}
 	return state, answeredBy, answeredAt
+}
+
+func TestPreviousBuildCannotConsumeOrChangeExactEditOffers(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	_, currentSource := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentSource
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, map[string]string{"DISPATCH_EXACT_EDIT_OFFERS": "on"})
+	project := uniqueProjectKey(t, "CHO")
+	previous.createProject(t, project, "Exact choices")
+	const requirements = "# Spec\n\n:::requirement{#ship}\nShip together.\n:::\n\n" +
+		":::requirement{#notes}\nPublish notes.\n:::\n\n" +
+		":::requirement{#timing}\nWait for the window.\n:::\n\n" +
+		":::requirement{#unrelated}\nKeep the audit log.\n:::\n"
+	issue, spec := previous.createIssueIn(t, project, "Choose how to ship", requirements)
+	at := "dispatch://" + issue + "/spec#b-"
+	check := func(id, serves, body string) string {
+		return ":::check{#" + id + ` serves="` + serves + `" when="before_merge"}` + "\n" + body + "\n:::"
+	}
+	sole := check("spec-only", at+"ship", "Check the release.")
+	overlap := check("overlap", at+"notes "+at+"timing", "Check the notes and timing.")
+	specShared := check("shared", at+"notes", "Check the notes in the spec.")
+	if updated := uploadExcerptDoc(t, current, issue, "spec.md", requirements+"\n"+strings.Join([]string{sole, overlap, specShared}, "\n\n")+"\n"); updated.ID != spec {
+		t.Fatalf("updated spec = %s, want %s", updated.ID, spec)
+	}
+	outside := uploadExcerptDoc(t, current, issue, "other.md",
+		":::requirement{#notes}\nPublish the other document.\n:::\n\n"+check("outside", at+"notes", "Check the notes in another document.")+"\n")
+	verificationShared := check("shared", at+"timing", "Check the timing in verification.")
+	linked := check("linked", at+"notes "+at+"timing", "Check both in verification.")
+	verification := uploadExcerptDoc(t, current, issue, "verification.md", "# Verification\n\n"+strings.Join([]string{
+		verificationShared,
+		linked,
+		check("spec-only", at+"unrelated", "Check the audit log."),
+		check("wrong-target", "dispatch://"+issue+"/artifact/"+outside.Slug+"#b-notes", "Check the other document."),
+	}, "\n\n")+"\n")
+	for _, artifact := range []string{spec, verification.ID} {
+		current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	}
+	issueAsks := "/api/v1/issues/" + issue + "/asks"
+	offer := `{"kind":"exact_edit","question":"How should we ship?","options":[` +
+		`{"label":"Split","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."}]}},` +
+		`{"label":"Broaden","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."},` +
+		`{"block_id":"notes","before":"Publish notes.","after":"Publish separate notes."},` +
+		`{"block_id":"timing","before":"Wait for the window.","after":"Use separate windows."},` +
+		`{"block_id":"overlap","before":"Check the notes and timing.","after":"Check the separate notes and windows."}]}},` +
+		`{"label":"Keep"}]}`
+	oldOfferStatus := http.StatusBadRequest
+	if sameSource {
+		oldOfferStatus = http.StatusConflict
+	}
+	if old := previous.send(t, http.MethodPost, issueAsks, offer, asUser(dispatchTestLogin)); old.status != oldOfferStatus {
+		t.Fatalf("previous build must refuse to create a downgraded offer: %s", old)
+	}
+	if !sameSource {
+		current.call(t, http.MethodPost, issueAsks, offer, http.StatusConflict)
+	}
+	stop(t, previous)
+	waitForThePreviousBuildToLeaveTheFleet(t, builds)
+	open := func() model.Ask {
+		t.Helper()
+		var ask model.Ask
+		created := current.call(t, http.MethodPost, issueAsks, offer, http.StatusCreated)
+		if err := json.Unmarshal(created, &ask); err != nil || ask.ID == "" || ask.Options[0].ExactEdit == nil {
+			t.Fatalf("missing current exact offer: %v %s", err, created)
+		}
+		return ask
+	}
+	held, retract := open(), open()
+	previous = builds.startPrevious(t, nil)
+	requests := []struct {
+		name, method, suffix, body string
+	}{
+		{"edit", http.MethodPatch, "", `{"options":[{"label":"Different"}]}`},
+		{"retract", http.MethodPost, "/resolve", `{"kind":"retracted","reason":"Remove it"}`},
+		{"select", http.MethodPost, "/answer", `{"selected":["Split"],"expected_edited_at":null}`},
+		{"free text", http.MethodPost, "/answer", `{"text":"Plain answer","expected_edited_at":null}`},
+	}
+	for _, r := range requests {
+		t.Run(r.name, func(t *testing.T) {
+			var ordinary model.Ask
+			created := previous.call(t, http.MethodPost, issueAsks, `{"question":"Ordinary question","options":[{"label":"Split"}]}`, http.StatusCreated)
+			if err := json.Unmarshal(created, &ordinary); err != nil || ordinary.ID == "" {
+				t.Fatalf("open ordinary ask: %v %s", err, created)
+			}
+			previous.call(t, r.method, "/api/v1/asks/"+ordinary.ID+r.suffix, r.body, http.StatusOK)
+			if sameSource && r.name == "retract" {
+				previous.call(t, r.method, "/api/v1/asks/"+retract.ID+r.suffix, r.body, http.StatusOK)
+				return
+			}
+			response := previous.send(t, r.method, "/api/v1/asks/"+held.ID+r.suffix, r.body, asUser(dispatchTestLogin))
+			if response.status < 400 {
+				t.Fatalf("older build consumed or edited held choice: %s", response)
+			}
+			var state string
+			var options []byte
+			if err := builds.database.Pool.QueryRow(t.Context(), `select state, options from asks where id = $1`, held.ID).Scan(&state, &options); err != nil || state != "open" || !strings.Contains(string(options), `"exact_edit"`) || !strings.Contains(string(options), "Ship separately.") {
+				t.Fatalf("held choice changed: %s %s %v", state, options, err)
+			}
+		})
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `update asks set question = 'bypass' where id = $1`, held.ID); err == nil ||
+		!strings.Contains(err.Error(), "the exact-edit ask requires a compatible server") {
+		t.Fatalf("the store did not fence the held choice: %v", err)
+	}
+	stop(t, current)
+	current = builds.startCurrent(t, nil)
+	current.call(t, http.MethodPost, issueAsks, offer, http.StatusConflict)
+	current.call(t, http.MethodPost, "/api/v1/asks/"+held.ID+"/decline", `{}`, http.StatusConflict)
+	current.call(t, http.MethodPut, "/api/v2/asks/"+held.ID+"/state", `{"state":"resolved","reason":"Close without a choice"}`, http.StatusConflict)
+	if !sameSource {
+		current.call(t, http.MethodPost, "/api/v1/asks/"+retract.ID+"/resolve", requests[1].body, http.StatusOK)
+	}
+	var credential struct {
+		Token string `json:"token"`
+	}
+	minted := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"Exact answer test","scopes":["person","approve"]}`, http.StatusCreated)
+	if err := json.Unmarshal(minted, &credential); err != nil || credential.Token == "" {
+		t.Fatal("the test owner could not create a personal token for the exact choice")
+	}
+	cli := builds.currentCLI(t)
+	cli.token = credential.Token
+	home := t.TempDir()
+	read := cli.runOK(t, current, builds.currentName(), home, "read", "--ref", "dispatch://"+issue+"/ask/"+held.ID)
+	if !strings.Contains(read.stdout, "Ship together.") || !strings.Contains(read.stdout, "Ship separately.") {
+		t.Fatal("dispatch read did not show both sides of the exact replacement")
+	}
+	soleLine := "  Check " + spec + "#spec-only: " + strconv.Quote(sole)
+	wantChecks := [][]string{
+		{soleLine},
+		{
+			soleLine,
+			"  Check " + spec + "#overlap: " + strconv.Quote(overlap),
+			"  Check " + spec + "#shared: " + strconv.Quote(specShared),
+			"  Check " + verification.ID + "#shared: " + strconv.Quote(verificationShared),
+			"  Check " + verification.ID + "#linked: " + strconv.Quote(linked),
+		},
+		nil,
+	}
+	lines := strings.Split(read.stdout, "\n")
+	atOption := 0
+	for index, name := range []string{"Split", "Broaden", "Keep"} {
+		var shown []string
+		header := "- " + name
+		for atOption < len(lines) && lines[atOption] != header && !strings.HasPrefix(lines[atOption], header+" (") {
+			atOption++
+		}
+		if atOption == len(lines) {
+			t.Fatalf("dispatch read did not show option %q:\n%s", name, read.stdout)
+		}
+		atOption++
+		for atOption < len(lines) && !strings.HasPrefix(lines[atOption], "- ") && !strings.HasPrefix(lines[atOption], "State:") {
+			if strings.HasPrefix(lines[atOption], "  Check ") {
+				shown = append(shown, lines[atOption])
+			}
+			atOption++
+		}
+		if !slices.Equal(shown, wantChecks[index]) {
+			t.Fatalf("dispatch read option %q checks = %q, want %q", name, shown, wantChecks[index])
+		}
+	}
+	t.Logf("bundled CLI offer before selection:\n%s", read.stdout)
+	answer := cli.runOK(t, current, builds.currentName(), home, "answer", "--ask", held.ID, "--option", "Split", "--edited-at", "null", "--exact-edit-version", "1")
+	if !strings.Contains(answer.stdout, spec+"@v") {
+		t.Fatal("dispatch answer did not print the resulting approved version")
+	}
+	_, markdown := latestVersionOf(t, current, spec)
+	if !strings.Contains(markdown, "Ship separately.") || strings.Contains(markdown, "Ship together.") {
+		t.Fatalf("exact choice after switching off offers: %q", markdown)
+	}
 }

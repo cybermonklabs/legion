@@ -162,6 +162,7 @@ func (startup *startupState) configureRuntime() {
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	built.ExactEditOffers = boot.ExactEditOffers
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {

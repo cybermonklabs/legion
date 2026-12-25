@@ -330,11 +330,15 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 			}
 			review = stored
 		}
-		if review == nil || review.Kind != ReviewKindPerson || review.State != "approved" || review.Version != document.Version {
+		if !personReviewApproves(review, document.Version) {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+func personReviewApproves(review *model.ArtifactReview, version int) bool {
+	return review != nil && review.Kind == ReviewKindPerson && review.State == "approved" && review.Version == version
 }
 
 func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {

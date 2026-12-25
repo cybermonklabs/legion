@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
-			projectNamesDescription + limitedLinkMentionDescription + "state: resolved " +
-			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
+			projectNamesDescription + limitedLinkMentionDescription + exactEditAnswerDescription +
+			"state: resolved or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
 			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
@@ -69,6 +69,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
+			exactEditModeRefusal, exactEditSnapshotRefusal,
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),

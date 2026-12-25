@@ -91,8 +91,10 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+const withdrawableOpenAsk = openIssueAsk + ` and not (` + exactIssueAsk + `)`
+
+const closedIssueHoldingWithdrawableAsk = `i.closed_at is not null
+	and exists (select 1 from asks a where a.issue_key = i.key and ` + withdrawableOpenAsk + `)`
 
 const openIssueHoldingWithdrawnAsk = `i.closed_at is null
 	and exists (select 1 from asks a where a.issue_key = i.key and ` + restorableAsk + `)`
@@ -101,7 +103,7 @@ const issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
-			where ` + closedIssueHoldingOpenAsk + `
+			where ` + closedIssueHoldingWithdrawableAsk + `
 			union all
 			select i.key, 0 from issues i
 			where ` + openIssueHoldingWithdrawnAsk + `
@@ -121,15 +123,15 @@ const issueAskRepairCandidates = `
 `
 
 const issueAsksOwed = `
-	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
+	select (select count(*) from issues i where ` + closedIssueHoldingWithdrawableAsk + `),
 	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
 `
 
-func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
-	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
+func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithWithdrawable, openWithWithdrawn int, err error) {
+	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithWithdrawable, &openWithWithdrawn); err != nil {
 		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
 	}
-	return closedWithOpen, openWithWithdrawn, nil
+	return closedWithWithdrawable, openWithWithdrawn, nil
 }
 
 func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (IssueAskRepair, time.Time, []string, error) {
@@ -176,7 +178,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	var closed, owesSettlement bool
-	var open, withdrawn int
+	var withdrawable, withdrawn int
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
 		select closed_at is not null from issues where key = $1
 	`, []any{issueKey}, &closed); err != nil {
@@ -184,7 +186,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open'),
+			count(*) filter (where `+withdrawableOpenAsk+`),
 			count(*) filter (where `+restorableAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
@@ -192,13 +194,13 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
 		from asks a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
+	`, issueKey).Scan(&withdrawable, &withdrawn, &owesSettlement); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
 	var events []*model.Event
 	var restored []string
 	switch {
-	case closed && (open > 0 || owesSettlement):
+	case closed && (withdrawable > 0 || owesSettlement):
 		closer, found, err := latestIssueEventActor(ctx, tx, `
 			select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
 		`, issueKey)
@@ -207,10 +209,10 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		}
 		if !found {
 			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
-				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
+				"issue", issueKey, "open_asks", withdrawable, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
+		openAsks, withdrawing, err := s.readIssueAsksForWithdrawal(documentCtx, tx, issueKey, withdrawableOpenAsk)
 		if err != nil {
 			return repair, err
 		}

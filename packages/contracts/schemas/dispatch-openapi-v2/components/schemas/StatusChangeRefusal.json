@@ -15,6 +15,9 @@
     },
     "error": {
       "type": "string"
+    },
+    "exact_offer": {
+      "$ref": "#/components/schemas/ExactCloseGuard"
     }
   },
   "required": [

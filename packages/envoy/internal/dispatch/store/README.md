@@ -266,6 +266,12 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.
 
+**Exact-edit asks keep their choices across rollback.**
+Leave `DISPATCH_EXACT_EDIT_OFFERS` off until the running builds and the rollback target can all show and answer the stored preview.
+Keep the database fence installed and a compatible server available until each offer has been answered or explicitly retracted.
+An image rollback neither removes nor makes an unanswered offer editable.
+Ask reads include the exact preview and decision receipt. Event payloads retain their ordinary ask fields.
+
 **Exclude credential columns from the read-only database login before deployment.**
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.

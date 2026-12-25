@@ -350,6 +350,18 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
+		if held, ok := errors.AsType[*heldExactClose](err); ok {
+			next := r.nowFor(row.Kind).Add(retryDelay(row.Kind, row.Attempts))
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+					return err
+				}
+				return r.records.HoldExactClose(ctx, tx, row, held.wait, next, held.Error())
+			}); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+				r.log.Error("hold exact close", "row", row.ID, "issue", row.Issue, "error", err)
+			}
+			return
+		}
 		var leftAdmitted designGateReminderLeftAdmitted
 		if errors.As(err, &leftAdmitted) {
 			r.dropDesignGateReminder(ctx, row, leftAdmitted.generation)
@@ -531,6 +543,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	switch value := payload.(type) {
 	case record.StatusWrite:
 		refusal, _ := dispatch.PermanentRefusal(cause)
+		if value.ExactClose != nil && refusal.Code == dispatch.ExactCloseStale {
+			return r.finishRetiredClose(ctx, row, value, refusal.Message)
+		}
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		rule, err := ruleFor(value.Kind)
@@ -728,6 +743,24 @@ func (e *statusWriteFailure) Error() string { return e.err.Error() }
 
 func (e *statusWriteFailure) Unwrap() error { return e.err }
 
+type heldExactClose struct{ wait record.ExactCloseWait }
+
+func (e *heldExactClose) Error() string {
+	return fmt.Sprintf("the close waits on exact-edit ask %s", e.wait.Guard.AskID)
+}
+
+type exactCloseClient interface {
+	ExactCloseState(context.Context, dispatch.ExactCloseGuard) (string, error)
+	CloseAtExactBasis(context.Context, dispatch.Issue, dispatch.ExactCloseGuard) (dispatch.Issue, error)
+}
+
+func exactCloseObsolete(payload record.StatusWrite, message string) error {
+	return &statusWriteFailure{
+		err:   &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ExactCloseStale, Message: message},
+		wrote: statusWrites{reason: payload.ExactClose.ReasonPosted},
+	}
+}
+
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
 	if wrote.status {
@@ -736,15 +769,60 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and settling that is yours — ask a person with `dispatch ask` to set the status on the issue.",
 			payload.Status, payload.Status)
 	}
-	if payload.Reason != "" {
-		if wrote.reason {
-			told += " The reason the write posts beside the status is on the issue already, so no one need post it again."
-		} else {
-			told += fmt.Sprintf(" The reason the write posts beside the status is on no issue. It is %d characters and begins %q; post what a person still needs yourself.",
-				utf8.RuneCountInString(payload.Reason), refusedPreview(payload.Reason))
-		}
+	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: told + statusWriteReason(payload.Reason, wrote.reason)}
+}
+
+func statusWriteReason(reason string, posted bool) string {
+	if reason == "" {
+		return ""
 	}
-	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: told}
+	if posted {
+		return " The reason the write posts beside the status is on the issue already, so no one need post it again."
+	}
+	return fmt.Sprintf(" The reason the write posts beside the status is on no issue. It is %d characters and begins %q; post what a person still needs yourself.",
+		utf8.RuneCountInString(reason), refusedPreview(reason))
+}
+
+func (r *outbox) finishRetiredClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, cause string) error {
+	wait := payload.ExactClose
+	shown, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err != nil {
+		r.log.Warn("read the Dispatch status for a retired close", "issue", row.Issue, "error", storetext.FarSideError(err.Error()))
+		shown.Status = ""
+	}
+	ask := fmt.Sprintf("dispatch://%s/ask/%s", row.Issue, wait.Guard.AskID)
+	at := r.now().UTC()
+	follow := func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil {
+			return err
+		}
+		told := fmt.Sprintf("Legion retired its close of %s held by %s. %s.",
+			row.Issue, ask, strings.TrimSuffix(storetext.FarSideError(cause), "."))
+		if shown.Status == "" {
+			told += " Read the current status in Dispatch."
+		} else {
+			told += fmt.Sprintf(" Dispatch shows status %s.", shown.Status)
+		}
+		if recorded != nil {
+			told += fmt.Sprintf(" Legion records status %s.", recorded.Status)
+		}
+		told += " Reassess whether the issue should close."
+		if recorded != nil && recorded.Status == payload.Status && shown.Status != payload.Status {
+			told += " If the issue is open in Dispatch and should close, use `dispatch ask` to ask a person to close it."
+		}
+		notice := record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
+			Reason: told + statusWriteReason(payload.Reason, wait.ReasonPosted)}
+		next, err := record.NewOutboxRow(row.Issue, notice, at)
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, next)
+	}
+	told := func() {
+		r.log.Info("outbox close retired and architect notice queued", "row", row.ID, "issue", row.Issue, "ask", wait.Guard.AskID)
+	}
+	return r.endRefused(ctx, row, follow, told, false)
 }
 
 func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1152,6 +1230,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			"row", row.ID, "issue", row.Issue)
 		return nil
 	}
+	if payload.ExactClose != nil && payload.ExactClose.Superseded {
+		return exactCloseObsolete(payload, "The workflow superseded this close while it waited for an exact choice.")
+	}
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
@@ -1160,29 +1241,55 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return err
 	}
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
-	if err != nil || !proceed {
+	if err != nil {
 		return err
 	}
+	if !proceed {
+		if payload.ExactClose != nil {
+			return exactCloseObsolete(payload, "The issue was taken back into the workflow after the exact choice held the close.")
+		}
+		return nil
+	}
 	if statusMoved(payload, issue) {
+		if payload.ExactClose != nil {
+			return exactCloseObsolete(payload, "The issue moved to another status while the close waited for an exact choice.")
+		}
 		return r.finishUnwrittenReading(ctx, row, payload)
 	}
 	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
 		return err
 	}
 	var refused error
-	if payload.Reason != "" {
+	reasonPosted := false
+	if held := payload.ExactClose; held != nil {
+		reasonPosted = held.ReasonPosted
+		if held.ReasonRefused != nil {
+			refused = held.ReasonRefused
+		}
+	} else if payload.Reason != "" {
 		if err := r.message(ctx, row, record.MessagePost{Body: payload.Reason}); err != nil {
 			if _, permanent := dispatch.PermanentRefusal(err); !permanent {
 				return err
 			}
 			refused = err
 		}
+		reasonPosted = refused == nil
 		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
 	if err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
-		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}}
+		if guard, ok := dispatch.BlockedExactClose(err); ok && payload.Kind == record.CloseStatusRow && guard.Issue == row.Issue {
+			if held := payload.ExactClose; held != nil {
+				return &heldExactClose{wait: *held}
+			}
+			saved := record.ExactCloseWait{Guard: guard, ReasonPosted: reasonPosted}
+			if rejection, _ := dispatch.PermanentRefusal(refused); rejection != nil {
+				saved.ReasonRefused = &dispatch.Error{Status: rejection.Status, Code: rejection.Code, Message: storetext.FarSideError(rejection.Message)}
+			}
+			return &heldExactClose{wait: saved}
+		}
+		return &statusWriteFailure{err: err, wrote: statusWrites{reason: reasonPosted}}
 	}
 	if refused != nil {
 		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
@@ -1216,13 +1323,22 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 			return nil
 		}
 		if read.Status != payload.ObservedStatus {
+			if payload.ExactClose != nil {
+				return exactCloseObsolete(payload, "The issue moved to another status before Dispatch could commit the guarded close.")
+			}
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
 			return r.finishUnwrittenReading(ctx, row, payload)
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
-		if err != nil || !wanted {
+		if err != nil {
 			return err
+		}
+		if !wanted {
+			if payload.ExactClose != nil {
+				return exactCloseObsolete(payload, "The issue was taken back into the workflow before Dispatch could commit the guarded close.")
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
@@ -1261,7 +1377,47 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 }
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	var guarded exactCloseClient
+	if held := payload.ExactClose; held != nil {
+		var ok bool
+		guarded, ok = r.dispatch.(exactCloseClient)
+		if !ok {
+			return false, errors.New("the Dispatch client cannot verify a held exact close")
+		}
+		state, err := guarded.ExactCloseState(ctx, held.Guard)
+		if err != nil {
+			return false, fmt.Errorf("read the original basis for the close of %s: %w", row.Issue, err)
+		}
+		switch state {
+		case "ready":
+		case "waiting":
+			return false, &heldExactClose{wait: *held}
+		case "obsolete":
+			return false, exactCloseObsolete(payload, "The exact choice or the approval package changed while the close waited.")
+		default:
+			return false, fmt.Errorf("Dispatch did not return a close disposition for %s", held.Guard.AskID)
+		}
+		stillWanted, err := closeStands(ctx, r, row, payload)
+		if err != nil {
+			return false, err
+		}
+		if !stillWanted {
+			return false, exactCloseObsolete(payload, "The issue was taken back into the workflow before Dispatch could send the guarded close.")
+		}
+		var leased bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			leased, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+			return err
+		}); err != nil || !leased {
+			return false, err
+		}
+	}
 	err := r.ownWrite(ctx, row, read, payload.Status, dispatch.Unlanded, func() error {
+		if guarded != nil {
+			_, err := guarded.CloseAtExactBasis(ctx, read, payload.ExactClose.Guard)
+			return err
+		}
 		_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
 		return err
 	})
@@ -1540,11 +1696,14 @@ func (closeRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRo
 
 func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite) (bool, error) {
 	if payload.CloseGeneration == 0 {
-		return true, nil
+		return payload.ExactClose == nil, nil
 	}
 	issue, err := r.recordedIssue(ctx, row.Issue)
 	if err != nil {
 		return false, fmt.Errorf("judge the close queued for %s: %w", row.Issue, err)
+	}
+	if issue == nil && payload.ExactClose != nil {
+		return false, nil
 	}
 	if issue != nil && issue.Generation != payload.CloseGeneration {
 		r.log.Info("outbox close finished without writing: the issue was taken back into the workflow in a generation of its own",

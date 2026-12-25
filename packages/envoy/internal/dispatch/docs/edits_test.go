@@ -23,6 +23,81 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestExactRenderingPreservesTypedAttributesWithoutRequiringAnEmptyMap(t *testing.T) {
+	t.Parallel()
+	const base = "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n"
+	if err := CheckExactRendering(base, strings.Replace(base, "Ship together.", "Ship separately.", 1)); err != nil {
+		t.Errorf("a wording-only edit was rejected: %v", err)
+	}
+	if err := CheckExactRendering(base, strings.Replace(base, "#release", "#another", 1)); err == nil {
+		t.Error("an edit that changes the requirement ID was admitted")
+	}
+	const check = ":::check{#verify serves=\"dispatch://EX-1/spec#b-release\"}\nVerify the release.\n:::\n"
+	if err := CheckExactRendering(check, strings.Replace(check, "#b-release", "#b-other", 1)); err == nil {
+		t.Error("an edit that changes a check's requirement was admitted")
+	}
+}
+
+func TestExactRenderingKeepsASettledAsk(t *testing.T) {
+	t.Parallel()
+	const base = ":::requirement{#release}\nShip together.\n:::\n\n" +
+		":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\"}\n" +
+		"Which transport?\n\n- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n"
+	if err := CheckExactRendering(base, strings.Replace(base, "Ship together.", "Ship separately.", 1)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExactRenderingRefusesAskForgeries(t *testing.T) {
+	t.Parallel()
+	const plain = ":::ask{#decision urgency=\"high\" multiple=\"false\""
+	const body = "}\nWhich transport?\n\n- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n"
+	const holdsAnswer = ` state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z" selected="[&#x22;REST&#x22;]" answer="REST first."`
+	const requirement = ":::requirement{#release}\nShip together.\n:::\n\n"
+	base := requirement + plain + holdsAnswer + body
+	change := strings.Replace(base, "Ship together.", "Ship separately.", 1)
+	if err := CheckExactRendering(base, change); err != nil {
+		t.Errorf("unchanged answer attributes were refused: %v", err)
+	}
+	for _, tc := range []struct{ name, before, after string }{
+		{"state", `state="answered"`, `state="resolved"`},
+		{"answerer", `answered_by="alice"`, `answered_by="bob"`},
+		{"time", `answered_at="2026-09-12T13:20:00Z"`, `answered_at="2026-09-12T13:21:00Z"`},
+		{"selection", `selected="[&#x22;REST&#x22;]"`, `selected="[&#x22;gRPC&#x22;]"`},
+		{"response", `answer="REST first."`, `answer="gRPC first."`},
+		{"invalid", `answer="REST first."`, `answer="REST first." invalid="invented"`},
+		{"source ask", `answer="REST first."`, `answer="REST first." copied_from="00000000-0000-0000-0000-000000000000"`},
+		{"source document", `answer="REST first."`, `answer="REST first." copied_from_document="dispatch://EX-1/artifact/other"`},
+		{"all removed", holdsAnswer, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			forged := strings.Replace(change, tc.before, tc.after, 1)
+			if forged == change {
+				t.Fatal("the fixture did not change the ask")
+			}
+			if err := CheckExactRendering(base, forged); err == nil {
+				t.Fatal("the exact edit accepted a change to server-owned attributes")
+			}
+			tree, err := parseInput(forged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Replace(requirement, "Ship together.", "Ship separately.", 1) + plain + body
+			if stored, err := renderTree(tree); err != nil || stored != want {
+				t.Fatalf("ordinary upload read back %q (%v), want %q", stored, err, want)
+			}
+		})
+	}
+}
+
+func TestExactRenderingRefusesRewordingAnAsk(t *testing.T) {
+	t.Parallel()
+	if err := CheckExactRendering(askFixture, strings.Replace(askFixture, "Which transport?", "Which protocol?", 1)); err == nil {
+		t.Fatal("the exact edit accepted a change to the ask's wording")
+	}
+}
+
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

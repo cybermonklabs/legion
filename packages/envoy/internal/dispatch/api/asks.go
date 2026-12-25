@@ -202,6 +202,10 @@ func (s *server) openAsk(
 	if !ok {
 		return model.Ask{}, nil, nil, false
 	}
+	exact := strings.TrimSpace(input.Kind) == exactEditOfferKind
+	if exact {
+		input.Kind = "question"
+	}
 	kind, err := normalizeAskKind(input.Kind)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -230,6 +234,10 @@ func (s *server) openAsk(
 	multiple := false
 	if input.Multiple != nil {
 		multiple = *input.Multiple
+	}
+	if err := s.validateExactOffer(owner, input, exact, multiple); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	urgency, err := normalizeAskUrgency(input.Urgency)
 	if err != nil {
@@ -273,6 +281,32 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	rowID := ask.ID
+	if exact {
+		approver, err := s.prepareExactOffer(documentCtx, tx, ledger, *owner.IssueKey, deref(issueSpec), input.Options)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		if askedOf != nil && *askedOf != approver {
+			writeError(w, r, apicode.InvalidAsk, "an exact-edit ask must be addressed to the standing approver")
+			return model.Ask{}, nil, nil, false
+		}
+		if askedOf == nil {
+			approver, err = allowedProjectLogin(r.Context(), tx, approver, func() (string, error) {
+				project, _, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, nil)
+				return project, err
+			})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			askedOf = &approver
+		}
+		if err := queueExactAskPermit(ledger, "offer", rowID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+	}
 	var waitingOnPerson string
 	if readBack == nil {
 		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
@@ -287,7 +321,11 @@ func (s *server) openAsk(
 			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
+	var anchorVersion *model.AskExactDocument
+	if exact {
+		anchorVersion = &exactEditOf(input.Options).Base[0]
+	}
+	anchor, artifactName, snapshot, err := s.resolveAnchorAtVersion(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor, anchorVersion)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -465,6 +503,10 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if input.Options != nil {
 		options := make([]model.AskOption, len(*input.Options))
 		for index, option := range *input.Options {
+			if option.ExactEdit != nil {
+				writeError(w, r, apicode.InvalidAsk, "exact edits can be offered only when opening a new exact-edit ask")
+				return model.Ask{}, false
+			}
 			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
 		}
 		input.Options = &options
@@ -619,6 +661,9 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 }
 
 func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit, deleteCount *int64) (model.Ask, model.AskEditPrevious, *model.Event, error) {
+	if exactEditOf(ask.Options) != nil {
+		return model.Ask{}, model.AskEditPrevious{}, nil, errorf(apicode.AskKindFixed, "an exact-edit ask cannot be edited; retract it before offering a different choice")
+	}
 	previous := model.NewAskEditPrevious(ask)
 	ask = wording.applyTo(ask)
 	if ask.BlockID != nil {
@@ -1043,7 +1088,7 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	}
 	for index := range rows {
 		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		thread.Answers = askAnswerReads(withExactAnswerReceipt(answers[rows[index].ID], rows[index].Ask.Answer), reader)
 		rows[index].Thread = &thread
 	}
 	return nil
@@ -1074,6 +1119,7 @@ func parseAskListThread(r *http.Request) (bool, error) {
 type askRead struct {
 	Ask shapedAsk `json:"ask"`
 	askThread
+	ExactClose *exactCloseRead `json:"exact_close,omitempty"`
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
@@ -1136,7 +1182,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
 		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
+		Answers:   askAnswerReads(withExactAnswerReceipt(answers, ask.Answer), reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
@@ -1145,6 +1191,13 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if !atCut && r.URL.Query().Get("close_basis") == "true" {
+		read.ExactClose, err = s.readExactClose(r.Context(), ask)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

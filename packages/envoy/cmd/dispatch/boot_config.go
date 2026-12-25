@@ -36,6 +36,7 @@ type bootConfig struct {
 	NewIssueLabel                 string
 	NewIssueSession               string
 	SpecRoots                     string
+	ExactEditOffers               bool
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource

@@ -53,6 +53,7 @@ export function askSummary(
             ? ["- none"]
             : (options ?? []).flatMap((option) => [
                 `- ${optionText(option)}${option.id === undefined ? "" : ` (${partRef(option.id)})`}`,
+                ...exactEditLines(option),
                 ...partReferenceLines(parts.at, option.id),
               ])),
         ];
@@ -60,6 +61,9 @@ export function askSummary(
     `Question: ${orLeftOut(question, asOf)}`,
     ...anchorLines(ask),
     ...optionLines,
+    ...(ask.state === "open" && options?.some((option) => option.exact_edit !== undefined)
+      ? ["Exact edit version: pass --exact-edit-version 1 after reading the edit."]
+      : []),
     `State: ${ask.state}`,
     ...(ask.edited_at == null ? [] : [`Edited: ${ask.edited_at}`]),
     `Ask id: ${ask.id}`,
@@ -70,6 +74,7 @@ export function askSummary(
           `- By: ${actorActText(answer.user, answer.act)}`,
           `- Selected: ${(answer.selected ?? []).length === 0 ? "none" : (answer.selected ?? []).join(", ")}`,
           ...(answer.text === null ? [] : [`- Text: ${answer.text}`]),
+          ...exactEditDecisionLines(answer),
           ...(answer.id === undefined ? [] : [`- Reference: ${partRef(answer.id)}`]),
           ...partReferenceLines(parts.at, answer.id),
         ]),
@@ -100,6 +105,50 @@ export function askSummary(
 
 export function optionText(option: Pick<AskOption, "label" | "description">): string {
   return `${option.label}${option.description ? ` — ${option.description}` : ""}`;
+}
+
+function exactEditLines(option: NonNullable<AskWithTrees["options"]>[number]): string[] {
+  const edit = option.exact_edit;
+  if (edit === undefined) return [];
+  return [
+    `  Approved base: ${exactEditVersions(edit.base)}`,
+    `  Result: ${exactEditVersions(edit.result)}`,
+    ...(edit.replacements ?? []).flatMap(({ block_id, before, after }) => [
+      `  ${block_id}:`,
+      `    Before: ${JSON.stringify(before)}`,
+      `    After: ${JSON.stringify(after)}`,
+    ]),
+    ...(edit.affected_requirements ?? []).map(
+      ({ artifact_id, block_id, text }) =>
+        `  Requirement ${artifact_id}#${block_id}: ${JSON.stringify(text)}`
+    ),
+    ...(edit.affected_checks ?? []).map(
+      ({ artifact_id, block_id, text }) =>
+        `  Check ${artifact_id}#${block_id}: ${JSON.stringify(text)}`
+    ),
+  ];
+}
+
+function exactEditVersions(
+  snapshots:
+    | readonly { readonly artifact_id: string; readonly version: number }[]
+    | null
+    | undefined
+): string {
+  return (snapshots ?? [])
+    .map(({ artifact_id, version }) => `${artifact_id}@v${version}`)
+    .join(", ");
+}
+
+export function exactEditDecisionLines(answer: NonNullable<AskWithTrees["answer"]>): string[] {
+  const receipt = answer.exact_edit;
+  if (receipt === undefined) return [];
+  return [
+    `Exact edit: ${receipt.reason}`,
+    `Approval authority: ${receipt.approver}`,
+    `Approved base: ${exactEditVersions(receipt.base)}`,
+    `Result: ${exactEditVersions(receipt.result)}`,
+  ];
 }
 
 function askPartEdges(

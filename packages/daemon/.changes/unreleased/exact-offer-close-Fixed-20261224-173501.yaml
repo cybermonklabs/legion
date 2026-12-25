@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon keeps a queued close that an open exact-edit choice blocks. It resumes after a retraction or no-change answer when the original close and approval still stand. If the choice changes the approved package or the workflow supersedes the close, the daemon retires the close and tells the architect.
+time: 2026-12-24T17:35:01Z
+custom:
+  Issue: exact-ask-edits

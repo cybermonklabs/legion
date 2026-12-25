@@ -19,6 +19,7 @@ go_library(
         "ask_authors.go",
         "ask_block_text.go",
         "ask_blocks.go",
+        "ask_exact_edit.go",
         "ask_inline_code.go",
         "ask_lifecycle.go",
         "ask_option_keep.go",

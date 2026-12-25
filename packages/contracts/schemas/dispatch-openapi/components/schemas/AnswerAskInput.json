@@ -10,6 +10,9 @@
         }
       ]
     },
+    "exact_edit_version": {
+      "type": "integer"
+    },
     "expected_answer_at": {
       "anyOf": [
         {

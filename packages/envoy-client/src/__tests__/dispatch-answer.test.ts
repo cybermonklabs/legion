@@ -65,7 +65,7 @@ const server = Bun.serve({
           { status: refusal.status }
         );
       }
-      const sent = body as { selected: string[]; text: string | null };
+      const sent = body as { selected: string[]; text: string | null; exact_edit_version?: number };
       return Response.json({
         ...ask,
         state: "answered",
@@ -75,8 +75,23 @@ const server = Bun.serve({
           text: sent.text,
           at: "2026-12-03T04:00:00Z",
           act: { session: "ses-1" },
+          ...(sent.exact_edit_version === undefined
+            ? {}
+            : {
+                exact_edit: {
+                  option: "Ship",
+                  approver: PERSON,
+                  reason: "Applied only the selected wording.",
+                  approval_reviews: ["base-review"],
+                  base: exactOptions[0]?.exact_edit?.base,
+                  result: exactOptions[0]?.exact_edit?.result,
+                },
+              }),
         },
       });
+    }
+    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+      return Response.json(ask, { status: 201 });
     }
     if (pathname === "/api/v1/artifacts/artifact-notes" && request.method === "GET") {
       return Response.json({
@@ -142,7 +157,83 @@ function posted(): { readonly path: string; readonly body: unknown }[] {
 
 const ANSWER = ["answer", "--ask", ASK_ID, "--option", "Ship", "--edited-at", "null"];
 
+const exactOptions = [
+  {
+    label: "Ship",
+    exact_edit: {
+      replacements: [{ block_id: "r-release", before: "Do not deploy.", after: "Deploy Friday." }],
+      base: [{ artifact_id: "spec-doc", version: 2, content_sha256: "a".repeat(64) }],
+      result: [{ artifact_id: "spec-doc", version: 3, content_sha256: "b".repeat(64) }],
+      affected_requirements: [
+        { artifact_id: "spec-doc", block_id: "r-release", text: "Do not deploy." },
+      ],
+      affected_checks: [
+        { artifact_id: "spec-doc", block_id: "c-release", text: "Set the deployment day." },
+        { artifact_id: "checks-doc", block_id: "c-release", text: "Record the deploy." },
+      ],
+    },
+  },
+  { label: "Hold" },
+];
+
+test("dispatch ask labels an exact offer so an older server cannot treat it as a plain ask", async () => {
+  ask = question({ options: exactOptions });
+  const { replacements } = exactOptions[0]?.exact_edit ?? { replacements: [] };
+  await run([
+    "ask",
+    "--issue",
+    "DSP-1",
+    "--question",
+    "Change the deployment day?",
+    "--options-json",
+    JSON.stringify([{ label: "Ship", exact_edit: { replacements } }, { label: "Hold" }]),
+  ]);
+  expect(posted()).toEqual([
+    {
+      path: "/api/v1/issues/DSP-1/asks",
+      body: expect.objectContaining({
+        kind: "exact_edit",
+        options: [
+          {
+            label: "Ship",
+            exact_edit: {
+              replacements: [
+                { block_id: "r-release", before: "Do not deploy.", after: "Deploy Friday." },
+              ],
+            },
+          },
+          { label: "Hold" },
+        ],
+      }),
+    },
+  ]);
+});
+
 describe("dispatch answer", () => {
+  test("explicit exact consent never answers a plain option from an older reader", async () => {
+    const reply = await run([...ANSWER, "--exact-edit-version", "1"]);
+    expect(reply.code).not.toBe(0);
+    expect(posted()).toHaveLength(0);
+  });
+
+  test("an exact choice is not sent unless the caller confirms the displayed edit", async () => {
+    ask = question({ options: exactOptions });
+    const plain = await run(ANSWER);
+    expect(plain.code).not.toBe(0);
+    expect(posted()).toHaveLength(0);
+
+    const exact = await run([...ANSWER, "--exact-edit-version", "1"]);
+    expect(exact.code).toBe(0);
+    expect(exact.stdout).toContain("Applied only the selected wording.");
+    expect(exact.stdout).toContain("spec-doc@v3");
+    expect(posted()).toEqual([
+      {
+        path: `/api/v1/asks/${ASK_ID}/answer`,
+        body: expect.objectContaining({ selected: ["Ship"], exact_edit_version: 1 }),
+      },
+    ]);
+  });
+
   test("an answer reads the ask, sends the options, the text, the edited_at given and the session actor, and prints what Dispatch recorded", async () => {
     ask = question({ edited_at: EDITED });
     const { code, stdout, stderr } = await run([
@@ -334,6 +425,24 @@ describe("dispatch answer", () => {
 });
 
 describe("dispatch read of an ask", () => {
+  test("prints the exact replacement and identifies same-named checks by their artifact", () => {
+    const summary = askSummary(
+      { ask: question({ options: exactOptions }), replies: [], answers: [] } as never,
+      `dispatch://DSP-1/ask/${ASK_ID}`,
+      [],
+      "no references",
+      "no references"
+    );
+    expect(summary).toContain("Do not deploy.");
+    expect(summary).toContain("Deploy Friday.");
+    expect(summary.split("\n").filter((line) => /^ {2}(Requirement|Check) /.test(line))).toEqual([
+      '  Requirement spec-doc#r-release: "Do not deploy."',
+      '  Check spec-doc#c-release: "Set the deployment day."',
+      '  Check checks-doc#c-release: "Record the deploy."',
+    ]);
+    expect(summary).toContain("--exact-edit-version");
+  });
+
   test("prints the Edited: line an edited ask carries, and none for an ask nobody edited", () => {
     const read = (edited_at: string | null) =>
       askSummary(

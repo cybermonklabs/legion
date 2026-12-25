@@ -56,7 +56,8 @@ The facts the decision rests on, then the question, in one or more paragraphs.
 ```
 
 For a question with no relevant document, use a standalone ask.
-Use `dispatch ask` and repeat `--option 'Label: consequence'` for each real choice, for example `--option 'Keep: no downtime' --option 'Replace: one restart'`. Do not list the choices in the question instead of setting options.
+Use `dispatch ask` and repeat `--option 'Label: consequence'` for each ordinary choice, for example `--option 'Keep: no downtime' --option 'Replace: one restart'`, rather than listing the choices in the question.
+To offer an exact change to an approved spec, use an issue ask with `--options-json` and `exact_edit.replacements` where the deployment enables exact edits, with no `exact_edit` on a no-change option.
 An answered ask stays fixed. A new decision needs a new ask.
 Read the command's help for editing, approval and reply operations.
 
@@ -65,4 +66,4 @@ Without one, it reaches the issue's assignee, then the project's default assigne
 A project document with no issue uses that project default.
 A person's name in prose does not retarget the ask.
 Read the write's answer to confirm the person it waits on.
-When an answer's text and selected option disagree, follow the text.
+When the answer text conflicts with the selected option, follow the text for an ordinary question or clarify the selection before changing the spec if the question offers exact edits.
