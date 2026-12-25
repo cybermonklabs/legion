@@ -7,6 +7,7 @@ legion=/opt/legion/bin/legion
 
 push=0
 commit=0
+sub=
 value=0
 ahead=0
 for arg; do
@@ -19,18 +20,33 @@ for arg; do
       --exec-path=*) ;;
       --exec-path*) break ;;
       -*) ;;
-      push | send-pack) push=1; break ;;
+      push | send-pack) push=1; sub=$arg; break ;;
       commit) commit=1; break ;;
-      *) break ;;
+      *) sub=$arg; break ;;
     esac
   fi
   ahead=$((ahead + 1))
 done
 
+# A git that talks to a remote and whose standard error no one reads, /dev/null or a file, runs
+# under legion git --watch, which records each HTTP 429 GitHub answers it in git's own words. A git
+# whose standard error a person or a tool reads shows those words there itself.
+watch=0
+case "$sub" in
+  fetch | pull | push | send-pack | clone | ls-remote)
+    if [ -f /proc/self/fd/2 ] || [ /proc/self/fd/2 -ef /dev/null ]; then
+      watch=1
+    fi
+    ;;
+esac
+
 if [ "$commit" -eq 1 ]; then
   exec "$legion" git --real "$real" -- "$@"
 fi
 if [ "$push" -eq 0 ]; then
+  if [ "$watch" -eq 1 ]; then
+    exec "$legion" git --watch "$real" -- "$@"
+  fi
   exec "$real" "$@"
 fi
 
@@ -59,6 +75,9 @@ done
 
 if [ "$receivepack" -eq 1 ]; then
   export LEGION_PUSH_NAMES_RECEIVE_PACK=1
+fi
+if [ "$watch" -eq 1 ]; then
+  exec "$legion" git --watch "$real" -- "$@"
 fi
 if [ -n "${LEGION_POD_GIT_INCLUDES-}" ]; then
   exec "$legion" git --real "$real" -- "$@"

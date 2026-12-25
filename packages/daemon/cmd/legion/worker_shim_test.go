@@ -608,6 +608,49 @@ exit 9
 	}
 }
 
+// A role's shim keeps the receipts input role-init gave it out of the agent it starts: no
+// descriptor, and no variable naming one.
+func TestWorkerShimKeepsItsReceiptsInputOutOfTheAgent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	daemon := acknowledgeHello(ln)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	record := filepath.Join(dir, "agent")
+	agent := `{ ls "/proc/$$/fd"; echo "${` + shimwire.ReceiptsFDVariable + `-unset}"; } >"$1" 2>&1`
+	command := exec.Command(legionCopy(t), "worker-shim", "--connect", "unix://"+socket, "--boot-token-file", token, "--", "sh", "-c", agent, "sh", record)
+	command.Env = append(os.Environ(), testMainEnv+"=1", shimwire.ReceiptsFDVariable+"=3")
+	command.ExtraFiles = []*os.File{write}
+	var printed bytes.Buffer
+	command.Stdout, command.Stderr = &printed, &printed
+	command.WaitDelay = testwait.Remaining(t)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = write.Close()
+	testwait.Returns(t, "the shim to end", func() { _ = command.Wait() })
+	if err := <-daemon; err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	got := strings.Fields(readRecord(t, record))
+	if len(got) < 2 || got[len(got)-1] != "unset" || slices.Contains(got[:len(got)-1], "3") {
+		t.Fatalf("the agent recorded %q; want no descriptor 3 and no %s in the agent; the shim printed:\n%s", got, shimwire.ReceiptsFDVariable, printed.String())
+	}
+}
+
 //nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 	dir := t.TempDir()

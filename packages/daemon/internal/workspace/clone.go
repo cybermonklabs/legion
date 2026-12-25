@@ -32,8 +32,11 @@ func init() {
 
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
-const provisioningHelper = `#!/bin/sh
+var provisioningHelper = `#!/bin/sh
 [ "$1" = get ] || exit 0
+if [ "${` + GitCredentialMarkVariable + `-}" = 1 ] && [ -p /dev/stderr ]; then
+  echo '` + GitCredentialMark("", ProvisioningCredential, "github.com", "") + `' >&2
+fi
 printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")"
 `
 

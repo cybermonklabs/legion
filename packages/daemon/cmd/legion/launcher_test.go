@@ -281,7 +281,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 				},
-				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
+				Role: "tester", Generation: 7, StatusFD: 3, ReceiptsFD: 4, MicroVM: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
 			}
 			if microVM {

@@ -196,7 +196,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 			os.Exit(2)
 		}
 	}
-	err := roleWorkspace(context.Background())
+	err := roleWorkspace(context.Background(), nil)
 	fmt.Println("helper role-init:", err)
 	if plan.Plain {
 		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),

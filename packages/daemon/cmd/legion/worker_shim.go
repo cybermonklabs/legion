@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -83,12 +86,23 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 		return 1
 	}
 	cfg.Log = redact.Writer(stdout)
+	cfg.Env = keepReceiptsInput(cfg.Env)
 	code, err := shim.Run(ctx, cfg)
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
 	}
 	return code
+}
+
+// keepReceiptsInput keeps the receipts input role-init gave this shim open for the shim's life,
+// where `legion gh` and a watched git open it, and out of every process the shim starts, which
+// would otherwise inherit it and could hold its reader open after the role ends.
+func keepReceiptsInput(env []string) []string {
+	if fd, err := strconv.Atoi(os.Getenv(shimwire.ReceiptsFDVariable)); err == nil && fd > 2 {
+		syscall.CloseOnExec(fd)
+	}
+	return slices.DeleteFunc(env, func(pair string) bool { return strings.HasPrefix(pair, shimwire.ReceiptsFDVariable+"=") })
 }
 
 func podSafeEnvironment(environ []string) ([]string, error) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -879,6 +880,51 @@ func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 		"launcher: reap orphans: list role namespace processes: permission denied\n"
 	if got := out.String(); got != want {
 		t.Fatalf("the container's log is\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The same JSON bytes count as a receipt from the role's receipts input alone: on the role's
+// standard error they are one more line the role printed.
+func TestOnlyTheReceiptsInputReachesTheContainersLogAsAWholeJSONLine(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("role-init runs on Linux alone")
+	}
+	const (
+		refusal  = `{"msg":"github_quota_refusal","source":"git","installation":"101","resource":"git","status":429,"observed_timestamp_seconds":1798150151,"class":"git_transport","owner":"acme","repository":"widgets"}` + "\n"
+		calls    = `{"msg":"legion_gh_calls","role":"tester","rest":1}` + "\n"
+		broken   = `{"msg":"github_quota_refusal","class":` + "\n"
+		embedded = `bash: {"msg":"github_quota_refusal"}` + "\n"
+	)
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, cfg: Config{RolesDir: t.TempDir()}}
+	process, err := m.command(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/true"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = process.status.Close()
+		_ = process.write.Close()
+	})
+	if process.receipts == nil || len(process.cmd.ExtraFiles) != 2 || process.cmd.ExtraFiles[1] != process.receipts.write {
+		t.Fatalf("role-init's extra files are %v, want its status pipe and then the role's receipts input", process.cmd.ExtraFiles)
+	}
+	if at := slices.Index(process.cmd.Args, "--receipts-fd"); at < 0 || at+1 >= len(process.cmd.Args) || process.cmd.Args[at+1] != strconv.Itoa(roleReceiptsFD) {
+		t.Fatalf("role-init's command %q names no --receipts-fd %d", process.cmd.Args, roleReceiptsFD)
+	}
+	_, stderr := m.log.writers("tester")
+	for _, line := range []string{refusal, calls, broken, embedded} {
+		for chunk := range slices.Chunk([]byte(line), 7) {
+			_, _ = stderr.Write(chunk)
+			_, _ = process.receipts.write.Write(chunk)
+		}
+	}
+	_ = process.receipts.write.Close()
+	process.receipts.copy()
+	role := "tester: " + refusal + "tester: " + calls + "tester: " + broken + "tester: " + embedded
+	receipts := refusal + calls + "tester: " + broken + "tester: " + embedded
+	if got := out.String(); got != role+receipts {
+		t.Fatalf("the container's log is\n%q\nwant the role's standard error as\n%q\nthen its receipts input as\n%q", got, role, receipts)
 	}
 }
 

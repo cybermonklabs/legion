@@ -998,7 +998,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			MicroVM: m.cfg.MicroVM,
+			MicroVM: m.cfg.MicroVM, Receipts: m.log.receipts(m.role),
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err
@@ -1164,6 +1164,16 @@ func (l *roleLog) writers(role string) (stdout, stderr io.Writer) {
 	return stdout, stderr
 }
 
+// receipts is the writer of a role's receipts input. A whole JSON object line from it reaches the
+// container's log as it is, an entry whose fields a log metric reads; the role's own standard error
+// never does, so a line a role prints is never counted as a receipt.
+func (l *roleLog) receipts(role string) io.Writer {
+	if l.stderr == nil {
+		return nil
+	}
+	return &prefixWriter{log: l, out: l.stderr, prefix: role + ": ", receipts: true}
+}
+
 func (l *roleLog) linef(format string, args ...any) {
 	if l.stderr == nil {
 		return
@@ -1176,11 +1186,12 @@ func (l *roleLog) linef(format string, args ...any) {
 const maxLogLine = 64 * 1024
 
 type prefixWriter struct {
-	log     *roleLog
-	out     io.Writer
-	prefix  string
-	partial []byte
-	line    []byte
+	log      *roleLog
+	out      io.Writer
+	prefix   string
+	receipts bool
+	partial  []byte
+	line     []byte
 }
 
 func (w *prefixWriter) Write(p []byte) (int, error) {
@@ -1208,6 +1219,10 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 }
 
 func (w *prefixWriter) emit(line []byte, cut bool) {
+	if w.receipts && !cut && bytes.HasPrefix(line, []byte("{")) && json.Valid(line) {
+		_, _ = w.out.Write(line)
+		return
+	}
 	w.line = append(append(w.line[:0], w.prefix...), line...)
 	if cut {
 		w.line = append(w.line, '\n')

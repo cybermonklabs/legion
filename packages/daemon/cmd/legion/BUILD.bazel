@@ -148,6 +148,7 @@ go_test(
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
+        "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
         "//packages/daemon/cmd/legiond:legiond_plugin_fixture",  # keep

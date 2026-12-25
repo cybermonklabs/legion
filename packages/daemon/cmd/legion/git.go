@@ -13,6 +13,7 @@ import (
 )
 
 const gitUsage = `usage: legion git --real <git> -- <git argument>…
+       legion git --watch <git> -- <git argument>…
        legion git --after <directory> -- <git argument>…
 
 A git wrapper runs this command, never a person. It runs a git with the arguments after --.
@@ -23,6 +24,9 @@ the caller asks git for an isolated configuration: GIT_CONFIG_NOSYSTEM set to a 
 as true, or GIT_CONFIG_GLOBAL=/dev/null.
 
   --real <git>         run <git>, the real git (the pod's form: /usr/bin/git)
+  --watch <git>        run <git> as --real does, reading its standard error for the HTTP 429s
+                       GitHub answers it (the pod's form for a git that talks to a remote and
+                       whose standard error is /dev/null or a file)
   --after <directory>  run the next git on PATH after <directory>, the wrapper's own directory
                        (the form of the git first on a tmux pane's PATH)
 `
@@ -30,6 +34,10 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
 func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
+	watched := len(args) > 0 && args[0] == "--watch"
+	if watched {
+		args = append([]string{"--real"}, args[1:]...)
+	}
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
 	}
@@ -45,6 +53,9 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "legion git: %v\n", err)
 				return 2
 			}
+		}
+		if !commit && watched {
+			return runWatchedGit(args[1], gitArgs, env, stderr)
 		}
 		if !commit {
 			return execWrapped("legion git", args[1], gitArgs, env, nil, stderr)

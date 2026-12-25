@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -46,9 +47,9 @@ else
   set -- gh "$@"
 fi
 if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
-  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1)
+  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1 3>&-)
 else
-  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
+  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR" 3>&-)
 fi
 status=$?
 exit $status
@@ -58,7 +59,14 @@ type ghShimRun struct {
 	code           int
 	stdout, stderr string
 	log            *testlog.Buffer
+	// shimErr is the stand-in shim's own standard error where testShimReceiptsApartEnv kept it
+	// apart from the receipts input log reads.
+	shimErr *testlog.Buffer
 }
+
+// testShimReceiptsApartEnv, set to 1 in ghShim's env, gives the stand-in shim a standard error of
+// its own; else its standard error and its receipts input are one pipe, the container's log.
+const testShimReceiptsApartEnv = "LEGION_TEST_SHIM_RECEIPTS_APART"
 
 func (r ghShimRun) lines(t *testing.T) []map[string]any {
 	t.Helper()
@@ -97,13 +105,31 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 	shim := exec.CommandContext(shimEnd, "/bin/sh", append([]string{"worker-shim"}, args...)...)
 	shim.Dir = shimDir
 	shim.Env = append(legion.Env, "LEGION_TEST_SHIM_DIR="+dir, "LEGION_TEST_SHIM_LEGION="+legion.Path,
-		"LEGION_TEST_SHIM_OUT="+out, "LEGION_TEST_SHIM_ERR="+callerErr)
+		"LEGION_TEST_SHIM_OUT="+out, "LEGION_TEST_SHIM_ERR="+callerErr, shimwire.ReceiptsFDVariable+"=3")
 	shim.Stdin = strings.NewReader(stdin)
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim.Stderr = write
+	shim.ExtraFiles = []*os.File{write}
+	var shimErr *testlog.Buffer
+	errCopied := make(chan struct{})
+	if env[testShimReceiptsApartEnv] == "1" {
+		errRead, errWrite, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim.Stderr, shimErr = errWrite, &testlog.Buffer{}
+		defer errWrite.Close()
+		go func() {
+			defer close(errCopied)
+			_, _ = io.Copy(shimErr, errRead)
+			_ = errRead.Close()
+		}()
+	} else {
+		close(errCopied)
+	}
 	if err := shim.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +156,8 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 			t.Fatalf("the stand-in shim: %v", err)
 		}
 		testwait.Receive(t, "the end of the container's log", copied)
-		run := ghShimRun{code: code, stdout: readRecord(t, out), log: log}
+		testwait.Receive(t, "the end of the stand-in shim's standard error", errCopied)
+		run := ghShimRun{code: code, stdout: readRecord(t, out), log: log, shimErr: shimErr}
 		if readErr {
 			run.stderr = readRecord(t, callerErr)
 		}
@@ -322,6 +349,23 @@ func wantStandInCounts(t *testing.T, line map[string]any) {
 		}
 	}
 	wantRouteCounts(t, line, map[string]ghRouteCounts{"pulls/*": {Charged: 1}, "actions/runs/*/jobs": {Charged: 1}})
+}
+
+// legion gh writes its lines to the receipts input of the shim above it, which the launcher keeps
+// apart from the role's standard error: none of them on the shim's standard error.
+func TestLegionGhWritesItsLinesToTheShimsReceiptsInputAlone(t *testing.T) {
+	t.Parallel()
+	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env[testShimReceiptsApartEnv] = "1"
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	run := wait()
+	if run.code != 7 {
+		t.Fatalf("legion gh = exit %d, stderr %q; want gh's 7", run.code, run.stderr)
+	}
+	ghOneCallLine(t, run)
+	if said := run.shimErr.String(); strings.Contains(said, `"msg":`) {
+		t.Errorf("the shim's standard error holds %q, want none of legion gh's lines", said)
+	}
 }
 
 func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {

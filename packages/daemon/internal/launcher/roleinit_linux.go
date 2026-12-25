@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -61,10 +62,15 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
 	syscall.CloseOnExec(cfg.StatusFD)
+	var receipts *os.File
+	if cfg.ReceiptsFD != 0 {
+		syscall.CloseOnExec(cfg.ReceiptsFD)
+		receipts = os.NewFile(uintptr(cfg.ReceiptsFD), "receipts")
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
-	if err := roleWorkspace(stop); err != nil {
+	if err := roleWorkspace(stop, receipts); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
 	if cfg.RoleCover.AdminDir != "" {
@@ -72,13 +78,13 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 		}
 	}
-	if err := runRoleShim(stop, cfg, exits); err != nil {
+	if err := runRoleShim(stop, cfg, exits, receipts); err != nil {
 		return endFailedSetup(cfg, err)
 	}
 	return nil
 }
 
-func roleWorkspace(ctx context.Context) error {
+func roleWorkspace(ctx context.Context, receipts *os.File) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
@@ -88,7 +94,7 @@ func roleWorkspace(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := prepareReviewObjects(ctx, dir); err != nil {
+	if err := prepareReviewObjects(ctx, dir, receipts); err != nil {
 		return err
 	}
 	if err := os.Chdir(dir); err != nil {
@@ -97,7 +103,7 @@ func roleWorkspace(ctx context.Context) error {
 	return nil
 }
 
-func prepareReviewObjects(ctx context.Context, dir string) error {
+func prepareReviewObjects(ctx context.Context, dir string, receipts *os.File) error {
 	head := os.Getenv(workspace.ReviewHeadEnv)
 	if head == "" {
 		return nil
@@ -106,7 +112,11 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	if git == "" {
 		return errors.New("review requires a compiled Git executable")
 	}
-	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
+	var refusals io.Writer
+	if receipts != nil {
+		refusals = receipts
+	}
+	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0), refusals)
 	base := os.Getenv(workspace.ReviewBaseEnv)
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
@@ -482,10 +492,14 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	}
 }
 
-func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
+func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal, receipts *os.File) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
+	if receipts != nil {
+		cmd.ExtraFiles = []*os.File{receipts}
+		cmd.Env = append(cmd.Env, shimwire.ReceiptsFDVariable+"=3")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))

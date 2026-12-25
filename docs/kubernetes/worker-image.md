@@ -68,7 +68,7 @@ It carries:
 
 - Legion's wrappers of those two and their pre-push hook, which make a pod's own pushes pass Legion's leak guard before a byte reaches a remote, all but a push that can only write to a local path (the next item):
   `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH`, and `/opt/legion/githooks/pre-push`, root's hook in a root-owned directory no role can write (`packages/daemon/docker/git`, `docker/jj` and `docker/githooks/pre-push`).
-  The git wrapper changes two commands, a commit and a push, and runs every other one unchanged.
+  The git wrapper changes two commands, a commit and a push, and hands a third kind on: a `fetch`, `pull`, `push`, `send-pack`, `clone` or `ls-remote` whose standard error is `/dev/null` or a regular file goes to `legion git --watch /usr/bin/git`, which runs the real git as its child, copies its standard error to the caller's and records each HTTP 429 GitHub answers it on the role's receipts input (`docs/deployment.md`). It runs every other command unchanged.
   A commit goes to `legion git --real /usr/bin/git`, which adds the commit's `Omp-Session` and `Legion-Role` trailers and then runs the real git.
   It adds each line only when its value is valid, and only when git alone would accept the commit's message and the two lines change nothing else.
   It adds none when the caller asks git for an isolated configuration, as hermetic tests do: `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
