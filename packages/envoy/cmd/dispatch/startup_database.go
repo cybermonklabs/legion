@@ -250,6 +250,14 @@ func explainMigrateError(err error) error {
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
+				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
+				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
+				"release; not something retrying the migration fixes)",
+			err,
+		)
 	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
 		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(

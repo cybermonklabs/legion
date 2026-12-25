@@ -64,6 +64,7 @@ go_test(
         "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
+        "read_role_histories_test.go",
         "sent_test.go",
         "storetest_test.go",
     ],

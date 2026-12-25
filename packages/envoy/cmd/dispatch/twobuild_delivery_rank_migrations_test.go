@@ -26,6 +26,8 @@ var deliveryRankForwardFiles = []string{
 	"migrations/20261208135834_merge_window_stack_lending.up.sql",
 }
 
+const readRoleColumnsFile = "migrations/20261224052013_dispatch_reader_columns.up.sql"
+
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -55,7 +57,10 @@ func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pg
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
-	for _, name := range deliveryRankForwardFiles {
+	for _, name := range append(slices.Clone(deliveryRankForwardFiles), readRoleColumnsFile) {
+		if set[name] == nil {
+			t.Fatalf("the embedded set holds no %s to leave out", name)
+		}
 		delete(set, name)
 	}
 	ctx := context.Background()
