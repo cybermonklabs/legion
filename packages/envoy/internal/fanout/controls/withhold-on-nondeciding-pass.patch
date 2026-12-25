@@ -9,8 +9,8 @@ the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -161,9 +161,15 @@
- // pass and applies nothing.
+@@ -181,9 +181,15 @@
+ // subject is no pass and applies nothing.
  func (p *Partition) applyPass(src Source) error {
  	rec, validation, err := passOf(src)
 -	if err != nil || validation || !decides(rec, src.StreamID, src.ControlStreamID) {
@@ -26,7 +26,7 @@ the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
  	if p.state.Authority == nil {
  		p.state.Authority = map[string]listenerwire.FanoutAuthorityState{}
  	}
-@@ -269,7 +275,9 @@
+@@ -339,7 +345,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}

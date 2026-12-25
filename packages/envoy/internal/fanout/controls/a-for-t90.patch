@@ -5,7 +5,7 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its rows of a source at t=90
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -269,7 +269,9 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
+@@ -339,7 +339,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}
@@ -16,12 +16,12 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its rows of a source at t=90
  		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{repository.key()}}
  		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending
-@@ -277,7 +279,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
+@@ -347,7 +349,7 @@
  	}
  	fresh := func(project string) bool {
  		state, ok := p.state.Authority[project]
 -		return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 +		return ok && state.PassSeq != nil
  	}
- 	if err := p.decideGitHub(src, followers, p.setInForce(repository), fresh, &result); err != nil {
- 		return Result{}, err
+ 	visibility := func(project string) native.ProjectVisibility { return p.visibilityAt(project, src) }
+ 	if err := p.decideGitHub(src, followers, p.setInForce(repository), fresh, visibility, &result); err != nil {
