@@ -118,9 +118,6 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 	owner := open(brokerTestPerson, rig.private.document)
 	var next time.Time
 	if !write {
-		// Each socket arms its project read and its check for the same moment, so the row waits for
-		// all six timers there: three could be two sockets' alone, and a move before the third socket
-		// had armed its check would put that check a whole check later.
 		awaitArmedCountAt(t, fake, "the three sockets' project reads and checks", opened.Add(check), 6)
 		next = checkedThrough(t, rig.served, fake, opened.Add(check), 2, check, 3)
 		awaitArmedCountAt(t, fake, "the three sockets' next project reads and checks", next, 6)
@@ -284,7 +281,6 @@ func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 
 	release := lockArtifacts(t, rig.database)
 	started, answered := rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
-	// The read waits on the lock through these checks, so the row waits on each check alone.
 	checkAt := func(at time.Time) time.Time {
 		t.Helper()
 		checked := rig.served.heartbeatChecks.Load()

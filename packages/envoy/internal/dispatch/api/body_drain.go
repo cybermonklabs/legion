@@ -47,9 +47,6 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-// drainKeptHeaders are the headers every answer to the request carries whichever layer writes it,
-// so the 413 that replaces a layer's answer keeps them: the API version's, which the router sets
-// before any route runs, and a personal token's expiry, which the limited-token gate sets before
 // any layer behind it answers (refuseLimitedToken).
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 

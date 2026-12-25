@@ -53,8 +53,6 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 	return counts
 }
 
-// authSum is the seconds the series holds under label, read from registry's /metrics body as
-// authCounts reads the counts, and zero for a label with none.
 func authSum(t *testing.T, registry *metrics.Registry, label authCredential) float64 {
 	t.Helper()
 	prefix := authSecondsMetric + `_sum{credential="` + string(label) + `"} `
@@ -215,8 +213,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 }
 
 // sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
-// the checks run on fake, the server's clock, every check. Its broker-token verifier asks a stub
-// broker (rig.broker) and reads fake, with verifier applied to its options after the rig's own.
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry, verifier ...func(*ciphertoken.Options)) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -331,7 +327,6 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			answer, path := liveNamedTokenAt(caller.jkt, opened), liveSocketPattern
 			if socket.document {
 				rig.createSpec(t)
-				// The spec is in project TEST, which a token naming BRK alone does not read.
 				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 				path = "/ws/doc/" + rig.artifactID
 			}
@@ -456,16 +451,12 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[authCredential]int64{})
 }
 
-// authSpent is what timed has spent so far, how many of its spans are open and the credential it
-// is labelled with.
 func authSpent(timed *authTime) (time.Duration, int, authCredential) {
 	timed.mu.Lock()
 	defer timed.mu.Unlock()
 	return timed.spent, timed.open, timed.credential
 }
 
-// sessionCookie is a session cookie naming person, as a sign-in issues one, for a row that reads
-// only whether a request presents one (auth.HasSessionCookie).
 func sessionCookie(t testing.TB, person string) *http.Cookie {
 	t.Helper()
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, 1, testSigningKey, false))
@@ -475,8 +466,6 @@ func sessionCookie(t testing.TB, person string) *http.Cookie {
 	return cookie
 }
 
-// passTime lets d pass on a testwait.Bubble's clock, which authTime's spans read (time.Now). The
-// spans arm no timer, so nothing else of the bubble runs while it passes.
 func passTime(t testing.TB, d time.Duration) {
 	t.Helper()
 	testwait.Idle(t, d, "authTime's spans read time.Now and arm no timer of their own, so this span is the only time that passes")
@@ -546,8 +535,6 @@ func TestANilAuthTimeDoesNothing(t *testing.T) {
 	carried.observe()
 }
 
-// sleepingSignIn is a sign-in whose every read takes two seconds of the bubble t runs in and
-// resolves person.
 type sleepingSignIn struct {
 	person string
 	t      testing.TB

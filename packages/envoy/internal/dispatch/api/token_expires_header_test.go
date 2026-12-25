@@ -102,14 +102,11 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	}
 	issueBody := map[string]any{"project": "EXP", "title": "Filed with a token that expires", "actor": sessionActor()}
 
-	// served is the handler's answer to request, as a row reads it.
 	served := func(request *http.Request) tokenAnswered {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return answeredBy(response)
 	}
-	// keyed is agentRequest's request under the Idempotency-Key key, carrying the credential present
-	// puts on it: a token's bearer (bearer) or the person's session cookie (withCookie).
 	keyed := func(t *testing.T, method, target string, body any, key string, present func(*http.Request)) tokenAnswered {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -126,9 +123,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		return func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) }
 	}
 	withCookie := func(request *http.Request) { request.AddCookie(cookie) }
-	// storedBy sends key's first request, the token that writes', whose answer the key keeps; a
-	// later row that sends it again is answered the replay. Either answer names the expiry of the
-	// token that writes, the first too though the key keeps none.
 	storedBy := func(t *testing.T, method, target string, body any, key string, status int) {
 		t.Helper()
 		first := keyed(t, method, target, body, key, bearer(writing.Token))
@@ -140,8 +134,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 				method, target, key, tokenExpiresHeader, got, writingExpiry)
 		}
 	}
-	// Each keyed create files an issue whose title shares no word with another's, so the near-copy
-	// gate lets each in.
 	replayBody := map[string]any{"project": "EXP", "title": "Replay across credentials", "actor": sessionActor()}
 	olderBody := map[string]any{"project": "EXP", "title": "Older release kept stored answer", "actor": sessionActor()}
 	filed := asPerson(http.MethodPost, "/api/v1/issues", map[string]string{"project": "EXP", "title": "Margin remark awaits resolution"})
@@ -154,7 +146,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		t.Fatalf("comment on the issue: status=%d body=%s", commented.Code, commented.Body.String())
 	}
 	resolve := "/api/v1/comments/" + decodeBody[model.Comment](t, commented).ID + "/resolve"
-	// A token proves no session, so its resolve names the session it writes for.
 	resolveBody := map[string]any{"actor": sessionActor()}
 	fencedFiled := asPerson(http.MethodPost, "/api/v1/issues", map[string]string{"project": "EXP", "title": "Fenced notes restored once"})
 	if fencedFiled.Code != http.StatusCreated {
@@ -168,13 +159,11 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		"&delete_count=0&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 
 	for _, row := range []struct {
-		name    string
-		answer  func(t *testing.T) tokenAnswered
-		status  int
-		code    string
-		expires string
-		// replayed is an answer that must be a replay (Idempotency-Replayed: ?1), since a repeat run
-		// afresh would name its own credential's expiry too.
+		name     string
+		answer   func(t *testing.T) tokenAnswered
+		status   int
+		code     string
+		expires  string
 		replayed bool
 	}{
 		{"a token that writes, on a read", func(t *testing.T) tokenAnswered {
@@ -208,8 +197,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			if holds {
 				t.Errorf("the answer k3 keeps holds %s, want none kept", tokenExpiresHeader)
 			}
-			// The row as the build before this one kept it, with the expiry of the token whose
-			// write ran: a rolling release replays such rows for a day (IdempotencyKeyTTL).
 			moved, err := database.Pool.Exec(t.Context(), `
 				update request_keys set headers = headers || jsonb_build_object($2::text, jsonb_build_array($3::text))
 				where idempotency_key = $1

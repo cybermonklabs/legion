@@ -77,14 +77,11 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	return newCheckProcessOn(t, database, check, http.NewServeMux())
 }
 
-// checkMux is the mux a checkProcess mounts its server on: a ServeMux, or a routing.RecordingMux
-// for a row that reads what register mounted.
 type checkMux interface {
 	RouteMux
 	http.Handler
 }
 
-// newCheckProcessOn is newCheckProcess with the server mounted on mux.
 func newCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux) *checkProcess {
 	t.Helper()
 	counter := &statementCounter{}
@@ -200,8 +197,6 @@ func newCheckPair(t *testing.T, check time.Duration) *checkPair {
 	return newCheckPairOn(t, database, database, check)
 }
 
-// newCheckPairOn is newCheckPair on database, with B's pool on b, a store over database such as
-// databaseClockAt's.
 func newCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration) *checkPair {
 	t.Helper()
 	return &checkPair{
@@ -1039,7 +1034,6 @@ func dialHeld(t *testing.T, url string, header http.Header) *heldUpgrade {
 	return upgrade
 }
 
-// answer reads the response body, so a row asks it once, after the upgrade was answered.
 func (u *heldUpgrade) answer() string {
 	if u.response == nil {
 		return "no response"
@@ -1579,20 +1573,11 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 	}
 }
 
-// holdViewerGate holds a socket upgrade's sight gate, the live socket's or the document socket's,
-// in its viewer read (holdLiveUpgradeRead) on project_access, which the read's statement names
-// (access.Resolve's VisibleProjectsSQL, through accessrule.PersonSeesProjectSQL) and which nothing
-// else the gate's rows run reads or writes: not the resolution of a sign-in or a broker token, not a
-// broker token's session tie (access.TieSession), not a sign-out's writes and not a check's reads.
 func holdViewerGate(t *testing.T, database *store.Store, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
 	t.Helper()
 	return holdLiveUpgradeRead(t, database, "project_access", "viewer read", upgrade)
 }
 
-// holdLiveUpgradeRead holds the socket upgrade that upgrade dials, live or document, in its read of
-// table, under an ACCESS EXCLUSIVE lock on table; read is what its waits call that read. It answers
-// once a backend of the test's own database waits on a lock (lockWaiters), which is that read where
-// nothing else reads or writes table while the lock is held, and the release.
 func holdLiveUpgradeRead(t *testing.T, database *store.Store, table, read string, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
 	t.Helper()
 	release := holdLock(t, database, "lock table "+table+" in access exclusive mode")
@@ -1606,8 +1591,6 @@ func holdLiveUpgradeRead(t *testing.T, database *store.Store, table, read string
 	return held, release
 }
 
-// requireUpgradeRefused fails unless upgrade, answered, was refused with status and code and no
-// live socket of served opened for it.
 func requireUpgradeRefused(t *testing.T, served *server, upgrade *heldUpgrade, status int, code, what string) {
 	t.Helper()
 	if upgrade.err == nil {
@@ -1626,8 +1609,6 @@ func requireUpgradeRefused(t *testing.T, served *server, upgrade *heldUpgrade, s
 	}
 }
 
-// liveUpgradeHeld dials the live socket of rig's server with caller's proof of token, with its
-// viewer read held (holdViewerGate).
 func liveUpgradeHeld(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string) (*heldUpgrade, func()) {
 	t.Helper()
 	return holdViewerGate(t, rig.database, func() *heldUpgrade {
@@ -1728,10 +1709,6 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsRoomReadWaits
 	documentUpgradeRefusedAtExpiry(t, "artifacts", "room read")
 }
 
-// documentUpgradeRefusedAtExpiry dials B's document socket with a personal token that lives 4 s
-// past B's store clock while the upgrade waits in its read of table (holdLiveUpgradeRead), waits for
-// the first check, moves the token's expiry to that clock and B's clock to the end of its entry,
-// and wants the upgrade refused 401 TOKEN_EXPIRED while the read still waits.
 func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
 	t.Helper()
 	const check = time.Second
@@ -1916,9 +1893,6 @@ func TestALiveUpgradeCheckedWhileItsViewerGateWaitsOpensOnTheChecksAnswer(t *tes
 	}
 }
 
-// heldProofStore is a DPoP replay store that records every proof as fresh, as countingProofStore
-// does, and holds the spend holdNext arms: it signals entered, then waits for the release
-// holdNext answers.
 type heldProofStore struct {
 	armed   atomic.Bool
 	entered chan struct{}
@@ -1937,8 +1911,6 @@ func (s *heldProofStore) CheckAndSetDPoPProofUsed(context.Context, string, strin
 	return false, nil
 }
 
-// holdNext holds the next spend until the release it answers runs, which the test's cleanup runs
-// too.
 func (s *heldProofStore) holdNext(t *testing.T) (release func()) {
 	t.Helper()
 	s.armed.Store(true)
@@ -1969,7 +1941,6 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 	const check = time.Second
 	for _, row := range []struct {
 		name string
-		// past is how long before the spend returns the kept answer ended.
 		past time.Duration
 	}{
 		{"the kept answer ends as the spend returns", 0},
@@ -2004,10 +1975,6 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 	}
 }
 
-// pastKeptEndUpgrade is a broker token's upgrade of one socket held in its verification's second
-// ask of the broker (upgradeAskingAfresh): its rig, the server's and the verifier's clock, the
-// token, the upgrade, the moment its spend returned, and the release of the broker's hold on the
-// ask.
 type pastKeptEndUpgrade struct {
 	rig       *documentSocketTokenRig
 	fake      *clocktest.Fake
@@ -2019,18 +1986,6 @@ type pastKeptEndUpgrade struct {
 	answer    func()
 }
 
-// upgradeAskingAfresh dials a broker token's upgrade of the live socket, or of the document socket
-// of a spec it creates where document holds, on a rig whose proof store holds the spend holdNext
-// arms (heldProofStore) and whose broker holds the introspections hold arms
-// (slowIntrospectTransport), with an hour's bound on a check (socketCheckBound) so that only the
-// server's clock ends one. The upgrade goes to a server of the rig's mux of its own, which reads
-// the id of the goroutine that serves it (goroutinetest.ID). The proof store holds the upgrade's
-// spend while the clock moves past U, the end of the answer the upgrade's verification read, by
-// past, so the spend returns with that end passed; the broker then holds every introspection, and
-// the spend is let go. It returns once an ask has reached the broker and the upgrade's goroutine is
-// parked in the verification's wait for its second ask (ciphertoken.Verifier.VerifyHeld), which it
-// leaves only with that ask's answer: an upgrade answered before it parks there was admitted with
-// no fresh answer, and fails the row at once.
 func upgradeAskingAfresh(t *testing.T, check time.Duration, document bool, past time.Duration) *pastKeptEndUpgrade {
 	t.Helper()
 	fake := clocktest.New(time.Now())

@@ -108,11 +108,6 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	return s.brokerTokenLiveFrom(r, kept, from)
 }
 
-// brokerTokenLiveFrom asks the broker's answer alone about the broker-issued token r presents
-// (ciphertoken.Verifier.LiveKeptUntil), waiting for it until CredentialCheck past from on the
-// server's clock, and moves kept, where r's socket has one, to the end of a live answer.
-// Broker errors retain their cause and retry interval until the caller chooses an HTTP refusal
-// or an established-socket reconnect; only this check's elapsed deadline is errCheckPastBound.
 func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, from time.Time) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()
@@ -250,9 +245,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
-// brokerTokenRefusal maps a verifier's token refusal or broker failure to the HTTP answer for
-// that cause. A verification (verifyRefusal) and a socket check that ends an upgrade before its
-// 101 (socketCheckRefusal) use the same mapping, so a broker's retry interval is not lost there.
 func brokerTokenRefusal(err error) (*apiError, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):

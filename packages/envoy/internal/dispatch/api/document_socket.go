@@ -41,9 +41,6 @@ type documentSocketReader struct {
 	handOff    *roomHandOff
 }
 
-// roomHandOff is seenDocumentSocket's hand-off of the socket, after the admission's own read of
-// the room's project: at is its moment, set before done closes. The socket's project reads count
-// from it (whileCallerResolves).
 type roomHandOff struct {
 	done chan struct{}
 	at   time.Time

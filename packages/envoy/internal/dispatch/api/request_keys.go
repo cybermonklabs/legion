@@ -858,9 +858,6 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
-	// A row a build that kept the expiry stored, still read for contracts.IdempotencyKeyTTL across
-	// a rolling release, holds the expiry of the token whose request ran, and a repeat names its
-	// own credential's (nameTokenExpiry), none for a cookie.
 	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
@@ -1215,8 +1212,6 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	delete(headers, tokenExpiresHeader)

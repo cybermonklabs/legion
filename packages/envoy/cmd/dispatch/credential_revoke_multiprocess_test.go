@@ -337,10 +337,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Fatalf("end the sign-in as Membership does: %v, want the sign-in ended", err)
 		}
 		row.revoked = time.Now()
-		// End's two writes, the session generation's advance and the sign-in's removal, wait on
-		// Postgres, which a loaded runner stretches past revokeOpenBound, so the row logs the time
-		// from the open to End's answer and holds no run to it: it is the 15 s control's
-		// precondition, which that control's record shows.
 		t.Logf("a sign-in Membership ends: End answered %s after the live socket opened", row.revoked.Sub(row.sockets["live socket"].opened))
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
 		await(t, row)

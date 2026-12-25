@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// driveHeartbeats moves fake through n of the server's credential checks from first, each one
-// check after the one before, waiting before each move for every one of the sockets open to have
-// armed it there, and answers the check after them once one is armed. The server arms its next
-// check before it resolves its caller again and receives that check only once the one before has
-// returned, so each check seen armed proves every check two or more before it found the caller
-// still resolving.
 func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -31,17 +25,6 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return at
 }
 
-// checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
-// time as driveHeartbeats moves them, and answers the check after them. After each move it waits
-// until every one of those sockets' checks there, and every project read started by then, has
-// returned (checksReturn). driveHeartbeats returns once one socket has armed the check after, and
-// a socket arms it before it checks the one before, so that check may still be running; a project
-// read runs beside the checks and answers later still (whileCallerResolves). A row that moves on
-// before they return has a check or a read read its next change a check early, has a
-// broker-issued token's check that waits for the broker reach its deadline (brokerTokenStillLive)
-// and close the sound socket for a reopen, or has a read due at the next check find the one before
-// still in flight and start late, since one read runs at a time. The counts are read before each
-// move, so the row calls it with no check running.
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -54,12 +37,6 @@ func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first ti
 	return at
 }
 
-// checksReturn waits until the server's count of finished checks (server.heartbeatChecks) has
-// passed checked by sockets and every project read started by then has answered
-// (server.roomReadsAnswered against server.roomReadsStarted), or until ended, where not nil, says
-// the row's socket has ended. A read due by a check's moment has started before that check is
-// counted where no read was in flight then; one due while a read ran starts once that read answers,
-// and the wait does not cover it. what names the wait.
 func checksReturn(t *testing.T, served *server, what string, checked int64, sockets int, ended func() bool) {
 	t.Helper()
 	waitUntil(t, what, func() bool {
@@ -71,10 +48,6 @@ func checksReturn(t *testing.T, served *server, what string, checked int64, sock
 	})
 }
 
-// checksReturnAlone waits until the server's count of finished checks (server.heartbeatChecks) has
-// passed checked by n, and, unlike checksReturn, for no project read: the row holds the project
-// reads those checks started, which answer only once it lets them go, or its sockets read no
-// project. what names the wait.
 func checksReturnAlone(t *testing.T, served *server, what string, checked int64, n int) {
 	t.Helper()
 	waitUntil(t, what, func() bool {
@@ -82,24 +55,6 @@ func checksReturnAlone(t *testing.T, served *server, what string, checked int64,
 	})
 }
 
-// socketChecksResolve moves fake, the server's clock, through each check of the one socket open on
-// served from first up to next, not including next, one at a time, and then waits for the check at
-// next to be armed. At each check it waits for the socket to arm it, moves fake there, and waits
-// until the check, and every project read started by then, has returned (checksReturn), and, where
-// reads is not nil, until the check has read reads, the clock it reads first while the entry it
-// resolves from stands: a check that skipped a beat, or one on a clock of its own, never makes the
-// read. Each check has returned before the row moves on, so none reads a later moment than its
-// own: a personal token's check reads the clock again once it has found its entry
-// (identity.Cache.Reached), and that read made at next would be held there (socketClosesAtNext)
-// and keep the check at next from starting.
-//
-// open says whether the socket is still open, nil where the row holds no socket, and the row fails
-// as soon as it is not, naming the check not yet taken. The socket takes a check only once the one
-// before has answered without closing it, so each check taken says the one before found the
-// caller still resolving. Neither the arm of the check after nor a check's own count says it of
-// that check, since a socket arms its next check before it asks the one due, and counts a check
-// before a refusal closes it (whileCallerResolves): a row that needs a check's own answer passes
-// next one check past the check after it.
 func socketChecksResolve(t *testing.T, served *server, fake *clocktest.Fake, reads *verifierClock, first, next time.Time, check time.Duration, open func() bool, what string) {
 	t.Helper()
 	closed := func() bool { return open != nil && !open() }

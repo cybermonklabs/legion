@@ -8,7 +8,6 @@ export type CheckboxProps = Omit<
   "children" | "className" | "nativeButton" | "render" | "style"
 > & {
   readonly label: string;
-  /** The label's weight: `medium` sets it at 500, as a choice's name above its description. */
   readonly weight?: "normal" | "medium";
 };
 

@@ -93,8 +93,6 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	return later
 }
 
-// so stores whose clocks stand at different moments share one database. configure makes any
-// further change to the store's pool configuration (storetest.Reopened). It is databaseClockAhead
 func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configure ...func(*pgxpool.Config)) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -362,9 +360,6 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	}
 }
 
-// lookupsWaitingForAConnection counts the goroutines of the process in which a personal token's
-// lookup (lookUpPersonalToken) waits for a connection of a full pool, parked in pgxpool's Acquire
-// on the pool's semaphore.
 func lookupsWaitingForAConnection() int {
 	return goroutinesParkedIn("select", "semaphore.(*Weighted).Acquire(", "pgxpool.(*Pool).Acquire(", "api.(*server).lookUpPersonalToken(")
 }

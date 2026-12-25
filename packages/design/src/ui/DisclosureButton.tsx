@@ -5,13 +5,9 @@ export type DisclosureButtonProps = Omit<
   "aria-expanded" | "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly children: string;
-  /** Whether the content the button shows and hides is open. */
   readonly open: boolean;
 };
 
-/** A button that shows and hides content drawn apart from it, such as rows further down a table,
- *  with a triangle before its label that turns down while the content is open. Use Collapsible
- *  where the content follows the button. */
 export function DisclosureButton({ children, open, ...props }: DisclosureButtonProps) {
   return (
     <button

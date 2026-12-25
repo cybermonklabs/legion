@@ -5,8 +5,6 @@ import type { IconName } from "./icons";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
 type OwnLookVariant = "secondary-compact" | "link" | "link-danger";
-/** `link` and `link-danger` draw the label alone, in the link or the danger colour, with no border
- *  or fill; under a coarse pointer each takes a 44 px target without growing. */
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {

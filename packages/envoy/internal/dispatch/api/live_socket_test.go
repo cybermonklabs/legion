@@ -90,8 +90,6 @@ type socketClient struct {
 	database *store.Store
 }
 
-// newSocketClient is the page's side of conn, an upgraded live socket; it reads nothing until
-// read.
 func newSocketClient(conn *gws.Conn) *socketClient {
 	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
 }

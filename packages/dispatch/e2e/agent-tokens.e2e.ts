@@ -451,8 +451,6 @@ async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentT
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  // Without the body's closing newline the message stays the one line above the matcher's, which
-  // a negative control's verdict reads (scripts/e2e/docs/dispatch-spec-job.md).
   const body = (await response.clone().text()).trimEnd();
   expect(response.status, `the mint of ${fields.name}: ${body}`).toBe(201);
   return (await response.json()) as CreatedAgentToken;
@@ -742,8 +740,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
       "a label inside its cell"
     ).toBe(true);
   }
-  // No scope's description stands in the table: none of those the dialogs draw, read for each of
-  // the contract's scopes.
   expect(
     DISPATCH_TOKEN_SCOPES.filter((scope) => !SCOPE_CHOICES.some(({ id }) => id === scope)),
     "the contract's scopes with no choice in dispatch-scope-choices.ts"
@@ -887,8 +883,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(cards).toBeVisible();
   await assertPageFits(page);
 
-  // A line whose overflow is hidden keeps the page from scrolling as a wrap does, and leaves its
-  // last labels outside the card.
   const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
     const style = getComputedStyle(card);
     const box = card.getBoundingClientRect();
@@ -969,8 +963,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
-  // A plain date, the 8-day token's expiry, is drawn in another colour: a warning colour that
-  // fell back to the plain one would pass the line above.
   const eightDays = tokenCard(page, "Eight days left").locator("time").last();
   await expect(eightDays).toHaveAttribute("datetime", tokens.eightDays.expires_at);
   expect(
@@ -1610,8 +1602,6 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
   await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
   const warning = await colourOf(page, inlineWarningText);
   expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
-  // A plain date, a 90-day token's expiry, is drawn in another colour: a warning colour that fell
-  // back to the plain one would pass the line above.
   const plain = tokenCard(page, laptop.name).locator("time").last();
   await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
   expect(

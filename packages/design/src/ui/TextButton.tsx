@@ -13,14 +13,10 @@ export type TextButtonProps = Omit<
   "children" | "className" | "disabled" | "style" | "title" | "type"
 > & {
   readonly children: string;
-  /** What the cut label shows on hover: the whole label where it names nothing else. */
   readonly title?: string;
   readonly tone?: TextButtonTone;
 };
 
-/** A button whose label is text that takes the rest of its flex line and is cut with an ellipsis
- *  where it does not fit there, such as a name that opens its item. The whole label stays its
- *  accessible name. */
 export function TextButton({
   children,
   title = children,

@@ -78,10 +78,6 @@ func verifyingServiceAccounts(config *documentSocketRigConfig) { config.serviceA
 
 func withBrokerTokenServer(config *documentSocketRigConfig) { config.brokerTokenServer = true }
 
-// serverReadsAhead makes the rig's server read its clock ahead past the fake its timers run on
-// (clocktest.WithNow), as code reads a real clock some time after a timer on it fell due, so a
-// timer the server arms for the moment it reads is armed past the fake's moment rather than fired
-// at once. The verifier still reads the fake.
 func serverReadsAhead(ahead time.Duration) func(*documentSocketRigConfig) {
 	return func(config *documentSocketRigConfig) { config.ahead = ahead }
 }
@@ -342,7 +338,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	if response := dispatchRequest(t, rig.tokens.handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil, brokerTestPerson); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the bearer: %d %s", response.Code, response.Body.String())
 	}
-	fake.Set(next) // checkedThrough stepped only armed checks and left this one armed.
+	fake.Set(next)
 	bound, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	select {

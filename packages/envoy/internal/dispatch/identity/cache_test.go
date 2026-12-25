@@ -522,15 +522,12 @@ func TestTwoJoinedAnswersInARowOlderThanAnEntryStandsAreRefused(t *testing.T) {
 	})
 }
 
-// tokenAnswer is what one JoinToken call answers.
 type tokenAnswer struct {
 	token KeptToken
 	found bool
 	err   error
 }
 
-// joinToken calls cache.JoinToken for hash with lookUp on a goroutine of its own, and answers on
-// the channel it returns.
 func joinToken(cache *Cache, hash [sha256.Size]byte, lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error)) <-chan tokenAnswer {
 	answer := make(chan tokenAnswer, 1)
 	go func() {

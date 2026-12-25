@@ -256,8 +256,6 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	}
 }
 
-// (artifactProject), under an ACCESS EXCLUSIVE lock until the release it answers runs or the test
-// ends, so each read started from then on waits on it.
 func lockArtifacts(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table public.artifacts in access exclusive mode")
@@ -333,10 +331,6 @@ func TestADocumentSocketsProjectReadPastItsBoundClosesTheSocketForAReopen(t *tes
 	}
 }
 
-// heldCheck stands in for a document socket's broker-token check (server.brokerTokenCheck). Until
-// armed it is the real check (brokerTokenStillLive); once armed it counts each call, signals it on
-// entered, waits for its request's context, which only the socket's close ends while
-// socketCheckBound is an hour, and signals its return on returned.
 type heldCheck struct {
 	served   *server
 	armed    atomic.Bool
@@ -360,10 +354,6 @@ func (h *heldCheck) check(r *http.Request) error {
 	return r.Context().Err()
 }
 
-// newHeldCheckRig is a private-document rig whose socket checks run every second on fake, which
-// the verifier reads too, whose bound on a check is an hour, so only a socket's close ends a held
-// check, and whose broker-token check is held, a heldCheck set before any socket opens. It opens
-// the listed person's token socket of the private project's document.
 func newHeldCheckRig(t *testing.T, fake *clocktest.Fake) (*privateDocumentRig, *heldCheck, *docstest.Peer) {
 	t.Helper()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: time.Second},
