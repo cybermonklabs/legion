@@ -92,12 +92,8 @@ func parseTrace(r io.Reader) (*trace, error) {
 	return t, nil
 }
 
-// detached ends the line of a call whose thread strace lost before the call returned, as when
-// exit_group or a kill ends a thread stopped in a call; strace names the call ??? when it could
-// no longer read which call it was, and such a call did nothing a record could name.
 const detached = " <detached ...>"
 
-// drop keeps a call that never returned, with the arguments strace printed of it and no result.
 func (t *trace) drop(at int, args string) {
 	t.calls[at].ret = "?"
 	if err := t.calls[at].parseArgs(args); err != nil {

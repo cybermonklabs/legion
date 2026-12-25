@@ -8,6 +8,9 @@
 // the port a listener got), and without Options.Marks also write, for the test-status lines.
 // -y names the path behind each descriptor, execve's environment prints in full, and -I 3 keeps
 // strace tracing through the TERM a deadline sends, so the test ends as it would without strace.
+// A call whose thread exit_group or a kill ended while strace held it stopped never returned: the
+// record keeps it as a look at its path with no result, and drops one strace could no longer
+// name (???), which did nothing a record could name.
 //
 // A test binary that Legion's rules_go patch builds marks each top-level test when
 // TESTKEYS_MARKS=1: it stats /.testkeys-mark/run/<test> as the test starts and
