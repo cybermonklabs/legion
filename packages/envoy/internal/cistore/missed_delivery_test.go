@@ -46,7 +46,7 @@ func completedSuite(h head, suite string, count int, updated string) contracts.C
 
 func (r *missedRig) attempt(h head, suite string, n int, started string) {
 	r.t.Helper()
-	if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+	if _, err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: suite, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "48668129" + suite,
 		Attempt: n, RunStartedAt: started,
@@ -57,7 +57,7 @@ func (r *missedRig) attempt(h head, suite string, n int, started string) {
 
 func (r *missedRig) job(h head, id uint64, n int) {
 	r.t.Helper()
-	if err := r.store.NoteJobAttempt(r.t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: n}); err != nil {
+	if _, err := r.store.NoteJobAttempt(r.t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: n}); err != nil {
 		r.t.Fatalf("note job %d in attempt %d: %v", id, n, err)
 	}
 }
@@ -200,7 +200,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 
 	t.Run("d a run the verdict rule dropped counts on its suite", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(4)
-		if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 42, "4001", "2026-11-19T15:40:00Z", "2026-11-19T15:44:00Z")); err != nil {
+		if _, err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 42, "4001", "2026-11-19T15:40:00Z", "2026-11-19T15:44:00Z")); err != nil {
 			t.Fatalf("note the dropped run: %v", err)
 		}
 		r.record(
@@ -413,7 +413,7 @@ func TestANoteMovesNoSnapshot(t *testing.T) {
 	rerunNote(r, h)
 	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 	r.job(h, 200, 2)
-	if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "20001", "2026-11-19T16:01:00Z", "2026-11-19T16:02:00Z")); err != nil {
+	if _, err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "20001", "2026-11-19T16:01:00Z", "2026-11-19T16:02:00Z")); err != nil {
 		t.Fatalf("note the dropped run: %v", err)
 	}
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)

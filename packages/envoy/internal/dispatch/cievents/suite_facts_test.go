@@ -84,7 +84,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 		if len(observations) != 1 {
 			t.Fatalf("the delivery maps to %d listener observations, want 1", len(observations))
 		}
-		if err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
+		if _, err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
 			t.Fatalf("fold the delivery into the listener's record: %v", err)
 		}
 	}

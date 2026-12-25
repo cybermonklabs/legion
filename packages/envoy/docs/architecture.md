@@ -1326,6 +1326,10 @@ A delivery whose signature fails writes none.
 `webhook_event` is GitHub's event or a Slack delivery's kind (`contracts.SlackKind`), and `action` is the payload's action and `hook` the hook's id, each empty where the delivery has none.
 GitHub's event and the hook's id come from headers the signature does not cover, so a signed body sent again with other headers chooses them, and the line writes each in a fixed form (`eventline.NewWebhook`): an event of lower-case letters, digits and `_` of at most 64 bytes, and a hook empty, `none` or of at most 20 digits; any other value is written `other`.
 A listener delivery takes one result, however many topics it publishes to: `refused` where the route's first answer after its signature checked has a status of 400 or more, as it has where its CI record or a publish failed (`webhookLine`, which keeps that status as the route commits it); otherwise `stored` where any publish stored a message or the CI record took an observation as new or changed; otherwise `duplicate` where a publish or the record found a copy it held already; and `ignored` where it published and recorded nothing.
+The result includes each CI copy, Dispatch receipt, session reference and session receipt acknowledgement, even when an earlier publication of the delivery was a duplicate.
+Suite facts, commit statuses and CI head notes (`NoteJobAttempt`, `NoteDroppedRun`) contribute their semantic outcome: accepted new or changed facts are `stored`, applicable unchanged facts are `duplicate`, and an observation skipped by the record's admission rules, given way at its bounds, or finding no applicable head contributes nothing.
+Staging a pending job attempt with no applicable CI head contributes nothing, and a write of only the webhook mark or repository identity does not turn repeated facts into `stored`.
+Workflow suite facts, commit statuses and CI head notes add no `observation`.
 A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change` or `redelivery` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`).
 A delivery that names one or more pull requests takes one observation from the returned decisions of their records: new where any record took it as new, otherwise change where any took it as a change, and otherwise redelivery, independent of the order GitHub lists the pull requests.
 A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), follows the same precedence (`heldDecision`).
@@ -1416,7 +1420,6 @@ A raw request whose subject the census cannot read writes its line in its own fu
 A subscribe that binds a durable without `SkipConsumerLookup` reads the consumer inside nats.go's `Subscribe` or `PullSubscribe`, which returns that read's API error and creates no consumer, so the function that subscribes writes its line as `CONSUMER.INFO`: `bind` in the bus, since `Client.Subscribe` takes the stream and the durable and always binds, and `RunnerConsumer.Bind`.
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.
 The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`.
-An `AddConsumer` call on a JetStream context whose options the bus did not record returns an error, since the bus cannot build the traced copy.
 These answers write no line:
 
 - an answer with no error, and a transport error, which carries no code;
@@ -1621,6 +1624,8 @@ To add a site, call `eventline.APIError("<function>", "<family>", err)` in the f
 
 The check that the head adds no request is a program run by hand before a merge, `internal/headadds`: it runs the listener, Dispatch, the intake receiver and the daemon at the base commit and at the head, and fails where the head serves a metric series, makes a consumer, bucket or stream, or sends a JetStream API request that the base does not.
 Its package doc gives the command, its flags and its pass rules.
+It reads the server's resources and census keys before stopping the program and again after it exits, so census state written only at shutdown is checked too.
+Those snapshots detect state that survives until either read, not a transient write deleted before it; reviewing the removed producer and its shutdown paths supplies separate source evidence.
 
 ### Where each number comes from
 

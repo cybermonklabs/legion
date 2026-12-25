@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
 go_library(
     name = "delivery",
@@ -355,6 +358,10 @@ go_test(
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(WINDOW_UNREAD),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
@@ -437,6 +444,21 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "delivery_window_unread_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(WINDOW_UNREAD),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
 )
 
 # keep

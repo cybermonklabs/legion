@@ -247,6 +247,9 @@ type observation struct {
 	requests                 map[string]int
 	sequenceGets, directGets int
 	censusKeys               []string
+	madeAfterExit            []string
+	heldAfterExit            []string
+	censusKeysAfterExit      []string
 	marks                    []string
 	took                     time.Duration
 }
@@ -264,6 +267,9 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 	if err := process.stopCleanly(p.stopStatus, p.stopLine); err != nil {
 		t.Errorf("%s: %v", r.kind.label, err)
 	}
+	o.heldAfterExit = r.state(t)
+	o.madeAfterExit = without(o.heldAfterExit, before)
+	o.censusKeysAfterExit = r.censusKeys(t)
 	for _, request := range r.proxy.Traffic().APIRequests {
 		if o.requests == nil {
 			o.requests = map[string]int{}
