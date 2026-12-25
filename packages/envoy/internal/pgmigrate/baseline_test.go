@@ -444,3 +444,42 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 		t.Errorf("UnrecordedCovers after the delete = %v, %v; want [2]", missing, err)
 	}
 }
+
+// A ledger insert that a trigger turns into no row is refused, so no runner reports a version it
+// did not record.
+func TestALedgerInsertThatRecordsNoRowIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ordinary := loadSet(t, craftedOrdinary())
+	covers := coveredRecords(ordinary, 1, 2, 3)
+	set := loadSet(t, withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")))
+	conn := connect(t, ctx, testpg.URL(t))
+	const table = "schema_migrations"
+	for _, statement := range []string{
+		"create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")",
+		`create function suppress_versions_two_and_four() returns trigger language plpgsql as $$
+		begin
+			if new.version in (2, 4) then
+				return null;
+			end if;
+			return new;
+		end $$`,
+		"create trigger suppress_versions_two_and_four before insert on " + table + " for each row execute function suppress_versions_two_and_four()",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Record(ctx, conn, table, ordinary[0]); err != nil {
+		t.Fatalf("Record of version 1, which the trigger lets through: %v", err)
+	}
+	if err := Record(ctx, conn, table, ordinary[1]); err == nil {
+		t.Error("Record of version 2, which the trigger turns into no row, answered no error")
+	}
+	if _, err := conn.Exec(ctx, "delete from "+table); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := RecordBaseline(ctx, conn, table, set, set[len(set)-1]); err == nil {
+		t.Errorf("RecordBaseline, whose covered version 2 the trigger turns into no row, answered %v and no error", recorded)
+	}
+}

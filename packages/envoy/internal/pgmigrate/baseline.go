@@ -307,6 +307,10 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	return nil
 }
 
+// RecordBaseline records, in q, the files baseline covers, each earlier baseline of migrations and
+// baseline itself, and answers their versions in that order. It refuses an insert that writes fewer
+// rows than it names, which a trigger or rule on the table can cause, so a caller reports no version
+// it did not record. On an error it answers no versions: the caller's transaction rolls back.
 func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
 		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)
@@ -319,8 +323,12 @@ func RecordBaseline(ctx context.Context, q versionTable, table string, migration
 		recorded = append(recorded, c.Version)
 	}
 	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[])"
-	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied); err != nil {
+	tag, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied)
+	if err != nil {
 		return nil, fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
+	}
+	if tag.RowsAffected() != int64(len(covers)) {
+		return nil, fmt.Errorf("record the files baseline %s covers: the insert into %s wrote %d rows, want %d: a trigger or rule on that table kept rows out", baseline.Name, table, tag.RowsAffected(), len(covers))
 	}
 	for _, m := range migrations {
 		if m.Baseline != nil && m.Version < baseline.Version {
