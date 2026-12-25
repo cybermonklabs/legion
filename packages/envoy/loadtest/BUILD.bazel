@@ -947,6 +947,7 @@ go_test(
 # gazelle:exclude mix_credentials_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
+# gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
@@ -973,6 +974,7 @@ go_test(
         "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
+        "mix_phase_replicas_test.go",
         "mix_plan_test.go",
         "mix_replay_test.go",
         "mix_targets_test.go",
