@@ -558,12 +558,13 @@ export async function documentTargets(
 export async function resolveIssueDocument(
   client: DispatchClient,
   issue: string,
-  reference: string | ParsedDispatchRef
+  reference: string | ParsedDispatchRef,
+  policy: Pick<SelectionPolicy, "retired"> = {}
 ): Promise<ResolvedIssueDocument> {
   const owner: IssueOwner = { kind: "issue", issue: await resolveExistingIssue(client, issue, {}) };
   let resolved: ResolvedArtifact;
   if (typeof reference === "string") {
-    resolved = await resolveArtifact(client, owner, reference);
+    resolved = await resolveArtifact(client, owner, reference, policy);
   } else {
     if (
       !sameOwner(owner, reference.owner) ||
@@ -573,13 +574,18 @@ export async function resolveIssueDocument(
         `the reference does not name a document of issue ${owner.issue}`
       );
     }
-    resolved = await resolveDocumentSelection(client, owner, [
-      {
-        kind: reference.kind === "spec" ? "spec" : "slug",
-        reference: reference.id,
-        label: reference.id,
-      },
-    ]);
+    resolved = await resolveDocumentSelection(
+      client,
+      owner,
+      [
+        {
+          kind: reference.kind === "spec" ? "spec" : "slug",
+          reference: reference.id,
+          label: reference.id,
+        },
+      ],
+      policy
+    );
   }
   verifyIssueDocument(owner, resolved);
   return resolved;

@@ -9,6 +9,7 @@ import { liveBlocks, resolveArtifact } from "../dispatch-commands/document-targe
 import { type ExecuteDispatchToolInput, executeDispatchTool } from "../dispatch-execute";
 import { type DispatchClient, DispatchUnreachableError } from "../dispatch-http";
 import { artifactBody } from "./dispatch-command-surface-responses";
+import { classifyArtifactRequest } from "./dispatch-document-request";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const packages = resolve(import.meta.dir, "../../..");
@@ -199,8 +200,18 @@ function artifactRouteMethods(text: string): ReadonlySet<string> {
   const routed = new Set<string>();
   walk(source, (node) => {
     if (!isArtifactRoute(node)) return;
-    const method = ts.findAncestor(node.parent, ts.isMethodDeclaration);
-    const name = method?.parent === client ? staticName(method.name) : undefined;
+    const declaration = ts.findAncestor(
+      node.parent,
+      (parent) =>
+        (ts.isMethodDeclaration(parent) && parent.parent === client) ||
+        (ts.isFunctionDeclaration(parent) && parent.parent === source)
+    );
+    const name =
+      declaration !== undefined && ts.isFunctionDeclaration(declaration) && declaration.name
+        ? `function:${declaration.name.text}`
+        : declaration !== undefined && ts.isMethodDeclaration(declaration)
+          ? staticName(declaration.name)
+          : undefined;
     if (name === undefined) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
       throw new Error(`${transportPath}:${line + 1}: unclassified artifact route declaration`);
@@ -210,6 +221,26 @@ function artifactRouteMethods(text: string): ReadonlySet<string> {
 
   const publicMethods = new Set<string>();
   const callers = new Map<string, string[]>();
+  function recordCallers(name: string, body: ts.Node): void {
+    walk(body, (node) => {
+      const callee =
+        ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+          ? `function:${node.expression.text}`
+          : (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+              node.expression.kind === ts.SyntaxKind.ThisKeyword
+            ? memberName(node)
+            : undefined;
+      if (callee === undefined) return;
+      const names = callers.get(callee);
+      if (names === undefined) callers.set(callee, [name]);
+      else names.push(name);
+    });
+  }
+  for (const statement of source.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
+      recordCallers(`function:${statement.name.text}`, statement.body);
+    }
+  }
   for (const method of client.members) {
     if (!ts.isMethodDeclaration(method) || method.body === undefined) continue;
     const name = staticName(method.name);
@@ -223,18 +254,7 @@ function artifactRouteMethods(text: string): ReadonlySet<string> {
     )
       publicMethods.add(name);
 
-    walk(method.body, (node) => {
-      if (
-        !(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) ||
-        node.expression.kind !== ts.SyntaxKind.ThisKeyword
-      )
-        return;
-      const callee = memberName(node);
-      if (callee === undefined) return;
-      const names = callers.get(callee);
-      if (names === undefined) callers.set(callee, [name]);
-      else names.push(name);
-    });
+    recordCallers(name, method.body);
   }
   // The public wrappers can select the same documents as their private route helpers.
   for (const route of routed) {
@@ -555,13 +575,15 @@ test.each([
   ]);
 });
 
-test("a new DispatchClient route is guarded without listing its method by name", () => {
+test.each([false, true])("a new DispatchClient route is guarded through a helper: %s", (helper) => {
   const transport = contents(transportPath);
+  const segments = '["api", "v2", "issues", "INFRA-1", "artifacts", id, "future"]';
+  const declaration = helper ? `function futureSegments(id: string) { return ${segments}; }\n` : "";
   const injectedRoute = transport.replace(
     "export class DispatchClient {",
-    `export class DispatchClient {
+    `${declaration}export class DispatchClient {
   async checkFutureDocument(id: string) {
-    return this.#read(["api", "v2", "issues", "INFRA-1", "artifacts", id, "future"]);
+    return this.#read(${helper ? "futureSegments(id)" : segments});
   }`
   );
   expect(injectedRoute).not.toBe(transport);
@@ -706,6 +728,7 @@ function recordedCommand(
     readonly args?: ExecuteDispatchToolInput["args"];
     readonly reply?: (path: string) => Response | undefined;
     readonly beforeResolve?: (client: DispatchClient) => Promise<void>;
+    readonly probeRoute?: string;
   } = {}
 ) {
   const probed = new Set<string>();
@@ -716,18 +739,24 @@ function recordedCommand(
   const fetchImpl = Object.assign(
     async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
       const request = new Request(input, init);
-      const { pathname, search } = new URL(request.url);
-      const wire = `${request.method} ${pathname}${search}`;
-      const match = /^\/api\/v[12]\/artifacts\/([^/]+)(.*)$/.exec(pathname);
-      if (match?.[1] !== undefined) {
-        const id = match[1];
-        const identityProbe = request.method === "GET" && match[2] === "" && probed.delete(id);
-        if (!identityProbe && !resolved.has(id)) {
+      const requested = new URL(request.url);
+      const url =
+        options.probeRoute !== undefined && requested.pathname === metadata
+          ? new URL(options.probeRoute, requested)
+          : requested;
+      const wire = `${request.method} ${url.pathname}${url.search}`;
+      const artifact = classifyArtifactRequest(request.method, url);
+      if (artifact !== undefined) {
+        const { id, metadata } = artifact;
+        const allowed =
+          id === undefined ? metadata : (metadata && probed.delete(id)) || resolved.has(id);
+        if (!allowed) {
           refused.push(wire);
           throw new TypeError(`Unresolved document request: ${wire}`);
         }
-        served.push(wire);
+        if (id !== undefined) served.push(wire);
       }
+      const { pathname } = url;
       const answer = options.reply?.(pathname);
       if (answer !== undefined) return answer;
       switch (pathname) {
@@ -782,6 +811,76 @@ test("dispatch read probes the exact ID before returning the owned document summ
     ["probe", raw],
     ["resolved", raw],
   ]);
+});
+
+const v2Document = `/api/v2/artifacts/${raw}`;
+
+test.each([
+  [v2Document, true],
+  [`${v2Document}?as_of=2026-12-13T12:00:00Z`, true],
+  [`${v2Document}?include=text`, false],
+  [`${v2Document}?include=blocks`, false],
+  [`${v2Document}?include=foo`, false],
+  [`/api/v2/%61rtifacts/${raw}?include=foo`, false],
+  [`${v2Document}?as_of=2026-12-13T12:00:00Z&as_of=2026-12-13T12:00:00Z`, false],
+  [`${v2Document}/versions/2`, false],
+] as const)("document request classification at a real probe: %s", async (path, safe) => {
+  const wire = `GET ${path}`;
+  const { result, served, events, refused } = recordedCommand("dispatch_read", {
+    probeRoute: path,
+    reply: (route) => (route === path.split("?")[0] ? Response.json(document) : undefined),
+  });
+  if (safe) {
+    expect((await result).text).toContain("Document: DSP / design.md");
+    expect(served).toEqual([wire]);
+    expect(events).toEqual([
+      ["probe", raw],
+      ["resolved", raw],
+    ]);
+    expect(refused).toEqual([]);
+  } else {
+    await expect(result).rejects.toThrow(`Document selection wire guard refused: ${wire}`);
+    expect(served).toEqual([]);
+    expect(events).toEqual([["probe", raw]]);
+    expect(refused).toEqual([wire]);
+  }
+});
+
+test("document request classification allows content for the exact resolved ID", async () => {
+  const path = `/api/v2/artifacts/${raw}`;
+  const { result, served, events, refused } = recordedCommand("dispatch_read", {
+    reply: (route) => (route === path ? Response.json({ markdown }) : undefined),
+    beforeResolve: async (client) => {
+      await resolveArtifact(client, owner, raw);
+      await client.readRoute(`${path}?include=text`);
+    },
+  });
+  expect((await result).text).toContain("Document: DSP / design.md");
+  expect(served).toEqual([`GET ${metadata}`, `GET ${path}?include=text`, `GET ${metadata}`]);
+  expect(events).toEqual([
+    ["probe", raw],
+    ["resolved", raw],
+    ["probe", raw],
+    ["resolved", raw],
+  ]);
+  expect(refused).toEqual([]);
+});
+
+test.each([
+  ["/api/v2/issues/DSP-1/artifacts", "include=text"],
+  ["/api/v1/issues/DSP-1/artifacts", "include_deleted=true&include_deleted=true"],
+  ["/api/v2/projects/DSP/artifacts", "unlinked=true"],
+] as const)("document request classification refuses scoped %s?%s", async (path, query) => {
+  const route = `${path}?${query}`;
+  const { result, served, refused } = recordedCommand("dispatch_read", {
+    reply: (candidate) => (candidate === path ? Response.json([]) : undefined),
+    beforeResolve: async (client) => {
+      await client.readRoute(route).catch(() => undefined);
+    },
+  });
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${route}`);
+  expect(refused).toEqual([`GET ${route}`]);
+  expect(served).toEqual([`GET ${metadata}`]);
 });
 
 test.each([
@@ -858,6 +957,12 @@ test("a typed 410 on the body is a refusal after successful selection", async ()
 });
 
 test.each([
+  [
+    "queryless metadata without a probe",
+    metadata,
+    {},
+    (client: DispatchClient) => client.getArtifact(raw),
+  ],
   [
     "generic route",
     body,

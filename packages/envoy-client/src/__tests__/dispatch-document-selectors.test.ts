@@ -10,6 +10,7 @@ import { checkDispatchCall } from "../dispatch-commands/check";
 import { readDocumentBlocks } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
 import { artifactBody, askBody, commentBody } from "./dispatch-command-surface-responses";
+import { classifyArtifactRequest } from "./dispatch-document-request";
 import { executeDispatchTool } from "./whoami-stand-in";
 
 const url = "http://dispatch.test";
@@ -57,6 +58,12 @@ function fixture(
   const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     const uri = new URL(req.url);
+    const documentSocket = uri.pathname.startsWith("/ws/doc/");
+    const content = classifyArtifactRequest(req.method, uri)?.metadata === false || documentSocket;
+    if (content) {
+      const route = `${uri.pathname}${uri.search}`;
+      payloads.push(req.method === "GET" ? route : `${req.method} ${route}`);
+    }
     const path = decodeURIComponent(uri.pathname);
     const json = (body: unknown, status = 200) => {
       const response = Response.json(body, { status });
@@ -136,13 +143,8 @@ function fixture(
       /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)
     )
       return json([]);
-    if (
-      /^\/api\/v[12]\/(?:(?:issues|projects|agents)\/[^/]+\/)?artifacts\/[^/]+\/(?:text|blocks|versions)(?:\/|$)/.test(
-        path
-      ) ||
-      uri.pathname.startsWith("/ws/doc/")
-    ) {
-      payloads.push(`${path}${uri.search}`);
+    if (documentSocket) return notFound();
+    if (/^(?:text|blocks|versions)(?:\/|$)/.test(itemPart ?? "")) {
       const row = rows.find((item) => item.id === itemId);
       if (row === undefined) return notFound();
       if (row.state === "marked") return deleted(row);
@@ -155,7 +157,7 @@ function fixture(
       payloads.push(`${path}${uri.search}`);
       return json({ node: { block_id: "line-1", body: quote }, edges: [] });
     }
-    metadata.push(`${path}${uri.search}`);
+    if (!content) metadata.push(`${path}${uri.search}`);
     const injected = failure?.(path);
     if (injected !== undefined) return injected;
     if (path === "/api/v1/issues/resolve") return json({ key: "DSP-1" });
@@ -265,6 +267,13 @@ function expectNoPayload(subject: ReturnType<typeof fixture>) {
   expect(subject.writes).toEqual([]);
 }
 
+function documentReadPaths(owner: string, targetId: string, withBlocks = false): string[] {
+  const path = `/api/v1/artifacts/${targetId}`;
+  if (withBlocks) return [`${path}/text?blocks=true`];
+  if (owner.includes("-")) return [`${path}/text`];
+  return [`${path}/text`, `${path}/asks`, `${path}/comments`];
+}
+
 for (const owner of ["DSP-1", "DSP"]) {
   describe(`document selectors on ${owner}`, () => {
     for (const entry of entries) {
@@ -313,7 +322,7 @@ for (const owner of ["DSP-1", "DSP"]) {
           } else if (state === "retired") {
             if (entry === "ref" || entry === "artifact") {
               await result;
-              expect(subject.payloads).toEqual([`/api/v1/artifacts/${id}/text`]);
+              expect(subject.payloads).toEqual(documentReadPaths(owner, id));
               expect(subject.writes).toEqual([]);
             } else {
               await expect(result).rejects.toThrow(`Dispatch retired Brief.md (${id})`);
@@ -341,9 +350,9 @@ for (const owner of ["DSP-1", "DSP"]) {
               ]);
             } else {
               const expected = state === "alias" && entry !== "artifact" ? alias : id;
-              expect(subject.payloads).toEqual([
-                `/api/v1/artifacts/${expected}/text${entry === "exported reader" ? "?blocks=true" : ""}`,
-              ]);
+              expect(subject.payloads).toEqual(
+                documentReadPaths(owner, expected, entry === "exported reader")
+              );
             }
           }
           if (state !== "foreign" || (entry !== "ref" && entry !== "exported reader")) {
@@ -383,6 +392,45 @@ test.each([
   );
   expect(() => expectNoPayload(subject)).toThrow();
   expect(subject.payloads).toEqual([route]);
+});
+
+test.each([
+  `/api/v2/artifacts/${id}?include=text`,
+  `/api/v2/artifacts/${id}?include=blocks`,
+  `/api/v2/artifacts/${id}?include=foo`,
+  `/api/v2/%61rtifacts/${id}?include=foo`,
+  `/api/v2/artifacts/${id}?as_of=${cut}&as_of=${cut}`,
+  `/api/v1/artifacts/${id}/unknown`,
+  `/api/v1/artifacts/${id}/%ZZ`,
+  "/api/v2/issues/DSP-1/artifacts?include=text",
+  "/api/v1/issues/DSP-1/artifacts?include_deleted=true&include_deleted=true",
+  "/api/v2/projects/DSP/artifacts?unlinked=true",
+])("document request classification records %s before a marked refusal", async (route) => {
+  const subject = fixture([
+    { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "marked" },
+  ]);
+  const client = new DispatchClient(url, credential, subject.fetchImpl);
+  await client.readRoute(route).catch(() => undefined);
+  await expect(reach("ref", subject, "DSP-1", id, "brief-md")).rejects.toThrow(
+    "Brief.md is marked deleted"
+  );
+  expect(subject.payloads).toEqual([route]);
+  expect(() => expectNoPayload(subject)).toThrow();
+});
+
+test.each([
+  `/api/v2/artifacts/${id}`,
+  `/api/v1/artifacts/${id}?as_of=${cut}`,
+  "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+  `/api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true&as_of=${cut}`,
+])("document request classification records %s as metadata only", async (route) => {
+  const subject = fixture([
+    { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" },
+  ]);
+  const client = new DispatchClient(url, credential, subject.fetchImpl);
+  await expect(client.readRoute(route)).resolves.toMatchObject({ status: 200 });
+  expect(subject.metadata).toEqual([route]);
+  expectNoPayload(subject);
 });
 
 test.each([
@@ -476,6 +524,8 @@ describe("mixed selectors", () => {
     const args = { question: "What is in the passage?", anchor: { artifact: id, quote } };
     await run(subject, "dispatch_ask", { ...args, project: "DSP", artifact: id });
     expect(subject.writes).toEqual([{ path: `/api/v1/artifacts/${id}/asks`, document: id }]);
+    expect(subject.payloads).toEqual([`POST /api/v1/artifacts/${id}/asks`]);
+    subject.payloads.length = 0;
     subject.writes.length = 0;
     const refusal = await run(subject, "dispatch_ask", { ...args, ref: ref("DSP", id) }).then(
       () => "",
@@ -767,7 +817,7 @@ describe("mixed selectors", () => {
         run(subject, "dispatch_artifact_rename", { project: "DSP", artifact, name: "Renamed.md" })
       ).resolves.toMatchObject({ text: expect.stringContaining("Renamed.md") });
       expect(subject.writes.map(({ path }) => path)).toEqual([`/api/v1/artifacts/${id}`]);
-      expect(subject.payloads).toEqual([]);
+      expect(subject.payloads).toEqual([`PATCH /api/v1/artifacts/${id}`]);
     }
   );
 

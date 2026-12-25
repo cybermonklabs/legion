@@ -2188,10 +2188,12 @@ const CATCH_UP_ACTS = [
   { issue: "DEMO-22", document: "plan-md", version: 2 },
   { issue: "DEMO-21", document: "plan-md", version: 1 },
 ];
-const ACTS_WRITTEN: Readonly<Record<string, string>> = {
-  "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2": "2026-12-01T00:05:00Z",
-  "/api/v1/issues/DEMO-21/artifacts/plan-md/versions/1": "2026-12-01T00:00:00.000001Z",
-};
+const PLAN_22 = "9ea89e7a-077e-424b-a510-3e81dfc4a422";
+const PLAN_21 = "8da35b1d-077e-44c2-ba56-181940fdce65";
+const ACTS_WRITTEN = [
+  { issue: "DEMO-22", id: PLAN_22, number: 2, created_at: "2026-12-01T00:05:00Z" },
+  { issue: "DEMO-21", id: PLAN_21, number: 1, created_at: "2026-12-01T00:00:00.000001Z" },
+];
 
 function catchUpKase(owner = "DEMO-20", at = CATCH_UP_AT): RebuildCase {
   return RebuildCase.parse({
@@ -2237,11 +2239,34 @@ function presentDispatch(history: readonly Observed[], read: string[]) {
   return async (_env: Environment, route: string) => {
     read.push(route);
     const url = new URL(route, "http://dispatch.invalid");
-    const written = ACTS_WRITTEN[url.pathname];
+    const plan = ACTS_WRITTEN.find(
+      ({ issue }) => route === `/api/v1/issues/${issue}?referenced_by_count=none`
+    );
+    if (plan !== undefined) {
+      const { issue, id, number, created_at } = plan;
+      const artifact = planningDocument(id, issue, "plan.md", "doc");
+      const written = { number, created_at };
+      const versions = number === 1 ? [written] : [...artifact.versions, written];
+      return {
+        status: 200,
+        headers: new Headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          ...dispatchIssue(issue, "DEMO-20", { created_at: planningStart }),
+          artifacts: [{ ...artifact, primary: false, versions }],
+        }),
+      };
+    }
+    const written = ACTS_WRITTEN.find(
+      ({ id, number }) => route === `/api/v1/artifacts/${id}/versions/${number}`
+    );
     if (written !== undefined) {
       return {
         status: 200,
-        body: JSON.stringify({ number: 1, created_at: written, markdown: "# Plan\n" }),
+        body: JSON.stringify({
+          number: written.number,
+          created_at: written.created_at,
+          markdown: "# Plan\n",
+        }),
       };
     }
     const project = /^\/api\/v2\/projects\/([^/]+)\/legion\/observations$/.exec(url.pathname)?.[1];
@@ -2572,7 +2597,6 @@ async function stageCatchUp(
   return { result, staged, record, presentReads, captures, fetches, parsed };
 }
 
-// If this test fails because it is brittle, delete it.
 test("rebuild stages a catch-up case at the microsecond before its earliest act, and refuses any other time, naming both instants and the act, before it reads anything else", async () => {
   const moment = CATCH_UP_AT;
   expect(await stageCatchUp(catchUpKase())).toMatchObject({
@@ -2598,7 +2622,16 @@ test("rebuild stages a catch-up case at the microsecond before its earliest act,
       present: refused.presentReads,
       captures: refused.captures,
       fetches: refused.fetches,
-    }).toEqual({ present: Object.keys(ACTS_WRITTEN), captures: [], fetches: [] });
+    }).toEqual({
+      present: [
+        "/api/v1/issues/DEMO-22?referenced_by_count=none",
+        `/api/v1/artifacts/${PLAN_22}/versions/2`,
+        "/api/v1/issues/DEMO-21?referenced_by_count=none",
+        `/api/v1/artifacts/${PLAN_21}/versions/1`,
+      ],
+      captures: [],
+      fetches: [],
+    });
   }
 });
 
@@ -2681,6 +2714,61 @@ test.each(PRESENT_FAILURES)(
     });
   },
   185_000
+);
+
+test.each(["absent", "marked"] as const)(
+  "a catch-up case with an %s act document records its metadata failure before any version read",
+  async (state) => {
+    const owner = "/api/v1/issues/DEMO-22";
+    const inventory = `${owner}/artifacts?include_deleted=true`;
+    const exactId = `/api/v1/artifacts/${PLAN_22}`;
+    const headers = new Headers({ "Content-Type": "application/json" });
+    const { result, staged, record, presentReads } = await stageCatchUp(catchUpKase(), {
+      presentOver(url, answer) {
+        if (url.pathname === owner) {
+          return { ...answer, body: JSON.stringify({ ...JSON.parse(answer.body), artifacts: [] }) };
+        }
+        if (`${url.pathname}${url.search}` === inventory) {
+          const artifacts =
+            state === "marked"
+              ? [
+                  {
+                    ...planningDocument(PLAN_22, "DEMO-22", "plan.md", "doc"),
+                    deleted_at: planningStart,
+                  },
+                ]
+              : [];
+          return { status: 200, headers, body: JSON.stringify(artifacts) };
+        }
+        if (
+          state === "marked" &&
+          (url.pathname === `${owner}/artifacts/plan-md` || url.pathname === exactId)
+        ) {
+          return {
+            status: 410,
+            headers,
+            body: JSON.stringify({ code: "ARTIFACT_DELETED", error: "artifact is deleted" }),
+          };
+        }
+        return answer;
+      },
+    });
+    const path = state === "marked" ? exactId : inventory;
+    const detail =
+      state === "marked" ? "artifact is deleted" : 'document "plan-md" not found by slug';
+    expect(staged).toBeUndefined();
+    expect(String(result)).toContain(
+      `case planning-case cannot read Dispatch's present: Dispatch GET ${path}`
+    );
+    expect(record.at(-1)).toEqual({
+      case: "planning-case",
+      event: "present",
+      result: "unavailable",
+      path,
+      reason: expect.stringContaining(detail),
+    });
+    expect(presentReads.some((route) => route.includes("/versions/"))).toBe(false);
+  }
 );
 
 const reparented = (phase: string): Observed[] => [
