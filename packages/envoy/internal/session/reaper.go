@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const (
@@ -26,6 +27,9 @@ type SessionReaper struct {
 	Known               *KnownSessions
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
+	// FloorBounds are the bounds of the read floor of the count of messages stored after a
+	// session's last registration, streamfloor.Default when zero.
+	FloorBounds streamfloor.Bounds
 }
 
 type goneCandidate struct {
