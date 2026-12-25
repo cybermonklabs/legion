@@ -378,8 +378,9 @@ It refuses, naming the store:
 - a byte or message limit that does not hold what the store stores with a reserve for later hold
   barriers: three barrier records on a store of more than one copy, two on a store of one;
 - a byte or message limit of a store on which the hold puts no barrier (any but a barrier bucket,
-  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`), and of one the server itself writes: a source, a
-  mirror, a message schedule or a delete marker. No reading says what such a store stores;
+  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`), and of one the server itself writes: a source other
+  than the context source below, a mirror, a message schedule or a delete marker. No reading says
+  what such a store stores;
 - every run while a row's `max_msg_size` waits for its owner's input, before it sets a hold. In this
   build `ENVOY_NOTIFICATIONS`' row does, so every `streams lower` is refused.
 
@@ -388,10 +389,44 @@ is below the acknowledged barrier is no answer: the command ends UNKNOWN and low
 grant holds no publish of the barrier subjects on `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`, so a
 byte or message lowering of either ends there.
 
+### The context source
+
+`ENVOY_NOTIFICATIONS` can take the context heads of `KV_envoy_context_records` through one source,
+which nats-server runs with no client, so the hold stops none of its copies. Before `streams lower`
+sets a lower byte, message or message size limit on the stream it drains that source: it puts a sync
+record on `$KV.envoy_context_records.h.sync` and waits, at most two minutes, until the stream holds
+the record's copy and the source's consumer, `envoy_context_heads_<epoch>`, acknowledges the record.
+Only then does it put the hold's barrier and read what the stream stores. The done entry records the
+drain under `context_drain`, or why there was none, as on a hub whose stream has no source.
+
+A drain that fails or does not end in time leaves the command UNKNOWN, with no store changed; its
+stop names the sync record. The held grant holds neither the put of the sync record nor the read of
+that consumer yet, so with the source in place the command ends there. A source of any other shape is
+refused as above. `hold set`'s preflight and the postcheck of every held command still refuse a
+protected stream with any source, this one included, so no hold reaches the drain on such a hub until
+they admit it.
+
+### The auth floor
+
+`streams update` and `streams lower` require `--auth-floor`, the full id of a commit of `main`. It is
+the first build of the auth service whose grants deny the barrier subjects to every client but the
+held operator. A missing or malformed one is a usage error, before the command takes a hold.
+
 `streams update --barrier-capture` adds the capture of `notifications.envoy.hold.barrier` to
-`ENVOY_NOTIFICATIONS`, and nothing else, once it has read that the deployed auth service denies the
-subject to every other client (`Deps.BarrierDeny`). This build has no such read, so on a hub whose
-stream lacks the capture it refuses, and `streams lower` does not start.
+`ENVOY_NOTIFICATIONS`, and nothing else, behind two reads:
+
+- the auth service's builds (`Deps.AuthBuilds`, `authreplicas.FloorGate`): each ReplicaSet of each
+  auth Deployment that has a running or terminating pod, listed twice a termination grace period
+  apart, runs only images whose revision GitHub compares as the floor or ahead of it;
+- then the deny itself (`Deps.BarrierDeny`), right before the capture: the hub's static users and the
+  auth service refuse the subject to every other client.
+
+Where either does not pass, the stream stays as it was and `streams lower` does not start. This build
+has neither read, so on a hub whose stream lacks the capture the command refuses.
+
+Both words also take `--paused-consumer-floor`, the commit from which every build reads a hold row that
+lists paused consumers ([Paused consumers](../docs/writer-hold.md#paused-consumers-a-hold-resumes)). A
+malformed one is refused as the auth floor is. No command of this release writes such a row.
 
 ### The limits the journals record
 
@@ -400,6 +435,12 @@ intended after them (`holdrecord.StoreLimits`). Each command records its intent 
 store update and the confirmed limits after, so a run cut between the two leaves the record no lower.
 Each new hold copies the record from the hold that the released row names. When that journal is
 missing or does not verify, the new hold records no limit of any store.
+
+Beside the limits it records `max_msg_size_since`: the broker's time once the first `streams lower`
+that left the store under a message size limit had completed. Every message larger than that limit was
+stored before it. It is written once, and later holds and lowers keep it. A program that copies from
+`ENVOY_NOTIFICATIONS` into a stream sized for that limit starts only when the first message that
+`ENVOY_NOTIFICATIONS` stores is newer than that time plus 15 minutes.
 
 `streams update` compares each row with the larger of the two, never with the hub's answer, which a
 server that has not applied the newest update gives from an older configuration. It refuses a run

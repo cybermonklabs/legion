@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sjawhar/envoy/infra/authreplicas"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -39,18 +40,17 @@ type Deps struct {
 	// Table is the topology table the streams words apply for a deployment's inputs; nil for the
 	// build's own (topology.DeclaredFor).
 	Table func(inputs topology.Inputs) []topology.Store
-	// BarrierDeny reads whether the hub's static users and the deployed auth service refuse every
-	// client but the held operator the hold barrier's subject on ENVOY_NOTIFICATIONS, which `streams
-	// update --barrier-capture` needs before it has the stream store what is published there. RealDeps
-	// sets none, since this build has no such read, so the capture is never added.
-	BarrierDeny func(ctx context.Context) error
-}
-
-func (d Deps) barrierDeny(ctx context.Context) error {
-	if d.BarrierDeny == nil {
-		return ErrNoDenyRead
-	}
-	return d.BarrierDeny(ctx)
+	// BarrierDeny reads whether the static users of the hub h names and the auth service, at authFloor
+	// or a later commit, refuse every client but the held operator the hold barrier's subject on
+	// ENVOY_NOTIFICATIONS, which `streams update --barrier-capture` needs before it has the stream store
+	// what is published there. RealDeps sets none, since this build has no such read, so the capture is
+	// never added.
+	BarrierDeny func(ctx context.Context, h HubFlags, authFloor string) error
+	// AuthBuilds are the reads that hold the auth service to a floor (authreplicas.FloorGate): the
+	// ReplicaSets of every Deployment that answers the hub h names, and their images' revisions with
+	// GitHub's compare of each. RealDeps sets none, since this build reads neither the registry nor
+	// GitHub, so no floor passes.
+	AuthBuilds func(ctx context.Context, h HubFlags) (authreplicas.Reader, authreplicas.Release, error)
 }
 
 // RealDeps are a real run's Deps (NewDeps): the hold key from Secret Manager (openKeys), the hub
