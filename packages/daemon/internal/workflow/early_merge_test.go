@@ -98,6 +98,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		notices       []record.NoticeKind
 		held          []record.ClassifiedPush
 		head, stuckBy string
+		noFinalHead   bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
@@ -134,7 +135,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
 		{name: "a push from the head, then a merge that names no head", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, noFinalHead: true},
 		{name: "a close without merging after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
 			reviewer: approved, facts: []intake.Fact{closeUnmerged, noneOpenAfter("LEGION-208", "sjawhar/legion", 42), completion},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
@@ -171,7 +172,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 				t.Fatalf("notices %v, want %v", got, tc.notices)
 			}
 			got := recordedPR(t, pool, "LEGION-208")
-			if tc.head != "" && got.HeadSHA != tc.head {
+			if (tc.noFinalHead || tc.head != "") && got.HeadSHA != tc.head {
 				t.Fatalf("the record ends at head %s, want %s", got.HeadSHA, tc.head)
 			}
 			if !slices.Equal(got.Pushes, tc.held) {

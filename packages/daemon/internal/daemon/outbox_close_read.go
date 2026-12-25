@@ -315,7 +315,7 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 			return err
 		}
 		keepHeads := func(merge record.Merge) {
-			if !merge.Merged() || !r.sameRepository(merge.Repo, issue.Repo) {
+			if !merge.Merged() || merge.Base == "" || merge.Base != issue.DefaultBranch || !r.sameRepository(merge.Repo, issue.Repo) {
 				return
 			}
 			for _, head := range [2]string{merge.Head, merge.SHA} {

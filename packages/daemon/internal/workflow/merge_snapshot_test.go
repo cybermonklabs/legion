@@ -99,6 +99,35 @@ func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
+func TestAMergeOnlyRecordsAHeadConfirmedAtTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, readHead, wantHead string
+	}{
+		{name: "missing final head"},
+		{name: "confirmed final head", readHead: headTwo, wantHead: headTwo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			mustSpend(t, "the merge", rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber,
+				Base: "main", MergeSHA: waitRootMerge, HeadSHA: tc.readHead, MergedAt: waitMergedAt}))
+
+			pr := storedPullRequest(t, rig.pool, waitRepo, waitRootNumber)
+			if !record.IssueMerged(pr) {
+				t.Fatalf("the pull request after the merge = %+v, want merged", pr)
+			}
+			if merge := pr.MergeSnapshot(); merge.SHA != waitRootMerge || merge.Head != tc.wantHead {
+				t.Errorf("pull request merge evidence has commit %q and head %q, want commit %q and head %q", merge.SHA, merge.Head, waitRootMerge, tc.wantHead)
+			}
+			if merge := rig.issue(waitRoot).Merge; merge.Number != waitRootNumber || merge.SHA != waitRootMerge || merge.Head != tc.wantHead {
+				t.Errorf("issue merge evidence = %+v, want pull request #%d with commit %q and head %q", merge, waitRootNumber, waitRootMerge, tc.wantHead)
+			}
+		})
+	}
+}
+
 func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
