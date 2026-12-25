@@ -128,6 +128,15 @@ type pageRequest struct {
 	Offset int `json:"offset"`
 }
 
+type missingStreams struct {
+	Subject string
+	Names   []string
+}
+
+func (m *missingStreams) Error() string {
+	return fmt.Sprintf("answered missing %v: the list is not complete", m.Names)
+}
+
 // listAll reads every page of the paged list at subject on conn, each page's entries read by
 // entries and each named by key, and returns the entries once the entries and missing names
 // listed reach the answer's total. Each page is asked at the count listed so far, so an entry
@@ -154,10 +163,7 @@ func listAll[T any](ctx context.Context, conn Requester, subject string, entries
 		if err := Request(ctx, conn, subject, pageRequest{Offset: offset}, &page); err != nil {
 			return nil, nil, fmt.Errorf("%s at offset %d: %w", subject, offset, err)
 		}
-		if len(page.Missing) > 0 {
-			if accept == nil {
-				return nil, nil, fmt.Errorf("%s at offset %d answered missing %v: the list is not complete", subject, offset, page.Missing)
-			}
+		if len(page.Missing) > 0 && accept != nil {
 			if err := accept(ctx, page.Missing); err != nil {
 				return nil, nil, err
 			}
@@ -182,16 +188,21 @@ func listAll[T any](ctx context.Context, conn Requester, subject string, entries
 		}
 		for _, name := range page.Missing {
 			if seen[name] {
-				return nil, nil, fmt.Errorf("%s listed %q twice", subject, name)
+				return nil, nil, fmt.Errorf("%s listed %q twice (answered missing %v)", subject, name, page.Missing)
 			}
 			seen[name] = true
 			missing = append(missing, name)
 		}
-		switch counted := len(all) + len(missing); {
+		counted := len(all) + len(missing)
+		if counted > total {
+			return nil, nil, fmt.Errorf("%s listed %d entries of a total of %d (answered missing %v)", subject, counted, total, page.Missing)
+		}
+		if len(page.Missing) > 0 && accept == nil {
+			return nil, nil, fmt.Errorf("%s at offset %d: %w", subject, offset, &missingStreams{Subject: subject, Names: page.Missing})
+		}
+		switch {
 		case counted == total:
 			return all, missing, nil
-		case counted > total:
-			return nil, nil, fmt.Errorf("%s listed %d entries of a total of %d", subject, counted, total)
 		case len(added) == 0 && len(page.Missing) == 0:
 			return nil, nil, fmt.Errorf("%s at offset %d added no entry, with %d of a total of %d listed: the list is not complete", subject, offset, counted, total)
 		}

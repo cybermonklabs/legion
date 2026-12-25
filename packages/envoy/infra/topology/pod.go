@@ -6,22 +6,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/infra/topologyrecord"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
-	holdEnv          = "ENVOY_TOPOLOGY_HOLD"
-	repairEnv        = "ENVOY_COPIED_BUCKET_REPAIR"
-	reportEnv        = topologyrecord.Variable
-	generationsEnv   = "ENVOY_TOPOLOGY_AUTH_GENERATIONS"
-	switchEnv        = "ENVOY_TOPOLOGY_AUTH_SWITCH"
-	standUpEnv       = "ENVOY_TOPOLOGY_STAND_UP"
-	cutStateEnv      = "ENVOY_TOPOLOGY_CUT_STATE"
-	deniedEnv        = "ENVOY_TOPOLOGY_DENIED_FAMILIES"
-	accountsBlockEnv = "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"
-	authConfEnv      = "ENVOY_TOPOLOGY_AUTH_CONF"
+	holdEnv           = "ENVOY_TOPOLOGY_HOLD"
+	repairEnv         = "ENVOY_COPIED_BUCKET_REPAIR"
+	reportEnv         = topologyrecord.Variable
+	generationsEnv    = "ENVOY_TOPOLOGY_AUTH_GENERATIONS"
+	switchEnv         = "ENVOY_TOPOLOGY_AUTH_SWITCH"
+	standUpEnv        = "ENVOY_TOPOLOGY_STAND_UP"
+	cutStateEnv       = "ENVOY_TOPOLOGY_CUT_STATE"
+	deniedEnv         = "ENVOY_TOPOLOGY_DENIED_FAMILIES"
+	accountsBlockEnv  = "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"
+	authConfEnv       = "ENVOY_TOPOLOGY_AUTH_CONF"
+	lanesEnv          = "ENVOY_LANES"
+	lanesCommittedEnv = "ENVOY_LANES_COMMITTED"
+	ageCommittedEnv   = "ENVOY_SESSION_MAX_AGE_COMMITTED"
 )
 
 type grant int
@@ -44,27 +50,32 @@ type generation struct {
 }
 
 type podInput struct {
-	hold           bool
-	holdValue      string
-	repair         string
-	expect         grant
-	refusal        string
-	generationsDue bool
-	report         *topologyrecord.Name
-	generations    []generation
-	denied         deniedFamilies
-	accountsBlock  string
-	authConf       *topologyrecord.Name
+	hold               bool
+	holdValue          string
+	repair             string
+	expect             grant
+	refusal            string
+	generationsDue     bool
+	report             *topologyrecord.Name
+	generations        []generation
+	denied             deniedFamilies
+	accountsBlock      string
+	authConf           *topologyrecord.Name
+	settings           topologySettings
+	committed          topologySettings
+	committedAgePassed bool
 }
 
 type deniedFamilies struct {
 	passed   bool
 	wait     bool
 	families []string
+	input    string
 }
 
 const (
 	deniedWait        = "wait"
+	deniedWaitCipherd = "wait:cipherd"
 	accountsBlockNone = "none"
 )
 
@@ -72,6 +83,10 @@ var blockDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	var input podInput
+	var err error
+	if input.settings, input.committed, input.committedAgePassed, err = readTopologySettings(lookup); err != nil {
+		return podInput{}, err
+	}
 	hold, _ := lookup(holdEnv)
 	switch hold {
 	case "", "reserved":
@@ -100,7 +115,6 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	}
 	input.expect, input.refusal = expectedGrant(switchValue, standUp == "1", cutState)
 	input.generationsDue = standUp != "1" && !(cutState == "unset" && switchValue == "")
-	var err error
 	if input.denied, err = readDeniedFamilies(lookup); err != nil {
 		return podInput{}, err
 	}
@@ -139,18 +153,71 @@ func readDeniedFamilies(lookup func(string) (string, bool)) (deniedFamilies, err
 	switch {
 	case !passed:
 		return deniedFamilies{}, nil
-	case raw == deniedWait:
-		return deniedFamilies{passed: true, wait: true}, nil
+	case raw == deniedWait || raw == deniedWaitCipherd:
+		return deniedFamilies{passed: true, wait: true, input: raw}, nil
 	case raw == "":
-		return deniedFamilies{passed: true}, nil
+		return deniedFamilies{passed: true, input: "list"}, nil
 	}
 	families := strings.Split(raw, ",")
 	for i, family := range families {
-		if family == "" || strings.ContainsFunc(family, unicode.IsSpace) || i > 0 && families[i-1] >= family {
-			return deniedFamilies{}, fmt.Errorf("%s is %q: want wait, or the families sorted and comma-separated, each once, with no space", deniedEnv, raw)
+		if family == "" || family == deniedWait || strings.HasPrefix(family, deniedWait+":") || strings.ContainsFunc(family, unicode.IsSpace) || i > 0 && families[i-1] >= family {
+			return deniedFamilies{}, fmt.Errorf("%s: want wait, wait:cipherd, or sorted, distinct comma-separated families with no spaces (value not echoed)", deniedEnv)
 		}
 	}
-	return deniedFamilies{passed: true, families: families}, nil
+	return deniedFamilies{passed: true, families: families, input: "list"}, nil
+}
+
+type topologySettings struct {
+	lanes         bool
+	sessionMaxAge time.Duration
+}
+
+func sessionAge(raw, name string) (time.Duration, error) {
+	age, err := bus.ParseSessionMaxAge(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: want a positive Go duration or no value (value not echoed)", name)
+	}
+	if age == 0 {
+		age = topology.DefaultInputs().SessionMaxAge
+	}
+	return age, nil
+}
+
+func readTopologySettings(lookup func(string) (string, bool)) (effective, committed topologySettings, committedAgePassed bool, err error) {
+	for _, item := range []struct {
+		name string
+		dest *bool
+	}{{lanesEnv, &effective.lanes}, {lanesCommittedEnv, &committed.lanes}} {
+		raw, _ := lookup(item.name)
+		if raw != "" && raw != "on" {
+			return effective, committed, false, fmt.Errorf("%s: want on or unset (value not echoed)", item.name)
+		}
+		*item.dest = raw == "on"
+	}
+	raw, _ := lookup(bus.SessionMaxAgeEnvVar)
+	effective.sessionMaxAge, err = sessionAge(raw, bus.SessionMaxAgeEnvVar)
+	if err != nil {
+		return effective, committed, false, err
+	}
+	if raw, passed := lookup(ageCommittedEnv); passed {
+		committedAgePassed = true
+		committed.sessionMaxAge, err = sessionAge(raw, ageCommittedEnv)
+	} else {
+		committed.sessionMaxAge = effective.sessionMaxAge
+	}
+	return effective, committed, committedAgePassed, err
+}
+
+func (p podInput) recordedSettings(data map[string]string) (topologySettings, error) {
+	effective := topologySettings{lanes: data["lanes"] == "on", sessionMaxAge: p.committed.sessionMaxAge}
+	if raw := data["session-max-age"]; raw != "" {
+		age, err := sessionAge(raw, reportEnv+" session-max-age")
+		if err != nil {
+			return topologySettings{}, err
+		}
+		effective.sessionMaxAge = age
+	}
+	return effective, nil
 }
 
 func parseGenerations(raw string) ([]generation, error) {

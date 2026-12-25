@@ -109,7 +109,9 @@ func (s *Stack[B, I]) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 			r.readings = append(r.readings, Reading{Phase: reading.Phase, Found: found, Err: err})
 			r.mu.Unlock()
 			return reading, found, err
-		}, keys, nil, deps.Metrics)
+		}, keys, nil, deps.Metrics).WithWindow(func(ctx context.Context) (natshold.WindowReading, bool, error) {
+			return natshold.ReadWindow(ctx, pool, s.schema)
+		}, nil)
 	}
 	r.Service = s.startAuth(t, "a replica of the auth service", deps)
 	return r

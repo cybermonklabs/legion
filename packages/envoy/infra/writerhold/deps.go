@@ -45,6 +45,8 @@ type Deps struct {
 	// Table is the topology table the streams words apply for a deployment's inputs; nil for the
 	// build's own (topology.DeclaredFor).
 	Table func(inputs topology.Inputs) []topology.Store
+	// Retired is the retired stream inventory, or topology.Retired when nil.
+	Retired []topology.RetiredStream
 	// BarrierDeny reads whether the static users of the hub h names and the auth service, at authFloor
 	// or a later commit, refuse every client but the held operator the hold barrier's subject on
 	// ENVOY_NOTIFICATIONS. A missing read leaves the capture refused.

@@ -657,7 +657,8 @@ N, the file store the topology table needs, is what each server must hold, since
 one copy on each of the three servers and JetStream refuses a store past `max_file_store`. It is
 the sum of every byte limit `topology.Declared()` declares, with the session consumers' bucket at
 its recorded input (`topology.SessionConsumersInput`), `ENVOY_NOTIFICATIONS`' at the larger of
-`streamMaxBytes` and its own; a tenth of that sum for the Raft log; and the held raise's headroom:
+`streamMaxBytes` and its own, and each `topology.Retired()` stream at its last declared limit
+(`ENVOY_CI_REVISIONS`, 50,776,244,224 B); a tenth of that sum for the Raft log; and the held raise's headroom:
 3 lossy recoveries in 72 hours × (the largest W of one + P_src_max), plus the hold barriers of the
 other 144 holds the table counts in 72 hours, since what a returned raise admitted stays stored
 until it ages out. A term the table still owes counts at the least the spec or the table states:
@@ -668,7 +669,7 @@ hold counts at the limit those terms give (`topology.Store.StatedLimit`: their b
 `ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a lossy recovery's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
-shown that it fits. At today's table N is 2,291.59 GiB.
+shown that it fits. At today's table N is 2,343.68 GiB.
 
 - An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
   N is refused.
@@ -695,7 +696,7 @@ for a new store, its byte limit ÷ the mean size of the messages its Sizing coun
 (`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
 terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
 else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
-174,023,207 subjects, five of the counts owed.
+174,023,208 subjects, five of the counts owed.
 
 - `natsMemory` holds F = (L ÷ the mean message size × 166.42 bytes + the subject counts × 320.11
   bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
@@ -703,7 +704,7 @@ else its byte limit ÷ their mean size, and is named owed. At today's table the 
   refused. While a count is owed, F is a lower bound, and the refusal names each owed count.
 
 For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declared 109,947,387,904 B,
-`maxFileStoreGb` is ⌈N⌉ = 2292 and `diskSizeGb` ⌈2292 / 0.9⌉ = 2547. The stream holds about 21.17
+`maxFileStoreGb` is ⌈N⌉ = 2344 and `diskSizeGb` ⌈2344 / 0.9⌉ = 2605. The stream holds about 21.17
 million messages at that limit, whose ids take about 3.28 GiB, and the subject index takes about
 51.88 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 82.03 GiB, rounded up.
 `natsMemory` is `83Gi` by default, and Autopilot runs that only with `natsCpu` of at least

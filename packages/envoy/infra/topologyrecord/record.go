@@ -32,6 +32,7 @@ const (
 	refusedKey       = "refused"
 	owedKey          = "owed"
 	failureKey       = "failure"
+	denyInputKey     = "deny-input"
 	lanesKey         = "lanes"
 	sessionMaxAgeKey = "session-max-age"
 )
@@ -109,6 +110,8 @@ type Outcome struct {
 	Failures []error
 	// Denied says the deny read refused a capture.
 	Denied bool
+	// DenyInput is wait, wait:cipherd, list or none for a run that reports its deny input.
+	DenyInput string
 }
 
 // OutcomeOf reads an Outcome from what reconcile.Apply answered.
@@ -193,7 +196,7 @@ func startData(data map[string]string, runID, digest string, hold *JobHold) map[
 		data = map[string]string{}
 	}
 	data[runIDKey], data[digestKey] = runID, digest
-	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey} {
+	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey, denyInputKey} {
 		delete(data, key)
 	}
 	if hold != nil {
@@ -205,6 +208,10 @@ func startData(data map[string]string, runID, digest string, hold *JobHold) map[
 func endData(data map[string]string, o Outcome) map[string]string {
 	data = maps.Clone(data)
 	data[resultKey] = o.Result()
+	delete(data, denyInputKey)
+	if o.DenyInput != "" {
+		data[denyInputKey] = o.DenyInput
+	}
 	refused := make([]any, 0, len(o.Refused)+len(o.MissingBuckets))
 	for _, entry := range o.Refused {
 		refused = append(refused, entry)
@@ -248,17 +255,27 @@ func NewRun(configMap ConfigMap) Run {
 }
 
 // Start writes the run's id and digest, the SHA-256 of the listing its binary prints, and removes
-// the last run's result, refused, owed and failure. It states hold where it is not nil, and keeps
-// every other key. Where another write overtook it, it reads and writes again.
+// the last run's result, refused, owed, failure and deny-input. It states hold where it is not nil,
+// and keeps every other key. Where another write overtook it, it reads and writes again.
 func (r Run) Start(ctx context.Context, digest string, hold *JobHold) error {
-	return onConflict(func() error {
+	_, err := r.StartReading(ctx, digest, hold)
+	return err
+}
+
+// StartReading starts the run as Start does and returns the data from the read whose update
+// succeeded, including the held settings that update preserved.
+func (r Run) StartReading(ctx context.Context, digest string, hold *JobHold) (map[string]string, error) {
+	var data map[string]string
+	err := onConflict(func() error {
 		object, err := r.ConfigMap.Read(ctx)
 		if err != nil {
 			return err
 		}
-		object.Data = startData(object.Data, r.ID, digest, hold)
+		data = object.Data
+		object.Data = startData(data, r.ID, digest, hold)
 		return r.ConfigMap.Write(ctx, object)
 	})
+	return data, err
 }
 
 // End writes o on the version it read with the run's own id, and reads and writes again where

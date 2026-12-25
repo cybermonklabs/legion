@@ -1,6 +1,7 @@
 package topology_test
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"reflect"
@@ -350,44 +351,57 @@ func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	}
 }
 
-// Each fan-out bucket takes its largest value with the header block of the write that carries it,
-// since nats-server counts a message's header block against max_msg_size, and refuses a value one
-// byte longer: the authority state, 1,047,552 B, with the 284-byte state-batch header, and the
-// liveness value, 290 B, with kv Update's 71-byte expected-sequence header. The break it catches
-// is a max_value_size of the value alone, which refuses the value's own write.
-func TestEachFanoutBucketTakesItsLargestValueWithItsHeader(t *testing.T) {
+func TestEachFanoutBucketTakesItsLargestValueAcrossItsImport(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
+	cluster := testnats.StartClusterConfig(t, 3, `
+accounts {
+	STORE { jetstream: enabled, users: [{ user: store, password: store }], exports: [{ service: "$KV.>" }] }
+	FANOUT { users: [{ user: fanout, password: fanout }], imports: [{ service: { account: STORE, subject: "$KV.>" } }] }
+}
+no_auth_user: store
+`)
+	conn, err := nats.Connect(cluster.URL(), nats.UserInfo("fanout", "fanout"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	const tooLong = nats.ErrorCode(10054)
 	for _, row := range []struct {
 		bucket        string
 		value, header int
 	}{
-		{topology.FanoutStateBucket, 1_047_552, 284},
+		{topology.FanoutStateBucket, 1_047_552, 429},
 		{topology.FanoutLivenessBucket, 290, 71},
 	} {
 		config := rowNamed(t, "KV_"+row.bucket).Config()
-		config.Replicas = 1
-		if _, err := js.AddStream(&config); err != nil {
-			t.Fatalf("create %s: %v", config.Name, err)
-		}
-		put := func(key string, value int) error {
-			msg := nats.NewMsg("$KV." + row.bucket + "." + key)
+		cluster.CreateStream(t, config)
+		noRoom := config
+		noRoom.Name, noRoom.Subjects = "KV_no_room_"+row.bucket, []string{"$KV.no_room_" + row.bucket + ".>"}
+		noRoom.MaxMsgSize -= int32(topology.RequestInfoHeaderMaxBytes)
+		cluster.CreateStream(t, noRoom)
+		put := func(bucket string, value int) error {
+			msg := nats.NewMsg("$KV." + bucket + ".key")
 			msg.Header.Set("Pad", strings.Repeat("p", row.header-len("NATS/1.0\r\nPad: \r\n\r\n")))
 			msg.Data = make([]byte, value)
 			_, err := js.PublishMsg(msg)
 			return err
 		}
-		if err := put("largest", row.value); err != nil {
-			t.Errorf("%s refuses its largest value, %d B, with a %d-byte header block: %v", config.Name, row.value, row.header, err)
+		refusedAsTooLong := func(err error) bool {
+			var refused *nats.APIError
+			return errors.As(err, &refused) && refused.ErrorCode == tooLong
 		}
-		if err := put("longer", row.value+1); err == nil {
-			t.Errorf("%s takes a value of %d B with a %d-byte header block, one byte past its largest", config.Name, row.value+1, row.header)
+		if err := put(row.bucket, row.value); err != nil {
+			t.Errorf("%s refuses its largest value, %d B, with a %d-byte header block, across the import: %v", config.Name, row.value, row.header, err)
+		}
+		if err := put(row.bucket, row.value+topology.RequestInfoHeaderMaxBytes); !refusedAsTooLong(err) {
+			t.Errorf("%s answers a value longer by the import's whole header %v, want the refusal %d", config.Name, err, tooLong)
+		}
+		if err := put("no_room_"+row.bucket, row.value); !refusedAsTooLong(err) {
+			t.Errorf("control: %s, with no room for the import's header, answers the largest value %v, want the refusal %d", noRoom.Name, err, tooLong)
 		}
 	}
 }

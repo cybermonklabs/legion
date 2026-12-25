@@ -10,6 +10,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
+    "streams_census_rule_test": [
+        "TestHeldStreamsCensusDeletesOnlyOnALimitsStream",
+        "TestTheCensusDeletesAnOSSVFindDurableThatReadsAPrivateFamily",
+        "TestTheCensusKeepsTheDurablesOfTheCIRepairAnswers",
+        "TestTheCensusLeavesARetiredStreamAlone",
+        "TestTheCensusSetsTheNotificationStreamToLimitsFirst",
+    ],
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
     "streams_lower_drain_refusals_test": [
         "TestStreamsLowerDrainsOnlyThroughTheDeclaredConsumer",
@@ -36,6 +43,19 @@ _PARTS = {
         "TestStreamsLowerRecordsWhatItSets",
         "TestStreamsLowerSetsAConsumersAckLimit",
         "TestStreamsLowerSetsALimitThatDropsNothing",
+    ],
+    "streams_missing_test": [
+        "TestTheCensusDoesNotRetryAnOfflineStreamOrAnotherFailure",
+        "TestTheCensusDoesNotRetryOtherListingsMissingEntries",
+        "TestTheCensusListsAgainFromZeroUntilAMissingStreamReturns",
+        "TestTheCensusMissingStreamWaitBoundsAnInFlightListing",
+        "TestTheCensusMissingStreamWaitChangesNoRetention",
+        "TestTheCensusMissingStreamWaitEndsAtThirtySeconds",
+        "TestTheCensusMissingStreamWaitEndsOnAnInterrupt",
+        "TestTheCensusMissingStreamWaitKeepsAShorterDeadline",
+        "TestTheCensusRelistsAfterChangingRetention",
+        "TestTheStreamListingKeepsAcceptedAbsencesAndStopsOnTheirFailedProof",
+        "TestTheStreamListingStillReturnsMissingImmediately",
     ],
     "streams_measure_stream_test": ["TestStreamsUpdateMakesAndRaisesTheMeasureStream"],
     "streams_replicas_test": ["TestStreamsUpdateStopsAtALimitAboveItsRow"],

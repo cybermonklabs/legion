@@ -20,6 +20,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/streams",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/topology",
@@ -47,12 +48,14 @@ go_test(
     size = "small",  # keep
     srcs = [
         "census_pages_test.go",
+        "census_rule_test.go",
         "census_test.go",
         "command_test.go",
         "drain_test.go",
         "export_test.go",
         "forcedorder_test.go",
         "lower_test.go",
+        "missing_test.go",
         "request_test.go",
         "retention_test.go",
         "stop_test.go",
@@ -73,9 +76,11 @@ go_test(
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/infra/topologyrecord",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/streamset",

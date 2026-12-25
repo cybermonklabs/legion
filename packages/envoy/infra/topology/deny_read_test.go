@@ -275,3 +275,69 @@ func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitingDenyInputsAreNotFamilies(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"wait", "wait:cipherd"} {
+		denied, err := readDeniedFamilies(func(string) (string, bool) { return input, true })
+		if err != nil || !denied.wait || len(denied.families) != 0 || denied.input != input {
+			t.Fatalf("waiting input %q parsed as %+v: %v", input, denied, err)
+		}
+	}
+	for _, input := range []string{"wait,cipherd", "wait:cipherd,", "wait:cipherd,zzz", "wait:other", "b,a", "a,a", "a, b", "a,"} {
+		if _, err := readDeniedFamilies(func(string) (string, bool) { return input, true }); err == nil {
+			t.Errorf("malformed deny input %q was accepted", input)
+		}
+	}
+}
+
+func TestTopologySettingsUseTheHeldRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		record map[string]string
+		lanes  bool
+		age    string
+	}{
+		{"no held record", nil, false, "4h0m0s"},
+		{"held values", map[string]string{"lanes": "on", "session-max-age": "3h0m0s"}, true, "3h0m0s"},
+		{"held age without lanes", map[string]string{"session-max-age": "90m"}, false, "1h30m0s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input, err := readPodInput(func(key string) (string, bool) {
+				value, ok := map[string]string{
+					"ENVOY_LANES":                     "on",
+					"ENVOY_LANES_COMMITTED":           "on",
+					"ENVOY_SESSION_MAX_AGE":           "8h",
+					"ENVOY_SESSION_MAX_AGE_COMMITTED": "4h",
+				}[key]
+				return value, ok
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			effective, err := input.recordedSettings(row.record)
+			if err != nil || effective.lanes != row.lanes || effective.sessionMaxAge.String() != row.age {
+				t.Fatalf("effective settings %+v: %v, want lanes %t and age %s", effective, err, row.lanes, row.age)
+			}
+		})
+	}
+}
+
+func TestTopologySettingsRefuseMalformedValuesWithoutEchoingThem(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"ENVOY_LANES", "ENVOY_LANES_COMMITTED", "ENVOY_SESSION_MAX_AGE", "ENVOY_SESSION_MAX_AGE_COMMITTED"} {
+		t.Run(key, func(t *testing.T) {
+			const secret = "not-a-value-secret"
+			_, err := readPodInput(func(name string) (string, bool) {
+				if name == key {
+					return secret, true
+				}
+				return "", false
+			})
+			if err == nil || !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), secret) {
+				t.Fatalf("input %s refusal %v must name only the input", key, err)
+			}
+		})
+	}
+}

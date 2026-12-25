@@ -42,7 +42,8 @@ func (r denyCheckRun) run(ctx context.Context, conn *nats.Conn) int {
 			judged = true
 			switch {
 			case j.waiting:
-				say("family %s of stream %s: not judged: "+waitingReason, verdict.family, capture.Stream, verdict.family)
+				say("family %s of stream %s: not judged: waiting for the auth service: %s is %s, so the deny of %s is not read yet",
+					verdict.family, capture.Stream, deniedEnv, r.pod.denied.input, verdict.family)
 			case len(verdict.reasons) == 0:
 				say("family %s of stream %s: passed", verdict.family, capture.Stream)
 			default:

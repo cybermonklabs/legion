@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The topology Job defers protected captures on both `wait` and `wait:cipherd`, and records
+  the deny input with its result only while its run still owns the report. Its writes preserve
+  the last held run's lane key and session age. The Job uses those recorded settings, or the
+  committed age and no lane key before the first held record, and reports differing committed
+  settings as owed to a held update without applying them or failing the deploy.
+time: 2026-12-25T18:00:00Z
+custom:
+    Issue: INFRA-7052

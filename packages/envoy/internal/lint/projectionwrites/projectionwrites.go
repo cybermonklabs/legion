@@ -132,6 +132,8 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
+	{Function: Function{"internal/cipher/natshold/window.go", "natshold.Store.OpenWindow"}, Verb: "insert into", Table: `s.table("nats_retirement_window")`},
+	{Function: Function{"internal/cipher/natshold/window.go", "natshold.Store.CloseWindow"}, Verb: "update", Table: `s.table("nats_retirement_window")`},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a

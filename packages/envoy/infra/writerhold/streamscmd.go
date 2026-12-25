@@ -60,7 +60,11 @@ raises each to its row, and lowers no limit: it refuses a row below the last lim
 record of the store. lower lowers each store's byte, message-count and per-message size limits,
 copies and max_ack_pending to its row, and refuses every other lowering, and one that does not hold
 what the store stores, before it changes any store. census, once every cutover row's family is done,
-removes each stream and consumer the declared set does not name.
+removes each stream the declared set does not name, and each such consumer of a stream at limits
+retention. It prints LEFT for each it leaves, and names on standard error what a person must see to.
+
+Each command first deletes a stream of the topology table's retired list that the hub holds, unless
+the table declares a stream of its name or with an overlapping subject. Its journal entries name it.
 
 lower with no --hold runs the whole route in one streams-update hold and ends the hold: update
 --barrier-capture, which adds the hold barrier's capture on ENVOY_NOTIFICATIONS alone, lower, the
@@ -471,12 +475,13 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	}
 	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers,
 		denyRead: d.barrierDeny(o.HubFlags, o.authFloor), stdout: stdout,
-		program: program, stderr: stderr, laneDeny: d.laneDeny(o.HubFlags, o.authFloor), target: target}
+		program: program, stderr: stderr, laneDeny: d.laneDeny(o.HubFlags, o.authFloor), target: target, retired: d.Retired}
 	table := topology.DeclaredFor
 	if d.Table != nil {
 		table = d.Table
 	}
-	w.declared = streamset.DeclaredFrom(table(topology.Inputs{SessionMaxAge: settings.SessionMaxAge}), settings)
+	w.rows = table(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
+	w.declared = streamset.DeclaredFrom(w.rows, settings)
 	if stream, ok := streamset.Find(w.declared, o.retentionRow); o.retentionRow != "" && (!ok || stream.Row == nil || stream.Name == bus.Stream) {
 		return 0, refusef(StepPreflight, "--retention-row names one row of the topology table, and never %s, whose retention every update sets to its row's (not echoed)", bus.Stream)
 	}
@@ -512,6 +517,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 
 func (w *heldWord) run(ctx context.Context, c HeldCommand) (string, error) {
 	w.result, w.reported, w.updated, w.unrecorded = streams.Report{}, false, nil, nil
+	c.rows, c.retired = w.rows, w.retired
 	id, err := RunHeld(ctx, w.records, w.op, c, w.stdout)
 	if w.reported {
 		for _, line := range w.result.Lines() {
@@ -549,14 +555,14 @@ type heldWord struct {
 	// reads are what the census read since its intent, which a stop after an UNKNOWN names.
 	reads []string
 
-	program  string
-	stderr   io.Writer
-	laneDeny func(ctx context.Context, lanes []string) error
-	// target is the topology record's ConfigMap, nil for a run that records nothing. updated is the
-	// last run's update, nil where none began, and unrecorded why the record does not hold its end.
+	program    string
+	stderr     io.Writer
+	laneDeny   func(ctx context.Context, lanes []string) error
 	target     *topologyrecord.Name
 	updated    *updateRun
 	unrecorded error
+	rows       []topology.Store
+	retired    []topology.RetiredStream
 }
 
 // phase is the hold row's phase now, which streams.Update and streams.Census check before they
@@ -714,6 +720,7 @@ func (w *heldWord) census() HeldCommand {
 				return metaBarrier.Run(ctx, nc, listing)
 			},
 			Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: w.o.machineIDs, Daemons: w.shapes}),
+			Retired:   w.retired,
 			RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {
 				shapes, err := w.readers.Recorded(ctx, nc)
 				if err == nil {
@@ -1060,8 +1067,7 @@ func streamChanges(r streams.Report) map[string]Change {
 // daemonShapes reads each --daemon-consumer, <name>=<filter>[,<filter>...], as a Legion daemon's
 // pull consumer of the notification stream, acknowledged one message at a time. An empty filter,
 // between, before or after the commas, is refused: no daemon's consumer holds one, so as a filter
-// of the declared shape it would make the daemon's own consumer read as undeclared, which the
-// census deletes.
+// of the declared shape it would make the daemon's own consumer differ from its declaration.
 func daemonShapes(entries []string) ([]streams.ConsumerShape, error) {
 	var shapes []streams.ConsumerShape
 	for _, entry := range entries {

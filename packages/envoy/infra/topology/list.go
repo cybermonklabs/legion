@@ -13,9 +13,17 @@ import (
 )
 
 type listing struct {
-	Version   string        `json:"version"`
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	Version   string          `json:"version"`
+	FileStore int64           `json:"fileStore"`
+	Retired   []listedRetired `json:"retired"`
+	Stores    []listedStore   `json:"stores"`
+}
+
+type listedRetired struct {
+	Name      string   `json:"name"`
+	MaxBytes  int64    `json:"maxBytes"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
@@ -60,7 +68,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	data, err := listingJSON(topology.Declared())
+	data, err := listingJSON(topology.Declared(), topology.Retired())
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -75,7 +83,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 // ListingDigest is the digest a run's record states: the lowercase hex SHA-256 of the bytes
 // `envoy-infra topology list --json` prints.
 func ListingDigest() (string, error) {
-	listed, err := listingJSON(topology.Declared())
+	listed, err := listingJSON(topology.Declared(), topology.Retired())
 	if err != nil {
 		return "", err
 	}
@@ -83,11 +91,18 @@ func ListingDigest() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func listingJSON(rows []topology.Store) ([]byte, error) {
+func listingJSON(rows []topology.Store, retired []topology.RetiredStream) ([]byte, error) {
 	out := listing{
 		Version:   topology.Version,
-		FileStore: reconcile.FileStore(rows),
+		FileStore: reconcile.FileStore(rows, retired),
+		Retired:   make([]listedRetired, 0, len(retired)),
 		Stores:    make([]listedStore, 0, len(rows)),
+	}
+	for _, stream := range retired {
+		out.Retired = append(out.Retired, listedRetired{
+			Name: stream.Name, MaxBytes: stream.MaxBytes, Replicas: stream.Replicas,
+			Consumers: append([]string{}, stream.Consumers...),
+		})
 	}
 	for _, row := range rows {
 		config := row.Config()

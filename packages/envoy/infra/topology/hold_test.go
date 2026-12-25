@@ -296,6 +296,26 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.True(t, liftable(read, digest))
 	})
 
+	for _, input := range []string{"<unset>", "", "wait", "wait:cipherd"} {
+		t.Run("no protected capture with "+input, func(t *testing.T) {
+			recordInput(t, "off")
+			if input == "<unset>" {
+				unsetenv(t, "ENVOY_TOPOLOGY_DENIED_FAMILIES")
+			} else {
+				t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", input)
+			}
+			unsetenv(t, "ENVOY_TOPOLOGY_AUTH_CONF")
+			unsetenv(t, "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK")
+			record := &command.FakeRecord{Data: map[string]string{"lanes": "on", "session-max-age": "2h0m0s"}}
+			code, stderr := apply(t, record)
+			require.Equal(t, 0, code, stderr)
+			require.Equal(t, "passed", record.Data["result"])
+			require.Equal(t, "none", record.Data["deny-input"])
+			require.Equal(t, "on", record.Data["lanes"])
+			require.Equal(t, "2h0m0s", record.Data["session-max-age"])
+		})
+	}
+
 	for _, row := range []struct {
 		name string
 		env  map[string]string
@@ -331,6 +351,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		record := &command.FakeRecord{BeforeRead: func(f *command.FakeRecord, read int) {
 			if read == 2 {
 				f.Data["run-id"] = other
+				f.Data["deny-input"] = "wait:cipherd"
 				f.Version++
 			}
 		}}
@@ -338,6 +359,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, 1, record.Writes)
 		require.NotContains(t, record.Data, "result")
+		require.Equal(t, "wait:cipherd", record.Data["deny-input"])
 		require.Contains(t, stderr, "another run's id stands")
 	})
 
@@ -362,6 +384,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 				if write >= row.from && write < row.from+row.overtaken {
 					if row.runID != "" {
 						f.Data["run-id"] = row.runID
+						f.Data["deny-input"] = "wait:cipherd"
 					}
 					f.Data["kept"] = "another writer's"
 					f.Version++
@@ -372,6 +395,9 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 			require.Equal(t, row.writes, record.Writes)
 			require.Equal(t, row.result, record.Data["result"])
 			require.Equal(t, "another writer's", record.Data["kept"])
+			if row.runID != "" {
+				require.Equal(t, "wait:cipherd", record.Data["deny-input"])
+			}
 		})
 	}
 
@@ -521,6 +547,7 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 		{"apply writes its record", applyWritesItsRecord},
 		{"apply goes on only under the grant its pod input expects", applyGoesOnOnlyUnderTheGrantItsPodInputExpects},
 		{"apply leaves the control stream unmade and exits zero", applyLeavesTheControlStreamUnmadeAndExitsZero},
+		{"committed settings wait for the held update", committedSettingsWaitForTheHeldUpdate},
 		{"apply takes the session age from the environment", takesTheSessionAgeFromTheEnvironment},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -595,13 +622,18 @@ func TestTopologyApplyReadsItsPodInputBeforeItConnects(t *testing.T) {
 		{"a malformed switch", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "yes"}, 2},
 		{"a malformed record name", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy-topology-report", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
 		{"malformed generations", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
+		{"a malformed deny list", map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "b,a"}, 2},
+		{"a malformed wait", map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "wait:cipherd,zzz"}, 2},
+		{"a malformed committed lane", map[string]string{"ENVOY_LANES_COMMITTED": "yes"}, 2},
+		{"a malformed committed age", map[string]string{"ENVOY_SESSION_MAX_AGE_COMMITTED": "soon"}, 2},
 		{"the cut state set with no switch value", map[string]string{"ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
 		{"a render that predates the pod input", map[string]string{}, 1},
 		{"the switch mixed", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "mixed", "ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, key := range []string{"ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT", "ENVOY_TOPOLOGY_AUTH_GENERATIONS",
-				"ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"} {
+				"ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE", "ENVOY_TOPOLOGY_DENIED_FAMILIES",
+				"ENVOY_LANES_COMMITTED", "ENVOY_SESSION_MAX_AGE_COMMITTED"} {
 				unsetenv(t, key)
 			}
 			for key, value := range row.env {
@@ -615,6 +647,67 @@ func TestTopologyApplyReadsItsPodInputBeforeItConnects(t *testing.T) {
 				require.Contains(t, stderr.String(), "exits without acting")
 			}
 			finish()
+		})
+	}
+}
+
+func committedSettingsWaitForTheHeldUpdate(t *testing.T, h *commandHub) {
+	for _, row := range []struct {
+		name, recordedAge, committedAge, recordedLanes, committedLanes string
+		wantAge                                                     time.Duration
+		wantFields                                                  []map[string]string
+	}{
+		{"a longer committed age and pending lanes", "2h0m0s", "4h", "", "on", 2 * time.Hour, []map[string]string{
+			{"store": "ENVOY_NOTIFICATIONS", "field": "lanes", "reason": "held update"},
+			{"store": "KV_envoy_sessions", "field": "max_age", "reason": "held update"},
+		}},
+		{"a shorter committed age", "2h0m0s", "90m", "", "", 2 * time.Hour, []map[string]string{
+			{"store": "KV_envoy_sessions", "field": "max_age", "reason": "held update"},
+		}},
+		{"matching held settings", "2h0m0s", "2h", "on", "on", 2 * time.Hour, nil},
+		{"a recorded nondefault age", "3h0m0s", "4h", "", "", 3 * time.Hour, []map[string]string{
+			{"store": "KV_envoy_sessions", "field": "max_age", "reason": "held update"},
+		}},
+		{"before the first held record", "", "4h", "", "on", 4 * time.Hour, []map[string]string{
+			{"store": "ENVOY_NOTIFICATIONS", "field": "lanes", "reason": "held update"},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h.prepare(t)
+			recordInput(t, "off")
+			t.Setenv("ENVOY_SESSION_MAX_AGE", "8h")
+			t.Setenv("ENVOY_SESSION_MAX_AGE_COMMITTED", row.committedAge)
+			t.Setenv("ENVOY_LANES", "on")
+			t.Setenv("ENVOY_LANES_COMMITTED", row.committedLanes)
+			record := &command.FakeRecord{Data: map[string]string{}}
+			if row.recordedAge != "" {
+				record.Data["session-max-age"] = row.recordedAge
+			}
+			if row.recordedLanes != "" {
+				record.Data["lanes"] = row.recordedLanes
+			}
+			var stdout, stderr bytes.Buffer
+			require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
+			read := readRecordOf(t, record)
+			require.Equal(t, "passed", read.result)
+			require.Equal(t, "none", record.Data["deny-input"])
+			var pending []map[string]string
+			for _, entry := range read.owed {
+				if entry["field"] == "lanes" || entry["store"] == "KV_envoy_sessions" && entry["field"] == "max_age" {
+					pending = append(pending, entry)
+				}
+			}
+			require.Equal(t, row.wantFields, pending)
+			require.Equal(t, row.recordedAge, record.Data["session-max-age"])
+			require.Equal(t, row.recordedLanes, record.Data["lanes"])
+			config, there := h.streamOf(t, "KV_envoy_sessions")
+			require.True(t, there)
+			require.Equal(t, row.wantAge, config.MaxAge)
+			require.Equal(t, topology.InputsDigest(topology.Inputs{SessionMaxAge: row.wantAge}), config.Metadata[topology.InputsMetadataKey])
+			notifications, there := h.streamOf(t, topology.Stream)
+			require.True(t, there)
+			require.NotContains(t, notifications.Subjects, "notifications.envoy.brokerwake.>")
+			require.NotContains(t, notifications.Subjects, "notifications.envoy.notice.>")
 		})
 	}
 }

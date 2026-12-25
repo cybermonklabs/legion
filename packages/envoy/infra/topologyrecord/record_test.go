@@ -55,3 +55,66 @@ const (
 		`"managedFields":[{"manager":"render","operation":"Update","apiVersion":"v1","time":"2026-12-01T00:00:00Z","fieldsType":"FieldsV1",` +
 		`"fieldsV1":{"f:data":{".":{},"f:kept":{}}}}]}}`
 )
+
+func TestDenyInputUsesTheRunsConditionalEnd(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"wait", "wait:cipherd", "list", "none"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			a := startAPI(t, storedConfigMap(t, map[string]string{"lanes": "on", "session-max-age": "3h0m0s"}))
+			ctx := testwait.Context(t)
+			first := topologyrecord.NewRun(a.inCluster())
+			require.NoError(t, first.Start(ctx, digest, nil))
+			a.raceNextUpdate(func() {
+				later := topologyrecord.NewRun(a.inCluster())
+				if err := later.Start(ctx, digest, nil); err != nil {
+					t.Errorf("later start: %v", err)
+				}
+				if _, err := later.End(ctx, topologyrecord.Outcome{DenyInput: input}); err != nil {
+					t.Errorf("later end: %v", err)
+				}
+			})
+			older := "list"
+			if input == older {
+				older = "wait"
+			}
+			superseded, err := first.End(ctx, topologyrecord.Outcome{DenyInput: older})
+			require.NoError(t, err)
+			require.True(t, superseded)
+			require.Equal(t, input, a.data()["deny-input"])
+			require.Equal(t, "on", a.data()["lanes"])
+			require.Equal(t, "3h0m0s", a.data()["session-max-age"])
+			job := topologyrecord.NewRun(a.inCluster())
+			require.NoError(t, job.Start(ctx, digest, nil))
+			require.NotContains(t, a.data(), "deny-input")
+			superseded, err = job.End(ctx, topologyrecord.Outcome{DenyInput: "none"})
+			require.NoError(t, err)
+			require.False(t, superseded)
+			require.Equal(t, "none", a.data()["deny-input"])
+		})
+	}
+}
+
+func TestStartReadingUsesTheHeldSettingsOfItsSuccessfulUpdate(t *testing.T) {
+	t.Parallel()
+	a := startAPI(t, storedConfigMap(t, map[string]string{"session-max-age": "2h0m0s"}))
+	job := topologyrecord.NewRun(a.inCluster())
+	ctx := testwait.Context(t)
+	a.raceNextUpdate(func() {
+		held, err := topologyrecord.StartHeld(ctx, a.operator(), &recordName, digest, standing)
+		if err != nil {
+			t.Errorf("held start: %v", err)
+			return
+		}
+		if _, err := held.End(ctx, topologyrecord.Outcome{}, heldKeys); err != nil {
+			t.Errorf("held end: %v", err)
+		}
+	})
+	data, err := job.StartReading(ctx, digest, holdOf(job))
+	require.NoError(t, err)
+	require.Equal(t, "on", data["lanes"])
+	require.Equal(t, "3h0m0s", data["session-max-age"])
+	require.Equal(t, job.ID, a.data()["run-id"])
+	require.Equal(t, "on", a.data()["lanes"])
+	require.Equal(t, "3h0m0s", a.data()["session-max-age"])
+}

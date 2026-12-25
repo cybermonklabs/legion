@@ -1,9 +1,12 @@
 kind: Changed
 body: |-
   The topology table's `envoy_fanout` and `envoy_fanout_liveness` rows size `max_value_size` to
-  hold the header block nats-server counts against it: 1,047,836 B, the largest authority state
-  plus the state batch's header, and 361 B, the largest liveness value plus kv Update's
-  expected-sequence header.
+  hold the headers nats-server counts against it: the largest authority state with the state
+  batch's header, and the largest liveness value with kv Update's expected-sequence header, each
+  with the `Nats-Request-Info` header that a service import adds
+  (`topology.RequestInfoHeaderMaxBytes`). A three-copy stream counts that header before it removes
+  it, so without it the largest write was refused. `ENVOY_MAILBOXES`' owed `max_msg_size` counts it
+  too.
 time: 2026-12-24T17:02:00Z
 custom:
     Issue: INFRA-7052

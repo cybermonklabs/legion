@@ -50,8 +50,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     one whose pod input makes apply exit without acting included, passes.
   None of them reads, reports or changes a stream the table does not declare. Each store apply
     makes or updates carries the table's version and the digest of its inputs in its metadata.
-    The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
-    positive Go duration, or the table's own 2h0m0s where it is unset or blank.
+    The table's input is the session bucket's age, a positive Go duration, with 2h0m0s as the
+    default. check reads ENVOY_SESSION_MAX_AGE. apply uses the report's session-max-age, or the
+    committed age before a held run records one. ENVOY_SESSION_MAX_AGE_COMMITTED supplies the
+    committed age, falling back to ENVOY_SESSION_MAX_AGE where absent. ENVOY_LANES and
+    ENVOY_LANES_COMMITTED take exactly on or unset. apply uses the recorded lanes key, on or
+    unset, and no lane key before the first held record. A different committed lane or age is
+    owed with reason held update, not applied and not a failure.
   A store whose byte limit or max_msg_size waits for inputs its owners owe is unresolved: apply
     makes none of it and prints a line that names it and what it waits for, check prints a missing
     one, the owed max_msg_size of one the hub holds, whose value apply keeps, and a setting only
@@ -77,15 +82,16 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       static user of the hub that the row does not name a writer can publish on the family; and
       the layout gate passes. It reads:
       ENVOY_TOPOLOGY_DENIED_FAMILIES, the families the auth service denies, sorted and
-        comma-separated, empty for none, or wait while the render cannot read them yet;
+        comma-separated, empty for none, or wait or wait:cipherd while the read is waiting;
       ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
         hub's static users, read through the pod's Kubernetes API access;
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
         lowercase hex digits of the applied block, which the key layout of the ConfigMap
         envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
-      Under wait apply makes nothing of that stream, prints it owed and exits 0, and deny-check
-      prints the family not judged and exits 0. Any other refusal, an empty family table, an unset
-      input and a failed read among them, makes nothing of the stream, prints it owed, and exits 1.
+      Under wait or wait:cipherd apply makes nothing of that stream, prints it owed and exits 0,
+      and deny-check prints the family not judged and exits 0. Any other refusal, an empty family
+      table, an unset input and a failed read among them, makes nothing of the stream, prints it
+      owed, and exits 1.
     ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
       plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
@@ -96,12 +102,16 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     ENVOY_TOPOLOGY_REPORT, <namespace>/<name>, names the ConfigMap apply records its run in,
       through the pod's Kubernetes API access, and ENVOY_TOPOLOGY_AUTH_GENERATIONS,
       <namespace>/<deployment>=<generation>, comma-separated, the generations its job-hold
-      key records. Unset, apply writes no record.
+      key records. Unset, apply writes no record. The end records deny-input as wait,
+      wait:cipherd, list, or none where no protected capture needed the deny input, only while
+      its run id still owns the report and on the resource version it read.
   list prints the declared table, at its own inputs, as one JSON object without connecting: the
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
-    the stores that have one, with a tenth more for Raft; a store without a byte limit adds
-    nothing), and each store's name, kind, owner, byte and message limits, age, copies and
-    durables, and an owed max_msg_size with its floor and the issues that owe it.
+    the stores that have one and of the retired streams, with a tenth more for Raft; a store
+    without a byte limit adds nothing), retired (each stream no row declares now that a hub can
+    still hold: its name and its last row's byte limit, copies and durables), and each store's
+    name, kind, owner, byte and message limits, age, copies and durables, and an owed
+    max_msg_size with its floor and the issues that owe it.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply and deny-check also take --google-audience
@@ -211,7 +221,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
 	}
-	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	var pod podInput
+	var sessionMaxAge time.Duration
+	var err error
+	if word == "check" {
+		sessionMaxAge, err = sessionAge(os.Getenv(bus.SessionMaxAgeEnvVar), bus.SessionMaxAgeEnvVar)
+	} else {
+		pod, err = readPodInput(os.LookupEnv)
+		sessionMaxAge = pod.settings.sessionMaxAge
+	}
 	if err != nil {
 		return usage(err.Error())
 	}
@@ -224,12 +242,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
 		if set {
 			return usage("--placement-wait is a flag of apply alone")
-		}
-	}
-	var pod podInput
-	if word != "check" {
-		if pod, err = readPodInput(os.LookupEnv); err != nil {
-			return usage(err.Error())
 		}
 	}
 	switch {
@@ -269,7 +281,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	switch word {
 	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap, families: around.families}
+			stores: stores, pod: pod, configMap: around.configMap, families: around.families, capacities: capacities.values, msgSizes: msgSizes.values}
 		return applying.run(work, conn, probed)
 	case "deny-check":
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
@@ -476,9 +488,13 @@ func requestError(ctx context.Context, err error) error {
 }
 
 func printErrors(w io.Writer, program string, err error) {
-	for _, each := range reconcile.Errors(err) {
-		stderrf(w, "%s: %v\n", program, each)
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			printErrors(w, program, child)
+		}
+		return
 	}
+	stderrf(w, "%s: %v\n", program, err)
 }
 
 func printOutputError(stderr io.Writer, program, what string, err error) {

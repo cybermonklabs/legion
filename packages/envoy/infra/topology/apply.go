@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +21,8 @@ type applyRun struct {
 	stdout, stderr io.Writer
 	clock          waitClock
 	placementWait  time.Duration
+	capacities     map[string]int64
+	msgSizes       map[string]int64
 	stores         []topology.Store
 	pod            podInput
 	configMap      func(topologyrecord.Name) topologyrecord.ConfigMap
@@ -38,6 +41,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 	}
 	var record *topologyrecord.Run
 	var noGenerations error
+	var recorded map[string]string
 	if a.pod.report != nil {
 		run := topologyrecord.NewRun(a.configMap(*a.pod.report))
 		record = &run
@@ -53,18 +57,51 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 		}
 		digest, err := ListingDigest()
 		if err == nil {
-			err = record.Start(ctx, digest, hold)
+			recorded, err = record.StartReading(ctx, digest, hold)
 		}
 		if err != nil {
 			stderrf(a.stderr, "%s: write the record %s: %v\n", a.program, a.pod.report, err)
 			return 1
 		}
 	}
+	effective, settingsErr := a.pod.recordedSettings(recorded)
+	stores := a.stores
+	if settingsErr == nil && effective.sessionMaxAge != a.pod.settings.sessionMaxAge {
+		stores, settingsErr = withFixtures(topology.DeclaredFor(topology.Inputs{SessionMaxAge: effective.sessionMaxAge}), a.capacities, a.msgSizes)
+	}
 	read := &denyRead{table: a.families, pod: a.pod, configMap: a.configMap}
-	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Admit: read.admit}
-	changes, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-		return reconcile.Apply(ctx, conn, a.stores, options)
-	})
+	denyInput := "none"
+	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut,
+		Admit: func(ctx context.Context, stream string, captures []string) error {
+			families := GatedBy(captures)
+			if len(families) > 0 {
+				denyInput = a.pod.denied.input
+				if denyInput == "" {
+					denyInput = "list"
+				}
+			}
+			err := read.admit(ctx, stream, captures)
+			if errors.Is(err, reconcile.ErrAdmissionWaits) && a.pod.denied.input == deniedWaitCipherd {
+				return fmt.Errorf("waiting for the auth service: %s is %s, so the deny of %s is not read yet: %w",
+					deniedEnv, deniedWaitCipherd, strings.Join(families, ", "), reconcile.ErrAdmissionWaits)
+			}
+			return err
+		}}
+	var changes []reconcile.Change
+	err = settingsErr
+	if err == nil {
+		changes, err = applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, stores, options)
+		})
+		if effective.lanes != a.pod.committed.lanes {
+			changes = append(changes, reconcile.Change{Stream: topology.Stream, Field: "lanes", From: lanesValue(effective.lanes),
+				To: lanesValue(a.pod.committed.lanes), Owed: "held update", Owing: reconcile.OwedHeldUpdate})
+		}
+		if a.pod.committedAgePassed && effective.sessionMaxAge != a.pod.committed.sessionMaxAge {
+			changes = append(changes, reconcile.Change{Stream: "KV_" + topology.SessionBucket, Field: "max_age", From: effective.sessionMaxAge.String(),
+				To: a.pod.committed.sessionMaxAge.String(), Owed: "held update", Owing: reconcile.OwedHeldUpdate})
+		}
+	}
 	var printErr error
 	for _, change := range changes {
 		if _, printErr = fmt.Fprintln(a.stdout, change.String()); printErr != nil {
@@ -80,6 +117,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 	err = requestError(ctx, err)
 	a.printFindings(err)
 	ended := topologyrecord.OutcomeOf(changes, err)
+	ended.DenyInput = denyInput
 	if noGenerations != nil {
 		stderrf(a.stderr, "%s: %v\n", a.program, noGenerations)
 		ended.Failures = append(ended.Failures, noGenerations)
@@ -129,4 +167,11 @@ func copiedRepair(repair, bucket string) string {
 		return "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
 	}
 	return "restore it from a backup with the held `envoy-infra buckets restore`, inside its writer hold: no plain create makes a copied bucket on this hub"
+}
+
+func lanesValue(on bool) string {
+	if on {
+		return "on"
+	}
+	return "unset"
 }

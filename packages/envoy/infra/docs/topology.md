@@ -14,11 +14,17 @@ Its streams are `ENVOY_NOTIFICATIONS` with ClickHouse's `clickhouse-notification
 key-value buckets are `envoy_dpop_proofs`, `legion_agents`, `legion_tasks`, `envoy_interests`,
 `envoy_sessions`, `envoy_known_sessions`, `envoy_roles`, `envoy_ci_state`,
 `envoy_webhook_redelivery`, `envoy_listener`, `envoy_last_seen`, `envoy_private_projects`,
-`envoy_ci_evidence`, `envoy_fanout` and `envoy_fanout_liveness`.
+`envoy_ci_evidence`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_retirements`.
 Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. See
+delete undeclared streams. See
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+A stream that the table declared once and no row declares stays on its retired list
+(`topology.Retired()`) while a hub can still hold it: today `ENVOY_CI_REVISIONS`, with its durable
+`dispatch-ci-revisions`. `apply` and `check` leave it alone too, and each held run deletes it as it
+starts ([Retired streams](../writerhold/README.md#retired-streams)). A name leaves the list by a
+change of the table, once that delete is on record for every stack that held the stream.
 
 `ENVOY_CONTROL` captures `notifications.envoy.control.>` for 48 hours with deletes and purges
 denied and no per-message TTL. Its byte limit waits for the capacity bounds of INFRA-8632 and
@@ -36,18 +42,37 @@ that INFRA-8633 and INFRA-8538 owe, so the row is unresolved: `apply` makes no s
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
 
+`envoy_retirements` holds one key, `legacy-relay`, which records that the legacy relay is retired.
+The key is written once ever, by the operator in the broker's retirement window
+([Operator grant](nats-permissions.md#operator-grant)): `discard_new_per_subject` has the hub refuse
+the key a second write and a delete marker from any user, and the stream takes no roll-up, delete or
+purge. `apply` turns those settings on in place on a bucket that lacks them, and `check` names one
+that is off.
+
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
 retained source and at least 87,791 B, and of `ENVOY_MAILBOXES`, that source limit plus the
-largest per-copy growth of a copy writer and so at least 93,114 B, makes both rows unresolved too:
+largest per-copy growth of a copy writer and the header its import adds
+(`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved too:
 `apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
 `check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
 it, the record owes it as `unresolved`, and on a fixture hub `apply` and `deny-check` take
 `--fixture-msg-size <stream>=<bytes>` for such a stream, as they take `--fixture-capacity`.
 
 Each store `apply` makes or updates carries the table's version in `envoy.topology.version` and
-the digest of its inputs in `envoy.topology.inputs`. The one input is the session bucket's age,
-which `apply` and `check` read from `ENVOY_SESSION_MAX_AGE`, a positive Go duration, or `2h0m0s`
-where it is unset or blank; any other value is a usage error.
+the digest of its inputs in `envoy.topology.inputs`.
+The table's input is the session bucket's age, a positive Go duration such as `90m`, with
+`2h0m0s` as the default for an unset or blank value.
+`check` reads it from `ENVOY_SESSION_MAX_AGE`.
+After its grant probe, the topology Job reads the held settings from `envoy-topology-report`:
+`session-max-age` is its effective age and `lanes=on` is its effective lane key.
+Before a held run records them, it uses the committed age and no lane key.
+The Job reads the committed settings from `ENVOY_SESSION_MAX_AGE_COMMITTED` and
+`ENVOY_LANES_COMMITTED`, whose lane value is exactly `on` or unset.
+Where no committed age input is passed, `ENVOY_SESSION_MAX_AGE` supplies it.
+Each committed setting that differs from the held record is owed with reason `held update`,
+without applying the committed setting or failing the run.
+The Job never captures a keyed lane, even with the lane input `on`.
+Malformed duration or lane inputs are usage errors; their values are not echoed.
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
@@ -80,9 +105,11 @@ envoy-infra topology list --json
 
 `list --json` prints one JSON object without connecting, at the table's own inputs:
 `version`, the table's version; `fileStore`, the bytes each hub member's JetStream file store
-needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
-snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
-owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
+needs for the byte limits of the stores that have one and of the retired streams, with a tenth more
+for Raft logs and snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose
+byte limit is owed add nothing); `retired`, the retired list, each stream with its `name` and its
+last row's `maxBytes`, `replicas` and `consumers`, `[]` where no name is left, so that a reader
+sizes a hub for one and renders no fill alert for it; and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
 `replicas`, `consumers`, `subjects` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 `subjects` are the subjects the store captures: a stream's declared subjects, a bucket's
@@ -121,9 +148,10 @@ It changes nothing when the hub matches the table and never deletes a store or c
 It never adds a keyed lane or an owner capture to a stream that exists, nor turns on fast batch
 publishes, which only the held streams update sets, and keeps each one a stream holds; it prints a
 `left stream <name>: <key> is <held>, declared <row>: owed, <reason>` line for each owed key.
-It gives `ENVOY_NOTIFICATIONS`, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
-`envoy_stream_id` where it makes them, and once, in place, where such a store holds none,
-before it makes the store's consumers; the store keeps its other settings and stored keys.
+It gives `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `ENVOY_CONTROL`, `KV_envoy_fanout`,
+`KV_envoy_presence` and `KV_envoy_session_positions` a fresh `envoy_stream_id` where it makes them,
+and once, in place, where such a store holds none, before it makes the store's consumers; the store
+keeps its other settings and stored keys.
 Before it makes a consumer of more than one copy, it waits until its stream's assignment has a
 leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
@@ -183,16 +211,21 @@ every subject from that token on.
 A static user whose name `auth.conf` does not give is a writer of no row.
 The release's family table is empty until `natsgrant` exports its rows, so every protected family
 is refused until then.
-Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait`, `apply` owes the stream to the auth service and exits 0;
-every other refusal owes it as a deny read and exits 1.
+Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait` or `wait:cipherd`, `apply` makes no stream whose
+captures need the deny read, owes it to the auth service and exits 0.
+The latter state identifies the wait for cipherd's deny-read route; it is not a family name.
+Every other refusal owes the stream as a deny read and exits 1.
 
 `deny-check`, run before `apply` with the same pod input and credentials, reads the declared
 stores without a write, as `apply` would find them, and judges each protected family a capture the
 run would add covers, on a stream it would make or one whose subjects its update would set.
-It prints `family <family> of stream <stream>: passed` or, under `wait`, `...: not judged: ...` on
-stdout, and `family <family> of stream <stream> refused: <reasons>` on stderr, and exits 1 where it
-refused any family. A run that adds no such capture, or whose pod input makes `apply` exit without
-acting, passes.
+It prints `family <family> of stream <stream>: passed` or, under `wait` or `wait:cipherd`,
+`...: not judged: ...` on stdout, and `family <family> of stream <stream> refused: <reasons>`
+on stderr, and exits 1 where it refused any family.
+A run that adds no such capture ignores an absent, empty or waiting deny input and needs no
+`auth.conf` or layout read.
+A run whose pod input makes `apply` exit without acting also passes.
+Malformed or unsorted deny lists remain usage errors.
 
 `StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus`, a package of the Envoy module that
 imports nothing of this one, so a caller needs no Pulumi, judges the static users of one
@@ -218,9 +251,13 @@ usage error:
 | `ENVOY_TOPOLOGY_CUT_STATE` | `set` or `unset`; unset means the render predates the pod input |
 | `ENVOY_TOPOLOGY_REPORT` | `<namespace>/<name>` of the record's ConfigMap, or unset; `envoy-deny-proofs` is read in its namespace |
 | `ENVOY_TOPOLOGY_AUTH_GENERATIONS` | `<namespace>/<deployment>=<generation>`, comma-separated; read only with `ENVOY_TOPOLOGY_REPORT` |
-| `ENVOY_TOPOLOGY_DENIED_FAMILIES` | the families every ready auth-service pod denies, sorted, comma-separated, each once; empty for none; `wait` while the render cannot read them; unset where the render predates it |
+| `ENVOY_TOPOLOGY_DENIED_FAMILIES` | the families every ready auth-service pod denies, sorted, comma-separated, each once; empty for none; `wait` while the render cannot read them; `wait:cipherd` while cipherd's deny-read route is unavailable; unset refuses captures needing the read |
 | `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; unset refuses every protected family |
 | `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; unset refuses every protected family |
+| `ENVOY_LANES` | exactly `on`, or empty/unset; the render's effective lane input |
+| `ENVOY_LANES_COMMITTED` | exactly `on`, or empty/unset; a differing recorded lane setting is owed to the held update |
+| `ENVOY_SESSION_MAX_AGE` | positive Go duration, or blank/unset for `2h0m0s`; `check`'s age and the fallback committed age |
+| `ENVOY_SESSION_MAX_AGE_COMMITTED` | positive Go duration, or blank for `2h0m0s`; used until a held run records `session-max-age`, then a differing value stays owed |
 
 The first rule that matches names the grant the run expects: the stand-up value, the grant of the
 cut state it passes (post-cut where `set`, pre-cut where `unset`); the cut state `unset` with no
@@ -238,8 +275,8 @@ With `ENVOY_TOPOLOGY_REPORT` set, `apply` records its run in that ConfigMap, whi
 through the pod's Kubernetes API access (the ServiceAccount token and CA at
 `/var/run/secrets/kubernetes.io/serviceaccount/`), with a get and an update of that one ConfigMap.
 Its first write, after the probe, sets `run-id`, 32 lowercase hex characters, and `digest`, the
-lowercase hex SHA-256 of the bytes `list --json` prints, removes `result`, `refused`, `owed` and
-`failure`, and keeps every other key.
+lowercase hex SHA-256 of the bytes `list --json` prints, removes `result`, `refused`, `owed`,
+`failure` and `deny-input`, and keeps every other key, including `lanes` and `session-max-age`.
 The same write sets `job-hold`, `{"hold":"reserved"|"off","runId":...,"generations":{"<namespace>/<deployment>":<generation>}}`,
 from `ENVOY_TOPOLOGY_AUTH_GENERATIONS`.
 Under the stand-up input and on a stack with no callout the run writes no `job-hold`; elsewhere,
@@ -254,12 +291,17 @@ copied bucket.
 byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` or `deny read` (a
 stream the deny read did not admit), or `topology job` (a declared consumer of such a stream).
 `failure` holds the error, with `failed` alone.
-The end write is an update on the version the run read with its own run id; where another run's
-id stands, the run writes nothing.
-Where another write changed the record since the run read it, the run reads it and writes again, up
-to five times for each of its two writes, the end write only while its own id stands.
-Where another write overtook each try, it exits 1: at its first write without acting, and at its
-end with no result.
+The end write also sets `deny-input` to `wait`, `wait:cipherd` or `list` for the input used by
+a protected capture's deny read, or `none` when no protected capture needed that read.
+An empty or absent family list that refuses a capture is recorded as `list`.
+The end write uses `infra/topologyrecord.Run.End`: it is conditional on the resource version
+read with its own run id.
+Where another run's id stands, it writes nothing, including no `deny-input`.
+An overtaken update reads again and retries, up to five tries, while its own id still stands;
+the first write retries regardless of the previous run's id.
+An update overtaken on every try fails the run.
+Job writes preserve the held run's `lanes` and `session-max-age`, including when a held write
+overtakes a Job write.
 
 The record's other writer is a held run, a `streams update` inside a writer hold, which records
 through `StartHeld` and `Held.End` of `infra/topologyrecord`, the package `apply` records through.

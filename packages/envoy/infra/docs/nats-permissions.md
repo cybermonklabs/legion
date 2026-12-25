@@ -784,8 +784,8 @@ Before enabling it, [audit access to the operator identity](writer-hold.md#audit
 `natsgrant.Operator(phase, paused...)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase and of the
 paused consumers a `held` row lists. The hold's row in the secrets broker's Postgres holds both, and
-the auth service reads it at each decision. Each
-phase holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
+the auth service reads it at each decision. Of
+`released`, `prepare` and `held`, each holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
 
@@ -835,6 +835,14 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
   not an exact record of its key's kind;
+- `retirement`, `released` for the one connection that writes the retirement key: also
+  `$KV.envoy_retirements.legacy-relay`, and no other subject of that bucket. The hold's row never
+  holds this phase. The auth service derives it, while the row is `released`, for an operator
+  connection whose CONNECT name is `natscred.RetirementWriterName` of the open retirement window's
+  gen, read from the broker's database, and ends that user at the window's lapse. Every other
+  connection, one that names another gen among them, gets `released`, and so does that connection
+  while the window is closed, has lapsed, is signed by no listed key or cannot be read
+  ([The retirement window](writer-hold.md#the-retirement-window));
 - `prepare`, a hold being prepared while every client is still admitted: also
   `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*`, which raises the consumers' inactive thresholds
   (one subject serves a consumer's create and its update, so it admits a named create too), and the
@@ -863,7 +871,10 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   (`envoy-infra buckets backup`) and purge CI copies only under a hold. Where the row lists paused
   consumers, `held` adds the literal `$JS.API.CONSUMER.PAUSE.<stream>.<consumer>` of each, by which
   the operator resumes it; no other grant of the operator holds a `CONSUMER.PAUSE`
-  ([Paused consumers a hold resumes](writer-hold.md#paused-consumers-a-hold-resumes)).
+  ([Paused consumers a hold resumes](writer-hold.md#paused-consumers-a-hold-resumes)). `held` also
+  reads the retirement key back, by
+  `$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay` and the bucket's
+  info, and writes nothing in that bucket, the barrier key included.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
@@ -897,7 +908,7 @@ on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed dura
 that stream, uses explicit acknowledgements, and has exactly the filter
 `notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
 The broker authorizes by durable name. It does not create consumers or check their filters.
-The writer hold's census keeps each such durable in that shape and removes one of any other shape ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
+The writer hold's census keeps each such durable and names one of any other shape on a `LEFT` line ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`

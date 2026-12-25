@@ -688,7 +688,8 @@ func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
 	stderr.Reset()
 	require.Equal(t, 2, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
 	require.Empty(t, stdout.String())
-	require.Contains(t, stderr.String(), `invalid ENVOY_SESSION_MAX_AGE "soon"`)
+	require.Contains(t, stderr.String(), "ENVOY_SESSION_MAX_AGE")
+	require.NotContains(t, stderr.String(), "soon")
 }
 
 func connectionProbe(t *testing.T) (string, func()) {

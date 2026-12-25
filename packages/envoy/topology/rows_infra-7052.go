@@ -92,6 +92,13 @@ func ownerNotificationCaptures() []string {
 	return []string{markOwnerCaptures, ownerWakeCaptures}
 }
 
+// PrivateFamilies are the families of Stream's subjects whose messages name one session or project
+// and are its own readers' alone: the keyed lanes (Store.HeldSubjects) and the owner captures
+// (Store.CreateOnlySubjects). Each call returns a fresh slice.
+func PrivateFamilies() []string {
+	return append(heldNotificationSubjects(), ownerNotificationCaptures()...)
+}
+
 func clickHouseNotificationFilters() []string {
 	return []string{
 		"notifications.dispatch.>",
@@ -251,12 +258,12 @@ func mailboxMaxMsgSize(source Store) *OwedLimit {
 		limit, owed = source.MaxMsgSizeOwed.Floor, source.MaxMsgSizeOwed.Owed
 	}
 	return &OwedLimit{
-		Floor: limit + fanoutCopyGrowth,
+		Floor: limit + fanoutCopyGrowth + int32(RequestInfoHeaderMaxBytes),
 		Owed: append(slices.Clone(owed),
 			"INFRA-8535: the encoded upper bound of the role service's store-only recovery wrapper with its `Nats-TTL: never` header, from each field's maximum, the role service's per-copy growth ("+messageSizesSource+")",
 			"INFRA-8538: whether the mailbox limit covers the largest direct-send wrapper or the role service refuses an oversize send before it creates the accepting admission, with INFRA-8535's bound ("+messageSizesSource+")"),
 		Source: fmt.Sprintf("ENVOY_NOTIFICATIONS' source limit plus the largest per-copy growth of any copy writer: fan-out's rebuilt copy header with `Nats-TTL: 72h`, 4,803 + 65 × %d = %d B at %s, "+
-			"or the role service's recovery wrapper growth where that is larger (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
+			"or the role service's recovery wrapper growth where that is larger, and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
 	}
 }
 

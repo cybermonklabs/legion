@@ -18,9 +18,17 @@ import (
 )
 
 type listing struct {
-	Version   string        `json:"version"`
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	Version   string          `json:"version"`
+	FileStore int64           `json:"fileStore"`
+	Retired   []listedRetired `json:"retired"`
+	Stores    []listedStore   `json:"stores"`
+}
+
+type listedRetired struct {
+	Name      string   `json:"name"`
+	MaxBytes  int64    `json:"maxBytes"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
@@ -70,7 +78,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NotContains(t, keys, "inputsDigest")
 	require.NotContains(t, keys, "sessionMaxAge")
 	declared := topology.Declared()
-	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
+	require.Equal(t, reconcile.FileStore(declared, topology.Retired()), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
@@ -122,7 +130,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	}
 	require.Equal(t, map[string]listedOwed{
 		topology.Stream:        {Floor: 87_791, OwedBy: []string{"INFRA-7052"}},
-		topology.MailboxStream: {Floor: 93_114, OwedBy: []string{"INFRA-7052", "INFRA-8535", "INFRA-8538"}},
+		topology.MailboxStream: {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052", "INFRA-8535", "INFRA-8538"}},
 	}, owedSizes, "the owed max_msg_sizes the listing names, each with its floor and owners")
 }
 
@@ -150,6 +158,35 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.Equal(t, 3, bodies.Replicas)
 }
 
+// `list --json` prints the retired list in a field of its own, each stream with its last declared
+// byte limit, copies and durables, and no store of the listing is one of them. The file store holds
+// each one's limit beside the rows', with their Raft room.
+//
+// Controls: a file store that leaves the retired list out; a listing with no retired field, which
+// decodes to none.
+func TestTopologyListPrintsTheRetiredListApartFromTheStores(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
+	var listed listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
+	require.Equal(t, []listedRetired{{Name: "ENVOY_CI_REVISIONS", MaxBytes: 50_776_244_224, Replicas: 3, Consumers: []string{"dispatch-ci-revisions"}}}, listed.Retired)
+	require.False(t, slices.ContainsFunc(listed.Stores, func(store listedStore) bool { return store.Name == listed.Retired[0].Name }))
+	require.Greater(t, listed.FileStore, reconcile.FileStore(topology.Declared(), nil))
+
+	rows := []topology.Store{{Stream: &nats.StreamConfig{Name: "KEPT", MaxBytes: 1_000}}}
+	data, err := command.ListingJSON(rows, []topology.RetiredStream{{Name: "GONE", MaxBytes: 500, Replicas: 3}})
+	require.NoError(t, err)
+	var fixture listing
+	require.NoError(t, json.Unmarshal(data, &fixture), string(data))
+	require.Equal(t, int64(1_650), fixture.FileStore)
+	require.Equal(t, int64(1_100), reconcile.FileStore(rows, nil))
+
+	data, err = command.ListingJSON(rows, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"retired": []`, "a list with no name left is printed empty, not left out")
+}
+
 // Each row's maxMsgsPerSubject is a bucket's history, 1 where it sets none, and a stream's or an
 // object store's declared max_msgs_per_subject, -1 where it sets none.
 func TestTopologyListGivesEachRowItsMaxMsgsPerSubject(t *testing.T) {
@@ -160,7 +197,7 @@ func TestTopologyListGivesEachRowItsMaxMsgsPerSubject(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "PER_SUBJECT", MaxMsgsPerSubject: 3}},
 		{Stream: &nats.StreamConfig{Name: "UNLIMITED"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	var listed struct {
 		Stores []map[string]json.RawMessage `json:"stores"`
@@ -189,7 +226,7 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	var listed struct {
 		Stores []struct {
@@ -241,7 +278,7 @@ func TestTopologyListPrintsTheCIEventsRowAtHalfItsInputsLimit(t *testing.T) {
 			row.Stream.MaxBytes = 0
 		}
 	}
-	require.Equal(t, int64(328_465_593_139), listed.FileStore-reconcile.FileStore(without))
+	require.Equal(t, int64(328_465_593_139), listed.FileStore-reconcile.FileStore(without, topology.Retired()))
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {
@@ -257,7 +294,7 @@ func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	rows := topology.Declared()
 	rows = rows[slices.IndexFunc(rows, func(row topology.Store) bool { return row.Name() == topology.MeasureStream }):][:1]
 	rows[0].Stream.MaxBytes = 1<<20 + 3
-	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows))
+	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows, nil))
 }
 
 type brokenWriter struct{}

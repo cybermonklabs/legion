@@ -63,7 +63,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 
 | Command | What it does |
 |---|---|
-| `hold prepare --workflow W --reason R --nats URL...` | Refuses a row that is not `released` (a second hold is refused), reads the live sessions' builds, which can refuse the hold too (see "The live sessions' builds" below), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it, and what it reports of the sessions on stderr. |
+| `hold prepare --workflow W --reason R --nats URL...` | Refuses a row that is not `released` (a second hold is refused), reads the live sessions' builds, which can refuse the hold too (see "The live sessions' builds" below), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. While the broker's retirement window holds the move off, it asks again once a minute, for up to 30 minutes ([The retirement window](../docs/writer-hold.md#the-retirement-window)). It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it, and what it reports of the sessions on stderr. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
 | `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below), and a hub-restore abort reconciles the daemon stores on the hub. |
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
@@ -335,14 +335,34 @@ is `done`, the hold has ended and no command is admitted in it: "the hold has en
 is done".
 
 A held command's stop records every change its runs in the hold made and did not undo: each stream
-it made or changed, each consumer or stream it removed, and this hold's barrier key in each bucket
-the census put it in, which stays until `hold release` or `hold abort` removes it. It records
-`unchanged` only when no run changed anything outside the journal and every reading was whole.
-After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
+it made or changed, each consumer or stream it removed, a retired stream among them, and this hold's
+barrier key in each bucket the census put it in, which stays until `hold release` or `hold abort`
+removes it. It records `unchanged` only when no run changed anything outside the journal and every
+reading was whole. After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
 could not read>; <what the runs changed>`, never `unchanged`. `hold release` follows only stops
 that record `unchanged`; over any other, `hold abort` is the way out. `hold set`'s own stops record
 no such account: its restart and its meta barrier change no stored data, and release's rule reads
 none of set's entries.
+
+### Retired streams
+
+Every held command begins with the topology table's retired list (`topology.Retired()`, today
+`ENVOY_CI_REVISIONS`): the streams that no row declares now and a hub can still hold. It deletes each
+one the hub holds, its consumers and messages with it, before it reads or changes anything else on the
+hub, so no census, move or snapshot of that run meets one. The command's `intent` entry names the
+delete first, under `retired.<stream>`, with the messages, bytes and consumers that go, and its `done`
+entry records it under the same key. It prints `DELETED the retired stream ...`.
+
+It deletes nothing where the table declares a stream of that name, or one with a subject that overlaps
+a subject of the stream the hub holds, and prints `KEPT the retired stream ...` with that row. The
+census then leaves the stream alone, a `LEFT` line.
+
+A run cut between the `intent` entry and the delete, or after the delete, ends right when the command
+runs again: it deletes what it still finds, and its `done` entry records the delete either way. A
+command that fails after the delete names it in its stop, so `hold abort` ends that hold. `hold set`
+and `hold measure` delete nothing: the first command run in the hold does. The held grant already
+holds every request this takes (`STREAM.NAMES`, `STREAM.LIST`, `CONSUMER.LIST.*` and
+`STREAM.DELETE.*`).
 
 `streams census` reads and reconciles every family the broker's cutover rows hold (`session`,
 `dispatch` and each `daemon/<P>`), as hub-restore's abort reads the daemon ones, and its convert

@@ -14,10 +14,10 @@
 //     other missing declared bucket with the build's configuration and raises its copies, and stops
 //     on any other difference.
 //   - Census, as the operator inside a hold: it lists every stream and consumer and removes what the
-//     declared set does not name, and updates each declared stream the hold's preflight does not
-//     read back to the build's configuration when the server writes it with no client; one the
-//     preflight reads it updates nowhere, since the preflight refuses such a stream before any held
-//     command runs (Census).
+//     declared set does not name, a consumer only from a stream at limits retention, and updates each
+//     declared stream the hold's preflight does not read back to the build's configuration when the
+//     server writes it with no client; one the preflight reads it updates only to limits retention,
+//     since the preflight refuses such a stream before any held command runs (Census).
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.
@@ -89,7 +89,7 @@ func (f Finding) String() string {
 // Report is what one command found and did.
 type Report struct {
 	// Failures are what makes the run fail, each named: a missing stream, a drift, an undeclared
-	// stream or consumer.
+	// stream.
 	Failures []Finding
 	// Changes are what the run made, raised, updated or removed.
 	Changes []Finding
@@ -97,13 +97,14 @@ type Report struct {
 	// clean.
 	Unknown []string
 	// Left are what the run left as it was on purpose, each named with why: what a row of the
-	// topology table leaves owed to its owner or to another step, and a consumer of a family whose
-	// store is gone (the gone names CensusInput.RecordedFreshNames reads). They are neither a change
-	// nor a failure.
+	// topology table leaves owed to its owner or to another step, a stream of its retired list, and
+	// each consumer a census does not delete (Census). They are neither a change nor a failure.
 	Left []Finding
 	// Pages are what needs a person though it fails no run, such as the lanes an update was given and
 	// could not capture. Lines leaves them out: the command prints them on its standard error.
 	Pages []Finding
+	// Infos records consumer settings and positions before a census delete removes that evidence.
+	Infos []Finding
 	// Applied are the streams an update left as their declarations have them, but for what is owed and
 	// a consumer's difference.
 	Applied []string
@@ -143,10 +144,13 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-// Lines are r as the command prints it: one line for each change, thing left, failure and unknown
-// read, and a last line, CLEAN, FAIL or UNKNOWN.
+// Lines are r as the command prints it: one line for each consumer's info, change, thing left,
+// failure and unknown read, and a last line, CLEAN, FAIL or UNKNOWN.
 func (r Report) Lines() []string {
 	var lines []string
+	for _, info := range r.Infos {
+		lines = append(lines, "INFO "+info.String())
+	}
 	for _, change := range r.Changes {
 		lines = append(lines, "CHANGED "+change.String())
 	}

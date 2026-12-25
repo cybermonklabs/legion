@@ -115,20 +115,25 @@ func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 
 	absent := []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}
 	const missing = "envoy-infra topology apply: stream ENVOY_NOTIFICATIONS is missing: the row is reserved, and its first creation waits for the deny read to admit its captures"
-	t.Run("wait", func(t *testing.T) {
-		t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", "wait")
-		code, stdout, stderr, read := apply(t, denyFixture(nil))
-		require.Equal(t, 0, code, stderr)
-		require.Equal(t, []string{missing}, lines(stderr))
-		requireUnmade(t, stdout)
-		require.Contains(t, stdout, "left stream ENVOY_NOTIFICATIONS unmade: waiting for the auth service: ENVOY_TOPOLOGY_DENIED_FAMILIES is wait, so the deny of "+strings.Join(notificationFamilies, ", ")+" is not read yet")
-		require.Equal(t, "refused", read.result)
-		require.Equal(t, absent, read.refused)
-		require.Equal(t, []map[string]string{
-			{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
-			{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
-		}, notificationsOwed(read))
-	})
+	for _, input := range []string{"wait", "wait:cipherd"} {
+		t.Run(input, func(t *testing.T) {
+			t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", input)
+			fixture := denyFixture(nil)
+			code, stdout, stderr, read := apply(t, fixture)
+			require.Equal(t, 0, code, stderr)
+			require.Equal(t, []string{missing}, lines(stderr))
+			requireUnmade(t, stdout)
+			require.Contains(t, stdout, "waiting for the auth service")
+			require.Contains(t, stdout, "ENVOY_TOPOLOGY_DENIED_FAMILIES is "+input+",")
+			require.Equal(t, input, fixture.ConfigMaps["envoy/envoy-topology-report"].Data["deny-input"])
+			require.Equal(t, "refused", read.result)
+			require.Equal(t, absent, read.refused)
+			require.Equal(t, []map[string]string{
+				{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
+				{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
+			}, notificationsOwed(read))
+		})
+	}
 	refused := []struct {
 		name, env, value string
 		proofs           map[string]string
@@ -153,8 +158,10 @@ func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 			default:
 				t.Setenv(row.env, row.value)
 			}
-			code, stdout, stderr, read := apply(t, denyFixture(row.proofs))
+			fixture := denyFixture(row.proofs)
+			code, stdout, stderr, read := apply(t, fixture)
 			require.Equal(t, 1, code, stderr)
+			require.Equal(t, "list", fixture.ConfigMaps["envoy/envoy-topology-report"].Data["deny-input"])
 			requireUnmade(t, stdout)
 			require.Contains(t, stderr, "envoy-infra topology apply: makes nothing of stream ENVOY_NOTIFICATIONS: the deny read refuses the captures of ENVOY_NOTIFICATIONS: ")
 			require.Contains(t, stderr, row.reason)
@@ -176,8 +183,10 @@ func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("ENVOY_TOPOLOGY_ACCOUNTS_BLOCK", row.block)
-			code, stdout, stderr, read := apply(t, denyFixture(row.proofs))
+			fixture := denyFixture(row.proofs)
+			code, stdout, stderr, read := apply(t, fixture)
 			require.Equal(t, 0, code, stderr)
+			require.Equal(t, "list", fixture.ConfigMaps["envoy/envoy-topology-report"].Data["deny-input"])
 			require.Empty(t, stderr)
 			require.Contains(t, lines(stdout), "made stream ENVOY_NOTIFICATIONS")
 			require.Contains(t, lines(stdout), "made consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS")
@@ -233,14 +242,19 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 		require.Equal(t, []string{"envoy-infra topology deny-check: family notifications.envoy.hold.barrier of stream ENVOY_NOTIFICATIONS refused: " +
 			"the auth service does not deny notifications.envoy.hold.barrier: ENVOY_TOPOLOGY_DENIED_FAMILIES lacks it"}, stderr)
 	})
-	t.Run("wait", func(t *testing.T) {
-		t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", "wait")
-		code, stdout, stderr := check(t, fixture(nil))
-		require.Equal(t, 0, code, stderr)
-		require.Equal(t, familyLines("family <family> of stream ENVOY_NOTIFICATIONS: not judged: waiting for the auth service: "+
-			"ENVOY_TOPOLOGY_DENIED_FAMILIES is wait, so the deny of <family> is not read yet", notificationFamilies), stdout)
-		require.Empty(t, stderr)
-	})
+	for _, input := range []string{"wait", "wait:cipherd"} {
+		t.Run(input, func(t *testing.T) {
+			t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", input)
+			code, stdout, stderr := check(t, fixture(nil))
+			require.Equal(t, 0, code, stderr)
+			require.Len(t, stdout, len(notificationFamilies))
+			for i, family := range notificationFamilies {
+				require.Contains(t, stdout[i], "family "+family+" of stream ENVOY_NOTIFICATIONS: not judged:")
+				require.Contains(t, stdout[i], "ENVOY_TOPOLOGY_DENIED_FAMILIES is "+input+",")
+			}
+			require.Empty(t, stderr)
+		})
+	}
 	t.Run("the release's empty family table", func(t *testing.T) {
 		code, stdout, stderr := check(t, released)
 		require.Equal(t, 1, code)
@@ -311,14 +325,21 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 		config.Subjects = slices.DeleteFunc(config.Subjects, func(subject string) bool { return subject == "notifications.envoy.hold.barrier" })
 	})
 	watch.take(t)
-	t.Run("a stream the hub holds without a capture, under the hold", func(t *testing.T) {
-		unsetenv(t, "ENVOY_TOPOLOGY_DENIED_FAMILIES")
-		unsetenv(t, "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK")
-		code, stdout, stderr := check(t, released)
-		require.Equal(t, 0, code, stderr)
-		require.Equal(t, []string{"the run adds no capture of a protected family"}, stdout)
-		require.Empty(t, stderr)
-	})
+	for _, input := range []string{"<unset>", "", "wait", "wait:cipherd"} {
+		t.Run("no added capture with "+input, func(t *testing.T) {
+			if input == "<unset>" {
+				unsetenv(t, "ENVOY_TOPOLOGY_DENIED_FAMILIES")
+			} else {
+				t.Setenv("ENVOY_TOPOLOGY_DENIED_FAMILIES", input)
+			}
+			unsetenv(t, "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK")
+			unsetenv(t, "ENVOY_TOPOLOGY_AUTH_CONF")
+			code, stdout, stderr := check(t, released)
+			require.Equal(t, 0, code, stderr)
+			require.Equal(t, []string{"the run adds no capture of a protected family"}, stdout)
+			require.Empty(t, stderr)
+		})
+	}
 	t.Run("a stream the hub holds without a capture, under off", func(t *testing.T) {
 		t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
 		code, stdout, stderr := check(t, fixture(nil))

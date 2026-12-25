@@ -119,6 +119,9 @@ func readAgreedRecord(data map[string]string) (readRecord, error) {
 	if _, failed := data["failure"]; failed != (r.result == "failed") {
 		return r, fmt.Errorf("failure present %t with the result %q", failed, r.result)
 	}
+	if input, held := data["deny-input"]; held && !slices.Contains([]string{"wait", "wait:cipherd", "list", "none"}, input) {
+		return r, fmt.Errorf("deny-input is not an agreed input state")
+	}
 	var raw []json.RawMessage
 	if text, ok := data["refused"]; ok {
 		r.hasRefused = true

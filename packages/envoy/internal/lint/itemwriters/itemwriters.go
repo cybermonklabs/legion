@@ -70,6 +70,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
+	"internal/cipher/natshold/window.go": {
+		"CloseWindow": holdTableException,
+		"OpenWindow":  holdTableException,
+	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",
@@ -252,7 +256,7 @@ const versionTableException = "none, and none to take: the table is a migration 
 
 const holdTableException = "none, and none to take: the tables are the broker's NATS writer " +
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
-	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
+	"nats_cutover, nats_retirement_window), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
 const relayClaimException = "none, and none to take: these build a claim statement from the " +

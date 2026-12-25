@@ -274,7 +274,7 @@ func ghBinary(t *testing.T) string {
 	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
 		return path
 	}
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+	if os.Getenv("TEST_SRCDIR") != "" {
 		t.Fatal("LEGION_TEST_GH is unset: ghconfig_test must declare the gh tool")
 	}
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {

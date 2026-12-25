@@ -99,6 +99,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"GET /v1/nats-hold":                                     "403 not_operator",
 		"GET /v1/nats-hold/cutover":                             "403 not_operator",
 		"GET /v1/nats-hold/records":                             "403 not_operator",
+		"GET /v1/nats-hold/retirement-window":                   "403 not_operator",
 		"GET /v1/pending":                                       "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/person-signins":                                "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/project-repositories":                          "401 ACCOUNT_TOKEN_INVALID",
@@ -125,6 +126,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",
+		"PUT /v1/nats-hold/retirement-window":                   "403 not_operator",
 	}
 	got := otherIssuerAnswers(t)
 	var mismatched []string

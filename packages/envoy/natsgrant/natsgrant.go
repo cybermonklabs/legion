@@ -1006,6 +1006,15 @@ const (
 	OperatorPhaseReleased OperatorPhase = "released"
 	OperatorPhasePrepare  OperatorPhase = "prepare"
 	OperatorPhaseHeld     OperatorPhase = "held"
+	// OperatorPhaseRetirement is released while the broker's retirement window is open, for the one
+	// connection that names the window. The hold row never holds it: the auth service derives it
+	// from the window's row (internal/cipher/natscallout).
+	OperatorPhaseRetirement OperatorPhase = "retirement"
+)
+
+const (
+	retirementsStream = kvStream + topology.RetirementsBucket
+	retirementKey     = kvSubjects + topology.RetirementsBucket + "." + topology.RetirementKey
 )
 
 const OperatorInbox = ReplyRoot + "._operator"
@@ -1110,6 +1119,10 @@ func operatorHeld(stores []topology.Store) []string {
 		})
 		publish = union(publish, declaredConsumerCalls(store))
 	}
+	publish = union(publish, []string{
+		jsAPI + "STREAM.INFO." + retirementsStream,
+		jsAPI + "DIRECT.GET." + retirementsStream + "." + retirementKey,
+	})
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
@@ -1131,7 +1144,8 @@ func PauseSubject(consumer signedrecord.PausedConsumer) (string, bool) {
 		native.ValidSubjectToken(consumer.Stream) && native.ValidSubjectToken(consumer.Consumer)
 }
 
-// Operator is the operator's grant while the hold row holds phase. Under held alone it adds the
+// Operator is the operator's grant while the hold row holds phase, or, under
+// OperatorPhaseRetirement, that of the retirement window's writer. Under held alone it adds the
 // PauseSubject of each consumer in paused, the row's list, so a hold that resumes one consumer
 // can pause no other.
 func Operator(phase OperatorPhase, paused ...signedrecord.PausedConsumer) Permissions {
@@ -1146,6 +1160,8 @@ func Operator(phase OperatorPhase, paused ...signedrecord.PausedConsumer) Permis
 // topology.Declared(). Only the held phase reads stores and paused.
 func OperatorPublish(phase OperatorPhase, stores []topology.Store, paused ...signedrecord.PausedConsumer) []string {
 	switch phase {
+	case OperatorPhaseRetirement:
+		return append(operatorReleased(), retirementKey)
 	case OperatorPhasePrepare:
 		return operatorPrepare()
 	case OperatorPhaseHeld:
