@@ -33,6 +33,7 @@ stop_stack() {
     wait "$STACK_PID" 2>/dev/null || true
   fi
   STACK_PID=""
+  [ -z "${STACK_DIR:-}" ] || rm -f -- "$STACK_DIR/revoke-url"
 }
 trap stop_stack EXIT
 echo "approve-check: work directory $WORK" >&2
