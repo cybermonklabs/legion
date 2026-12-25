@@ -249,6 +249,7 @@ go_test(
         "pod_audiences_test.go",
         "pod_broker_test.go",
         "pod_person_test.go",
+        "pod_session_e2e_test.go",
         "policyconfig_test.go",
         "policyhead_test.go",
         "principal_record_test.go",

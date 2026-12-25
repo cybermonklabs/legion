@@ -33,7 +33,15 @@ type SandboxAssignment struct {
 // broker attests nothing for a trade under another name, since the watch's record, not the pod's
 // request, says which session a pod runs.
 func (a SandboxAssignment) Attested(session string) bool {
-	return a.UID != "" && a.Session != "" && a.Session == session
+	return session != "" && a.Recorded() == session
+}
+
+// Recorded is the session the cluster proved the pod runs, "" where it proved none.
+func (a SandboxAssignment) Recorded() string {
+	if a.UID == "" {
+		return ""
+	}
+	return a.Session
 }
 
 type NATSService struct {
