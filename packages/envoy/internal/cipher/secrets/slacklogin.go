@@ -42,9 +42,10 @@ type SlackLogin struct {
 	Retry       *Retry
 	WaitArm     WaitArm
 
-	mu      sync.Mutex
-	storing map[string]struct{}
-	onWait  func()
+	mu           sync.Mutex
+	storing      map[string]struct{}
+	onWait       func()
+	storeRetries <-chan time.Time
 }
 
 type slackChainKey struct{ source, seed string }
@@ -600,9 +601,13 @@ func (m *SlackLogin) storeLater(client *http.Client, name string, key slackChain
 	m.mu.Unlock()
 	go func() {
 		defer func() { m.mu.Lock(); delete(m.storing, claimID); m.mu.Unlock() }()
-		tick := time.NewTicker(2 * time.Second)
-		defer tick.Stop()
-		for range tick.C {
+		retries := m.storeRetries
+		if retries == nil {
+			tick := time.NewTicker(2 * time.Second)
+			defer tick.Stop()
+			retries = tick.C
+		}
+		for range retries {
 			ctx, cancel := m.WaitArm.within(context.Background(), 10*time.Second)
 			stored, err := m.store(ctx, key, claimID, &pair)
 			cancel()

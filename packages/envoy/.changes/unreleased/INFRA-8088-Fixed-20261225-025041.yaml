@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The `internal/cipher/secrets` and `internal/cipher/proxy` tests now use less of each Bazel label's
+  60 s. Five Slack login tests that wait for a background store of a refreshed pair now
+  let its next try through themselves, so each waits for the store, not for the 2 s retry ticker;
+  production keeps the ticker.
+  `TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing` now runs beside the package's other
+  parallel tests. The proxy tests now run each client protocol under labels of their own:
+  `proxy_test` and its shards run HTTP/1.1, and the new `proxy_h2_test`, `proxy_h2_test_shard_2`
+  and `proxy_h2_test_shard_3` run h2. Before, each label ran every test once per protocol, one
+  run after the other. In `TestNoProxyLineHoldsAValueOrPlaceholder`, a request error in the
+  bound-service half now fails the test at once, and its wait for the proxy to close a connection
+  ends at the test's give-up, not after 2 minutes. `go_test_part` now takes `shards`, as `go_test`
+  does, and refuses it on a shared part.
+time: 2026-12-25T02:50:41Z
+custom:
+  Issue: INFRA-8088

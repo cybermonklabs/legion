@@ -417,11 +417,13 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 			t.Fatalf("build the request for %s: %v", path, err)
 		}
 		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
-		if answer, err := boundClient.Do(request); err == nil {
-			body, _ := io.ReadAll(answer.Body)
-			answer.Body.Close()
-			answered[path] = string(body)
+		answer, err := boundClient.Do(request)
+		if err != nil {
+			t.Fatalf("the request for %s through the bound proxy: %v (standard logger: %q)", path, err, stdlog.String())
 		}
+		body, _ := io.ReadAll(answer.Body)
+		answer.Body.Close()
+		answered[path] = string(body)
 		if !endsInBytes[path] {
 			continue
 		}
@@ -430,8 +432,8 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 			if closed != path {
 				t.Fatalf("the connection the proxy's transport closed after the answer to %s ended in bytes after it is the one whose last answer was to %s (standard logger: %q)", path, closed, stdlog.String())
 			}
-		case <-time.After(2 * time.Minute):
-			t.Fatalf("the proxy's transport did not close the connection whose answer to %s ended in bytes after it (standard logger: %q)", path, stdlog.String())
+		case <-request.Context().Done():
+			t.Fatalf("the proxy's transport did not close the connection whose answer to %s ended in bytes after it, by the test's give-up (standard logger: %q)", path, stdlog.String())
 		}
 	}
 
