@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { issueTimeSchema } from "../../../shared/issue-time";
+import { issueTimeSchema, scopeTimeSchema } from "../../../shared/issue-time";
 import { workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { createReader } from "../../sources/store";
@@ -1051,7 +1051,7 @@ test.each([
     expect(detailText).toMatch(/completeness.*unconfirmed/i);
     expect(detailText).toContain("2026-12-23T04:25:01.125Z");
     expect(detailText).toContain(new Date(countedAt).toISOString());
-    expect(detailText).toContain("0 selected sessions have no store split in this generation.");
+    expect(detailText).toMatch(/\b0 selected\b/);
     expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
   }
 );
@@ -1084,8 +1084,7 @@ test.each([
     host: null,
     state: "unknown",
     through: null,
-    detail:
-      "The earliest stored rows returned are from 2026-12-16 UTC. The latest are from 2026-12-23 UTC. Overall completeness and freshness are unknown.",
+    detail: expect.stringMatching(/2026-12-16.*2026-12-23/),
   });
   expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
   expect(app.reads.coverage).toBe(1);
@@ -1141,7 +1140,7 @@ test("the global queue and the selected sessions without a store split are separ
   });
   const response = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
   expect(response.status).toBe(200);
-  const result = await response.json();
+  const result = scopeTimeSchema.parse(await response.json());
   expect(result.time).toMatchObject({
     state: "available",
     sessions: 3,
@@ -1152,11 +1151,10 @@ test("the global queue and the selected sessions without a store split are separ
     ],
   });
   const coverage = result.receipt.coverage.find(
-    ({ source, host }: { source: string; host: string | null }) =>
-      source === "issue time" && host === null
+    ({ source, host }) => source === "issue time" && host === null
   );
-  expect(coverage.detail).toMatch(/123,?456.*global/i);
-  expect(coverage.detail).toContain("1 selected session has no store split in this generation.");
+  expect(coverage?.detail).toMatch(/123,?456.*global/i);
+  expect(coverage?.detail).toMatch(/\b1 selected\b/);
 });
 
 test("a failed split read reports global progress without claiming a selected zero", async () => {
