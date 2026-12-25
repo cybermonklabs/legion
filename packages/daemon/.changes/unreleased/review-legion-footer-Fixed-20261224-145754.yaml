@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A review the daemon posts for a role (`submit_review`) ends its body again with the Legion footer
+  `<!-- legion: {"session":"<session>","phase":"review","head":"<head>","entry":"<entry>"} -->`,
+  naming the session whose review it is, the head it read and the round's entry, the form the
+  reviewer wrote before the daemon posted reviews. A reader outside Legion that counts the review
+  App's approval only where its footer names a session and the head counts these reviews again.
+  Legion still decides each round from its record of the submission and decides nothing from the
+  footer.
+time: 2026-12-24T14:57:54Z
+custom:
+    Issue: INFRA-9191
