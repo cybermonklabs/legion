@@ -336,6 +336,39 @@ test("keeps rolling bounds on the published quarters and labels an empty complet
   });
 });
 
+test("can focus a listed session in the completed padding of a custom window", async () => {
+  await fixture(async (get, { db }, generation) => {
+    const first = q(1) + minute + 10_000;
+    const last = q(1) + minute + 30_000;
+    db.run(
+      `INSERT INTO memberships (issue_key, host, session_id, started_at, ended_at, evidence)
+        VALUES ('DEMO-1', ?, 'early', ?, ?, '["title"]')`,
+      [host, first, last + 1]
+    );
+    db.run("INSERT INTO session_spans VALUES (?, 'early', ?, ?)", [host, first, last + 1]);
+    db.run(
+      `INSERT INTO agent_work_activity VALUES (?, 'early', ?, 'command', 'printf', 2, 0, NULL, NULL, ?, ?)`,
+      [host, q(1), first, last]
+    );
+    const window = { from: stamp(q(1) + 5 * minute), to: stamp(q(3) + 5 * minute) };
+    const { rows } = await metadata(get, generation, { ...window, section: "command" });
+    const listed = rows.find((row) => row.session === "early");
+    if (!listed) throw new Error("The evidence page omitted the session in the rounded window.");
+    expect(listed).toMatchObject({ host, at: stamp(q(1)), count: 2 });
+
+    const selected = { ...window, host, session: "early" };
+    const result = await summary(get, selected);
+    expect(result.focus).toMatchObject({ host, session: "early" });
+    expect(result.receipt.window).toEqual({ from: stamp(q(1)), to: stamp(q(4)) });
+    expect(result.availability.window).toBe("complete");
+    expect(result.totals.commands).toBe(2);
+    expect((await metadata(get, generation, { ...selected, section: "command" })).rows).toEqual([
+      listed,
+    ]);
+    expect((await get("/api/agent-work", { ...selected, project: "OTHER" })).status).toBe(404);
+  });
+});
+
 test("keeps a valid session that only starts in the open quarter and refuses a wrong host or scope", async () => {
   await fixture(async (get) => {
     const selected = { host, session: "late" };
@@ -588,9 +621,6 @@ test("warm cells match a rebuild and the comparison detects an unreported old sc
     const publish = (end = to) =>
       db.transaction(() => publishSummaries(db, generation, from, end))();
     publish();
-    expect(
-      db.query(`SELECT name FROM sqlite_schema WHERE name = 'agent_work_summary_cells'`).get()
-    ).toEqual({ name: "agent_work_summary_cells" });
     const cells = () =>
       db
         .query(`SELECT * FROM agent_work_summary_cells

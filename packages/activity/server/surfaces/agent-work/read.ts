@@ -453,7 +453,11 @@ export class AgentWorkRead {
       );
     }
     if (session === null) return { label, closed: true };
-    const members = memberScope(scope, original, focus);
+    const hasCompletedWindow = snapped.from < snapped.to;
+    const focusWindow = hasCompletedWindow
+      ? { from: Math.min(original.from, snapped.from), to: Math.max(original.to, snapped.to) }
+      : original;
+    const members = memberScope(scope, focusWindow, focus);
     const row = this.db
       .query<{ title: string | null; overlaps: number }, Bindings>(
         `WITH ${members.sql} SELECT max(title) AS title,
@@ -467,7 +471,7 @@ export class AgentWorkRead {
         "session_not_in_scope",
         "This session is outside the selection or window."
       );
-    return { label: row.title, closed: snapped.from < snapped.to && row.overlaps === 1 };
+    return { label: row.title, closed: hasCompletedWindow && row.overlaps === 1 };
   }
 
   summary(prepared?: EventSummary): WorkSummary {
