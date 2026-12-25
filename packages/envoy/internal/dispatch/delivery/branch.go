@@ -67,6 +67,12 @@ func NewBranches(pool *store.Pool, broker *events.Broker) Branches {
 	return Branches{pool: pool, broker: broker}
 }
 
+func (c *Branches) CacheState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("branches=%+v", c.known)
+}
+
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
 // precedence over the process cache for the rest of that request. A writer passes nil and
 // updates the process cache instead.
@@ -249,6 +255,7 @@ func (c *Branches) branchOf(
 			if carry == nil && c.pool != nil && c.broker != nil {
 				if err := recordRepositoryBranch(ctx, c.pool, c.broker, repoFull, answer.DefaultBranch, readAt); err != nil {
 					slog.Warn("dispatch: save repository default branch", "error", err)
+					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}
 		case !cannotSeeRepository(err):

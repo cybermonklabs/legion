@@ -34,7 +34,8 @@ const PullRequestMergeTargetJoin = `left join lateral (
 const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)`
 
-const RepositoryDefaultBranch = `coalesce(b.default_branch, r.default_branch)`
+const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end`
 
 const ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough

@@ -120,16 +120,18 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
-	switch {
-	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
+	if gitHub := appCtx.GitHub(); gitHub != nil {
+		window := delivery.NewWindowReconcile(database.Pool, gitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
-		if natsClient != nil {
+			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow)).WithRepositoryBranchRefresh()
+		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+	}
+	switch {
+	case len(mergeWindow) > 0:
 		worker := appCtx.ConflictWorker()
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
@@ -187,12 +189,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	if gitHub := appCtx.GitHub(); gitHub != nil {
-		go duty.RunWoken(ctx, duty.WokenLoop{Pass: func(passCtx context.Context) time.Time {
-			if err := delivery.RefreshRepositoryBranches(passCtx, database.Pool, broker, gitHub); err != nil && passCtx.Err() == nil {
-				slog.Warn("dispatch: refresh repository default branches", "error", err)
-			}
-			return time.Now().Add(duty.Jittered(delivery.BranchCommitStaleAfter))
-		}})
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)

@@ -143,14 +143,29 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 			wantFinalized(want...)
 			pass()
 			wantFinalized(want...)
+			if tc.status != http.StatusOK {
+				var recorded bool
+				err := database.Pool.QueryRow(t.Context(), `select exists (
+					select from repository_default_branches where repo = $1)`, tc.mergeRepo).Scan(&recorded)
+				if err != nil || recorded {
+					t.Fatalf("GitHub HTTP %d left default branch record=%t, error=%v", tc.status, recorded, err)
+				}
+			}
 			if tc.changes {
+				ageBranch := func() {
+					t.Helper()
+					seedExec(t, database, "age the default branch past the refresh interval",
+						`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, tc.mergeRepo)
+				}
 				alternateBranch.Store(true)
+				ageBranch()
 				pass()
 				wantFinalized(true, false)
 				wantCloseRefused(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, tc.mergeRepo+"#71")
 				pass()
 				wantFinalized(true, false)
 				alternateBranch.Store(false)
+				ageBranch()
 				pass()
 				wantFinalized(true, false, true)
 				pass()
