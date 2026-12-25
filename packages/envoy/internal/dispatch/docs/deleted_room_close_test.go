@@ -208,6 +208,87 @@ func TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted(t *testing.T) {
 	}
 }
 
+func TestADueRemovalRetryClosesTheSocketWhileNoticesStayQueued(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	artifactID := documentOfIssue(t, database, service, 1)
+	connection := admitSocketAt(t, countedSocketURL(server.URL, artifactID, "0"), "the browser that opens before the delete")
+	requireRoomServes(t, connection, artifactID, "the browser that opens before the delete")
+	live := service.srv.GetDoc(artifactID)
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lock holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
+		t.Fatalf("hold the deleted document's owner lock: %v", err)
+	}
+
+	removals := removedRoomCloser{service: service}
+	removals.notified(poolguard.ForConcurrentWorker(ctx), artifactID)
+	retry, ok := removals.pending[artifactID]
+	if !ok || live == nil || retry.doc.Value() != live {
+		t.Fatal("the blocked removal did not schedule a retry for the live room")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the owner lock before the retry: %v", err)
+	}
+
+	lane := newRoomSyncLane(roomSyncHandler{nextWake: removals.wakeIn, woke: removals.woke})
+	due := make(chan time.Time, 1)
+	lane.push(func(context.Context) {
+		// Skip the capped backoff while other notices are already queued.
+		retry.delay = 30 * time.Second
+		retry.due = time.Now()
+		removals.pending[artifactID] = retry
+		due <- retry.due
+	})
+	pace := time.NewTicker(time.Millisecond)
+	defer pace.Stop()
+	var notice func(context.Context)
+	notice = func(ctx context.Context) {
+		lane.push(notice)
+		removals.notified(ctx, "unrelated-room")
+		select {
+		case <-pace.C:
+		case <-ctx.Done():
+		}
+	}
+	lane.push(notice)
+	lane.push(notice)
+
+	laneCtx, cancel := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	stopped := make(chan struct{})
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the removal lane to stop", stopped)
+	})
+	go func() {
+		defer close(stopped)
+		lane.run(laneCtx)
+	}()
+
+	const slack = time.Second
+	deadline := testwait.Receive(t, "the removal retry to become due", due).Add(slack)
+	if err := connection.SetReadDeadline(deadline); err != nil {
+		t.Fatalf("set the socket's deadline for the removal retry: %v", err)
+	}
+	for {
+		_, _, err := connection.ReadMessage()
+		if err == nil {
+			continue
+		}
+		if !gws.IsCloseError(err, 4410) {
+			t.Fatalf("the due removal retry did not send close code 4410 within %s while notices stayed queued: %v", slack, err)
+		}
+		break
+	}
+}
+
 func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
