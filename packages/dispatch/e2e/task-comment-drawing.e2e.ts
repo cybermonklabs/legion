@@ -119,6 +119,15 @@ import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
 import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
+// Queue the longest row first so it runs alongside the shorter rows.
+// SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
+test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await excerptKeptRow(browser, testInfo);
+});
+
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
 test("task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection", async ({
   browser,
@@ -663,14 +672,6 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
 }, testInfo) => {
   test.setTimeout(180_000);
   await pickerBlockRow(browser, testInfo);
-});
-
-// SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
-test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  await excerptKeptRow(browser, testInfo);
 });
 
 // biome-ignore lint/correctness/noEmptyPattern: the hook takes no fixture, only the row's info.

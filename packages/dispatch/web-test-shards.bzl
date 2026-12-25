@@ -2,7 +2,7 @@
 
 load("//bazel/bun:defs.bzl", "bun_test")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":web/test-reads.bzl", "WEB_DYNAMIC_READERS", "WEB_READS", "WEB_WIDE_READS")
+load(":web/test-reads.bzl", "WEB_DYNAMIC_READERS", "WEB_READS")
 
 _CONFIG = [
     "bunfig.toml",
@@ -51,16 +51,10 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
     )
 
 def web_test_shards(name, files, srcs, small = []):
-    """Each file runs once; keep source-tree scans apart from their directory's other tests."""
-    wide = sorted(WEB_WIDE_READS.keys())
-    unknown = [file for file in wide if file not in files]
-    if unknown:
-        fail("%s: wide names files outside the suite: %s" % (name, unknown))
     groups = {}
     for file in files:
-        if file not in WEB_WIDE_READS:
-            directory = file.rpartition("/")[0]
-            groups.setdefault(directory, []).append(file)
+        directory = file.rpartition("/")[0]
+        groups.setdefault(directory, []).append(file)
     stray = [directory for directory in small if directory not in groups]
     if stray:
         fail("%s: small names directories with no test of the suite: %s" % (name, stray))
@@ -76,10 +70,4 @@ def web_test_shards(name, files, srcs, small = []):
             size = "small" if directory in small else "medium",
         )
         labels.append(":" + target)
-    web_test_shard(
-        name = "bun_test_web_wide",
-        files = wide,
-        srcs = srcs,
-        tags = ["cpu:4", "resources:memory:2800"],
-    )
-    native.test_suite(name = name, tests = sorted(labels + [":bun_test_web_wide"]))
+    native.test_suite(name = name, tests = sorted(labels))

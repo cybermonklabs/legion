@@ -506,6 +506,9 @@ function plainLines(
   naming: ReferenceNaming,
   taskComments: TaskCommentScope
 ): ProjectedText[] {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("plainLines", doc, taskComments);
+  }
   const drawn = drawnTree(doc, taskComments);
   const lines: ProjectedText[] = [];
   let words = "";

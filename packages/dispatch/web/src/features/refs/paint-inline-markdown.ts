@@ -19,6 +19,9 @@ export const paintInlineMarkdown: PaintMarkdown = (
   taskComments,
   beforeAttach
 ) => {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("paintInlineMarkdown", parsed, taskComments);
+  }
   const line = document.createDocumentFragment();
   const drawn = drawnTree(parsed, taskComments);
   let first = true;

@@ -135,6 +135,7 @@ import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
+import { expectTintedShadow } from "./tinted-shadow";
 import {
   type ApiRequests,
   expectNothingLater,
@@ -326,6 +327,7 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
     const sheet = outlineSheet(page).getByTestId("issue-three-things");
     await expectTheThree(sheet, "in the Outline sheet at 390 px");
     await expectTheRows(sheet, "in the Outline sheet at 390 px", plan);
+    await expectTintedShadow(outlineSheet(page), "--color-contents-shadow");
     expect(
       await drawnContentsEntries(outlineSheet(page)).count(),
       "the Outline sheet holds no Contents list"
