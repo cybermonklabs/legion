@@ -408,7 +408,7 @@ class Earlier:
         )
 
 
-def ledger(graph, budgets, rows, earlier, problems):
+def ledger(graph, budgets, rows, earlier, problems, warnings):
     """The head's budgets against its list. With the change base's state, a finding the base
     already had for the same target, budget and row is the base's, not the change's."""
     expected = set()
@@ -457,14 +457,15 @@ def ledger(graph, budgets, rows, earlier, problems):
                     f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
                 )
     for label in sorted(rows.keys() - expected):
-        if (
+        finding = f"{label}: stale exception; no runnable test with an exceptional budget"
+        if label not in budgets and (earlier is None or earlier.rows.get(label) == rows[label]):
+            warnings.append(finding)
+        elif (
             earlier is None
             or earlier.needs_row(label)
             or earlier.changed(label, budgets.get(label), rows[label])
         ):
-            problems.append(
-                f"{label}: stale exception; no runnable test with an exceptional budget"
-            )
+            problems.append(finding)
 
 
 def shell_comment_start(line):
@@ -753,10 +754,11 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             for line in str(error).splitlines()
         )
     inherited = []
+    warnings = []
     if head is not None:
-        ledger(graph, budgets, head, earlier, problems)
+        ledger(graph, budgets, head, earlier, problems, warnings)
         if earlier is not None:
-            ledger(graph, budgets, head, None, inherited)
+            ledger(graph, budgets, head, None, inherited, [])
             inherited = [finding for finding in inherited if finding not in problems]
     problems.extend(relative)
     (scratch / "test-size-problems").write_text(
@@ -765,14 +767,17 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     (scratch / "test-size-inherited").write_text(
         "".join(f"{finding}\n" for finding in inherited)
     )
+    (scratch / "test-size-warnings").write_text(
+        "".join(f"{warning}\n" for warning in warnings)
+    )
     if summary is not None:
         print(f"test size ratchet: {summary}")
+    case_problems, case_warnings = [], []
     if check_cases and caps is not None:
         ceilings = {
             label: min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
             for label, budget in budgets.items()
         }
-        case_problems = []
         check_cases(
             graph,
             Path("."),
@@ -780,8 +785,13 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             base if files is not None else None,
             files,
             case_problems,
+            case_warnings,
+            base_tests=earlier.budgets.keys() if earlier is not None else None,
         )
-        (scratch / "test-case-problems").write_text(
-            "".join(f"{problem}\n" for problem in case_problems)
-        )
+    (scratch / "test-case-problems").write_text(
+        "".join(f"{problem}\n" for problem in case_problems)
+    )
+    (scratch / "test-case-warnings").write_text(
+        "".join(f"{warning}\n" for warning in case_warnings)
+    )
     return base if files is not None else None

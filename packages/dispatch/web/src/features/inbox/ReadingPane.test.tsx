@@ -18,7 +18,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { myAsksKey, myInboxKey } from "../../api/queries";
+import { issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -159,6 +159,7 @@ function seedDocument(
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
+    client.setQueryData(issueDocumentAsksQuery(artifact.issue_key, artifact.id).queryKey, []);
   }
   for (const [number, markdown] of Object.entries(versions)) {
     client.setQueryData(
