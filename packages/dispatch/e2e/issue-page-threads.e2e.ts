@@ -2541,3 +2541,53 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await alice.close();
   }
 });
+
+// The same drawing of a hidden page as the Spec view's row in `e2e/issue-page-k.e2e.ts`, for an
+// opened record in Threads, which places the focus of the message the address names in an effect
+// of its own (`threads/ThreadRecord.tsx`'s `OpenedRecord`).
+// SLOW(>=2s): it seeds the threads of two issues, opens a message's record, and makes one trip
+// away and back.
+test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  await phase(browser, seedWithSecond, async (page, seed) => {
+    const message = seed.messages.agentsReply;
+    const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the message's address does not focus its entry",
+        })
+        .toBe(true);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${address}$`));
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the record drawn again leaves the focus off the address's message",
+        })
+        .toBe(true);
+    } finally {
+      inboxCode.resolve();
+    }
+  });
+});

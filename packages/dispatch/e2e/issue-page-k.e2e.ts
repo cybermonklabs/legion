@@ -1212,3 +1212,55 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     await reader.close();
   }
 });
+
+// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
+// hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
+// back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
+// draws the same view again with the landing it already held. The Spec and Verification views
+// land through one hook (`spec-filter/address-landing.ts`), so this row reads that hook.
+// SLOW(>=2s): it seeds the ordered plan, loads Spec at an address that names a statement, and
+// makes one trip away and back.
+test("the Spec view drawn again after the shell's fallback lands the address's statement", async ({
+  browser,
+}) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
+    const block = requirementBlockId(1);
+    const statement = blockNodeId(await primarySlug(seeded.key), block);
+    const address = `${presetPath(seeded.key, "spec")}#b-${block}`;
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Spec view's address leaves the focus on no statement of its own",
+        })
+        .toBe(statement);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${address}$`));
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Spec view drawn again leaves the focus on no statement of its own",
+        })
+        .toBe(statement);
+    } finally {
+      inboxCode.resolve();
+    }
+  });
+});

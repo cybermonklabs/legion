@@ -31,6 +31,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
+import { useDrawing } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -223,9 +224,13 @@ export function DecisionsFilterBody({
     opening.current = acts;
     return () => acts.abort();
   }, [addressActs]);
+  // The view lands the node its address names once for each drawing of the page (`drawing.ts`),
+  // since a page the shell drew again lost the focus of the row it had.
+  const drawing = useDrawing();
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (reveal === undefined || taken.current === reveal) return;
+    const landingKey = `${drawing}:${reveal}`;
+    if (reveal === undefined || taken.current === landingKey) return;
     const restated = writeUps?.get(reveal);
     const entry =
       restated === undefined
@@ -238,10 +243,10 @@ export function DecisionsFilterBody({
     if (entry.node.type === "reading" && writeUps === undefined) return;
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
-    taken.current = reveal;
+    taken.current = landingKey;
     if ((addressActs ?? opening).current?.signal.aborted !== true)
       focusForFollowing((addressActs ?? opening).current?.signal, row);
-  }, [addressActs, drawn, partOf, reveal, writeUps]);
+  }, [addressActs, drawing, drawn, partOf, reveal, writeUps]);
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {
