@@ -41,8 +41,20 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	if at < 1 {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
-	applyMigrationsByHand(t, st, all[:at])
+	cut := all[at].Version
+	applyMigrationsForClaimSeeding(t, st, all, func(version int) bool {
+		return version >= cut
+	})
 	return st
+}
+
+func applyMigrationsForClaimSeeding(t *testing.T, st *store.Store, all []migrations.Migration, omit func(version int) bool) {
+	t.Helper()
+	const claimUpdateSandboxMigration = 20261225112630
+	// The current claim writer needs this column even when the fixture seeds an older schema.
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return omit(m.Version) && m.Version != claimUpdateSandboxMigration
+	}))
 }
 
 func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, generation uint64, subject string, episode int64) {
