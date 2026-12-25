@@ -25,6 +25,7 @@ const (
 	scopePodClient    = "/etc/legion-issue-create/scope.js"
 )
 
+//nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestIssueCreateScopeKind(t *testing.T) {
 	in := readIssueCreateInputs(t)
 	bundle := os.Getenv("LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE")

@@ -403,6 +403,7 @@ func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (newProjectMove).
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	began := time.Now()
 	m := newProjectMove(t)
