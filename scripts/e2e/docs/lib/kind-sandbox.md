@@ -24,7 +24,13 @@ Each item below names a function, then what it does.
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
   creates the `legion` namespace and checks kind's `standard` storage class.
   `VOLUMES`, where given, is a host directory that holds the node's local-path volumes, the ones that class makes: a kind `extraMounts` entry puts it at `/var/local-path-provisioner`, where kind's provisioner writes each volume, so a proof whose volumes outgrow the disk of docker's own storage puts them on a disk with room (`issue-pod-start-kind.sh`).
-  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk
+  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` its volumes are on the node's own disk.
+  Before it creates the cluster, a privileged `kind_busybox` container (`--cpus 0.1 --memory 64m`) reads whether the Docker host has `/dev/kmsg`:
+  kind's node is privileged too, so it gets the same devices, and its kubelet does not start without that file, which kind v0.33.0 leaves to the host ([kind#662](https://github.com/kubernetes-sigs/kind/issues/662)).
+  Where the host has none, such as the Docker daemon beside an engineering microVM pod, an `extraMounts` entry puts the host's `/dev/null` at the node's `/dev/kmsg`, and a note says so;
+  the kubelet then starts and reports no OOM event from the kernel's log, while a container the kernel kills for memory still ends `OOMKilled`.
+  Where the host has it, the node reads the host's own, and without `VOLUMES` the cluster is made with no configuration file.
+  A probe that does not run fails the call
 
 - `kind_k ARGS…`
 
