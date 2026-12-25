@@ -162,6 +162,17 @@ Drop a database that no sweep can drop, such as one of a login no binary runs as
 Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases that a test creates directly, as `internal/dispatch/store`'s own tests do, are outside that sweep;
 drop any that a killed run left by hand when no run is going.
 
+A test's private database is dropped in the background once the test ends, and `Run` waits for the drops after the tests.
+On a server the test action owns, as the `postgres`, `postgres_autovacuum` and `postgres_pg_stat` services of `bazel/go/services.bzl` are (each sets `DISPATCH_TEST_DATABASE_OWN_SERVER=1`), the drop ends the database's sessions at once (`drop database <name> with (force)`, tried again while the server still finds the database in use, for up to 15 s), on a pool of four connections of the drops' own (`application_name` `storetest drops <pid>`), so no drop holds an admin connection that a test's create waits for.
+On any other server the drop is tried plainly first, again while the database is in use for up to 15 s, and then with force, on the admin pool the creates use, since a login there may lack `pg_signal_backend`.
+A drop's connection, on either pool, takes `testdb.NoDeadlineConnectTimeout` to connect, where every other admin connection takes the seconds left until its opener's connect end as it is made (`openAdmin`'s `BeforeConnect`, `testdb.TimeoutUntil`): `Run` waits for the drops after the tests, when go test's alarm has stopped, and past that end the tests' bound is a second, which a loaded server's login outlasts, so the drop would fail and leave the database and its template on the server.
+So a drop can hold a connection for up to two minutes while its login is held; on a server the test action does not own, the drops a test's cleanups start can then fill the admin pool's four connections, and a test's own statement fails by name at its connect end (`adminExec`).
+A drop that starts late, where the tests end near `-timeout`, can outlast `Run`'s wait, which ends `testdb.TeardownGrace` past `-timeout` and names each drop still in flight.
+`BeforeConnect` tells a drop from a test's statement by its context: pgxpool hands it a context with the values of the call that asked for the connection (puddle's constructor context, at pgx v5.13.0 and puddle v2.2.3), and every drop runs under `teardown`, which carries `teardownKey`; the drops' own pool gets the same hook through `config.Copy()`.
+Beside its `storetest: <database> cloned from <template> in <d>` line, which times the making of the database, its admin waits included, each clone writes through its test's log `storetest: clone <database> from <template>: started <hh:mm:ss.ffffff UTC>; admin wait <w>, create <c>, open <o>, in <d>`, from the same record that `Run`'s summary line (`storetest clones: …`) sums: its `n` counts those lines, its `wait_s`, `create_s` and `open_s` are their sums, and its `in_progress_s` is the union of their intervals.
+Each drop writes to stderr as it ends `storetest: dropped <database> in <d>; pool wait <w>, statements <s>, tries <n>`, or `storetest: drop of <database> failed after <d>; …`.
+So the verbose log of a binary that is killed before that summary line, such as Bazel's `test.log`, still shows what each clone and each drop waited for.
+
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.
 The store package's per-version templates belong to its binary too (above).

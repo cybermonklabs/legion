@@ -13,6 +13,7 @@ import (
 )
 
 func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	a := r.consumer(t, "acme/widgets")
 	if err := a.Bind(t.Context()); err != nil {
@@ -55,6 +56,7 @@ func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
 }
 
 func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
 	if err := c.Bind(t.Context()); err != nil {
@@ -100,6 +102,7 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 }
 
 func TestRunnerConsumerRunBindsAgainToAStreamCreatedAgain(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
 	running := r.run(t, r.consumer(t, "acme/widgets"))

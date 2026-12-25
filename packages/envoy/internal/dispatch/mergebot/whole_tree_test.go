@@ -57,6 +57,7 @@ func markdownWholeTreeRig(t *testing.T, numbers ...int) *stagingRig {
 }
 
 func TestMergeBotWholeTreeTarget(t *testing.T) {
+	t.Parallel()
 	t.Run("markdown_member_not_named", func(t *testing.T) {
 		r := markdownWholeTreeRig(t, 1, 2)
 		r.step(t)

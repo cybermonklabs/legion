@@ -122,6 +122,7 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 // staged, and only the whole id names it exactly. The subject still ends with ` (#<number>)`,
 // which merge-group-entries.sh reads.
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	trees := r.oracleTrees(t)
 	ans := r.push(t, stagingRef+"1")
@@ -151,6 +152,7 @@ func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 }
 
 func TestMergeBotStagingStacksALayerOnTheLayerBelow(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	r.req.Members = r.req.Members[:2]
 	r.req.Members[1].Below = r.req.Members[0].Head
@@ -167,6 +169,7 @@ func TestMergeBotStagingStacksALayerOnTheLayerBelow(t *testing.T) {
 }
 
 func TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	r.req.Members[1].Head = r.o.Commit(t, r.work, r.req.Base, "independent adjacent edit", map[string]string{"a.txt": "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\n"})
 	r.req.Members[1].Below = ""
@@ -182,6 +185,7 @@ func TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict(t *testing.T
 }
 
 func TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	r.req.Members[1].Head = r.o.Commit(t, r.work, r.req.Base, "conflicting member", map[string]string{"a.txt": "different\ntwo\nthree\nfour\n"})
 	r.req.Members[1].Below = ""
@@ -197,6 +201,7 @@ func TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing(t *testing.T) 
 }
 
 func TestMergeBotStagingBuildsWithoutPushing(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	if ans := r.stage(t); ans.Pushed {
 		t.Fatal("build-only request pushed")
@@ -205,6 +210,7 @@ func TestMergeBotStagingBuildsWithoutPushing(t *testing.T) {
 }
 
 func TestMergeBotStagingAppliesIndependentMembers(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	r.req.Members = []conflicts.StageMember{r.req.Members[0], r.req.Members[2]}
 	trees := r.oracleTrees(t)
@@ -225,6 +231,7 @@ func TestMergeBotStagingAppliesIndependentMembers(t *testing.T) {
 // of the first worker's memory. The second group's commit sits on the first group's, and holds
 // both groups' files.
 func TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	first := r.push(t, stagingRef+"1")
 	r.server.Close()
@@ -252,6 +259,7 @@ func TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart(t *testing.T) {
 }
 
 func TestMergeBotStagingPushesTheChainToItsTwoLevelRef(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	built := r.stage(t)
 	r.req.Push, r.req.Ref, r.req.ExpectSHA = true, stagingRef+"1", built.SHA
@@ -263,6 +271,7 @@ func TestMergeBotStagingPushesTheChainToItsTwoLevelRef(t *testing.T) {
 }
 
 func TestMergeBotStagingBuildsTheSameCommitForTheNextRef(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	built := r.stage(t)
 	r.req.Push, r.req.Ref, r.req.ExpectSHA = true, stagingRef+"1", built.SHA
@@ -278,6 +287,7 @@ func TestMergeBotStagingBuildsTheSameCommitForTheNextRef(t *testing.T) {
 }
 
 func TestMergeBotStagingRefusesAnUnexpectedSHA(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	r.req.Push, r.req.Ref, r.req.ExpectSHA = true, stagingRef+"1", r.req.Base
 	ans, err := r.client.Stage(t.Context(), r.req)
@@ -291,6 +301,7 @@ func TestMergeBotStagingRefusesAnUnexpectedSHA(t *testing.T) {
 }
 
 func TestMergeBotStagingNeverMovesARef(t *testing.T) {
+	t.Parallel()
 	for _, ancestor := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ancestor=%t", ancestor), func(t *testing.T) {
 			r := newStagingBuildRig(t)
@@ -310,6 +321,7 @@ func TestMergeBotStagingNeverMovesARef(t *testing.T) {
 }
 
 func TestMergeBotStagingRefusesARefOutsideItsPrefix(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	before := r.o.Git(t, r.work, "ls-remote", "origin")
 	for _, ref := range []string{"main", "automation/merge-bot/x/1", strings.TrimSuffix(stagingRef, "/"), stagingRef + "0", stagingRef + "01", strings.ToUpper(stagingRef) + "1", "refs/heads/" + stagingRef + "1", ""} {
@@ -335,6 +347,7 @@ func TestMergeBotStagingRefusesARefOutsideItsPrefix(t *testing.T) {
 }
 
 func TestMergeBotStagingDeletesOnlyItsRefs(t *testing.T) {
+	t.Parallel()
 	r := newStagingBuildRig(t)
 	built := r.stage(t)
 	r.req.Push, r.req.ExpectSHA = true, built.SHA

@@ -9,6 +9,7 @@ import (
 )
 
 func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
+	t.Parallel()
 	t.Run("its own merge call", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		r.step(t)

@@ -44,6 +44,7 @@ func TestMergeBotDoesNotStartAKeyedRetryFromAFailedTest(t *testing.T) {
 }
 
 func TestMergeBotNeverLandsOnAStoredRetry(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, reason, pairs string
 		pretested           bool

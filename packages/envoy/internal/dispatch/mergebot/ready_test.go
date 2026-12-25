@@ -341,6 +341,7 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 }
 
 func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
+	t.Parallel()
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
 	pull.PassedChecks = []string{"ci-ok", "pr-title"}
@@ -353,6 +354,7 @@ func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
 }
 
 func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
+	t.Parallel()
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok"}
 	required := []string{"ci-ok", "pr-title"}
@@ -371,6 +373,7 @@ func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
 }
 
 func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
+	t.Parallel()
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
 	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, nil, "", mergewindow.ApprovalCheck{})

@@ -434,6 +434,7 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 }
 
 func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	r.step(t)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
@@ -455,6 +456,7 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 // tested, with no newline after. One of each: part 14 takes a squash that carries exactly one
 // Train-Run trailer and exactly one Train-Member trailer.
 func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	pushes := r.first(t).Pushes
 	if len(pushes) == 0 || pushes[len(pushes)-1].Run == 0 {
@@ -479,6 +481,7 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 // main-bypass-check.sh takes exactly one. Its member is named at the head the staging tested. With
 // no run of its last push found, the message is empty: the repository's squash setting writes it.
 func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
+	t.Parallel()
 	head := strings.Repeat("ab", 20)
 	member := mergebot.Member{Number: 12319, Head: head}
 	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{
@@ -500,6 +503,7 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 // main-bypass-check.sh's part 14 reads them: `git interpret-trailers --parse --no-divider`, with no
 // system or user git configuration, as the scripts run git.
 func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
+	t.Parallel()
 	head := strings.Repeat("0a", 20)
 	member := mergebot.Member{Number: 7, Head: head}
 	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{{N: 1, Reason: mergebot.PushFirst, Run: 41}}}
@@ -533,6 +537,7 @@ const noTrailers = `msg="dispatch: merge bot: a pull request landed with no Trai
 // landed with no trailer, naming it, its commit and the run. A merge whose answer the bot lost
 // went out with the bot's message and carries its trailers: the bot logs nothing for it.
 func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
+	t.Parallel()
 	t.Run("auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		run := r.first(t).Pushes[len(r.first(t).Pushes)-1].Run
@@ -563,6 +568,7 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 // A staging whose last push has no run found names no run, so the bot's squash merge sends no
 // message and the bot says so at Info, before the call, for each pull request it merges so.
 func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set run=null where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID); err != nil {
 		t.Fatal(err)
@@ -587,6 +593,7 @@ func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testin
 }
 
 func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	original := r.readiness.Evaluation
 	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(original.Admissions), func(a mergewindow.Admission) bool {
@@ -610,6 +617,7 @@ func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectAfterConflictReadRecovers(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	started := r.first(t)
 	if started.Verdict != mergebot.StagingPassed || len(started.Pushes) != 1 {
@@ -638,6 +646,7 @@ func TestMergeBotLandsDirectAfterConflictReadRecovers(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
+	t.Parallel()
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -655,6 +664,7 @@ func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.pushMain()
 	r.step(t)
@@ -669,6 +679,7 @@ func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
 	g.main = "same-tree"
@@ -679,6 +690,7 @@ func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
 		t.Fatal(err)
@@ -692,6 +704,7 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	first := true
 	g.onMerge = func() {
@@ -715,6 +728,7 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 }
 
 func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.editTitle(2)
 	r.step(t)
@@ -736,6 +750,7 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
+	t.Parallel()
 	t.Run("answer lost", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
@@ -770,6 +785,7 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
+	t.Parallel()
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
@@ -798,6 +814,7 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.wrongTree = true
 	r.step(t)
@@ -807,6 +824,7 @@ func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1
 	r.step(t)
@@ -831,6 +849,7 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 // landed with no trailer. A reply GitHub lost after it merged the stack leaves both lines too. The
 // direct merges around the stack still carry their trailers.
 func TestMergeBotLandsDirectAStackSayingItsLayersCarryNoTrailers(t *testing.T) {
+	t.Parallel()
 	for _, lost := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answered", true: "reply lost"}[lost], func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
@@ -865,6 +884,7 @@ func TestMergeBotLandsDirectAStackSayingItsLayersCarryNoTrailers(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
@@ -874,6 +894,7 @@ func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -890,6 +911,7 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -914,6 +936,7 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 }
 
 func TestMergeBotDrainMergesNothingNew(t *testing.T) {
+	t.Parallel()
 	t.Run("before any merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		r.b.Modes[stagingRepo] = mergebot.ModeDrain

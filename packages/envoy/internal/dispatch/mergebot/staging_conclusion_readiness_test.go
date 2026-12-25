@@ -130,6 +130,7 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 }
 
 func TestStagingReadyAtConclusionRefusesAnUnreadDefaultBranch(t *testing.T) {
+	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-arm64 (1)", Status: "in_progress"}}

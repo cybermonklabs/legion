@@ -95,6 +95,7 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 const landingReadMembers = 10
 
 func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
+	t.Parallel()
 	r, g, c := newIssueLandingRig(t, landingReadMembers)
 	r.step(t)
 	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
@@ -119,6 +120,7 @@ func (h changeHook) Changes(ctx context.Context, repo string, number int, head s
 }
 
 func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.lose[1] = true
 	r.step(t)
@@ -136,6 +138,7 @@ func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
 }
 
 func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, failure string
 		change        func(r *stagingRig, g *landingGitHub)

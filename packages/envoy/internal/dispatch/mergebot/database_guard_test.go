@@ -14,6 +14,7 @@ const databaseGuardURL = "MERGEBOT_TEST_DATABASE_GUARD_URL"
 const databaseGuardReached = "database guard reached Postgres"
 
 func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(databaseGuardChild) == "1" {
 		requireDatabaseInCI(t)
 		database := storetest.Open(t)
@@ -24,7 +25,6 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 		t.Log(databaseGuardReached)
 		return
 	}
-	t.Parallel()
 	requireDatabaseInCI(t)
 	raw := os.Getenv(storetest.DatabaseURLEnv)
 	if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {

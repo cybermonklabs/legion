@@ -37,6 +37,7 @@ func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
 // Once the rules are cut over, the same staging lands, and the next group waits for nothing. The
 // control, with the rules cut over from the first step, lands at once.
 func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T) {
+	t.Parallel()
 	cutOverBut := func(edit func(*mergewindow.BranchRules)) mergewindow.BranchRules {
 		rules := cutOverRules()
 		edit(&rules)

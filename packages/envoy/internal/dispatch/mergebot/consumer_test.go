@@ -36,6 +36,7 @@ type runnerEventStore interface {
 // A lost acknowledgement and a republish after the server's duplicate window must not repeat
 // the handler's database write. The second publish is checked to have reached the stream.
 func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) {
+	t.Parallel()
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	if _, err := pool.Exec(t.Context(), `create table runner_test_writes (run_id text not null)`); err != nil {
@@ -362,6 +363,7 @@ func (r *runnerConsumerRig) awaitWrites(t *testing.T, want int, running func()) 
 // creation time unchanged. The next process binds it and applies the redelivery and later event
 // once each.
 func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t, "acme/widgets")
 	if err := first.Bind(t.Context()); err != nil {
@@ -466,6 +468,7 @@ func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 // Taking the durable over with a different repository list preserves the consumer and retained
 // messages. The control deletes and recreates it and must change its creation time.
 func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t, "acme/widgets")
 	if err := first.Bind(t.Context()); err != nil {
@@ -513,6 +516,7 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 // included, and lies under the keeper's Legion subjects. The control, the runner-results.yaml
 // workflow filter that INFRA-6469 root plan v301 cut, overlaps GitHub's subjects.
 func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
 	if err := c.Bind(t.Context()); err != nil {
@@ -544,6 +548,7 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 // reaches the durable, and a published event on the run subject is refused as an unknown kind and
 // not applied.
 func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
 	for _, kind := range []string{"workflow", "published"} {
@@ -599,6 +604,7 @@ func (r *runnerConsumerRig) publishWorkflow(t *testing.T, owner, repo, run, atte
 // Acme/Widgets and of the dotted acme/Dot.Repo reach the handler once each, and an event of a
 // repository with no shadow or runner setting is acknowledged and not applied.
 func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets", "acme/dot.repo"}, AckWait: 500 * time.Millisecond,
@@ -642,6 +648,7 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 
 // An idle pull expires at the JetStream client's wait, but the reader must remain running.
 func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	js, err := r.conn.JetStream(natsgo.MaxWait(250 * time.Millisecond))
 	if err != nil {
@@ -736,6 +743,7 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 // nats.go's ErrFetchDisconnected; the reader binds again and commits the next event. Regression
 // test from Review11351Deep's probe.
 func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
 	running := r.run(t, r.consumer(t, "acme/widgets"))
@@ -755,6 +763,7 @@ func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 // Dispatch's actual grant can create the pull consumer and acknowledge its delivery, but the
 // server refuses its request to delete that same durable.
 func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
+	t.Parallel()
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	if _, err := pool.Exec(t.Context(), `create table runner_consumer_writes (run_id text not null, event text not null)`); err != nil {

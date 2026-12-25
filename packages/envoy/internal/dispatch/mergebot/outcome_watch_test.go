@@ -22,6 +22,7 @@ func (r *failingWatchedGroupReads) MergeGroupRuns(context.Context, string, strin
 }
 
 func TestWatchedGroupReadFailuresExpireAtOutcomeReach(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		age             time.Duration

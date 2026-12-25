@@ -7,6 +7,7 @@ import (
 )
 
 func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.refuse[2] = "GitHub refused the merge"
 	r.step(t)

@@ -53,6 +53,7 @@ func discarded(t *testing.T, r *stagingRig) bool {
 }
 
 func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
+	t.Parallel()
 	stop := func(t *testing.T, r *stagingRig) {
 		t.Helper()
 		holdNewStagings(r)
@@ -116,6 +117,7 @@ func (s stagingRead) Staging(context.Context, string, uuid.UUID) (mergebot.Stagi
 // confirmation: a read that fails, or a staging the store no longer holds, confirms the merge all
 // the same, and the bot logs once that it could not judge the trailers, with no line per layer.
 func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
+	t.Parallel()
 	for _, read := range []string{"read", "read fails", "staging gone"} {
 		t.Run(read, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -172,6 +174,7 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3, 4)
 	g.pending = 10
 	r.step(t)
@@ -196,6 +199,7 @@ func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.lose[4] = true
 	r.step(t)
@@ -213,6 +217,7 @@ func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testin
 }
 
 func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	g.failPostAt["head-3"] = true
 	r.step(t)
@@ -230,6 +235,7 @@ func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing
 }
 
 func TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub(t *testing.T) {
+	t.Parallel()
 	runCall := regexp.MustCompile(`(?i)cancel|rerun|re_run|restart|dispatch|trigger|start.*run|run.*start`)
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[mergebot.GitHubReads](), reflect.TypeFor[mergebot.StagingReads](), reflect.TypeFor[mergebot.LandReads](),

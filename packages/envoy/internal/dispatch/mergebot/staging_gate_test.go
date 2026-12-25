@@ -119,6 +119,7 @@ func requireDesignGateCheck(r *stagingRig, check string) {
 }
 
 func TestMergeBotReadyRequiresAnOpenPublishedGateAtTheStagingsEnd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range gateCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 1)
@@ -135,6 +136,7 @@ func TestMergeBotReadyRequiresAnOpenPublishedGateAtTheStagingsEnd(t *testing.T) 
 }
 
 func TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range gateCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 2)
@@ -154,6 +156,7 @@ func TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 }
 
 func TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests(t *testing.T) {
+	t.Parallel()
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
 		for _, row := range []struct {
 			name     string
@@ -180,6 +183,7 @@ func TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests(t *testing.T) {
 }
 
 func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *testing.T) {
+	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
@@ -201,6 +205,7 @@ func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *tes
 }
 
 func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		open, pass bool
@@ -279,6 +284,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 }
 
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
+	t.Parallel()
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
 	if got := r.first(t); got.Verdict != mergebot.StagingNotReady || len(got.Members) != 4 {
@@ -293,6 +299,7 @@ func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 }
 
 func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCheck(t *testing.T) {
+	t.Parallel()
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
 		for _, check := range []string{"", "Legion verification", "Dispatch verification"} {
 			t.Run(fmt.Sprintf("%s/check=%s/group", gc.name, check), func(t *testing.T) {
@@ -329,6 +336,7 @@ func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCh
 // The bot rereads the design gate before merging, so a gate that closes after staging prevents
 // the merge even when the required Dispatch check still passes.
 func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		gc     gateCase
 		check  string

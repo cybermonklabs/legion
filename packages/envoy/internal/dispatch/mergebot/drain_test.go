@@ -29,6 +29,7 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 }
 
 func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	r.step(t)
 	if !landed(t, r) {
@@ -59,6 +60,7 @@ func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHu
 }
 
 func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
+	t.Parallel()
 	for _, start := range []string{mergebot.ModeStage, mergebot.ModeLand, "unrecorded"} {
 		t.Run(start, func(t *testing.T) {
 			mode := start
@@ -87,6 +89,7 @@ func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
 }
 
 func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
+	t.Parallel()
 	r, _, release := drainingStaging(t, mergebot.ModeLand)
 	release()
 	r.step(t)
@@ -106,6 +109,7 @@ func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
 }
 
 func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 4
 	r.step(t)
@@ -174,6 +178,7 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 }
 
 func TestMergeBotDrainReadsOnlyTheHeadsOfRowsAfterTheLatestDrainedRow(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.mu.Lock()
 	g.pulls[8] = &landingPull{head: "head-8", base: botBranch, closed: true}

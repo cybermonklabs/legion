@@ -19,6 +19,8 @@ It also enables `nolintlint` with `require-explanation: true`, so each suppressi
 The existing `staticcheck` directives are excepted through `allow-no-explanation`.
 The directive belongs above the declaration because `paralleltest` reports a missing parallel call there.
 The convention applies in every build; lint reads the files selected by its build tags.
+In `packages/envoy`, the nogo code rule `paralleltest` (`internal/lint/paralleltest`) checks, in every non-race Bazel build of each package that its `Packages` variable lists, today `internal/dispatch/mergebot`, that each top-level test calls `t.Parallel()` as the first statement of its body or carries one of the two markers, and that a test with a marker calls `t.Parallel()` nowhere on its own `*testing.T`.
+A finding fails that package's build.
 
 The `cmd/dispatch` memory-build tests follow the same convention.
 Three top-level tests run alone:

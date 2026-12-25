@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  On a test action's own Postgres server (Bazel's `postgres`, `postgres_autovacuum` and
+  `postgres_pg_stat` services now set `DISPATCH_TEST_DATABASE_OWN_SERVER=1`), a test's database is
+  dropped with force at once, on a pool of connections of the drops' own, so a drop no longer
+  holds an admin connection that another test's create waits for. Under load, creates had queued
+  behind drops that each waited for a checkpoint and up to 5 s for the database's sessions, and
+  `mergebot_test` ran past its limit. Each clone now also logs its start, admin wait, create, open
+  and time, and each drop writes its pool wait, statement time and tries to stderr as it ends, so
+  a killed binary's verbose log still shows them. 134 of `internal/dispatch/mergebot`'s 136 serial
+  top-level tests, which share no state, now run in parallel, and the nogo code rule
+  `paralleltest` holds each of its top-level tests to calling `t.Parallel()` or stating why it
+  runs alone.
+time: 2026-12-24T22:30:00Z
+custom:
+  Issue: INFRA-8087

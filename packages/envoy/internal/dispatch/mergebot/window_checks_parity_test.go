@@ -10,6 +10,7 @@ import (
 )
 
 func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) {
+	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
 	high.PassedChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
 	high.SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
@@ -43,6 +44,7 @@ func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) 
 }
 
 func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
+	t.Parallel()
 	for _, check := range []string{"private-names", "ci-ok"} {
 		for _, tc := range []struct {
 			mode    string
@@ -81,6 +83,7 @@ func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
 }
 
 func TestBotChecksDoNotChangeTheApprovalSource(t *testing.T) {
+	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
 	high.Approvals = nil
 	high.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: high.Head, AppID: 123, ID: 9, Conclusion: "success", CompletedAt: botPassAt}

@@ -21,6 +21,7 @@ func holdNewStagings(r *stagingRig) {
 }
 
 func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	r.step(t)
 	var want []string
@@ -34,6 +35,7 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	g.mu.Lock()
 	g.pulls[2].head = "pushed-after-the-test"
@@ -51,6 +53,7 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
 	g.onPost = func(post githubapp.CheckRunPost) {
@@ -73,6 +76,7 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.T) {
+	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
@@ -128,6 +132,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 }
 
 func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	g.failStack = true
 	holdNewStagings(r)
@@ -145,6 +150,7 @@ func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
+	t.Parallel()
 	failedOn := func(g *landingGitHub, heads ...string) []string {
 		var out []string
 		for _, p := range g.posts() {
@@ -240,6 +246,7 @@ func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 }
 
 func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("main moved before the merge %t", moved), func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
@@ -281,6 +288,7 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 }
 
 func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = lostStackAnswer{landingGitHub: g}
 	r.step(t)
@@ -307,6 +315,7 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 }
 
 func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"none", "parent", "head"} {
 		t.Run(change, func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
@@ -362,6 +371,7 @@ func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 }
 
 func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = notSentStackAnswer{g}
 	r.step(t)
@@ -384,6 +394,7 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 3
 	r.step(t)
@@ -403,6 +414,7 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -421,6 +433,7 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
+	t.Parallel()
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
 		i, j := slices.Index(g.calls, post), slices.Index(g.calls, merge)
