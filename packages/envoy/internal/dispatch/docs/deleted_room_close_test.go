@@ -306,7 +306,7 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 		}
 	}
 	ctx := testwait.Context(t)
-	closeCtx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), 2*time.Second)
+	closeCtx, cancel := context.WithCancel(poolguard.WithTransactionTracking(ctx))
 	defer cancel()
 	closed := make(chan struct{})
 	var closeErr error
@@ -322,13 +322,23 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 	case <-parked:
 	case <-closed:
 		t.Fatalf("the delete close returned before reaching the room close: %v", closeErr)
-	case <-closeCtx.Done():
-		t.Fatalf("the delete close did not reach the room close before its deadline: %v", closeCtx.Err())
+	case <-ctx.Done():
+		t.Fatalf("the delete close did not reach the room close: %v", ctx.Err())
 	}
 	if err := awaitServerClose(t, oldPeer, "the browser that opened before the delete"); !gws.IsCloseError(err, 4410) {
 		t.Fatalf("the old socket ended with %v, want the document deleted close code 4410", err)
 	}
-	<-closeCtx.Done()
+	owner := store.IssueOwner("DOC-1")
+	var ended bool
+	if err := database.Pool.QueryRow(ctx, `
+		select pg_terminate_backend(l.pid, 1000)
+		from pg_locks l join pg_stat_activity a using (pid)
+		where a.datname = current_database() and a.xact_start is not null and l.locktype = 'advisory'
+		  and l.classid::bigint = $1 and l.objid::bigint = (hashtext($2::text)::bigint & 4294967295)
+		  and l.objsubid = 2 and l.granted and l.mode = 'ExclusiveLock'
+	`, store.OwnerLockNamespace, owner.LockKey()).Scan(&ended); err != nil || !ended {
+		t.Fatalf("expire the parked close's owner transaction without canceling the close call: ended=%v err=%v", ended, err)
+	}
 	if err := restoreDocument(ctx, database, "DOC-1", artifactID); err != nil {
 		t.Fatalf("restore %s while the expired close is parked: %v", artifactID, err)
 	}
