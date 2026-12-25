@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
+
+var forcedK22 sync.Once
 
 type dpopTransport struct {
 	key  *ecdsa.PrivateKey
@@ -70,6 +73,20 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	resp, err := d.base.RoundTrip(signed)
 	if err != nil {
 		return nil, err
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/interests/subscribe" {
+		held := false
+		forcedK22.Do(func() { held = true })
+		if held {
+			println("FORCED K22: the first signed register's answer is held 31 s after its round trip, or until its request's context ends")
+			select {
+			case <-time.After(31 * time.Second):
+			case <-r.Context().Done():
+				println("FORCED K22: the register's request context ended inside the hold:", r.Context().Err().Error())
+				_ = resp.Body.Close()
+				return nil, r.Context().Err()
+			}
+		}
 	}
 	if next := resp.Header.Get("DPoP-Nonce"); next != "" {
 		d.mu.Lock()
