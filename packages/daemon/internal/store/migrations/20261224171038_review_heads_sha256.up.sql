@@ -8,21 +8,16 @@
 -- valid, so it scans no stored row and still refuses every row written after it, and ACCESS
 -- EXCLUSIVE on each table lasts for the catalog write alone.
 --
--- The way back is the one transaction that closes this header, its last paragraph
--- (migrations.WayBack). It keeps both widened checks: the release before writes only a head of
--- 40 digits, which they admit, and reads a stored head as text (record/submitted_reviews.go), so
--- it runs on them as on its own. It keeps every submitted review: a 64-digit submission keeps its
--- GitHub review id, so after the roll forward the retry of that review finds its receipt and
--- posts no second review. It deletes each 64-digit assignment, whose reviewer the release before
--- would launch at a head its role-init refuses until the launch failures run out; after the roll
--- forward the architect assigns that reviewer again. It also deletes the row schema_version
--- records for this migration, so the roll forward applies it again, which drops and adds the same
--- checks. Each statement runs again with no error.
+-- A rollback past it keeps both widened checks, every review row of either width and the row
+-- schema_version records for it. The release before writes only a head of 40 digits, which the
+-- checks admit, and reads a stored head as text (record/submitted_reviews.go), so it runs on them
+-- as on its own. A 64-digit submission keeps its GitHub review id, so after the roll forward the
+-- retry of that review finds its receipt and posts no second review. A 64-digit assignment stays
+-- as well: the release before's role-init refuses its head, so that reviewer cannot start before
+-- the roll forward. A way back that put the 40-digit checks back would have to delete those rows
+-- first, and one that kept the checks would leave a schema other than the release before's.
 --
--- begin;
--- delete from review_assignments where head !~ '^[0-9a-f]{40}$';
--- delete from schema_version where version = 20261224171038;
--- commit;
+-- It carries no way back.
 alter table review_assignments
   drop constraint review_assignments_head_check,
   add constraint review_assignments_head_check check (head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') not valid;
