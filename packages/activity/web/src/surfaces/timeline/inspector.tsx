@@ -312,6 +312,13 @@ export function Inspector({
   const { group } = target;
   const issue = group.kind === "issue" ? group.row : null;
   const dispatchHref = issue ? (issue.href ?? `dispatch://${group.key}`) : null;
+  const askSelection: Selection = {
+    scope:
+      group.kind === "experiment"
+        ? { kind: "experiments", ids: [group.key] }
+        : { kind: "roots", roots: [group.key] },
+    window: selection.window,
+  };
   const title =
     target.kind === "group"
       ? group.kind === "experiment"
@@ -447,37 +454,39 @@ export function Inspector({
           </TabPanel>
         )}
       </Tabs>
-      {dispatchHref !== null && (
-        <footer className="flex flex-wrap items-center gap-2">
+      <footer className="flex flex-wrap items-center gap-2">
+        {dispatchHref !== null && (
           <a href={dispatchHref} className="text-link">
             Open {group.key} in Dispatch ↗
           </a>
+        )}
+        <Button
+          type="button"
+          onClick={() =>
+            ask(
+              askSelection,
+              group.kind === "experiment"
+                ? "How many sessions are there?"
+                : `What happened on ${group.key}?`
+            )
+          }
+        >
+          {`Ask about this ${group.kind}`}
+        </Button>
+        {target.kind === "session" && (
           <Button
             type="button"
             onClick={() =>
               ask(
-                { scope: { kind: "roots", roots: [group.key] }, window: selection.window },
-                `What happened on ${group.key}?`
+                askSelection,
+                `What did session ${target.session.sessionId} on ${target.session.host} do?`
               )
             }
           >
-            Ask about this issue
+            Ask about this session
           </Button>
-          {target.kind === "session" && (
-            <Button
-              type="button"
-              onClick={() =>
-                ask(
-                  { scope: { kind: "roots", roots: [group.key] }, window: selection.window },
-                  `What did session ${target.session.sessionId} on ${target.session.host} do?`
-                )
-              }
-            >
-              Ask about this session
-            </Button>
-          )}
-        </footer>
-      )}
+        )}
+      </footer>
     </aside>
   );
 }

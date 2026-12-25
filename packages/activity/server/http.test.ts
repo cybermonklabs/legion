@@ -94,15 +94,39 @@ test("denies an unauthenticated request before invoking the route", async () => 
 });
 
 test("reports the packaged revision and opaque edge login only to authenticated callers", async () => {
-  const handle = createHandler([], { revision: "frozen-build" });
+  const handle = createHandler([], {
+    revision: "frozen-build",
+    guide: "# Activity",
+    asset: () => new Response("<main>Activity</main>"),
+  });
   const url = "http://localhost/api/preview";
-  expect((await handle(new Request(url))).status).toBe(401);
+  const unauthenticated = await handle(new Request(url));
+  expect(unauthenticated.status).toBe(401);
+  expect(unauthenticated.headers.get("Activity-Revision")).toBeNull();
   const spoof = new Headers({ "Tailscale-User-Login": "untrusted, operator" });
-  expect((await handle(new Request(url, { headers: spoof }))).status).toBe(401);
+  const rejected = await handle(new Request(url, { headers: spoof }));
+  expect(rejected.status).toBe(401);
+  expect(rejected.headers.get("Activity-Revision")).toBeNull();
   const headers = new Headers({ "Tailscale-User-Login": "operator" });
   const reply = await handle(new Request(url, { headers }));
   expect(reply.headers.get("Cache-Control")).toBe("no-store");
+  expect(reply.headers.get("Activity-Revision")).toBe("frozen-build");
   expect(await reply.json()).toEqual({ revision: "frozen-build", caller: "operator" });
+  for (const [pathname, status] of [
+    ["/api", 200],
+    ["/api/openapi.json", 200],
+    ["/timeline", 200],
+    ["/api/missing", 404],
+  ] as const) {
+    const response = await handle(new Request(new URL(pathname, url), { headers }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Activity-Revision")).toBe("frozen-build");
+  }
+  for (const healthHeaders of [undefined, headers]) {
+    const health = await handle(new Request(new URL("/healthz", url), { headers: healthHeaders }));
+    expect(health.status).toBe(200);
+    expect(health.headers.get("Activity-Revision")).toBeNull();
+  }
 });
 
 test("refuses malformed route data and documents the success shape", async () => {
@@ -302,12 +326,14 @@ test("while the read model loads, data requests wait with a reason and readiness
     asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
   });
   const health = await handle(new Request("http://localhost/healthz"));
+  expect(health.headers.get("Activity-Revision")).toBeNull();
   expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
     503,
     "5",
     { state: "warming", progress: 0.42 },
   ]);
   const data = await handle(new Request(path, { headers: caller }));
+  expect(data.headers.get("Activity-Revision")).toBe("frozen-build");
   expect([data.status, data.headers.get("Retry-After"), await data.json()]).toEqual([
     503,
     "5",
@@ -318,13 +344,17 @@ test("while the read model loads, data requests wait with a reason and readiness
       },
     },
   ]);
-  expect((await handle(new Request(path))).status).toBe(401);
+  const rejected = await handle(new Request(path));
+  expect(rejected.status).toBe(401);
+  expect(rejected.headers.get("Activity-Revision")).toBeNull();
   const preview = await handle(new Request("http://localhost/api/preview", { headers: caller }));
+  expect(preview.headers.get("Activity-Revision")).toBe("frozen-build");
   expect(await preview.json()).toEqual({
     revision: "frozen-build",
     caller: "operator@example.com",
   });
   const page = await handle(new Request("http://localhost/timeline", { headers: caller }));
+  expect(page.headers.get("Activity-Revision")).toBe("frozen-build");
   expect([page.status, await page.text()]).toEqual([200, "<!doctype html>"]);
   // Once ready, readiness answers without a caller and data requests reach their routes.
   const ready = createHandler([]);

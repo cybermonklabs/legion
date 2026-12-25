@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { issueKeySchema, receiptSchema, timestampSchema } from "./contract";
+import { experimentIdSchema, issueKeySchema, receiptSchema, timestampSchema } from "./contract";
 
 export const askIdSchema = z.uuid();
 export const askInputSchema = z.strictObject({
@@ -72,9 +72,8 @@ export const askJobSchema = z.discriminatedUnion("status", [
   }),
 ]);
 
-export const askTranscriptSchema = z.strictObject({
+const transcript = {
   receipt: receiptSchema,
-  issue: issueKeySchema,
   host: z.string().min(1),
   session: z.string().min(1),
   entries: z.array(
@@ -86,7 +85,13 @@ export const askTranscriptSchema = z.strictObject({
     })
   ),
   truncated: z.boolean(),
-});
+};
+
+export const askTranscriptSchema = z.union([
+  // An issue transcript keeps the shape that deployed clients read: it has no `experiment` key.
+  z.strictObject({ ...transcript, issue: issueKeySchema }),
+  z.strictObject({ ...transcript, issue: z.null(), experiment: experimentIdSchema }),
+]);
 
 export type AskInput = z.infer<typeof askInputSchema>;
 export type AskResult = z.infer<typeof askResultSchema>;

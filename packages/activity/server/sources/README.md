@@ -36,6 +36,8 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
+  The reader asks the store to send an answer only after its query ends (`wait_end_of_query`), so a query that fails after many rows answers with an error status before any row, and the login throws on every overflow, so the store never returns part of an answer as a success.
+  A response that ends with fewer rows than the server counted for it (`result_rows` in `X-ClickHouse-Summary`) fails as `StoreIncompleteError`; so does exception text at the end of a body, which is not a row, and a connection that closes before its last chunk.
   Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
   The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.

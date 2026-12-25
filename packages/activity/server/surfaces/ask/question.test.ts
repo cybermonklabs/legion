@@ -347,6 +347,74 @@ test("a rolling minute period is a period", () => {
   );
 });
 
+// Fails if units for a duration are treated as a competing time window.
+test("duration units alone leave the selected window in place", () => {
+  for (const question of [
+    "How many minutes did the sessions wait?",
+    "How many hours did the sessions spend waiting?",
+    "Give the waiting time in seconds.",
+    "Give working time in hours.",
+    "How many days did the session run?",
+    "How many weeks of work are recorded?",
+  ])
+    expect(check(question)).not.toThrow();
+});
+
+// Fails if allowing duration units also allows a conflicting span phrase.
+test("span phrases still have to match the selected window", () => {
+  for (const question of [
+    "How long did they wait in the last 3 hours?",
+    "Which sessions ran over the past week?",
+    "Which sessions ran 3 hours ago?",
+    "Which sessions ran within 2 days?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  expect(check("How long did they wait in the last 24 hours?")).not.toThrow();
+});
+
+// Fails if a bare unit inside a span is ignored during the period check.
+test.each([
+  "What happened over the week?",
+  "What happened during the week?",
+  "What happened during working hours?",
+  "What happened during business hours?",
+  "What happened in the first hour?",
+  "Which sessions ran on day 2?",
+])("a bare unit can still name a conflicting period (%s)", (question) => {
+  expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if a relative span is reduced to a bare unit before its bounds are checked.
+test("the period check finds a relative span as a whole phrase", () => {
+  const question = "What happened during the 3 days?";
+  expect(parseQuestion(question, projects, now).periods).toContainEqual({
+    phrase: "during the 3 days",
+    vague: true,
+  });
+  expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if a supported unit form is treated as naming an independent period.
+test.each([
+  "How many hours did the sessions spend waiting?",
+  "How many minutes did the sessions wait?",
+  "Give the number of hours.",
+  "How long did they wait, in hours?",
+  "How many hours of work were recorded?",
+  "Report hours of work for this selection.",
+])("an explicit duration unit leaves the window in place (%s)", (question) => {
+  expect(check(question)).not.toThrow();
+});
+
+// Fails if "per <unit>" is read as a period, or if it lets a threshold through.
+test("per <unit> is a unit form, and a threshold is still a period", () => {
+  expect(check("How much work happened per hour?")).not.toThrow();
+  expect(check("How many minutes of waiting were recorded per day?")).not.toThrow();
+  expect(check("Which sessions waited more than 2 hours?")).toThrow(
+    expect.objectContaining({ code: "window_conflict" })
+  );
+});
+
 test("refuses vague, monthly and named-date periods, and allows a part of the selected window", () => {
   for (const question of [
     "What happened in the last few days?",
@@ -883,4 +951,31 @@ test("a deployment-configured name is a scope word, and the default list names n
   expect(run([])).not.toThrow();
   expect(run(["Acme"])).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(run(["acme labs"])).not.toThrow();
+});
+
+// Fails if a selected experiment ID that is a period, or part of a period phrase, hides it from
+// the period check: "today", "release", a date, "in may", "at 3 pm" or "the last 7 days" still
+// goes through the check against the window. Only a period inside a longer ID is the ID's own text.
+test("a selected experiment ID that is a time word still names a period", () => {
+  const under = (id: string, question: string) => () =>
+    checkQuestion(
+      parseQuestion(question, projects, now, undefined, undefined, { experimentIds: [id] }),
+      { scope: { kind: "experiments", ids: [id] }, window: day },
+      snapshot
+    );
+  for (const [id, question] of [
+    ["today", "Which sessions ran today?"],
+    ["release", "How many sessions ran during the release?"],
+    ["2025-01-01", "How many sessions ran on 2025-01-01?"],
+    ["may", "How many sessions ran in may?"],
+    ["3", "Which sessions ran at 3 pm?"],
+    ["7", "How many sessions ran in the last 7 days?"],
+  ] as const) {
+    expect(under(id, question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+    expect(under("exp-alpha", question)).toThrow(
+      expect.objectContaining({ code: "window_conflict" })
+    );
+  }
+  for (const id of ["exp-2025-01-01", "release-2"])
+    expect(under(id, `How many sessions does ${id} have?`)).not.toThrow();
 });

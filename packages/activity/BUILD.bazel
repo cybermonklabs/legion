@@ -24,6 +24,7 @@ _WARMING_TESTS = [
     "server/first-generation.test.ts",
     "server/freshness.test.ts",
     "web/src/data-age.test.ts",
+    "web/src/network-retry.test.ts",
     "web/src/warming.test.ts",
 ]
 
