@@ -25,16 +25,31 @@ export async function verifyLocalFile(
   { roots, host, signal }: LocalCheck
 ): Promise<number | null> {
   const end = offset + length + 1;
-  if (host !== hostname() || !isAbsolute(path) || extname(path) !== ".jsonl" || !Number.isSafeInteger(end) ||
-      offset < 0 || length <= 0 || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  if (
+    host !== hostname() ||
+    !isAbsolute(path) ||
+    extname(path) !== ".jsonl" ||
+    !Number.isSafeInteger(end) ||
+    offset < 0 ||
+    length <= 0 ||
+    !/^[a-f0-9]{64}$/.test(sha256)
+  )
+    return null;
   try {
     signal.throwIfAborted();
     const canonical = await realpath(path);
-    if (canonical !== path || !roots.some((root) => {
-      const name = relative(root, canonical);
-      return name !== "" && name !== ".." && !name.startsWith(`..${sep}`) && !isAbsolute(name);
-    })) return null;
-    await using file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (
+      canonical !== path ||
+      !roots.some((root) => {
+        const name = relative(root, canonical);
+        return name !== "" && name !== ".." && !name.startsWith(`..${sep}`) && !isAbsolute(name);
+      })
+    )
+      return null;
+    await using file = await open(
+      canonical,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    );
     if (process.platform === "linux" && (await realpath(`/proc/self/fd/${file.fd}`)) !== canonical)
       return null;
     const before = await file.stat({ bigint: true });
@@ -43,11 +58,20 @@ export async function verifyLocalFile(
     const line = Buffer.alloc(length + 1);
     const { bytesRead } = await file.read(line, 0, line.length, offset);
     signal.throwIfAborted();
-    if (bytesRead !== line.length || line[length] !== 0x0a ||
-        createHash("sha256").update(line.subarray(0, length)).digest("hex") !== sha256) return null;
+    if (
+      bytesRead !== line.length ||
+      line[length] !== 0x0a ||
+      createHash("sha256").update(line.subarray(0, length)).digest("hex") !== sha256
+    )
+      return null;
     const after = await stat(canonical, { bigint: true });
-    return after.dev === before.dev && after.ino === before.ino && after.size === before.size &&
-      after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs ? sampleAt : null;
+    return after.dev === before.dev &&
+      after.ino === before.ino &&
+      after.size === before.size &&
+      after.mtimeNs === before.mtimeNs &&
+      after.ctimeNs === before.ctimeNs
+      ? sampleAt
+      : null;
   } catch {
     signal.throwIfAborted();
     return null;

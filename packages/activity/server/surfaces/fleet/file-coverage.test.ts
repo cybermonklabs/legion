@@ -16,15 +16,27 @@ test("only a file that still ends with the imported last line extends the check 
     const otherPath = join(other, "session.jsonl");
     await writeFile(path, `${first}${last}\n`);
     await writeFile(otherPath, `${first}${last}\n`);
-    const tail = { path, offset: Buffer.byteLength(first), length: Buffer.byteLength(last), sha256: createHash("sha256").update(last).digest("hex") };
+    const tail = {
+      path,
+      offset: Buffer.byteLength(first),
+      length: Buffer.byteLength(last),
+      sha256: createHash("sha256").update(last).digest("hex"),
+    };
     const options = { roots: [root], host: hostname(), signal: AbortSignal.timeout(3_000) };
     const before = Date.now();
     expect(await verifyLocalFile(tail, options)).toBeGreaterThanOrEqual(before);
     expect(await verifyLocalFile({ ...tail, path: otherPath }, options)).toBeNull();
     await symlink(otherPath, join(root, "escape.jsonl"));
-    expect(await verifyLocalFile({ ...tail, path: join(root, "escape.jsonl") }, options)).toBeNull();
+    expect(
+      await verifyLocalFile({ ...tail, path: join(root, "escape.jsonl") }, options)
+    ).toBeNull();
     expect(await verifyLocalFile({ ...tail, sha256: "b".repeat(64) }, options)).toBeNull();
-    expect(await verifyLocalFile({ ...tail, path: otherPath }, { ...options, roots: [other], host: "not-this-host" })).toBeNull();
+    expect(
+      await verifyLocalFile(
+        { ...tail, path: otherPath },
+        { ...options, roots: [other], host: "not-this-host" }
+      )
+    ).toBeNull();
     await writeFile(path, `${first}${last.replace("message", "refresh")}\n`);
     expect(await verifyLocalFile(tail, options)).toBeNull();
     await writeFile(path, `${first}${last}\n`);

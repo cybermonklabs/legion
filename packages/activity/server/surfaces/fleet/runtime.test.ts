@@ -12,7 +12,14 @@ const settings = { boxHosts: [boxHost], podContexts: [podContext], podNamespace 
 const runSignal = new AbortController().signal;
 
 function registryRow(host: string, id: string, title = "Review build jobs", state = "live") {
-  return { host, session_id: id, state, title, machine_id: "fixture-listener", last_seen: 1704067300000 };
+  return {
+    host,
+    session_id: id,
+    state,
+    title,
+    machine_id: "fixture-listener",
+    last_seen: 1704067300000,
+  };
 }
 
 function sessionPod(host = podHost, start = "2024-01-01T00:00:45Z") {
@@ -164,7 +171,10 @@ test("excludes deleting, pending and sidecar-only pods without hiding a running 
             containerStatuses: [sidecarOnly.status.containerStatuses[0]],
           },
         },
-        { ...unrelated, metadata: { name: "unrelated", labels: { "app.kubernetes.io/name": "broker" } } },
+        {
+          ...unrelated,
+          metadata: { name: "unrelated", labels: { "app.kubernetes.io/name": "broker" } },
+        },
       ],
     }
   );
@@ -176,11 +186,17 @@ test("excludes deleting, pending and sidecar-only pods without hiding a running 
 test("retains healthy rows and identifies the failed and partial source populations", async () => {
   const failed = "test-cluster-west";
   const commands = recordedCommands(
-    [registryRow(boxHost, sessionId), registryRow(podHost, sessionId), { host: boxHost, state: "live" }],
+    [
+      registryRow(boxHost, sessionId),
+      registryRow(podHost, sessionId),
+      { host: boxHost, state: "live" },
+    ],
     { [podContext]: [sessionPod(), null], [failed]: new Error("denied") }
   );
   const runtime = await readFleetRuntimeFrom(
-    { ...settings, podContexts: [podContext, failed] }, commands, runSignal
+    { ...settings, podContexts: [podContext, failed] },
+    commands,
+    runSignal
   );
   expect(runtime.placements).toHaveLength(2);
   expect(runtime.coverage.map(({ host, state }) => [host, state])).toEqual([
@@ -209,7 +225,9 @@ test("distinguishes unavailable roster reads from a successfully read empty pod 
     invalid: "not JSON",
   });
   const runtime = await readFleetRuntimeFrom(
-    { ...settings, podContexts: [podContext, "empty", "invalid"] }, commands, runSignal
+    { ...settings, podContexts: [podContext, "empty", "invalid"] },
+    commands,
+    runSignal
   );
   expect(runtime.placements).toEqual([]);
   expect(runtime.coverage.map(({ state }) => state)).toEqual([
@@ -223,10 +241,14 @@ test("distinguishes unavailable roster reads from a successfully read empty pod 
 test("reports unconfigured pod contexts without treating kubectl's current context as the fleet", async () => {
   const commands = recordedCommands([registryRow(boxHost, sessionId)], {});
   const tools: string[] = [];
-  const runtime = await readFleetRuntimeFrom({ ...settings, podContexts: [] }, (argv) => {
-    tools.push(argv[0]!);
-    return commands(argv);
-  }, runSignal);
+  const runtime = await readFleetRuntimeFrom(
+    { ...settings, podContexts: [] },
+    (argv) => {
+      tools.push(argv[0]!);
+      return commands(argv);
+    },
+    runSignal
+  );
   expect(tools).toEqual(["envoy"]);
   expect(runtime.placements.map(({ host }) => host)).toEqual([boxHost]);
   expect(runtime.coverage.map(({ state }) => state)).toEqual(["complete", "unknown"]);
@@ -235,10 +257,14 @@ test("reports unconfigured pod contexts without treating kubectl's current conte
 test("propagates cancellation rather than publishing a roster with failed sources", async () => {
   const abort = new AbortController();
   const reason = new Error("refresh superseded");
-  const result = readFleetRuntimeFrom(settings, async (_argv, signal) => {
-    abort.abort(reason);
-    signal.throwIfAborted();
-    return "[]";
-  }, abort.signal);
+  const result = readFleetRuntimeFrom(
+    settings,
+    async (_argv, signal) => {
+      abort.abort(reason);
+      signal.throwIfAborted();
+      return "[]";
+    },
+    abort.signal
+  );
   await expect(result).rejects.toBe(reason);
 });

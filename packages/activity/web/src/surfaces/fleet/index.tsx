@@ -9,11 +9,23 @@ import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import { ActivityEvidence, HostFreshness, LaunchEvidence, SessionEvidence, ToolEvidence, WindowBounds } from "./evidence";
+import {
+  ActivityEvidence,
+  HostFreshness,
+  LaunchEvidence,
+  SessionEvidence,
+  ToolEvidence,
+  WindowBounds,
+} from "./evidence";
 import { LaunchTree } from "./tree";
 import "./fleet.css";
 
-function Roster({ first, data, selection, reload }: {
+function Roster({
+  first,
+  data,
+  selection,
+  reload,
+}: {
   first: Fleet;
   data: FleetRow[];
   selection: Selection;
@@ -21,27 +33,46 @@ function Roster({ first, data, selection, reload }: {
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const fileCut = Date.parse(first.repeatWindow.to);
-  const hostImports = useMemo(() => new Map(first.hosts.map((entry) => [entry.host, entry])), [first.hosts]);
-  const columns = useMemo<ColumnDef<FleetRow>[]>(() => [
-    {
-      id: "activity",
-      header: "Last recorded activity",
-      cell: ({ row }) => (
-        <ActivityEvidence row={row.original} cut={fileCut} hostImport={hostImports.get(row.original.host)} />
-      ),
-    },
-    { id: "session", header: "Session and placement", cell: ({ row }) => <SessionEvidence row={row.original} /> },
-    { id: "tool", header: "Last recorded tool", cell: ({ row }) => <ToolEvidence call={row.original.call} /> },
-    { id: "launch", header: "Launch evidence" },
-  ], [fileCut, hostImports]);
+  const hostImports = useMemo(
+    () => new Map(first.hosts.map((entry) => [entry.host, entry])),
+    [first.hosts]
+  );
+  const columns = useMemo<ColumnDef<FleetRow>[]>(
+    () => [
+      {
+        id: "activity",
+        header: "Last recorded activity",
+        cell: ({ row }) => (
+          <ActivityEvidence
+            row={row.original}
+            cut={fileCut}
+            hostImport={hostImports.get(row.original.host)}
+          />
+        ),
+      },
+      {
+        id: "session",
+        header: "Session and placement",
+        cell: ({ row }) => <SessionEvidence row={row.original} />,
+      },
+      {
+        id: "tool",
+        header: "Last recorded tool",
+        cell: ({ row }) => <ToolEvidence call={row.original.call} />,
+      },
+      { id: "launch", header: "Launch evidence" },
+    ],
+    [fileCut, hostImports]
+  );
   const table = useReactTable({
-    data, columns,
+    data,
+    columns,
     getRowId: ({ host, id }) => JSON.stringify([host, id]),
     getCoreRowModel: getCoreRowModel(),
   });
   const { rows } = table.getRowModel();
   const openIndex = openId === null ? -1 : rows.findIndex((row) => row.id === openId);
-  const body = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLTableSectionElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
   const virtual = useWindowVirtualizer({
     count: rows.length,
@@ -52,100 +83,131 @@ function Roster({ first, data, selection, reload }: {
   });
 
   useLayoutEffect(() => {
-    const element = body.current;
+    const element = start.current;
     if (!element) return;
     const measure = () => setScrollMargin(element.getBoundingClientRect().top + window.scrollY);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(document.body);
-    if (element.parentElement) observer.observe(element.parentElement);
     return () => observer.disconnect();
   }, []);
 
+  const items = virtual.getVirtualItems();
+  const above = (items[0]?.start ?? scrollMargin) - scrollMargin;
+  const below = virtual.getTotalSize() - ((items.at(-1)?.end ?? scrollMargin) - scrollMargin);
+  // Rows outside the drawn window take their space as one empty row above and one below.
+  const spacer = (height: number) =>
+    height > 0 && (
+      <tr className="fleet-spacer">
+        <td colSpan={4} style={{ height }} />
+      </tr>
+    );
+
   return (
-    <div
+    <table
       className="fleet-roster"
-      role="table"
       aria-label="Live sessions"
       aria-rowcount={first.counts.total + 1 + Number(openIndex >= 0)}
-      aria-colcount={4}
       data-tree-open={openIndex >= 0 || undefined}
       data-testid="fleet-result"
     >
-      <div className="fleet-column-head" role="row" aria-rowindex={1}>
-        {table.getFlatHeaders().map((header) => (
-          <div key={header.id} role="columnheader" className={`fleet-column-${header.column.id}`}>
-            {flexRender(header.column.columnDef.header, header.getContext())}
-          </div>
-        ))}
-      </div>
-      <div className="fleet-virtual-body" role="rowgroup" ref={body} style={{ height: virtual.getTotalSize() }}>
-        {virtual.getVirtualItems().map((item) => {
-          const row = rows[item.index];
-          if (!row) return null;
-          const open = openIndex === item.index;
-          const rowIndex = item.index + 2 + Number(openIndex >= 0 && openIndex < item.index);
-          return (
-            <div
-              className="fleet-virtual-item"
-              role="presentation"
-              key={item.key}
-              data-index={item.index}
-              ref={virtual.measureElement}
-              style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
-            >
-              <div className="fleet-row" role="row" aria-rowindex={rowIndex} data-open={open || undefined}>
-                {row.getVisibleCells().map((cell) => (
-                  <div key={cell.id} className={`fleet-cell fleet-column-${cell.column.id}`} role="cell">
-                    {cell.column.id === "tool" && <div aria-hidden="true" className="fleet-mobile-column">Last recorded tool</div>}
-                    {cell.column.id === "launch" ? (
-                      <>
-                        <div aria-hidden="true" className="fleet-mobile-column">Launch evidence</div>
-                        <LaunchEvidence parent={row.original.parent} starter={row.original.starter} firstEvent={row.original.firstEvent} />
-                        {row.original.tree && (
-                          <Button
-                            variant="secondary-compact"
-                            aria-expanded={open}
-                            aria-label={`${open ? "Close" : "Open"} launch tree for ${row.original.title}`}
-                            onClick={(event) => {
-                              if (open) event.currentTarget.scrollIntoView({ block: "nearest" });
-                              setOpenId(open ? null : row.id);
-                            }}
-                          >
-                            {open ? "Close launch tree" : "Open launch tree"}
-                          </Button>
-                        )}
-                      </>
-                    ) : flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </div>
-                ))}
-              </div>
-              {open && (
-                <div className="fleet-detail-row" role="row" aria-rowindex={rowIndex + 1}>
-                  <div role="cell" aria-colspan={4}>
-                    <LaunchTree tree={{ selection, generation: first.receipt.generation, placement: row.original, reload }} />
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
+      <thead>
+        <tr className="fleet-column-head" aria-rowindex={1}>
+          {table.getFlatHeaders().map((header) => (
+            <th key={header.id} scope="col" className={`fleet-column-${header.column.id}`}>
+              {flexRender(header.column.columnDef.header, header.getContext())}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody ref={start}>{spacer(above)}</tbody>
+      {items.map((item) => {
+        const row = rows[item.index];
+        if (!row) return null;
+        const open = openIndex === item.index;
+        const rowIndex = item.index + 2 + Number(openIndex >= 0 && openIndex < item.index);
+        return (
+          <tbody key={item.key} data-index={item.index} ref={virtual.measureElement}>
+            <tr className="fleet-row" aria-rowindex={rowIndex} data-open={open || undefined}>
+              {row.getVisibleCells().map((cell) => (
+                <td key={cell.id} className={`fleet-cell fleet-column-${cell.column.id}`}>
+                  {cell.column.id === "tool" && (
+                    <div aria-hidden="true" className="fleet-mobile-column">
+                      Last recorded tool
+                    </div>
+                  )}
+                  {cell.column.id === "launch" ? (
+                    <>
+                      <div aria-hidden="true" className="fleet-mobile-column">
+                        Launch evidence
+                      </div>
+                      <LaunchEvidence
+                        parent={row.original.parent}
+                        starter={row.original.starter}
+                        firstEvent={row.original.firstEvent}
+                      />
+                      {row.original.tree && (
+                        <Button
+                          variant="secondary-compact"
+                          aria-expanded={open}
+                          aria-label={`${open ? "Close" : "Open"} launch tree for ${row.original.title}`}
+                          onClick={(event) => {
+                            if (open) event.currentTarget.scrollIntoView({ block: "nearest" });
+                            setOpenId(open ? null : row.id);
+                          }}
+                        >
+                          {open ? "Close launch tree" : "Open launch tree"}
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    flexRender(cell.column.columnDef.cell, cell.getContext())
+                  )}
+                </td>
+              ))}
+            </tr>
+            {open && (
+              <tr className="fleet-detail-row" aria-rowindex={rowIndex + 1}>
+                <td colSpan={4}>
+                  <LaunchTree
+                    tree={{
+                      selection,
+                      generation: first.receipt.generation,
+                      placement: row.original,
+                      reload,
+                    }}
+                  />
+                </td>
+              </tr>
+            )}
+          </tbody>
+        );
+      })}
+      <tbody>{spacer(below)}</tbody>
+    </table>
   );
 }
 
-function FleetView({ selection, setSelection }: SurfaceProps) {
+function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const { scope } = selection;
   const focused = scope.kind !== "all";
-  const [lastFocus, setLastFocus] = useState<Exclude<Scope, { kind: "all" }> | null>(focused ? scope : null);
+  const [lastFocus, setLastFocus] = useState<Exclude<Scope, { kind: "all" }> | null>(
+    focused ? scope : null
+  );
   useEffect(() => {
     if (scope.kind !== "all") setLastFocus(scope);
   }, [scope]);
   const focusScope = focused ? scope : lastFocus;
   const query = useActivityPages("/api/fleet", fleetSchema, selection, {}, (page) => page.sessions);
   const first = query.data?.pages[0];
-  const data = useMemo(() => query.data?.pages.flatMap((page) => page.sessions.rows) ?? [], [query.data]);
+  const readWindow = first?.receipt.window;
+  useEffect(() => {
+    if (readWindow) onWindowRead({ selection, window: readWindow });
+  }, [readWindow, onWindowRead, selection]);
+  const data = useMemo(
+    () => query.data?.pages.flatMap((page) => page.sessions.rows) ?? [],
+    [query.data]
+  );
   const stale = isStaleGeneration(query.error);
   const reload = () => void query.refetch();
 
@@ -156,7 +218,8 @@ function FleetView({ selection, setSelection }: SurfaceProps) {
           <h1>Live fleet</h1>
           <p className="fleet-muted">Running sessions and their last recorded activity.</p>
         </div>
-        <div className="fleet-scope" role="group" aria-label="Fleet scope">
+        <fieldset className="fleet-scope">
+          <legend className="sr-only">Fleet scope</legend>
           <Button
             variant={focused ? "primary" : "secondary"}
             aria-pressed={focused}
@@ -176,35 +239,61 @@ function FleetView({ selection, setSelection }: SurfaceProps) {
           >
             All fleet
           </Button>
-        </div>
+        </fieldset>
       </header>
-      {query.isPending && <p className="loading" role="status">Loading live sessions…</p>}
+      {query.isPending && (
+        <p className="loading" role="status">
+          Loading live sessions…
+        </p>
+      )}
       {query.error && !first && <LoadError error={query.error} reload={reload} />}
       {first && (
         <>
           <HostFreshness hosts={first.hosts} observedAt={first.observedAt} />
           <div className="fleet-summary">
             <p>
-              <strong>{first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}</strong>{" · "}
+              <strong>
+                {first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}
+              </strong>
+              {" · "}
               {first.counts.quiet} quiet · {first.counts.unknown} unknown
               {focused && <> · {first.receipt.label}</>}
             </p>
             <CoverageNotice receipt={first.receipt} />
           </div>
           <p className="fleet-explainer">
-            Quiet means no recorded activity for {first.quietMinutes} minutes with the file checked through the cutoff. It does not mean the work is done.
+            Quiet means no recorded activity for {first.quietMinutes} minutes with the file checked
+            through the cutoff. It does not mean the work is done.
           </p>
           <p className="fleet-explainer">
-            Tool repeats count earlier identical calls from <WindowBounds window={first.repeatWindow} />. The last call may be outside that window.
+            Tool repeats count earlier identical calls from{" "}
+            <WindowBounds window={first.repeatWindow} />. The last call may be outside that window.
           </p>
-          {data.length === 0 ? <EmptyState label="Empty fleet roster" message="No live sessions observed in this scope." /> : (
-            <Roster key={JSON.stringify([selection, first.receipt.generation])} first={first} data={data} selection={selection} reload={reload} />
+          {data.length === 0 ? (
+            <EmptyState
+              label="Empty fleet roster"
+              message="No live sessions observed in this scope."
+            />
+          ) : (
+            <Roster
+              key={JSON.stringify([selection, first.receipt.generation])}
+              first={first}
+              data={data}
+              selection={selection}
+              reload={reload}
+            />
           )}
-          {query.error && <LoadError
-            error={query.error}
-            action={stale ? "Reload fleet" : "Retry"}
-            reload={() => void (!stale && query.isFetchNextPageError ? query.fetchNextPage() : query.refetch())}
-          />}
+          {query.error && (
+            <LoadError
+              error={query.error}
+              action={stale ? "Reload fleet" : "Retry"}
+              reload={() =>
+                void (!stale && query.isFetchNextPageError
+                  ? query.fetchNextPage()
+                  : query.refetch())
+              }
+            />
+          )}
           {query.hasNextPage && !query.isFetchNextPageError && (
             <div className="fleet-paging">
               <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
@@ -218,4 +307,9 @@ function FleetView({ selection, setSelection }: SurfaceProps) {
   );
 }
 
-export default { path: "/fleet", label: "Live fleet", order: 30, Component: FleetView } satisfies SurfaceDescriptor;
+export default {
+  path: "/fleet",
+  label: "Live fleet",
+  order: 30,
+  Component: FleetView,
+} satisfies SurfaceDescriptor;

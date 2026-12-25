@@ -1,17 +1,25 @@
 import { z } from "zod";
-import { issueKeySchema, pageSchema, receiptSchema, timestampSchema, windowSchema } from "../../../shared/contract";
+import {
+  issueKeySchema,
+  pageSchema,
+  receiptSchema,
+  timestampSchema,
+  windowSchema,
+} from "../../../shared/contract";
 
 const key = z.string().min(1);
 const referenceSchema = z.strictObject({ host: key, id: key, title: key });
 const starterSchema = z.strictObject({ at: timestampSchema, by: key }).nullable();
 const activitySchema = z.strictObject({ at: timestampSchema, kind: key }).nullable();
-const callSchema = z.strictObject({
-  at: timestampSchema,
-  tool: key,
-  firstAt: timestampSchema.nullable(),
-  repeats: z.int().nonnegative().nullable(),
-  arguments: z.string().nullable(),
-}).nullable();
+const callSchema = z
+  .strictObject({
+    at: timestampSchema,
+    tool: key,
+    firstAt: timestampSchema.nullable(),
+    repeats: z.int().nonnegative().nullable(),
+    arguments: z.string().nullable(),
+  })
+  .nullable();
 
 export const fleetRowSchema = z.strictObject({
   host: key,
@@ -37,14 +45,20 @@ export const fleetSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
   quietMinutes: z.int().positive(),
-  counts: z.strictObject({ total: z.int().nonnegative(), quiet: z.int().nonnegative(), unknown: z.int().nonnegative() }),
+  counts: z.strictObject({
+    total: z.int().nonnegative(),
+    quiet: z.int().nonnegative(),
+    unknown: z.int().nonnegative(),
+  }),
   repeatWindow: windowSchema,
-  hosts: z.array(z.strictObject({
-    host: key,
-    through: timestampSchema.nullable(),
-    state: z.enum(["complete", "partial", "unknown"]),
-    sessions: z.int().nonnegative(),
-  })),
+  hosts: z.array(
+    z.strictObject({
+      host: key,
+      through: timestampSchema.nullable(),
+      state: z.enum(["complete", "partial", "unknown"]),
+      sessions: z.int().nonnegative(),
+    })
+  ),
   sessions: pageSchema(fleetRowSchema),
 });
 
