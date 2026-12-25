@@ -1,0 +1,60 @@
+name: row328 shm reach
+
+# A scratch branch's measurement: whether a test under linux-sandbox, as CI runs it, can reach and
+# write /dev/shm (a Bun TMPDIR made by mktemp -d /dev/shm/bun-test.XXXXXX), with the sandbox on the
+# runner's disk and with --sandbox_base=/dev/shm, on both runner labels.
+on:
+  push:
+    branches: [infra-8091/scratch-row328-shmreach]
+
+permissions: {}
+
+jobs:
+  reach:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Allow linux-sandbox's user namespaces, as setup-bazel does
+        run: |
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user true
+      - name: What a sandboxed test sees of /dev/shm
+        run: |
+          ws=$RUNNER_TEMP/ws
+          mkdir -p "$ws"
+          cd "$ws"
+          echo 8.9.0 > .bazelversion
+          : > MODULE.bazel
+          cat > defs.bzl <<'EOF'
+          def _impl(ctx):
+              out = ctx.actions.declare_file(ctx.label.name + ".sh")
+              ctx.actions.write(out, ctx.attr.script, is_executable = True)
+              return [DefaultInfo(executable = out)]
+
+          probe_test = rule(implementation = _impl, attrs = {"script": attr.string()}, test = True)
+          EOF
+          cat > BUILD.bazel <<'EOF'
+          load(":defs.bzl", "probe_test")
+
+          probe_test(
+              name = "shm",
+              script = "\n".join([
+                  "#!/bin/bash",
+                  "echo TMPDIR=${TMPDIR-unset} TEST_TMPDIR=$TEST_TMPDIR",
+                  "findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS -T /dev/shm",
+                  "df -B1M --output=size,used,avail /dev/shm | tail -1 | sed 's/^/dev-shm MiB size used avail: /'",
+                  "stat -c 'dev-shm mode %A owner %U' /dev/shm; id -un",
+                  "if d=$(mktemp -d /dev/shm/bun-test.XXXXXX 2>&1); then echo \"mktemp in /dev/shm: $d\"; dd if=/dev/zero of=$d/f bs=1M count=8 status=none && echo 'wrote 8 MiB there'; findmnt -no TARGET,FSTYPE -T $d; rm -rf $d; else echo \"mktemp in /dev/shm failed: $d\"; fi",
+              ]),
+          )
+          EOF
+          for base in default /dev/shm; do
+            flags=(--spawn_strategy=linux-sandbox --test_output=all --nocache_test_results)
+            [ "$base" = default ] || flags+=(--sandbox_base="$base")
+            echo "=== sandbox base $base"
+            bazel --batch test //:shm "${flags[@]}" 2>&1 | grep -E 'TMPDIR=|/dev/shm|dev-shm|mktemp|wrote|runner|PASSED|FAILED|ERROR' || true
+          done
