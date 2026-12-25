@@ -171,9 +171,6 @@ func visibleDocument(a string) string {
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
 const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
-// Each arm resolves a single parent's immediate children using that source's
-// parent key. The page query hydrates only its limited key selection; the
-// count query reads the same keys without reading their bodies.
 var candidates = `
 	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `

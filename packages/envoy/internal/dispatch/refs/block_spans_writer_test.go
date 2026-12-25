@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// requireTheTablesAgree holds database's block texts to the rule where no batch is part way:
-// each key of the spans reads as the old table holds it, and the stored form holds
-// (refstest.RequireSpansConsistent). allKeys says this build wrote every key of the old table, so
-// the spans hold each of them too.
 func requireTheTablesAgree(t *testing.T, database *store.Store, allKeys bool) {
 	t.Helper()
 	refstest.RequireEverySpanReadsAsTheOldTable(t, database.Pool)
@@ -111,18 +107,14 @@ func TestAWriteHeldInAnUncopiedHolderInstallsTheHolder(t *testing.T) {
 func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// first is the version as first indexed; earlier, where set, what a build of an earlier
-		// release writes at that version after it; again the re-index of the version.
+		name    string
 		first   handVersion
 		earlier func(t *testing.T, database *store.Store, document string)
 		again   handVersion
-		// want is every row of the version once the re-index is written.
-		want map[string]stored
+		want    map[string]stored
 	}{{
 		name:  "a holder rewritten, the new text holding the child",
 		first: handVersion{"alpha beta gamma", []spanBlock{{"holder", 0, 16}, {"beta", 6, 10}, {"gamma", 11, 16}}},
-		// beta keeps its text, so the write leaves it out; gamma is respelled.
 		again: handVersion{"alpha, beta Gamma", []spanBlock{{"holder", 0, 17}, {"beta", 7, 11}, {"gamma", 12, 17}}},
 		want: map[string]stored{
 			"holder": {text: new("alpha, beta Gamma")},
@@ -157,7 +149,6 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 	}, {
 		name:  "a stale holder in the spans",
 		first: handVersion{"aaaa", []spanBlock{{"holder", 0, 4}, {"aa", 0, 2}}},
-		// An earlier build rewrites the holder at the same version, through main's statement.
 		earlier: func(t *testing.T, database *store.Store, document string) {
 			mainWrites(t, database, document, 1, "holder", "bbbb")
 		},
@@ -170,9 +161,6 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 	}, {
 		name:  "a stale holder in the spans that the re-index leaves out of its write",
 		first: handVersion{"aaaa", []spanBlock{{"holder", 0, 4}, {"aa", 0, 2}}},
-		// An earlier build re-indexes the version with the holder rewritten: its text through
-		// main's statement, and its sum in the index, so this build's re-index leaves the holder
-		// out of its write and finds its spans row stale.
 		earlier: func(t *testing.T, database *store.Store, document string) {
 			mainWrites(t, database, document, 1, "holder", "bbbb")
 			if _, err := database.Pool.Exec(context.Background(),
@@ -212,8 +200,6 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 			requireStored(t, database, document.ID, want)
 			requireTheTablesAgree(t, database, true)
 			if c.earlier != nil {
-				// The write raises the owed document's generation, so a plan the copy made of the
-				// version before it is not applied.
 				if owed := countOf(t, database, `select coalesce(max(generation), 0) from document_block_spans_owed`); owed != owedBefore+1 {
 					t.Errorf("the re-index left the owed generation at %d, want %d", owed, owedBefore+1)
 				}
@@ -222,7 +208,6 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 				requireReadsAt(t, database, document.ID, key.block, 1, row.reads(want))
 			}
 
-			// A pass that loses the revision fence writes nothing.
 			spans := historyOf(t, database, `select artifact_id::text, block_id, version, coalesce(text, held_in || '@' || start || '+' || length) from document_block_spans`)
 			old := historyOf(t, database, `select artifact_id::text, block_id, version, text from document_block_texts`)
 			if won := indexHandVersion(t, database, document.ID, 1, c.first.markdown, false, c.first.blocks...); won {
@@ -232,9 +217,6 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 			requireSameHistory(t, "the old table after a pass that lost the fence", historyOf(t, database, `select artifact_id::text, block_id, version, text from document_block_texts`), old)
 
 			if c.earlier != nil {
-				// Both tables hold every key alike (requireTheTablesAgree), and the version has its
-				// stored form, so the copy has nothing left to write: a finished copy leaves the
-				// document owed nothing, and the contract file's first part needs that.
 				if _, err := database.Pool.Exec(context.Background(), `delete from document_block_spans_owed where artifact_id = $1`, document.ID); err != nil {
 					t.Fatalf("settle the document's owed entry as the finished copy does: %v", err)
 				}
@@ -298,8 +280,6 @@ func TestEachVersionAPassRecordsTextsAtHasItsOwnStoredForm(t *testing.T) {
 		{document.ID, leaf.ID, 2}:    {heldIn: outer.ID, start: utf8.RuneCountInString(outerBody[:at]), length: utf8.RuneCountInString(leafBody)},
 		{document.ID, closing.ID, 3}: {text: &closingBody},
 	}
-	// unchecked says a key is of version 1, which its own pass wrote, or of a block other than the
-	// leaf, the outer list and the paragraph: the checks leave it out.
 	unchecked := func(key historyKey) bool {
 		return key.version < 2 || key.block != leaf.ID && key.block != outer.ID && key.block != closing.ID
 	}
@@ -334,15 +314,12 @@ func TestEachVersionAPassRecordsTextsAtHasItsOwnStoredForm(t *testing.T) {
 	requireEachVersionsForm()
 }
 
-// nestedVersion is a version of TestEachVersionAPassRecordsTextsAtHasItsOwnStoredForm's document:
-// a list in a list, whose inner list's first leaf is leaf, and closing, the paragraph after it.
 func nestedVersion(leaf, closing string) string {
 	return "# Versions no pass indexed\n\nA paragraph every version keeps.\n\n" +
 		"- The outer list's first item.\n  - " + leaf + "\n  - The inner list's second leaf.\n- The outer list's second item.\n\n" +
 		closing + "\n"
 }
 
-// blocksHolding is the innermost and the outermost block of version whose text holds needle.
 func blocksHolding(t *testing.T, version blocktexttest.Version, needle string) (model.ArtifactBlock, model.ArtifactBlock) {
 	t.Helper()
 	var innermost, outermost model.ArtifactBlock
@@ -365,8 +342,6 @@ func blocksHolding(t *testing.T, version blocktexttest.Version, needle string) (
 	return innermost, outermost
 }
 
-// xminOf is the xmin of block's row of document_block_spans at version of document, which any
-// write of the row moves.
 func xminOf(t *testing.T, database *store.Store, document, block string, version int) string {
 	t.Helper()
 	var xmin string
@@ -378,28 +353,22 @@ func xminOf(t *testing.T, database *store.Store, document, block string, version
 	return xmin
 }
 
-// spanBlock is one block of a hand-made version: its id and its offsets into the markdown.
 type spanBlock struct {
 	id       string
 	from, to int
 }
 
-// handVersion is a hand-made version as a render hands it to the block index: its markdown and
-// its blocks in document order, each parent before the blocks inside it.
 type handVersion struct {
 	markdown string
 	blocks   []spanBlock
 }
 
-// stored is how one row of document_block_spans stores its text: as its own (text), or as length
-// characters of the row heldIn from start.
 type stored struct {
 	text          *string
 	heldIn        string
 	start, length int
 }
 
-// reads is the text the row reads as, its holder's in rows being its own.
 func (s stored) reads(rows map[historyKey]stored) string {
 	if s.heldIn == "" {
 		return *s.text
@@ -412,13 +381,11 @@ func (s stored) reads(rows map[historyKey]stored) string {
 	return ""
 }
 
-// historyKey is one key of the block-text history.
 type historyKey struct {
 	artifact, block string
 	version         int
 }
 
-// writeVersionRow records version number of document with markdown, as a version write does.
 func writeVersionRow(t *testing.T, database *store.Store, document string, number int, markdown string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -429,9 +396,6 @@ func writeVersionRow(t *testing.T, database *store.Store, document string, numbe
 	}
 }
 
-// indexHandVersion indexes the hand-made version number of document (indexBlocks), each block a
-// paragraph, after owing the document a re-index of its blocks where reindex says so, and answers
-// whether it won the revision fence.
 func indexHandVersion(t *testing.T, database *store.Store, document string, number int, markdown string, reindex bool, spans ...spanBlock) bool {
 	t.Helper()
 	blocks := make([]model.ArtifactBlock, len(spans))
@@ -441,10 +405,6 @@ func indexHandVersion(t *testing.T, database *store.Store, document string, numb
 	return indexBlocks(t, database, document, number, time.Now(), markdown, blocks, reindex)
 }
 
-// indexBlocks indexes version number of document, written at at with markdown and rendered as
-// blocks, through refs.IndexBlocks in a transaction of its own, as a pass of this build does,
-// after owing the document a re-index of its blocks where reindex says so, as the reconciliation
-// owes one, and answers whether it won the revision fence.
 func indexBlocks(t *testing.T, database *store.Store, document string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, reindex bool) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -471,8 +431,6 @@ func indexBlocks(t *testing.T, database *store.Store, document string, number in
 	return won
 }
 
-// mainWrites writes block's text at version number of document as a build of an earlier release
-// writes it: main's statement, run against document_block_texts directly.
 func mainWrites(t *testing.T, database *store.Store, document string, number int, block, body string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), refstest.MainE4cb76f8BlockTextsUpsert,
@@ -481,14 +439,11 @@ func mainWrites(t *testing.T, database *store.Store, document string, number int
 	}
 }
 
-// requireStored fails t unless document_block_spans holds exactly want of document's rows: each
-// key, stored as its own text or as the span want gives it.
 func requireStored(t *testing.T, database *store.Store, document string, want map[historyKey]stored) {
 	t.Helper()
 	requireSameStored(t, storedRows(t, database, document), want)
 }
 
-// storedRows is every row of document_block_spans of document, by key, as each stores its text.
 func storedRows(t *testing.T, database *store.Store, document string) map[historyKey]stored {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -515,8 +470,6 @@ func storedRows(t *testing.T, database *store.Store, document string) map[histor
 	return got
 }
 
-// requireSameStored fails t unless got, rows of document_block_spans, holds exactly want: each
-// key, stored as its own text or as the span want gives it.
 func requireSameStored(t *testing.T, got, want map[historyKey]stored) {
 	t.Helper()
 	for _, key := range slices.SortedFunc(maps.Keys(want), compareHistoryKeys) {
@@ -544,8 +497,6 @@ func (s stored) String() string {
 	return "a span of " + s.heldIn + " at " + strconv.Itoa(s.start) + "+" + strconv.Itoa(s.length)
 }
 
-// requireReadsAt fails t unless block of document reads want at version through this build's
-// reader (refs.BlockTextAt) and through main's frozen statement of it.
 func requireReadsAt(t *testing.T, database *store.Store, document, block string, version int, want string) {
 	t.Helper()
 	ctx := context.Background()
@@ -567,7 +518,6 @@ func requireReadsAt(t *testing.T, database *store.Store, document, block string,
 	}
 }
 
-// historyOf is the rows query answers, each a document, a block, a version and a text, by key.
 func historyOf(t *testing.T, database *store.Store, query string) map[historyKey]*string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), query)
@@ -590,7 +540,6 @@ func historyOf(t *testing.T, database *store.Store, query string) map[historyKey
 	return history
 }
 
-// requireSameHistory fails t, naming what, for each key got and want do not hold alike.
 func requireSameHistory(t *testing.T, what string, got, want map[historyKey]*string) {
 	t.Helper()
 	differ := 0
@@ -613,7 +562,6 @@ func requireSameHistory(t *testing.T, what string, got, want map[historyKey]*str
 	}
 }
 
-// compareHistoryKeys orders keys by document, block and version.
 func compareHistoryKeys(a, b historyKey) int {
 	if byArtifact := strings.Compare(a.artifact, b.artifact); byArtifact != 0 {
 		return byArtifact
@@ -624,7 +572,6 @@ func compareHistoryKeys(a, b historyKey) int {
 	return a.version - b.version
 }
 
-// countOf is the one number query answers.
 func countOf(t *testing.T, database *store.Store, query string) int64 {
 	t.Helper()
 	var count int64
@@ -634,7 +581,6 @@ func countOf(t *testing.T, database *store.Store, query string) int64 {
 	return count
 }
 
-// quotedText is text quoted, or "no text" for none.
 func quotedText(body *string) string {
 	if body == nil {
 		return "no text"

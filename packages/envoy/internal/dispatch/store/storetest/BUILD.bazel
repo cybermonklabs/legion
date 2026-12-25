@@ -78,9 +78,6 @@ go_test(
     embed = [":storetest"],
     race = "on",  # keep
     services = ["postgres"],
-    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH:
-    # restore_test.go restores a dump (Restore), and the runner's own clients are older than the
-    # server.
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
@@ -95,9 +92,6 @@ go_test(
     ],
 )
 
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

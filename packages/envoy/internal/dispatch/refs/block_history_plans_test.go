@@ -18,30 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The blocks of a seeded document (refstest.SeedBlockHistory) the readers below read: an item
-// every version keeps, which versions 1, 3 and 6 write, and an item the last version deletes.
 var seededKept, seededDeleted = refstest.SeededItem(3), refstest.SeededItem(8)
 
-// seededReader is who the readers below that answer for a person read for.
 var seededReader = model.Actor{Kind: "user", ID: "alice"}
 
-// blockHistoryRead is one reader of this package that reads the block history: its name, and
-// read, which calls it over the seeded history through q and answers what it read, written out.
-// A reader that reads nothing there answers an error, since a plan of a read that reached no row
-// and two equal empty answers would hold nothing.
 type blockHistoryRead struct {
 	name string
 	read func(ctx context.Context, q store.Queryer) (string, error)
 }
 
-// blockHistoryReads are the readers of this package whose statements read document_block_history,
-// each called over document, a seeded one (refstest.SeedBlockHistory) whose kept item and list
-// the store places (placeSeededItem), and DeletedDocumentBlockNames over deleted, another seeded
-// one whose delete is marked (markSeededDeleted), since it names blocks of deleted documents
-// alone. A reader that answers for a person is called for one, so its statement carries the
-// visibility predicate a request's does. loadBlockNodes is called for one block, which it binds as
-// itself: for several it binds a pgx exec mode beside its arguments, which is no argument of the
-// statement.
 func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistoryRead {
 	origins := text.NewOrigins("https://dispatch.example")
 	node := func(block string) string { return document.RefKey + "#" + block }
@@ -148,8 +133,6 @@ func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistory
 			return container, err
 		}},
 		{"DeletedDocumentBlockNames", func(ctx context.Context, q store.Queryer) (string, error) {
-			// Pinned at version 3, which writes the kept item, so the last record at or before
-			// the pin is a text and the block is named.
 			names, err := DeletedDocumentBlockNames(ctx, q, seededReader, []DocumentBlockAddress{
 				{Document: deleted.RefKey, Block: seededKept, Pin: 3},
 			})
@@ -160,14 +143,11 @@ func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistory
 			if err != nil {
 				return "", err
 			}
-			// The mark by value: the answer's pointers differ between two reads of one mark.
 			return fmt.Sprintf("deleted at %s by %v", name.DeletedAt.UTC().Format(time.RFC3339Nano), *name.DeletedBy), nil
 		}},
 	}
 }
 
-// written is a map's entries in key order, each written out, so two reads of one answer compare
-// equal.
 func written[K comparable, V any](entries map[K]V) string {
 	lines := make([]string, 0, len(entries))
 	for key, value := range entries {
@@ -177,8 +157,6 @@ func written[K comparable, V any](entries map[K]V) string {
 	return strings.Join(lines, "\n")
 }
 
-// holdSeeded is HoldTexts as refstest.Hold takes it, as blocktexttest.Hold is for a test outside
-// this package.
 func holdSeeded(ids []string, texts []*string) ([]string, []int, []int) {
 	spans := HoldTexts(ids, texts)
 	heldIn, starts, lengths := make([]string, len(spans)), make([]int, len(spans)), make([]int, len(spans))
@@ -188,12 +166,6 @@ func holdSeeded(ids []string, texts []*string) ([]string, []int, []int) {
 	return heldIn, starts, lengths
 }
 
-// seedCurrentBlocks writes the index's current rows of each seeded document, document_blocks, as
-// the block index leaves them after the history's last version: the list, and under it each item
-// that version kept. They name no node, which placeSeededItem gives the one document it places.
-// The test writes them itself, in its own file, since a seed outside a test file that made rows of
-// a projected table with no store write beside them would be such a writer (api's
-// TestNoProjectionRowIsWrittenWithoutTheStore, docs' TestTheIndexPassesAreStoreWritersAndNoRepairExists).
 func seedCurrentBlocks(t *testing.T, database *store.Store, documents []refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -222,12 +194,6 @@ func seedCurrentBlocks(t *testing.T, database *store.Store, documents []refstest
 	}
 }
 
-// placeSeededItem states in the store where document's kept item stands, as the block index
-// states it of a block it places (planBlockParents): the nodes of the item and of the list, the
-// item's part_of the list and the list's part_of the document, dated at the document's first
-// version, and the two rows' node columns. The seed writes none of it, since only the store's
-// writers write the store, and OutermostContainers and OutermostContainerAt read a block's
-// container from it.
 func placeSeededItem(t *testing.T, database *store.Store, document refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -268,8 +234,6 @@ func placeSeededItem(t *testing.T, database *store.Store, document refstest.Seed
 	}
 }
 
-// markSeededDeleted marks document deleted, as DELETE /api/v1/artifacts/{id} marks a document
-// (artifact_deletions), so DeletedDocumentBlockNames names its blocks.
 func markSeededDeleted(t *testing.T, database *store.Store, document refstest.SeededDocument) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -344,9 +308,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 }
 
-// recordedBlockHistoryRead runs read in a transaction of its own, which it rolls back, and
-// answers the one statement it sent that reads document_block_history, with its arguments, and
-// what the reader answered.
 func recordedBlockHistoryRead(t *testing.T, database *store.Store, read blockHistoryRead) (explaintest.Statement, string) {
 	t.Helper()
 	ctx := context.Background()

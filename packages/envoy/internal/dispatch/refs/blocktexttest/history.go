@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// designSource is docs/plans/2026-03-12-workspace-management-design.md and workerSource
-// skills/legion-worker/SKILL.md, as this repository held them when the fixture was written.
 var (
 	//go:embed testdata/workspace-management-design.md
 	designSource string
@@ -44,11 +42,8 @@ const (
 	Issue   = "BTX-1"
 )
 
-// writer is the author every fixture version records.
 var writer = model.Actor{Kind: "user", ID: "alice"}
 
-// epoch is the time the first fixture document was made; each later document and version is
-// dated after it, an hour apart, so the history is dated alike in every run.
 var epoch = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 // Fixture is the history History wrote: each document, in the order it was written.
@@ -63,11 +58,8 @@ type Document struct {
 	Versions         []Version
 	database         *store.Store
 	created          time.Time
-	// tree is the tree of the latest version, which the next one is parsed over, as an upload
-	// parses a replacement over the live document (pmdoc.ParseForWrite); minted counts the ids
-	// the fixture gave the blocks that took a fresh one.
-	tree   *pmdoc.Node
-	minted int
+	tree             *pmdoc.Node
+	minted           int
 }
 
 // Version is one version of a fixture document: its number and time, the markdown
@@ -147,50 +139,33 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 		}
 	}
 
-	// A design document as docs/plans holds it: headings, paragraphs, an ordered list, code blocks,
-	// bullet lists and tables, written first in part and then whole.
 	design := newDocument("workspace-design")
 	whole := designSource
 	write(design, before(t, whole, "## Repo Management & Auto-Cloning"))
 	write(design, whole)
-	// Two leaf edits: a paragraph of its own, and one in an ordered list, whose text changes with
-	// it.
 	whole = replaced(t, whole, "three compounding issues:", "three issues that compound:")
 	whole = replaced(t, whole, "Not XDG-compliant.", "It is not XDG-compliant.")
 	write(design, whole)
-	// A version that writes only deletions: a paragraph of the document's own.
 	whole = replaced(t, whole, "Legion manages its own repo clones (fully isolated from personal checkouts), auto-discovers repos from issue metadata, uses XDG-compliant directories, and renames the core unit from \"team\" to \"legion.\"\n\n", "")
 	write(design, whole)
 	requireOnlyDeletions(t, database, design)
-	// A version no block-aware build indexed, and the next one, indexed over the index of the one
-	// before it.
 	whole = replaced(t, whole, "| Repo clones, workspaces |", "| Repo clones and workspaces |")
 	design.WriteUnindexed(t, whole)
-	// A move: a paragraph taken to another section takes a fresh id with its text unchanged, as do
-	// the blocks it passes.
 	moved := "Minimal. The controller already includes repo info in dispatch prompts.\n\n"
 	whole = replaced(t, whole, moved, "")
 	whole = replaced(t, whole, "## Multi-Legion Support\n\n", "## Multi-Legion Support\n\n"+moved)
 	write(design, whole)
 
-	// A skill as skills/ holds it: front matter, an ordered list of multi-line items, and lists in
-	// lists.
 	worker := newDocument("legion-worker")
 	skill := workerSource
 	write(worker, skill)
-	// A leaf edit in a list in a list: the leaf and both lists change.
 	skill = replaced(t, skill, "a planner on a decision the plan itself needs,", "a planner on a decision its plan needs,")
 	write(worker, skill)
-	// Two equal paragraphs in one version, whose text the ordered list also holds.
 	skill += "\nA record beats your memory.\n\nA record beats your memory.\n"
 	write(worker, skill)
-	// An empty text: the paragraph of an empty list item.
 	skill += "\n- \n- Read no list for your work, even one naming you.\n"
 	write(worker, skill)
 
-	// Typed blocks, composed from the sentences of both: paragraphs in a plan_task and in a check,
-	// a list in a list in a callout, a blockquote, multibyte text before and inside a held span, a
-	// table and a code block. The plan_task is deleted and then restored under its own id.
 	typed := newDocument("typed-blocks")
 	write(typed, typedBlocks(t, typedTask, "User can override with `--port` or `LEGION_DAEMON_PORT`.", stalePID))
 	edited := "A user can override it with `--port` or `LEGION_DAEMON_PORT`."
@@ -199,16 +174,10 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 	write(typed, typedBlocks(t, typedTask, edited, stalePID))
 	write(typed, typedBlocks(t, typedTask, edited, "Stale PID detection: if a legion's PID is dead, the port is reclaimed."))
 
-	// A version of more than 2,000 rows: a list of 2,100 items, each a sentence of the sources. The
-	// next version cuts the list to its first 700 items and edits one of them.
 	long := newDocument("long-list")
 	write(long, longList(t, 2100, ""))
 	write(long, longList(t, 700, "Item 350 — this item was edited."))
 
-	// Documents of production's shape (shaped.go), which bring the fixture's text rows a version,
-	// versions a document, sizes of a text and held share near production's: each a title and
-	// sections of lists, half of them in a blockquote, written in 7 or 8 versions, each version
-	// after the first a leaf edit.
 	for number := range shapedDocuments {
 		d := newDocument(fmt.Sprintf("shaped-%02d", number))
 		shaped := newShapedDocument(number)
@@ -222,14 +191,11 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 	return fixture
 }
 
-// stalePID and typedTask are what typedBlocks writes in its check and as its plan_task.
 const (
 	stalePID  = "Stale PID detection: if a legion's PID is dead, reclaim the port."
 	typedTask = ":::plan_task{#t-task steps=\"implementer reviewer\"}\nA refused completion is information, not a retry loop.\n\nQuote the answer verbatim to the architect, and do what its code asks in `skill://legion-worker/references/stop-rules.md`.\n:::\n\n"
 )
 
-// typedBlocks is the typed-blocks document: task, its plan_task or none, the callout's second
-// nested item as override, and the check's first paragraph as check.
 func typedBlocks(t testing.TB, task, override, check string) string {
 	t.Helper()
 	for _, sentence := range []string{
@@ -267,8 +233,6 @@ func typedBlocks(t testing.TB, task, override, check string) string {
 		"```bash\nlegion start sjawhar/42          # Auto-assigns port, writes legions.json\n```\n"
 }
 
-// longList is a heading and a list of items items, each numbered and holding one of the sources'
-// list items in turn, with item 350 replaced by edit where edit is not empty.
 func longList(t testing.TB, items int, edit string) string {
 	t.Helper()
 	var sentences []string
@@ -414,9 +378,6 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 	return version
 }
 
-// numberFreshIDs gives each block of tree whose id the parse minted (pmdoc.EnsureBlockIDs, a
-// random uuid) the next id of d's own count, in document order: a block the parse carried from
-// the latest version, and a typed block whose markdown names its id, keep theirs.
 func (d *Document) numberFreshIDs(tree *pmdoc.Node) {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		id, ok := node.Attrs.BlockID.Get()
@@ -431,12 +392,10 @@ func (d *Document) numberFreshIDs(tree *pmdoc.Node) {
 	})
 }
 
-// fixtureUUID is the uuid the fixture gives name, the same in every run.
 func fixtureUUID(name string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("https://dispatch.example/blocktexttest/"+name)).String()
 }
 
-// before is source up to the first occurrence of marker, which must be in it.
 func before(t testing.TB, source, marker string) string {
 	t.Helper()
 	head, _, found := strings.Cut(source, marker)
@@ -446,7 +405,6 @@ func before(t testing.TB, source, marker string) string {
 	return head
 }
 
-// replaced is source with its one occurrence of old replaced by replacement.
 func replaced(t testing.TB, source, old, replacement string) string {
 	t.Helper()
 	if count := strings.Count(source, old); count != 1 {
@@ -455,8 +413,6 @@ func replaced(t testing.TB, source, old, replacement string) string {
 	return strings.Replace(source, old, replacement, 1)
 }
 
-// requireOnlyDeletions fails t unless the latest version of d recorded only deletions, which is
-// the shape the fixture's edit there is meant to give.
 func requireOnlyDeletions(t testing.TB, database *store.Store, d *Document) {
 	t.Helper()
 	var texts, deletions int

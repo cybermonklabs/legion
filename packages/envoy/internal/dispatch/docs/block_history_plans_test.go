@@ -64,7 +64,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 }
 
-// seededFirstVersionAuthors runs the production reader and records the statement it sends.
 func seededFirstVersionAuthors(t *testing.T, database *store.Store, document string, blocks []string) (explaintest.Statement, string) {
 	t.Helper()
 	ctx := context.Background()

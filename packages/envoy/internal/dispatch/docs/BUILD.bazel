@@ -568,7 +568,6 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # edits_test.go's R19 rows read these two made-up documents.
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
     ],
@@ -586,9 +585,6 @@ go_test(
     tags = [
         "resources:memory:3900",
     ],  # keep
-    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH: its restore
-    # tests restore a dump (storetest.Restore), and the runner's own clients are older than the
-    # server.
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",

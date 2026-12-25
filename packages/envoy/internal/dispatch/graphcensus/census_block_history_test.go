@@ -17,18 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// censusLockOff is the negative control of the tests that hold a census and the drop of
-// document_block_texts to one order: a census then takes no lock of the block history
-// (censusHooks' lockOff), and each of those tests must fail.
 var censusLockOff = flag.Bool("census-lock-off", false,
 	"take the census of the block-history tests without its lock of the block history, which they must fail under")
 
-// blockSpansMigration is the migration that makes document_block_history and document_block_spans.
 const blockSpansMigration = 20261225063000
 
-// openBeforeTheBlockSpans is a store on a new database migrated through the migration before
-// blockSpansMigration alone: the schema a release before the block-text rule leaves, where
-// document_block_texts holds the block history and no view reads it.
 func openBeforeTheBlockSpans(t *testing.T) *store.Store {
 	t.Helper()
 	var before int
@@ -47,8 +40,6 @@ func openBeforeTheBlockSpans(t *testing.T) *store.Store {
 	})
 }
 
-// dropWaits reports whether a transaction of database that takes the lock the drop of table
-// takes, access exclusive, has to wait for it: it gives the lock 200 ms and rolls back either way.
 func dropWaits(ctx context.Context, database *store.Store, table string) (bool, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

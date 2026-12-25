@@ -1,27 +1,5 @@
 package docs
 
-// The copy of the old block texts into document_block_spans: the arm of the block-index
-// reconciliation (ReconcileBlockIndex) that copies every row of document_block_texts that a build
-// of an earlier release wrote into document_block_spans, stored by the rule this build's writer
-// stores by (refs.HoldTexts), and deletes none. It runs under the reconciliation's own lease
-// (BlockIndexLease), so it adds no lease name. Each tick it copies the documents
-// document_block_spans_owed names, then, while the copy row (document_block_spans_copy) is
-// sweeping, the next documents of document_block_texts keyset on artifact_id, each given its owed
-// entry first, and then, while it is verifying, checks document_block_texts against the spans in
-// key ranges. Where document_block_texts is gone, as after the contract migration, it does nothing
-// and logs nothing; on a server below PostgreSQL 17, which lacks the transaction_timeout its bounds
-// set, it copies nothing and logs one line a tick that says so.
-//
-// Every transaction of the copy that takes a document's owner lock begins with the server bounds
-// statement (copyBoundsStatement), each setting local to the transaction, so the server ends the
-// session, and with it every lock, once the transaction passes its bound or waits between two
-// statements, whatever the client does. A batch reads, holds and writes under the lock; a version
-// over the cap, and a repaired version and its stored form, are planned outside the lock in a
-// read-only REPEATABLE READ transaction, and each of their locked batches first checks that the
-// document's owed generation is the one the plan read, which every write of either build raises.
-// A key whose own text or whose holder's text is over the byte cap is read and written in a
-// transaction of its own, whose limits grow with that text (oversizedCopyBytesPerSecond).
-
 import (
 	"cmp"
 	"context"
@@ -41,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The copy's limits. copyBatchRows is the most rows one locked batch writes or reads, dependents
-// included, and copyByteCap the most bytes of text it does: a document within both is copied in
-// one transaction, a larger one a version a transaction, and a version over either from a plan in
-// sub-batches of them. copyByteCap is also the size past which a key is a large key: one whose own
-// text or whose holder's text passes it is copied, detached, compared and held in a transaction
-// of its own. One comparison of a key at the cap fits the locked statement_timeout
-// (TestOneComparisonAtTheByteCapFitsTheLockedDeadline: 74 ms of copyStatementBound's 500 ms for a
-// short text at the end of a multibyte holder of 8 MiB, on Postgres 18.7). copyRowsPerTick is the
-// most rows one tick writes and the verification sweep checks; verifyBatchKeys the most keys of
-// one document a check range compares; copyBatchDeadline the Go deadline of a locked batch, which
-// only stops its work early, since the server's bounds (copyStatementBound, copyTransactionBound)
-// are the ones that hold. oversizedCopyBytesPerSecond is the rate a large key's limits are scaled
-// at (copyLimits.scaled), with a margin of two: TestAnOversizedTextIsCopiedInATransactionOfItsOwn
-// measured, in three runs, the copy of a 20 MB text at 130 to 175 MB a second, and its slowest
-// transaction of a large key, a 9 MB span checked and read back through a 9 MB multibyte holder
-// (substr), at 43 to 46 MB a second; one rate scales every step, so it is the slowest, rounded
-// down to 32 MiB a second, which gives a 20 MB text limits of 1.19 s and that slowest step 2.6
-// times its time.
 const (
 	copyBatchRows                     = 2000
 	copyByteCap                 int64 = 8 << 20
@@ -68,12 +28,6 @@ const (
 	oversizedCopyBytesPerSecond int64 = 32 << 20
 )
 
-// copyStatementBound, copyTransactionBound and copyIdleBound are a locked batch's server bounds:
-// each statement at most 500 ms, the whole transaction at most 800 ms, and at most 200 ms idle
-// between two statements. copyListBatch is how many owed entries, and how many documents of the
-// sweep, one read lists. copyServerVersion is the least server_version_num the copy runs on:
-// PostgreSQL 17, the first release that knows transaction_timeout, which copyBoundsStatement sets
-// first, so on an earlier one every transaction of the copy would fail at that statement.
 const (
 	copyStatementBound   = 500 * time.Millisecond
 	copyTransactionBound = 800 * time.Millisecond
@@ -82,30 +36,15 @@ const (
 	copyServerVersion    = 170000
 )
 
-// copyBoundsStatement is the first statement of every transaction of the copy that writes or takes
-// a document's owner lock: Postgres ends the session once the transaction passes $1 or waits $3
-// (copyIdleBound) between two statements, a lock wait ends at 500 ms and each statement at $2.
-// transaction_timeout starts its timer when it is set, so it is set first. Each setting is local
-// to the transaction (is_local true), so a later transaction on the same pool connection gets none
-// of them.
 const copyBoundsStatement = `select set_config('transaction_timeout', $1, true),
 	set_config('idle_in_transaction_session_timeout', $3, true),
 	set_config('lock_timeout', '500ms', true),
 	set_config('statement_timeout', $2, true)`
 
-// copyPlanBoundsStatement is the first statement of a plan's read-only transaction, which takes no
-// owner lock: each statement at most 30 s, and a lock wait, which only an ACCESS EXCLUSIVE lock
-// such as the contract migration's drop can make it, at most 5 s.
 const copyPlanBoundsStatement = `select set_config('statement_timeout', '30s', true),
 	set_config('lock_timeout', '5s', true),
 	set_config('idle_in_transaction_session_timeout', '30s', true)`
 
-// spansReadText is the text a row s of document_block_spans reads as: the contract view's text
-// expression (store/testdata/block_texts_contract_2_drop.sql), its own text or the characters of
-// its holder's text that its span names; spansReadJoinedText is the same where the statement has
-// joined s's holder as hs, which it then reads once. spansDiffer holds for an old row t whose key
-// the spans lack, or hold present where t is a deletion or the other way round, or read as another
-// text; spansDifferJoined is the same through spansReadJoinedText.
 const (
 	spansReadText = `coalesce(s.text, (select substr(h.text, s.start + 1, s.length) from document_block_spans h
 		where h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version))`
@@ -117,16 +56,7 @@ const (
 	spansDifferJoined = spansDifferPrefix + spansReadJoinedText + `)`
 )
 
-// The statements of the copy's batches. Each writes from the old row itself, read in the same
-// statement, so no text passes through the server process twice and the old row wins. A statement
-// over a batch's keys reaches each key's old row, its spans row and the rows held in it through a
-// subquery behind an offset 0, which the planner cannot turn into a join, so it probes each by its
-// index and its work is its keys, whatever plan the table's statistics give: joined plainly, the
-// planner read every spans row of the document, or every one held in a row of it, for each batch
-// (TestEveryCopyStepIsBoundedOnALargeDocument), work that grows with the document.
 const (
-	// copyVersionRowsStatement reads every key of document $1's versions $2 from
-	// document_block_texts, with how document_block_spans stores the same key.
 	copyVersionRowsStatement = `
 		select t.version, t.block_id, t.text, s.block_id is not null, s.text,
 		       coalesce(s.held_in, ''), coalesce(s.start, 0), coalesce(s.length, 0)
@@ -134,8 +64,6 @@ const (
 		left join document_block_spans s on s.artifact_id = t.artifact_id and s.block_id = t.block_id and s.version = t.version
 		where t.artifact_id = $1 and t.version = any($2::integer[])
 		order by t.version, t.block_id`
-	// copyOwnStatement stores each key ($2, $3) of document $1 as its own text, its old row's,
-	// leaving a key some row of the spans is held in as it is.
 	copyOwnStatement = `
 		insert into document_block_spans (artifact_id, block_id, version, text)
 		select $1::uuid, k.id, k.version, t.text
@@ -151,8 +79,6 @@ const (
 		)
 		on conflict (artifact_id, block_id, version) do update set
 			text = excluded.text, held_in = null, start = null, length = null`
-	// copySpanStatement stores each key ($2, $3) of document $1 as its span ($4, $5, $6), only where
-	// the holder's text in the spans, its own, still holds the key's old text at that place.
 	copySpanStatement = `
 		insert into document_block_spans (artifact_id, block_id, version, held_in, start, length)
 		select $1::uuid, r.id, r.version, r.held_in, r.start, r.length
@@ -175,17 +101,6 @@ const (
 		on conflict (artifact_id, block_id, version) do update set
 			text = null, held_in = excluded.held_in, start = excluded.start, length = excluded.length
 		returning block_id, version`
-	// copyDetachStatement gives each row $4 of version $2 of document $1 that is held in $3 a text
-	// of its own: its old row's, where one exists, else the text it holds. The rows held in $3 are
-	// chosen in the subquery the array holds, from the rows $4 names read by the primary key behind
-	// an offset 0, which keeps the condition on held_in out of that read, and each is then updated
-	// by the primary key, its old row and its holder read for it by theirs; so the statement's work
-	// is its rows, whatever the holder holds beside them and whatever plan the table's statistics
-	// give. With that condition beside the keys in the update's own condition, the planner, where
-	// the statistics counted the holder's dependents as one, read every row held in the holder
-	// through document_block_spans_held_in for each batch
-	// (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key of held_in keeps the holder
-	// there while a row is held in it.
 	copyDetachStatement = `
 		update document_block_spans s set
 			text = (
@@ -204,24 +119,15 @@ const (
 			where d.held_in = $3
 		))
 		returning s.block_id`
-	// copyHeldCountStatement counts the rows of version $2 of document $1 held in $3, through
-	// document_block_spans_held_in.
 	copyHeldCountStatement = `
 		select count(*) from document_block_spans where artifact_id = $1 and version = $2 and held_in = $3`
-	// copyClearReholdStatement sets rehold null on document $1's owed entry where it names version
-	// $2, whose stored form is set.
 	copyClearReholdStatement = `
 		update document_block_spans_owed set rehold = null, rehold_since = null
 		where artifact_id = $1 and rehold = $2`
-	// copyVerifyCursorStatement moves the verification sweep's cursor to key ($2, $3) of document
-	// $1.
 	copyVerifyCursorStatement = `
 		update document_block_spans_copy set verify_artifact = $1, verify_block = $2, verify_version = $3 where verifying`
-	// copyMismatchesStatement adds $1 keys to the copy row's mismatches.
 	copyMismatchesStatement = `update document_block_spans_copy set mismatches = mismatches + $1`
-	// copyReadBackStatement answers each key ($2, $3) of document $1 whose old row the spans read
-	// otherwise, through the contract view's text expression.
-	copyReadBackStatement = `
+	copyReadBackStatement   = `
 		select k.id, k.version from unnest($2::text[], $3::integer[]) as k (id, version)
 		cross join lateral (
 			select t.text from document_block_texts t
@@ -234,10 +140,6 @@ const (
 			offset 0
 		) s on true
 		where ` + spansDiffer
-	// copyRangeStatement reads at most $4 keys of document $1's old rows past ($2, $3), each with
-	// its own text's bytes and its holder's in the spans, and whether the spans read it otherwise,
-	// answered only for a key within the byte cap $5: a large key is compared in a transaction of
-	// its own. octet_length reads a stored value's size without reading the value.
 	copyRangeStatement = `
 		select t.block_id, t.version, coalesce(octet_length(t.text), 0)::bigint, coalesce(octet_length(hs.text), 0)::bigint,
 		       case when coalesce(octet_length(t.text), 0) <= $5 and coalesce(octet_length(hs.text), 0) <= $5
@@ -250,7 +152,6 @@ const (
 		limit $4`
 )
 
-// The steps of the copy, as copyEvent names them to a test hook and a log line names them.
 const (
 	copyStepOwedEntry  = "owed entry"
 	copyStepCopy       = "copy"
@@ -265,8 +166,6 @@ const (
 	copyStepOwedDelete = "owed delete"
 )
 
-// checkStep is the step of a check range or of a large key's comparison: the verification
-// sweep's (sweep), or a document's own check before the delete of its entry.
 func checkStep(sweep bool) string {
 	if sweep {
 		return copyStepVerify
@@ -274,12 +173,6 @@ func checkStep(sweep bool) string {
 	return copyStepCheck
 }
 
-// The stages of a step at which it calls its hook: locked once its transaction holds the owner
-// lock (or, for the owed entry's, has begun), written once it has written and before its
-// read-back, marked once a verification range has marked its document owed, committed and rolled
-// back once its transaction has ended; rows read between a plan's read of the rows and its read of
-// the generation, planned once a plan is made and before its first batch, and checked once a
-// document's last check has passed and before the delete of its entry.
 const (
 	copyStageLocked     = "locked"
 	copyStageWritten    = "written"
@@ -291,10 +184,6 @@ const (
 	copyStageChecked    = "checked"
 )
 
-// copyEvent is what the copy hands a test hook: the step and its stage, the document and the
-// version (0 for a batch of several), for a large key's transaction its key, the same at each of
-// its stages, and the bytes that scale its limits, the rows the step wrote, Held of them as spans,
-// or the keys it compared, and the transaction while one is open.
 type copyEvent struct {
 	Step, Stage string
 	Artifact    string
@@ -305,52 +194,23 @@ type copyEvent struct {
 	Tx          pgx.Tx
 }
 
-// blockTextsCopy is the copy arm's own part of the document service: its limits, the test hooks,
-// which only a test sets, and the caps it halves after a missed deadline. The zero value copies by
-// the constants above.
 type blockTextsCopy struct {
-	limits copyLimits
-	// hold is refs.HoldTexts where it is nil; a test sets one that stores every row as its own
-	// text (TestTheBlockTextRuleHoldsTheStatedBytesPerItem's -block-texts-rule-off).
-	hold func(ids []string, texts []*string) []refs.BlockSpan
-	// now is the clock rehold_since is set from and the age of the oldest is read on; the
-	// service's clock where it is nil.
-	now func() time.Time
-	// duringCopyBatch runs in each locked batch that writes (a copy, a sub-batch, a detach, a
-	// replacement, a repair, a stored form batch, the naming of a version in rehold) at each of
-	// its stages; an error from it at an open stage rolls the batch back.
-	duringCopyBatch func(ctx context.Context, event copyEvent) error
-	// duringVerifyRange runs in each check range, the verification sweep's and a document's own
-	// check before the delete of its entry, as duringCopyBatch runs in a batch.
-	duringVerifyRange func(ctx context.Context, event copyEvent) error
-	// duringOversizedCopy runs in each transaction of a large key in place of duringCopyBatch or
-	// duringVerifyRange, from its lock to its commit or rollback.
+	limits              copyLimits
+	hold                func(ids []string, texts []*string) []refs.BlockSpan
+	now                 func() time.Time
+	duringCopyBatch     func(ctx context.Context, event copyEvent) error
+	duringVerifyRange   func(ctx context.Context, event copyEvent) error
 	duringOversizedCopy func(ctx context.Context, event copyEvent) error
-	// oversizedGoDeadline is given a large key's scaled Go deadline and answers the one its
-	// transaction runs under; the scaled one where it is nil.
 	oversizedGoDeadline func(scaled time.Duration) time.Duration
-	// duringCopyPlan runs in a plan's read-only transaction between its read of the rows and its
-	// read of the generation.
-	duringCopyPlan func(ctx context.Context, event copyEvent)
-	// duringOwedEntry runs in the sweep's transaction that gives a document its owed entry and in
-	// the guarded delete of an entry, as duringCopyBatch runs in a batch, and once before the
-	// delete's transaction begins (copyStageChecked).
-	duringOwedEntry func(ctx context.Context, event copyEvent) error
-	// stopCopy is given each step once its transaction has committed and each plan once it is
-	// made; where it answers true, the tick ends there, as a stop of the process would end it.
-	stopCopy func(event copyEvent) bool
-	// serverVersion is given the server_version_num a tick read and answers the one the tick goes
-	// by; the read one where it is nil.
-	serverVersion func(read int) int
+	duringCopyPlan      func(ctx context.Context, event copyEvent)
+	duringOwedEntry     func(ctx context.Context, event copyEvent) error
+	stopCopy            func(event copyEvent) bool
+	serverVersion       func(read int) int
 
-	mu sync.Mutex
-	// sizes is, by document, the cap of its batches and the keys of its check ranges that a
-	// missed deadline halved; a document holds none until one does.
+	mu    sync.Mutex
 	sizes map[string]copySizes
 }
 
-// copyLimits is the copy's limits, each the constant of the same name where it is zero. Only a
-// test sets one.
 type copyLimits struct {
 	batchRows               int
 	byteCap                 int64
@@ -370,33 +230,25 @@ func (l copyLimits) checkDeadline() time.Duration {
 	return cmp.Or(l.rangeDeadline, l.deadline, copyBatchDeadline)
 }
 
-// scaled is a large key's limit for bytes of text: twice the time oversizedCopyBytesPerSecond
-// gives it.
 func (l copyLimits) scaled(bytes int64) time.Duration {
 	rate := cmp.Or(l.oversizedBytesPerSecond, oversizedCopyBytesPerSecond)
 	return time.Duration(2 * bytes * int64(time.Second) / rate)
 }
 
-// copySizes is one document's halved cap of batch rows and of check keys, 0 for the full one.
 type copySizes struct{ rows, keys int }
 
-// capOf is the rows one batch of document writes: copyBatchRows, or what a missed deadline halved
-// it to, and never more than one tick copies.
 func (c *blockTextsCopy) capOf(document string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return min(cmp.Or(c.sizes[document].rows, c.limits.rows()), c.limits.perTick())
 }
 
-// keysOf is the keys one check range of document compares.
 func (c *blockTextsCopy) keysOf(document string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return cmp.Or(c.sizes[document].keys, c.limits.keys())
 }
 
-// halve halves document's cap of batch rows (keys false) or of check keys (keys true), down to
-// one, after a batch or a range of it passed its deadline.
 func (c *blockTextsCopy) halve(document string, keys bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -414,17 +266,12 @@ func (c *blockTextsCopy) halve(document string, keys bool) int {
 	return sizes.rows
 }
 
-// forget drops what a missed deadline halved for document, once its copy is done.
 func (c *blockTextsCopy) forget(document string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.sizes, document)
 }
 
-// forgetKeys drops what a missed deadline halved of document's check ranges, once the
-// verification sweep has passed the document. What one halved of its batches stays until its copy
-// is done (forget): the sweep passes an owed document without checking it, and the copy's next
-// tick must still retry that document at the halved cap.
 func (c *blockTextsCopy) forgetKeys(document string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -448,39 +295,22 @@ func (c *blockTextsCopy) holdTexts(ids []string, texts []*string) []refs.BlockSp
 // BlockTextsCopied is what one tick of the copy arm did (copyBlockTexts), as its log line gives
 // it. Absent is a tick that found document_block_texts gone and did nothing.
 type BlockTextsCopied struct {
-	Absent bool
-	// Documents is how many documents' owed entries it deleted, each copied and checked whole;
-	// Rows how many rows of document_block_spans it wrote, and Held how many of those as a span;
-	// Mismatches how many keys a read-back or the verification sweep found the spans read
-	// otherwise; Checked how many keys the verification sweep compared; RolledBack how many of its
-	// transactions rolled back.
+	Absent                bool
 	Documents, Rows, Held int
 	Mismatches            int64
 	Checked               int
 	RolledBack            int
-	// LeftToCopy is how many documents are owed a copy after the tick, ReholdVersions how many of
-	// them name a version in rehold, and ReholdOldestAge the age of the oldest rehold_since.
-	LeftToCopy      int
-	ReholdVersions  int
-	ReholdOldestAge time.Duration
-	// LockHeldMax is the longest any of its transactions held a document's owner lock.
-	LockHeldMax time.Duration
-	// OversizedTexts is how many large keys its transactions of their own held, each once however
-	// many of them it ran, OversizedLargestBytes the largest text among them and
-	// OversizedLockHeldMax the longest one of those transactions held the owner lock.
+	LeftToCopy            int
+	ReholdVersions        int
+	ReholdOldestAge       time.Duration
+	LockHeldMax           time.Duration
 	OversizedTexts        int
 	OversizedLargestBytes int64
 	OversizedLockHeldMax  time.Duration
-	// Sweeping and Verifying are the copy row's after the tick; Full that the tick ran out of its
-	// rows or missed a deadline, so the next tick should come soon.
-	Sweeping, Verifying bool
-	Full                bool
+	Sweeping, Verifying   bool
+	Full                  bool
 }
 
-// errCopyStale is a planned batch that found the owed generation raised since its plan, or the
-// entry gone: it writes nothing, and the next tick plans again. errCopyDocumentGone is a document
-// removed under the copy. errCopyHeld is a holder some row of the spans is still held in, left for
-// the next tick. errCopyDeadline wraps a batch that passed its deadline.
 var (
 	errCopyStale        = errors.New("the document was written since the copy's plan")
 	errCopyDocumentGone = errors.New("the document is gone")
@@ -488,23 +318,17 @@ var (
 	errCopyDeadline     = errors.New("the copy's batch passed its deadline")
 )
 
-// copyMismatch is a batch whose read-back found keys the spans read otherwise than the old table.
 type copyMismatch struct{ keys []copyKeyRef }
 
 func (m *copyMismatch) Error() string {
 	return fmt.Sprintf("the spans read %d keys otherwise than document_block_texts, first %s@v%d", len(m.keys), m.keys[0].id, m.keys[0].version)
 }
 
-// copyKeyRef is one key of a document's block-text history: a block at a version.
 type copyKeyRef struct {
 	id      string
 	version int
 }
 
-// copyKey is one key of a version as a batch or a plan reads it: its old row's text (nil for a
-// deletion), and how the spans store it, where they do: its own text, or a span of heldIn; reads
-// is what the spans read it as, nil for a deletion and for a span whose holder is absent, held or
-// a deletion.
 type copyKey struct {
 	id            string
 	text          *string
@@ -515,11 +339,8 @@ type copyKey struct {
 	reads         *string
 }
 
-// present reports whether the spans hold the key with a text.
 func (k copyKey) present() bool { return k.own != nil || k.heldIn != "" }
 
-// differs reports whether the spans hold the key and read it otherwise than its old row: present
-// where it is a deletion or the other way round, or another text.
 func (k copyKey) differs() bool {
 	if !k.stored {
 		return false
@@ -530,8 +351,6 @@ func (k copyKey) differs() bool {
 	return k.text != nil && (k.reads == nil || *k.reads != *k.text)
 }
 
-// storedAs reports whether the spans store the key as span says: in the same holder at the same
-// place, or as its own text.
 func (k copyKey) storedAs(span refs.BlockSpan) bool {
 	if span.HeldIn != "" {
 		return k.heldIn == span.HeldIn && k.start == span.Start && k.length == span.Length
@@ -539,7 +358,6 @@ func (k copyKey) storedAs(span refs.BlockSpan) bool {
 	return k.heldIn == ""
 }
 
-// textBytes is the bytes of text, 0 for none.
 func textBytes(text *string) int64 {
 	if text == nil {
 		return 0
@@ -547,8 +365,6 @@ func textBytes(text *string) int64 {
 	return int64(len(*text))
 }
 
-// copyVersion is one version's keys, by block id, with their stored form (HoldTexts over the old
-// texts), each key's index (at) and the indexes of the keys the spans hold in each holder (deps).
 type copyVersion struct {
 	number int
 	keys   []copyKey
@@ -557,8 +373,6 @@ type copyVersion struct {
 	deps   map[string][]int
 }
 
-// newCopyVersion reads keys as one version: what the spans read each held key as, from its
-// holder's own text, and the version's stored form.
 func (c *blockTextsCopy) newCopyVersion(number int, keys []copyKey) *copyVersion {
 	v := &copyVersion{number: number, keys: keys, at: make(map[string]int, len(keys)), deps: map[string][]int{}}
 	ids, texts := make([]string, len(keys)), make([]*string, len(keys))
@@ -593,10 +407,6 @@ func (c *blockTextsCopy) newCopyVersion(number int, keys []copyKey) *copyVersion
 	return v
 }
 
-// copyKind is what a version owes the copy: nothing; an initial copy, none of its keys in the
-// spans yet; the rest of one, its keys in the spans stored as its stored form and some missing;
-// or a repair, some key in the spans reading otherwise than its old row or stored otherwise than
-// the stored form, which names the version in rehold.
 type copyKind int
 
 const (
@@ -627,16 +437,12 @@ func (v *copyVersion) kind() copyKind {
 	return copyDone
 }
 
-// copyOp is one key a batch writes: as its own text, or as span; bytes is its own text's, and
-// reads the larger of those and the holder's text it reads, which makes it a large key past the
-// byte cap.
 type copyOp struct {
 	copyKeyRef
 	span         refs.BlockSpan
 	bytes, reads int64
 }
 
-// holderBytes is the bytes of the old text of the version's key id, 0 where it holds none.
 func (v *copyVersion) holderBytes(id string) int64 {
 	if at, found := v.at[id]; found {
 		return textBytes(v.keys[at].text)
@@ -644,7 +450,6 @@ func (v *copyVersion) holderBytes(id string) int64 {
 	return 0
 }
 
-// storedHolderBytes is the bytes of the spans' own text of the version's key id.
 func (v *copyVersion) storedHolderBytes(id string) int64 {
 	if at, found := v.at[id]; found {
 		return textBytes(v.keys[at].own)
@@ -652,9 +457,6 @@ func (v *copyVersion) storedHolderBytes(id string) int64 {
 	return 0
 }
 
-// copyOps is what an initial copy, or the rest of one, writes: each key the spans lack, as the
-// stored form stores it, in HoldTexts' own order (refs.HoldOrder: longest first, then by block
-// id), so each holder comes before every key held in it; a deletion and an empty text last.
 func (v *copyVersion) copyOps() []copyOp {
 	var order []int
 	for index, key := range v.keys {
@@ -678,9 +480,6 @@ func (v *copyVersion) copyOps() []copyOp {
 	return ops
 }
 
-// repairOps is what a repair writes before the version's stored form: each holder in the spans
-// whose text differs from its old row's, whose dependents first take a text of their own and which
-// is then replaced, and each other key the spans lack or read otherwise, stored as its own text.
 func (v *copyVersion) repairOps() (holders []string, others []copyOp) {
 	skip := make([]bool, len(v.keys))
 	for index, key := range v.keys {
@@ -703,11 +502,6 @@ func (v *copyVersion) repairOps() (holders []string, others []copyOp) {
 	return holders, others
 }
 
-// detachOps is what a repair's detach of holder writes: each key the spans hold in it, which takes
-// a text of its own. Every key of a plan is a row of document_block_texts
-// (copyVersionRowsStatement), so the detach gives each its old row's text, none for a deletion, and
-// bytes is that text's; reads is the larger of those and the holder's, its text in the spans or its
-// old row's, which makes the key a large key past the byte cap.
 func (v *copyVersion) detachOps(holder string) []copyOp {
 	holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder))
 	deps := v.deps[holder]
@@ -720,9 +514,6 @@ func (v *copyVersion) detachOps(holder string) []copyOp {
 	return ops
 }
 
-// formOps is what sets the stored form of a version whose keys all read as their old rows: first
-// each held key the form stores otherwise takes its own text, then each key the form holds is made
-// its span. So every held row's holder stores its own text at every commit between them.
 func (v *copyVersion) formOps() (unhold, hold []copyOp) {
 	for index, key := range v.keys {
 		span := v.form[index]
@@ -742,8 +533,6 @@ func (v *copyVersion) formOps() (unhold, hold []copyOp) {
 	return unhold, hold
 }
 
-// chunkOps splits ops, in order, into batches of at most rows keys and byteCap bytes of text, each
-// large key (its reads past byteCap) a batch of its own.
 func chunkOps(ops []copyOp, rows int, byteCap int64) [][]copyOp {
 	var chunks [][]copyOp
 	var chunk []copyOp
@@ -770,8 +559,6 @@ func chunkOps(ops []copyOp, rows int, byteCap int64) [][]copyOp {
 	return chunks
 }
 
-// runeIndex finds the byte offset of a character of a text, as Postgres's substr counts the
-// characters of a UTF-8 database, from a mark every runeIndexStep characters.
 type runeIndex struct {
 	text  string
 	marks []int
@@ -791,7 +578,6 @@ func newRuneIndex(text string) *runeIndex {
 	return index
 }
 
-// offset is the byte offset of character n, or the text's length past its end.
 func (r *runeIndex) offset(n int) int {
 	mark := min(n/runeIndexStep, len(r.marks)-1)
 	at := r.marks[mark]
@@ -802,13 +588,10 @@ func (r *runeIndex) offset(n int) int {
 	return at
 }
 
-// slice is substr(text, start + 1, length).
 func (r *runeIndex) slice(start, length int) string {
 	return r.text[r.offset(start):r.offset(start+length)]
 }
 
-// copyTick is one tick of the copy: its budget of rows left, what it did, the large keys its
-// transactions of their own held, and whether a hook stopped it.
 type copyTick struct {
 	s         *Service
 	c         *blockTextsCopy
@@ -819,17 +602,13 @@ type copyTick struct {
 	missed    bool
 }
 
-// copyLargeKey is a large key of a document, which a tick counts once.
 type copyLargeKey struct {
 	document string
 	copyKeyRef
 }
 
-// over reports that the tick has no rows left or was stopped.
 func (tick *copyTick) over() bool { return tick.stopped || tick.budget <= 0 }
 
-// fits reports whether the tick has the rows left for a batch of rows. A tick that has not, and
-// is not over, ends here, so the next tick takes the batch whole from where this one stopped.
 func (tick *copyTick) fits(rows int) bool {
 	if tick.over() {
 		return false
@@ -848,12 +627,6 @@ func (tick *copyTick) now() time.Time {
 	return tick.s.clock.Now()
 }
 
-// copyBlockTexts runs one tick of the copy arm, from after in the owed entries (empty: the start),
-// and answers what it did and where the next tick's owed entries start. It does nothing at all
-// where document_block_texts is gone. On a server below PostgreSQL 17 (copyServerVersion), whose
-// version it reads in the same statement, it copies nothing, runs no transaction of the copy, and
-// logs one line that says why. A document it cannot copy is logged and left owed; the error it
-// answers is the context's or one of its own reads'.
 func (s *Service) copyBlockTexts(ctx context.Context, after string) (BlockTextsCopied, string, error) {
 	var present bool
 	var version int
@@ -892,9 +665,6 @@ func (s *Service) copyBlockTexts(ctx context.Context, after string) (BlockTextsC
 	return tick.stats, next, err
 }
 
-// copyOwed copies the documents document_block_spans_owed names, in artifact_id order past after,
-// and answers where the next tick starts: past the last document it finished with rows left, and
-// at the start again once it listed fewer than a full batch.
 func (tick *copyTick) copyOwed(ctx context.Context, after string) (string, error) {
 	rows, err := tick.s.store.Pool.Query(ctx, `
 		select artifact_id::text from document_block_spans_owed
@@ -925,14 +695,10 @@ func (tick *copyTick) copyOwed(ctx context.Context, after string) (string, error
 	return next, nil
 }
 
-// uuidAfter is the uuid a keyset read starts after: after, or the least uuid for the start.
 func uuidAfter(after string) string {
 	return cmp.Or(after, "00000000-0000-0000-0000-000000000000")
 }
 
-// sweep gives the next documents of document_block_texts past the copy row's cursor their owed
-// entries, each in a transaction of its own, and copies each, until the tick's rows run out; once
-// it lists fewer than a full batch it sets copied_at, clears sweeping and sets verifying.
 func (tick *copyTick) sweep(ctx context.Context) error {
 	pool := tick.s.store.Pool
 	for !tick.over() {
@@ -989,9 +755,6 @@ func (tick *copyTick) sweep(ctx context.Context) error {
 	return nil
 }
 
-// oweDocument gives document its owed entry, where it has none, in a transaction of its own that
-// begins with the server bounds and holds the one insert, so a legacy write of the document, whose
-// trigger upserts the same entry, waits for it at most until the server ends it.
 func (tick *copyTick) oweDocument(ctx context.Context, document string) error {
 	return tick.inTx(ctx, copyTx{step: copyStepOwedEntry, document: document, unlocked: true},
 		func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
@@ -1007,20 +770,12 @@ func (tick *copyTick) oweDocument(ctx context.Context, document string) error {
 		})
 }
 
-// copyEntry is a document's owed entry as a read found it.
 type copyEntry struct {
 	found      bool
 	generation int64
 	rehold     *int
 }
 
-// copyDocument copies one owed document: first the version its entry names in rehold, to its
-// stored form; then each other version, the whole document in one batch where it is within the
-// cap, else a version a batch, and a version over the cap from a plan in sub-batches; then each
-// version that is a repair, one after the other, each to its stored form; then a fresh storage
-// decision of each version it wrote, its own check of every key in ranges, and the delete of its
-// entry, guarded by the generation it read first. A document it cannot finish this tick stays
-// owed, and the next tick copies it again from what the spans then hold.
 func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 	entry, err := readEntry(ctx, tick.s.store.Pool, document)
 	if err != nil {
@@ -1061,8 +816,6 @@ func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 	if survey.rows <= capRows && survey.bytes <= byteCap && !survey.large {
 		numbers, rows := survey.numbers(entry.rehold), survey.rows
 		if entry.rehold != nil {
-			// The reheld version is no part of this batch: repairVersion copied it above, and its
-			// rows already counted against the tick.
 			rows -= survey.rowsOf[*entry.rehold]
 		}
 		if len(numbers) > 0 {
@@ -1134,11 +887,6 @@ func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 	return nil
 }
 
-// fail answers the context's error where the context ended, and otherwise reports err, a step of
-// document's copy, and answers nil: it logs nothing for no error, a plan made stale by a write, a
-// document gone or a holder still held (errCopyHeld); it adds a read-back that found another text
-// to mismatches and names each key (mismatched); and it logs any other error as one that left the
-// document owed.
 func (tick *copyTick) fail(ctx context.Context, document, step string, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -1155,8 +903,6 @@ func (tick *copyTick) fail(ctx context.Context, document, step string, err error
 	return nil
 }
 
-// mismatched adds keys, which a read-back of document's step found the spans read otherwise, to
-// the copy row's mismatches, and names each.
 func (tick *copyTick) mismatched(ctx context.Context, document, step string, keys []copyKeyRef) {
 	tick.stats.Mismatches += int64(len(keys))
 	for _, key := range keys {
@@ -1168,7 +914,6 @@ func (tick *copyTick) mismatched(ctx context.Context, document, step string, key
 	}
 }
 
-// readEntry reads document's owed entry on q: the pool, or a transaction of the copy.
 func readEntry(ctx context.Context, q store.Queryer, document string) (copyEntry, error) {
 	entry := copyEntry{found: true}
 	err := q.QueryRow(ctx, `
@@ -1180,9 +925,6 @@ func readEntry(ctx context.Context, q store.Queryer, document string) (copyEntry
 	return entry, err
 }
 
-// copySurvey is a document's versions in document_block_texts, read with no lock: each one's
-// rows, its bytes of text and whether any text of it, old or in the spans, passes the byte cap,
-// and the same for the whole document; rowsOf is each version's rows, by its number.
 type copySurvey struct {
 	versions []surveyVersion
 	rowsOf   map[int]int
@@ -1197,7 +939,6 @@ type surveyVersion struct {
 	large        bool
 }
 
-// numbers is the survey's version numbers but rehold's.
 func (s copySurvey) numbers(rehold *int) []int {
 	numbers := make([]int, 0, len(s.versions))
 	for _, version := range s.versions {
@@ -1208,7 +949,6 @@ func (s copySurvey) numbers(rehold *int) []int {
 	return numbers
 }
 
-// survey reads document's versions as copySurvey says, in one statement of a read-only transaction.
 func (tick *copyTick) survey(ctx context.Context, document string) (copySurvey, error) {
 	var survey copySurvey
 	byteCap := tick.c.limits.cap()
@@ -1246,9 +986,6 @@ func (tick *copyTick) survey(ctx context.Context, document string) (copySurvey, 
 	return survey, err
 }
 
-// readOnly runs work in a read-only REPEATABLE READ transaction that takes no owner lock: its
-// first statement sets its bounds (copyPlanBoundsStatement) and takes its snapshot, which every
-// statement after it reads.
 func (tick *copyTick) readOnly(ctx context.Context, work func(ctx context.Context, tx pgx.Tx) error) error {
 	tx, err := tick.s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -1264,9 +1001,6 @@ func (tick *copyTick) readOnly(ctx context.Context, work func(ctx context.Contex
 	return tx.Commit(ctx)
 }
 
-// readVersions is the plan's read of document's versions numbers: their keys with how the spans
-// store each, and then the owed entry, both from one REPEATABLE READ snapshot, so a write that
-// commits between the two reads is seen by neither and raises the generation a batch checks.
 func (tick *copyTick) readVersions(ctx context.Context, document string, numbers []int, step string) (map[int]*copyVersion, copyEntry, error) {
 	var versions map[int]*copyVersion
 	var entry copyEntry
@@ -1285,8 +1019,6 @@ func (tick *copyTick) readVersions(ctx context.Context, document string, numbers
 	return versions, entry, err
 }
 
-// readKeys reads the keys of document's versions numbers in tx (copyVersionRowsStatement), each
-// version with its stored form, and answers how many keys and bytes of old text it read.
 func (tick *copyTick) readKeys(ctx context.Context, tx pgx.Tx, document string, numbers []int) (map[int]*copyVersion, int, int64, error) {
 	rows, err := tx.Query(ctx, copyVersionRowsStatement, document, numbers)
 	if err != nil {
@@ -1314,13 +1046,6 @@ func (tick *copyTick) readKeys(ctx context.Context, tx pgx.Tx, document string, 
 	return versions, count, bytes, nil
 }
 
-// lockedCopy copies document's versions numbers, rows keys in all by the survey, in one locked
-// batch that reads, holds and writes under the owner lock: each version none of whose keys the
-// spans hold, or whose keys they hold as its stored form, gets every key they lack as the stored
-// form stores it. It answers the versions it wrote and those that are repairs, which it leaves to
-// repairVersion, and whether it ran: a tick without the rows left for it ends, and a batch that
-// finds more than the cap under the lock writes nothing, so the next tick surveys the document
-// again.
 func (tick *copyTick) lockedCopy(ctx context.Context, document string, numbers []int, rows int) (written, repairs []int, done bool, err error) {
 	if !tick.fits(rows) {
 		return nil, nil, false, nil
@@ -1370,10 +1095,6 @@ func (tick *copyTick) lockedCopy(ctx context.Context, document string, numbers [
 	return written, repairs, err == nil, err
 }
 
-// plannedCopy copies one version of document over the cap from a plan made outside the lock
-// (readVersions): its keys the spans lack, in HoldTexts' order, in sub-batches of the cap, each
-// locked and first checking the plan's generation (runPlanned). It answers whether it wrote, and
-// whether the version is a repair, which it leaves to repairVersion.
 func (tick *copyTick) plannedCopy(ctx context.Context, document string, number int) (wrote, repair, done bool, err error) {
 	versions, entry, err := tick.readVersions(ctx, document, []int{number}, copyStepSubBatch)
 	if err != nil || !entry.found {
@@ -1397,8 +1118,6 @@ func (tick *copyTick) plannedCopy(ctx context.Context, document string, number i
 	return true, false, done, err
 }
 
-// planned hands a plan of document's version to the stop hook, and reports whether it stopped the
-// tick there.
 func (tick *copyTick) planned(document string, number int, step string) bool {
 	if tick.c.stopCopy != nil && tick.c.stopCopy(copyEvent{Step: step, Stage: copyStagePlanned, Artifact: document, Version: number}) {
 		tick.stopped = true
@@ -1406,13 +1125,6 @@ func (tick *copyTick) planned(document string, number int, step string) bool {
 	return tick.stopped
 }
 
-// repairVersion repairs one version of document whose spans read some key otherwise than its old
-// row, or store it otherwise than the stored form, and sets the version's stored form, each from a
-// plan made outside the lock: it names the version in rehold in its first batch that writes a row
-// of it; copies each key that differs from its old row, the old row winning, each holder's
-// dependents first taking a text of their own (runRepair); and once no key differs, sets the
-// stored form in batches, the last of which sets rehold null. It answers whether the version
-// reached its stored form.
 func (tick *copyTick) repairVersion(ctx context.Context, document string, number int) (bool, error) {
 	for range 3 {
 		if tick.over() {
@@ -1449,16 +1161,6 @@ func (tick *copyTick) repairVersion(ctx context.Context, document string, number
 	return false, nil
 }
 
-// runRepair copies what repairOps found in a plan made at generation: for each holder, its
-// dependents' own texts, then, in a batch of its own that first counts again the rows held in it,
-// the holder; then the other keys. A holder's dependents are the keys the plan read held in it
-// (detachOps), and they and the other keys are each cut into batches of at most the cap's rows and
-// the byte cap's bytes of text (chunkOps), each large key a batch of its own, in a transaction
-// scaled to it: a dependent is a large key where its old text or its holder's is over the byte
-// cap. A detach batch names its rows by key, so the replacement's count finds any row held in the
-// holder that the plan did not name. Every batch first checks that the owed entry still holds
-// generation and names the version in rehold (nameReholdAt), so a write since the plan leaves it
-// writing nothing. It answers whether every batch committed.
 func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVersion, generation int64, holders []string, others []copyOp) (bool, error) {
 	capRows, byteCap := tick.c.capOf(document), tick.c.limits.cap()
 	for _, holder := range holders {
@@ -1536,9 +1238,6 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 	return true, nil
 }
 
-// detach runs one detach batch, spec, of a repair planned at generation: it gives each key of
-// chunk, which the plan read held in holder, a text of its own (copyDetachStatement), and reads
-// back the rows it detached.
 func (tick *copyTick) detach(ctx context.Context, spec copyTx, generation int64, holder string, chunk []copyOp) error {
 	ids := make([]string, len(chunk))
 	for index, op := range chunk {
@@ -1568,9 +1267,6 @@ func (tick *copyTick) detach(ctx context.Context, spec copyTx, generation int64,
 	})
 }
 
-// nameReholdAt is the first work of a repair's locked batch planned at generation: it answers
-// errCopyStale where a write has raised document's owed generation since the plan
-// (requireGeneration), and otherwise names version number in rehold (nameRehold).
 func (tick *copyTick) nameReholdAt(ctx context.Context, tx pgx.Tx, document string, number int, generation int64) error {
 	if err := requireGeneration(ctx, tx, document, generation); err != nil {
 		return err
@@ -1578,13 +1274,6 @@ func (tick *copyTick) nameReholdAt(ctx context.Context, tx pgx.Tx, document stri
 	return nameRehold(ctx, tx, document, number, tick.now())
 }
 
-// runPlanned applies chunks, a plan of version number of document made at generation: each a
-// locked batch that first checks the owed entry still holds that generation, and writes nothing
-// where it does not (errCopyStale); a stored form's batch (form) also names the version in rehold
-// first, and its last batch sets rehold null where every row of the plan was written as planned. A
-// span whose holder no longer holds its text there is stored as its own text instead, and the
-// version is named in rehold, so no read depends on a stale plan. It answers whether every row was
-// written as planned.
 func (tick *copyTick) runPlanned(ctx context.Context, document string, number int, generation int64, chunks [][]copyOp, step string, form bool) (bool, error) {
 	complete := true
 	byteCap := tick.c.limits.cap()
@@ -1645,8 +1334,6 @@ func (tick *copyTick) runPlanned(ctx context.Context, document string, number in
 	return complete, nil
 }
 
-// clearRehold sets rehold null on document's entry where it names version number and still holds
-// generation, in a locked batch of its own: the stored form of a version that already has it.
 func (tick *copyTick) clearRehold(ctx context.Context, document string, number int, generation int64) (bool, error) {
 	err := tick.inTx(ctx, copyTx{step: copyStepForm, document: document, version: number},
 		func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
@@ -1659,8 +1346,6 @@ func (tick *copyTick) clearRehold(ctx context.Context, document string, number i
 	return err == nil, err
 }
 
-// requireGeneration answers errCopyStale where document's owed entry is gone or no longer holds
-// generation: a write of either build changed the document since the plan.
 func requireGeneration(ctx context.Context, tx pgx.Tx, document string, generation int64) error {
 	entry, err := readEntry(ctx, tx, document)
 	if err != nil {
@@ -1672,9 +1357,6 @@ func requireGeneration(ctx context.Context, tx pgx.Tx, document string, generati
 	return nil
 }
 
-// nameRehold names version number of document in its owed entry's rehold, with rehold_since now,
-// where it names none; one that names it already keeps its rehold_since. It answers errCopyStale
-// where the entry is gone or names another version.
 func nameRehold(ctx context.Context, tx pgx.Tx, document string, number int, now time.Time) error {
 	tag, err := tx.Exec(ctx, `
 		update document_block_spans_owed
@@ -1690,9 +1372,6 @@ func nameRehold(ctx context.Context, tx pgx.Tx, document string, number int, now
 	return nil
 }
 
-// writeOps writes ops in tx: those as their own text in one statement, then the spans in one, and
-// answers how many of each it wrote and the spans whose holder did not hold their text, which it
-// did not write.
 func writeOps(ctx context.Context, tx pgx.Tx, document string, ops []copyOp) (own, held int, failed []copyOp, err error) {
 	var ownIDs, spanIDs, holders []string
 	var ownVersions, spanVersions, starts, lengths []int
@@ -1734,7 +1413,6 @@ func writeOps(ctx context.Context, tx pgx.Tx, document string, ops []copyOp) (ow
 	return own, held, failed, nil
 }
 
-// refsOf is the keys of ops.
 func refsOf(ops []copyOp) []copyKeyRef {
 	keys := make([]copyKeyRef, len(ops))
 	for index, op := range ops {
@@ -1743,8 +1421,6 @@ func refsOf(ops []copyOp) []copyKeyRef {
 	return keys
 }
 
-// readBack reads keys of document back through the spans reconstruction, the contract view's text
-// expression, and answers a copyMismatch naming each the spans read otherwise than its old row.
 func readBack(ctx context.Context, tx pgx.Tx, document string, keys []copyKeyRef) error {
 	if len(keys) == 0 {
 		return nil
@@ -1767,7 +1443,6 @@ func readBack(ctx context.Context, tx pgx.Tx, document string, keys []copyKeyRef
 	return nil
 }
 
-// collectKeys reads rows of (block_id, version) as keys.
 func collectKeys(rows pgx.Rows) ([]copyKeyRef, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (copyKeyRef, error) {
 		var key copyKeyRef
@@ -1776,16 +1451,10 @@ func collectKeys(rows pgx.Rows) ([]copyKeyRef, error) {
 	})
 }
 
-// wrote records on the event of a batch that writes the rows it wrote, own of them as their own
-// text and held as spans, which inTx counts on the tick once the batch commits.
 func (event *copyEvent) wrote(own, held int) {
 	event.Rows, event.Held = own+held, held
 }
 
-// freshDecision plans, outside the lock, the stored form of each version of document written
-// numbers and compares it with the version's storage: a version stored otherwise is named in
-// rehold, and one whose keys the spans lack is left for the next tick, so the document stays owed
-// either way. It answers whether every version has its stored form.
 func (tick *copyTick) freshDecision(ctx context.Context, document string, written []int, survey copySurvey) (bool, error) {
 	capRows := tick.c.capOf(document)
 	for start := 0; start < len(written); {
@@ -1822,10 +1491,6 @@ func (tick *copyTick) freshDecision(ctx context.Context, document string, writte
 	return true, nil
 }
 
-// checkResult is what one check range found: how many keys it compared and how many of them the
-// spans read otherwise, the last key it compared, the large key it stopped at, if any, with the
-// larger of its text's bytes and its holder's, whether it reached the document's end, and, for the
-// sweep, whether it skipped a document that is owed.
 type checkResult struct {
 	compared, mismatched int
 	last                 copyKeyRef
@@ -1834,13 +1499,8 @@ type checkResult struct {
 	end, skipped         bool
 }
 
-// startKey is the key every key of a document is past.
 var startKey = copyKeyRef{version: -1}
 
-// checkDocument is a document's own check before the delete of its entry: every key of its old
-// rows compared with the spans in ranges of at most keysOf keys, each range in a locked batch of
-// its own, and each large key in a transaction of its own. It answers whether every range and
-// every large key's comparison counted 0.
 func (tick *copyTick) checkDocument(ctx context.Context, document string) (bool, error) {
 	from := startKey
 	for {
@@ -1861,12 +1521,6 @@ func (tick *copyTick) checkDocument(ctx context.Context, document string) (bool,
 	}
 }
 
-// checkRange compares at most limit keys of document past from with the spans, under the owner
-// lock in a locked batch of its own, up to its first large key: one statement, an anti-join of the
-// range's old rows against the spans rows of the same keys, by key and by text. For the sweep, a
-// key the spans lack or read otherwise adds to mismatches, is named, and marks the document owed in
-// the same transaction, which also moves the sweep's cursor past the keys it compared; a document
-// already owed is skipped whole, since its copy checks it before its entry goes.
 func (tick *copyTick) checkRange(ctx context.Context, document string, from copyKeyRef, limit int, sweep bool) (checkResult, error) {
 	step := checkStep(sweep)
 	var result checkResult
@@ -1927,8 +1581,6 @@ func (tick *copyTick) checkRange(ctx context.Context, document string, from copy
 			}
 			result.end = result.large == nil && read < limit
 			if result.large == nil && read == limit {
-				// A full range is the document's last where no key follows it, which one probe of
-				// the key tells, so a document of three full ranges is checked in three.
 				var more bool
 				if err := tx.QueryRow(ctx, `
 					select exists (select from document_block_texts where artifact_id = $1 and (block_id, version) > ($2::text, $3::integer))
@@ -1965,8 +1617,6 @@ func (tick *copyTick) checkRange(ctx context.Context, document string, from copy
 	return result, nil
 }
 
-// markOwed counts keys, which the verification found the spans lack or read otherwise, in the
-// copy row's mismatches, names each, and marks document owed, in the range's transaction tx.
 func (tick *copyTick) markOwed(ctx context.Context, tx pgx.Tx, document string, keys []copyKeyRef) error {
 	for _, key := range keys {
 		tick.s.log().Error("dispatch: block texts verification found a key the spans lack or read otherwise",
@@ -1981,10 +1631,6 @@ func (tick *copyTick) markOwed(ctx context.Context, tx pgx.Tx, document string, 
 	return err
 }
 
-// compareAlone compares one large key of document with the spans, in a transaction of its own
-// under the owner lock, whose limits grow with bytes, and answers whether the spans read it
-// otherwise. For the sweep, such a key marks the document owed, and the sweep's cursor moves past
-// it, in the same transaction.
 func (tick *copyTick) compareAlone(ctx context.Context, document string, key copyKeyRef, bytes int64, sweep bool) (bool, error) {
 	step := checkStep(sweep)
 	mismatched := false
@@ -2019,11 +1665,6 @@ func (tick *copyTick) compareAlone(ctx context.Context, document string, key cop
 	return mismatched, err
 }
 
-// verify runs the verification sweep while the copy row is verifying: it walks
-// document_block_texts in key ranges from the row's cursor, each range at most keysOf keys of one
-// document (checkRange), until the tick's rows run out, and once it reaches the end it sets
-// verified_at and clears verifying. A range that passes its deadline halves its document's keys
-// for the next tick, until the sweep passes that document.
 func (tick *copyTick) verify(ctx context.Context) error {
 	pool := tick.s.store.Pool
 	for !tick.over() {
@@ -2058,9 +1699,6 @@ func (tick *copyTick) verify(ctx context.Context) error {
 		case *cursorArtifact == document:
 			from = after
 		default:
-			// The sweep has passed the cursor's document, so what a missed deadline halved of its
-			// ranges goes, as it goes once a range reaches a document's end: a document whose last
-			// key is a large key ends at no range.
 			tick.c.forgetKeys(*cursorArtifact)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2091,9 +1729,6 @@ func (tick *copyTick) verify(ctx context.Context) error {
 	return nil
 }
 
-// copyTx is one transaction of the copy: its step, its document and version, and for a large key's
-// transaction (oversized) the key and the larger of its own text's bytes and its holder's, which
-// scale its limits. unlocked is the owed entry's transaction, which takes no owner lock.
 type copyTx struct {
 	step      string
 	document  string
@@ -2104,20 +1739,8 @@ type copyTx struct {
 	unlocked  bool
 }
 
-// oversizedLine is the message of the line each transaction of a large key logs (inTx).
 const oversizedLine = "dispatch: block text over the byte cap held in a transaction of its own"
 
-// inTx runs work in one transaction of the copy: it begins with the server bounds (its first
-// statement), takes the document's owner lock (lockArtifactOwner) unless it is the owed entry's,
-// runs work, which calls stage at its stages, and commits. Its Go deadline is copyBatchDeadline, a
-// check range's the range deadline; a large key's limits, server and Go alike, grow with its bytes
-// at oversizedCopyBytesPerSecond with a margin of two, and it logs a line of its own
-// (oversizedLine) once it ends: its key, its step, its bytes, how long it held the owner lock, to
-// the microsecond, and how it ended. It hands each stage to its hook, and the step to the stop hook
-// once it commits. A transaction that passes its Go deadline or a server bound
-// (serverEndedOnTime), or whose connection is lost once it has held the owner lock for
-// copyIdleBound (connectionLost), as the server's end of a session idle past that bound can reach
-// the client, answers an error wrapping errCopyDeadline.
 func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error) error {
 	c := tick.c
 	deadline := c.limits.batchDeadline()
@@ -2221,8 +1844,6 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 	return err
 }
 
-// copyWrites reports whether step is a batch that writes rows of document_block_spans, whose rows
-// count against the tick's and whose missed deadline halves its document's cap.
 func copyWrites(step string) bool {
 	switch step {
 	case copyStepCopy, copyStepSubBatch, copyStepDetach, copyStepReplace, copyStepRepair, copyStepForm:
@@ -2231,31 +1852,21 @@ func copyWrites(step string) bool {
 	return false
 }
 
-// serverEndedOnTime reports an error of the server's bounds: a statement over statement_timeout
-// (57014), a transaction over transaction_timeout (25P04), or one idle between two statements past
-// idle_in_transaction_session_timeout (25P03).
 func serverEndedOnTime(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04" || pgErr.Code == "25P03")
 }
 
-// connectionLost reports an error of a connection the server closed or the network lost: its end
-// of file, a reset or a broken pipe (a net.Error), or a statement pgx refused on the connection it
-// closed after one of those. The server can close the socket of a session it ends at a bound
-// before the client reads the error that names the bound.
 func connectionLost(err error) bool {
 	var netErr net.Error
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, pgconn.ErrConnClosed) ||
 		errors.As(err, &netErr)
 }
 
-// milliseconds is d as a setting's value in milliseconds.
 func milliseconds(d time.Duration) string {
 	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
-// summarize reads what the copy owes after the tick: the owed entries, those naming a version in
-// rehold and the oldest rehold_since, and the copy row's sweeping and verifying.
 func (tick *copyTick) summarize(ctx context.Context) error {
 	var oldest *time.Time
 	if err := tick.s.store.Pool.QueryRow(ctx, `
@@ -2276,8 +1887,6 @@ func (tick *copyTick) summarize(ctx context.Context) error {
 	return nil
 }
 
-// log writes the tick's line, dispatch: block texts copied, unless the copy has nothing left and
-// the tick did nothing.
 func (tick *copyTick) log() {
 	stats := tick.stats
 	if stats.Documents == 0 && stats.Rows == 0 && stats.Mismatches == 0 && stats.Checked == 0 && stats.RolledBack == 0 &&

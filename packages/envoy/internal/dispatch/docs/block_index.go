@@ -360,10 +360,6 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
-	// The copy of the old block texts runs last, under the same lease: it copies what a build of
-	// an earlier release wrote to document_block_texts into document_block_spans, a bounded
-	// share of it a tick (block_spans_copy.go). A failure of its own reads is logged and holds
-	// back nothing else of the tick; a document it cannot copy stays owed for the next.
 	copied, copiedAfter, err := s.copyBlockTexts(ctx, cursors.BlockTexts)
 	tick.BlockTexts, tick.Cursor.BlockTexts = copied, copiedAfter
 	switch {

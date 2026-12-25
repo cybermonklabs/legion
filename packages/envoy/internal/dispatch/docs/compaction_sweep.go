@@ -79,11 +79,8 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 	unfoldable.log(s)
 }
 
-// logUnfoldable is the message of a sweep pass's line of the documents whose rows do not fold.
 const logUnfoldable = "dispatch: documents whose stored updates do not fold"
 
-// unfoldableDocuments is what one sweep pass found of the documents whose rows do not fold: how
-// many, and their rows at or below the fold point and those rows' bytes.
 type unfoldableDocuments struct {
 	documents, rows int
 	bytes           int64

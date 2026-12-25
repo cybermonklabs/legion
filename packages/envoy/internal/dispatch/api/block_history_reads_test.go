@@ -30,12 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockHistoryReadsKeyword is the keyword search of TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts:
-// a heading every version of the block-text fixture's design document from the second on holds.
 const blockHistoryReadsKeyword = "Multi-Legion Support"
 
-// blockHistoryReader is who the inventory's searches read for: the author of every fixture
-// version.
 var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 
 // The document at a cut, the covered block of a meaning hit and a keyword hit answer after the
@@ -117,8 +113,6 @@ func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts(t *testing.T) {
 	}
 }
 
-// blocksAtACutHistory writes the history both databases hold before the copy: the fixture in
-// main's shape and a later version of the design document this build writes.
 func blocksAtACutHistory(t *testing.T, database *store.Store) *blocktexttest.Fixture {
 	t.Helper()
 	fixture := blocktexttest.History(t, database)
@@ -128,9 +122,6 @@ func blocksAtACutHistory(t *testing.T, database *store.Store) *blocktexttest.Fix
 	return fixture
 }
 
-// writeTypedBlocksEdit writes the later edit of fixture's typed-blocks document through this
-// build's writer: the callout's last item reworded and the code block deleted. After the contract
-// migrations the write names neither dropped table, so it commits.
 func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) {
 	t.Helper()
 	typed := fixture.Documents[2]
@@ -144,9 +135,6 @@ func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) {
 	typed.Write(t, strings.TrimRight(edited, "\n")+"\n")
 }
 
-// historyCut is one cut of one document: its time, and the version the fixture wrote that it
-// reads, by number and by the sha256 and the bytes of its markdown, none for a cut before the
-// first.
 type historyCut struct {
 	document, slug string
 	number         int
@@ -154,8 +142,6 @@ type historyCut struct {
 	markdown       string
 }
 
-// historyCuts is a cut before each document's first version and one at each version's own time,
-// as the oracle's artifact_versions dates them.
 func historyCuts(t *testing.T, oracle *store.Store) []historyCut {
 	t.Helper()
 	rows, err := oracle.Pool.Query(context.Background(), `
@@ -186,14 +172,11 @@ func historyCuts(t *testing.T, oracle *store.Store) []historyCut {
 	return cuts
 }
 
-// markdownDigest is markdown as historyCuts names it: its sha256 and its bytes.
 func markdownDigest(markdown string) string {
 	sum := sha256.Sum256([]byte(markdown))
 	return fmt.Sprintf("%s (%d bytes)", hex.EncodeToString(sum[:]), len(markdown))
 }
 
-// shownBlockText is a block's text as a row's answer names it: quoted, or, past 160 bytes, its
-// head, its bytes and the head of its sha256, so an answer stays small however long the text.
 func shownBlockText(text string) string {
 	if len(text) <= 160 {
 		return strconv.Quote(text)
@@ -202,11 +185,6 @@ func shownBlockText(text string) string {
 	return fmt.Sprintf("%s… (%d bytes, sha256 %s)", strconv.Quote(text[:80]), len(text), hex.EncodeToString(sum[:8]))
 }
 
-// requireSameBlocksAtTheCuts holds versionAtTheCut, on read's database, to main's
-// blockIndexAtTheCutStatement on the oracle under the same cut, for every cut of historyCuts:
-// each block it reads and its text, and beside them the markdown and the token, which are the
-// version's as the oracle holds it and no token. Each cut is compared on its own, and its answers
-// dropped before the next.
 func requireSameBlocksAtTheCuts(t *testing.T, phase string, read *server, oracle *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -247,9 +225,6 @@ func requireSameBlocksAtTheCuts(t *testing.T, phase string, read *server, oracle
 	}
 }
 
-// requireSameCutAnswers fails t for each key got and want answer otherwise, naming phase, the
-// read and the key, while shown, the keys the phase has named so far, is under ten, and answers
-// how many keys differ.
 func requireSameCutAnswers(t *testing.T, phase, read string, got, want map[string]string, shown int) int {
 	t.Helper()
 	keys := slices.Sorted(maps.Keys(want))
@@ -279,24 +254,12 @@ func requireSameCutAnswers(t *testing.T, phase, read string, got, want map[strin
 	return differ
 }
 
-// heldWindow is the embeddings window of the meaning row: a window of document over first and
-// second, two of its current blocks, second a span held in another row of its version on the
-// subject, and word, which second's current text holds and first's does not.
 type heldWindow struct {
 	document, first, second, word string
 }
 
-// heldWord finds a word of a text the search reads as one term: letters alone, six or more.
 var heldWord = regexp.MustCompile(`\b[A-Za-z]{6,}\b`)
 
-// chooseHeldWindow chooses the meaning row's window on the subject, once its copy has ended: the
-// first current block of a document of production's shape, in document and block order, whose
-// latest row the spans hold as a span of another row, a word of its text that the document's
-// search vector (document_search, the vector the keyword arm matches) holds too, and the first
-// other current block of its document, in block order, whose text does not hold that word as the
-// search reads them. The document is then a keyword hit for the word, so the present's meaning
-// statement reads its own windows (searchOwnWindowLegs). The later edit of the third phase leaves
-// those documents alone.
 func chooseHeldWindow(t *testing.T, subject *store.Store) heldWindow {
 	t.Helper()
 	ctx := context.Background()
@@ -346,8 +309,6 @@ func chooseHeldWindow(t *testing.T, subject *store.Store) heldWindow {
 	return heldWindow{}
 }
 
-// write writes the window into database: a settled document window over first and second under
-// the fake embedder's identity, at the vector the query embeds to.
 func (w heldWindow) write(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -358,8 +319,6 @@ func (w heldWindow) write(t *testing.T, database *store.Store) {
 	}
 }
 
-// searchHitOf runs the search of the present parameters asks for on read and answers its hit of
-// kind and id, and whether it answered one. It resolves the caller's present browser access first.
 func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, id string) (displaymodel.SearchResult, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -384,7 +343,6 @@ func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, 
 	return displaymodel.SearchResult{}, false
 }
 
-// writtenHit writes out a hit whole.
 func writtenHit(t *testing.T, hit displaymodel.SearchResult) string {
 	t.Helper()
 	written, err := json.Marshal(hit)
@@ -394,8 +352,6 @@ func writtenHit(t *testing.T, hit displaymodel.SearchResult) string {
 	return string(written)
 }
 
-// mainCoveredBlock is main's covered-block lateral over one document hit on the oracle: the block
-// of covers it picks for words, for blockHistoryReader, or nil for none.
 func mainCoveredBlock(t *testing.T, oracle *store.Store, document string, covers []string, words string) *string {
 	t.Helper()
 	statement := refstest.MainE4cb76f8SearchCoveredBlock(refs.VisibleEnd(refs.AnyKind, refstest.MainE4cb76f8CoveredBlockKind, refstest.MainE4cb76f8CoveredBlockAddress, true, "$6"))
@@ -407,9 +363,6 @@ func mainCoveredBlock(t *testing.T, oracle *store.Store, document string, covers
 	return block
 }
 
-// requireTheHeldBlockWins holds the meaning row: read's hit on the window's document, in a search
-// of the present for the window's word, names the window's second block, the held span, which
-// main's lateral picks on the oracle too, and the hit is the oracle's hit whole.
 func requireTheHeldBlockWins(t *testing.T, phase string, window heldWindow, read, oracleRead *server, oracle *store.Store) {
 	t.Helper()
 	parameters := searchParameters{text: window.word, limit: searchDefaultLimit, who: blockHistoryReader}
@@ -433,8 +386,6 @@ func requireTheHeldBlockWins(t *testing.T, phase string, window heldWindow, read
 	}
 }
 
-// requireTheSameKeywordHit holds the keyword row: read's keyword hit on design is the oracle's
-// whole, and carries no covered block, as main's lateral picks none for a hit with no window.
 func requireTheSameKeywordHit(t *testing.T, phase, design string, read, oracleRead *server, oracle *store.Store) {
 	t.Helper()
 	parameters := searchParameters{text: blockHistoryReadsKeyword, limit: searchDefaultLimit, keywordsOnly: true, who: blockHistoryReader}

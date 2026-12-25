@@ -23,8 +23,6 @@ type Clients struct {
 	Dump, Restore string
 }
 
-// libraries holds a directory <major>/bin for each major of PostgreSQL's client that Debian's and
-// Ubuntu's postgresql-client-<major> installed, each with its pg_dump and pg_restore.
 const libraries = "/usr/lib/postgresql"
 
 var clientMajor = regexp.MustCompile(`\(PostgreSQL\)\s+(\d+)`)
@@ -64,8 +62,6 @@ func Require(t testing.TB, serverVersionNum int) Clients {
 		return false
 	}
 
-	// A client PATH does not give stays its bare name, which fails to run with exec.LookPath's
-	// error.
 	onPath := func(name string) string {
 		if path, err := exec.LookPath(name); err == nil {
 			return path

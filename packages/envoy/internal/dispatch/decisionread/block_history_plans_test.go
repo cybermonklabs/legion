@@ -88,7 +88,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 }
 
-// seededNodeHistories runs the production reader and records the very statement it sends.
 func seededNodeHistories(t *testing.T, database *store.Store, who model.Actor, ids, blocks []string) (explaintest.Statement, string) {
 	t.Helper()
 	ctx := context.Background()

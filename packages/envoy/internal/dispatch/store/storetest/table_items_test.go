@@ -70,8 +70,7 @@ func TestARecorderFailsForAnItemItDidNotMeasure(t *testing.T) {
 	}
 	left := entries[len(entries)/2]
 	for _, row := range []struct {
-		name string
-		// measure is the items each entry is measured over, and false for an entry left out.
+		name    string
 		measure func(TableItem) (int64, bool)
 		want    []string
 	}{{
@@ -206,8 +205,6 @@ func TestARuleRecorderFailsForACaseItDidNotRun(t *testing.T) {
 	})
 }
 
-// requireFailures fails t unless failures holds exactly one failure holding each of want, and no
-// other.
 func requireFailures(t *testing.T, failures, want []string) {
 	t.Helper()
 	if len(failures) != len(want) {
@@ -220,9 +217,6 @@ func requireFailures(t *testing.T, failures, want []string) {
 	}
 }
 
-// standInTB is a testing.TB that keeps what a recorder reports, through Errorf, and logs, through
-// Logf, rather than failing or logging in the test it wraps, and that holds the cleanups
-// registered on it until end runs them, as the end of a test would.
 type standInTB struct {
 	testing.TB
 	mu       sync.Mutex
@@ -251,7 +245,6 @@ func (s *standInTB) Logf(format string, args ...any) {
 	s.logged = append(s.logged, fmt.Sprintf(format, args...))
 }
 
-// end runs the cleanups, last registered first, and answers what was reported and logged.
 func (s *standInTB) end() (failures, logged []string) {
 	s.mu.Lock()
 	cleanups := s.cleanups

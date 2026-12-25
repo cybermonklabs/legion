@@ -1,8 +1,5 @@
 package refs
 
-// The names below are what the tests of package refs_test reach for across the package boundary,
-// and nothing more: they are part of no package's surface but the test binary's.
-
 // RecordedBlock is recordedBlock, the block and version RecordedBlockTexts keys each text by.
 type RecordedBlock = recordedBlock
 

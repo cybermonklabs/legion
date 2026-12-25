@@ -30,7 +30,6 @@ import (
 // import docs, where this package's own tests may not, since docs imports graphcensus.
 var CopyBlockTextsToTheEnd func(t *testing.T, s *store.Store)
 
-// copyToTheEnd runs CopyBlockTextsToTheEnd, failing t where no file of the test binary set it.
 func copyToTheEnd(t *testing.T, s *store.Store) {
 	t.Helper()
 	if CopyBlockTextsToTheEnd == nil {
@@ -39,19 +38,8 @@ func copyToTheEnd(t *testing.T, s *store.Store) {
 	CopyBlockTextsToTheEnd(t, s)
 }
 
-// windowMargin is how far before the sizing's window opens the inventory's histories set the
-// last version of the design document outside it: the window opens later as the test runs, and
-// the design document's next version, an hour later, stays inside it for the hour less this.
 const windowMargin = 5 * time.Minute
 
-// sizedHistory writes the history every database of the sizing's inventory holds, by the same
-// steps: the block-text fixture (blocktexttest.History) and the moving document (writeMoving),
-// in main's shape (refstest.AsMainLeavesThem), and a later version of the design document this
-// build writes, every version then dated later by shift, which the first call sets (shift zero)
-// from its database's clock. The shift opens the sizing's window of sizingWindowDays
-// windowMargin after the design document's third version, so that version is the one before the
-// window, and every later version, the deletions of the design document and of the typed-blocks
-// document, the restore and the move among them, is inside it.
 func sizedHistory(t *testing.T, database *store.Store, shift *time.Duration) *blocktexttest.Fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -72,15 +60,8 @@ func sizedHistory(t *testing.T, database *store.Store, shift *time.Duration) *bl
 	return fixture
 }
 
-// movingCreated is when the moving document was made, before the shift; each of its versions is
-// dated an hour after the one before it.
 var movingCreated = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 
-// writeMoving writes the moving document through this build's writer (refs.IndexBlocks):
-// seedSizedHistory's three versions, whose second moves a paragraph out of its callout, each block
-// under the id renderedBlocks gives it. It is the move the replay counts (replayParents), which
-// the fixture's own versions make none of: a parse over the version before gives a block it moves
-// a fresh id and a row of its own, which the replay does not match across the two versions.
 func writeMoving(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -107,8 +88,6 @@ func writeMoving(t *testing.T, database *store.Store) {
 	}
 }
 
-// shiftVersions dates database's versions later by shift: every version, or, where document is
-// not empty, its version number alone.
 func shiftVersions(t *testing.T, database *store.Store, shift time.Duration, document string, number int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -119,15 +98,8 @@ func shiftVersions(t *testing.T, database *store.Store, shift time.Duration, doc
 	}
 }
 
-// sizedAnswers is what a sizing read of the block history answers, written out by name: the four
-// counts of sized_texts and replayParents' moved, read and unreadable counts, and, where the read
-// gives them, each row of the replay's statement.
 type sizedAnswers map[string]string
 
-// mainSizing is main's reading of the window on the oracle: its sized_texts arm with its four
-// counts (refstest.MainE4cb76f8SizedTexts) and its replayVersionsQuery
-// (refstest.MainE4cb76f8ReplayVersions), folded as main's replayParents folds it (mainReplayed),
-// in one read-only repeatable-read transaction, as the census reads them.
 func mainSizing(t *testing.T, oracle *store.Store) sizedAnswers {
 	t.Helper()
 	ctx := context.Background()
@@ -157,20 +129,16 @@ func mainSizing(t *testing.T, oracle *store.Store) sizedAnswers {
 	return answers
 }
 
-// counts sets the four counts of sized_texts.
 func (a sizedAnswers) counts(block, restored, gone, written int64) {
 	for name, count := range map[string]int64{"block": block, "block_restored": restored, "block_gone": gone, "block_text": written} {
 		a[name] = strconv.FormatInt(count, 10)
 	}
 }
 
-// replayed sets replayParents' three counts.
 func (a sizedAnswers) replayed(replayed replayedParents) {
 	a["moved"], a["read"], a["unreadable"] = strconv.FormatInt(replayed.moved, 10), strconv.FormatInt(replayed.read, 10), strconv.FormatInt(replayed.unreadable, 10)
 }
 
-// mainReplayed is replayParents' fold at e4cb76f8 (sizing_replay.go), which this build has not
-// changed, over rows, the replay statement's answer, writing each row out into answers beside it.
 func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) {
 	defer rows.Close()
 	var done replayedParents
@@ -205,9 +173,6 @@ func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) 
 	return done, rows.Err()
 }
 
-// writtenReplayRow writes out one row of the replay's statement, its markdown by its digest and
-// a text past 160 bytes by its head, its bytes and its digest, so a row stays small however long
-// the text it reads.
 func writtenReplayRow(artifactID string, version, part int, refKey, markdown, blockID, text, before *string) string {
 	shown := func(value *string) string {
 		switch {
@@ -228,10 +193,6 @@ func writtenReplayRow(artifactID string, version, part int, refKey, markdown, bl
 		artifactID, version, part, shown(refKey), digest, shown(blockID), shown(text), shown(before))
 }
 
-// censusSizing is this build's reading of the window on database: the census's sizing (the
-// report's terms block, block_restored, block_gone, block_text and block_parent_moved), and the
-// rows of this build's replay statement over the relation the census reads the block history
-// from, beside them.
 func censusSizing(t *testing.T, database *store.Store, report *StoreReport) sizedAnswers {
 	t.Helper()
 	if report == nil {
@@ -285,10 +246,6 @@ func censusSizing(t *testing.T, database *store.Store, report *StoreReport) size
 	return answers
 }
 
-// requireTheWindowReadsItsCases fails t unless main's reading of the window holds a first text, a
-// text after a deletion, a deletion, a move and a version replayed, and reads, of the design
-// document, its third version as the one before the window and its second not at all, since
-// equal readings that held none of them would hold nothing of them.
 func requireTheWindowReadsItsCases(t *testing.T, want sizedAnswers, design string) {
 	t.Helper()
 	for _, name := range []string{"block", "block_restored", "block_gone", "block_text", "moved", "read"} {
@@ -311,8 +268,6 @@ func requireTheWindowReadsItsCases(t *testing.T, want sizedAnswers, design strin
 	}
 }
 
-// requireSameSizing fails t for each name got and want answer otherwise, naming phase and the
-// name, the first ten of them and then their count.
 func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 	t.Helper()
 	names := slices.Sorted(maps.Keys(want))
@@ -398,9 +353,6 @@ func TestTheSizingOfAWindowReadsTheSameBlockTexts(t *testing.T) {
 	}
 }
 
-// writeTypedBlocksEdit writes the later edit of fixture's typed-blocks document through this
-// build's writer, the callout's last item reworded and the code block deleted, and answers the
-// document. After the contract migrations the write names neither dropped table, so it commits.
 func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) *blocktexttest.Document {
 	t.Helper()
 	typed := fixture.Documents[2]
@@ -415,13 +367,8 @@ func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) *blockte
 	return typed
 }
 
-// historyTables are the tables the sizing's block terms read, in an order whose foreign keys
-// each row's earlier tables meet.
 var historyTables = []string{"projects", "issues", "artifacts", "artifact_versions", "document_indexed_versions", "document_block_texts"}
 
-// copyTheHistory copies the rows of historyTables from from into to, a database migrated through
-// the migration before the block spans, column by column of to's own, leaving out what to
-// generates, through each row's JSON.
 func copyTheHistory(t *testing.T, from, to *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -447,20 +394,13 @@ func copyTheHistory(t *testing.T, from, to *store.Store) {
 	}
 }
 
-// The contract migrations' files.
 const (
 	contractDrained = "block_texts_contract_1_drained.sql"
 	contractDrop    = "block_texts_contract_2_drop.sql"
 )
 
-// lateBlock is the block an earlier build writes into the window after the copy has run, which
-// the copy's last batch copies.
 const lateBlock = "census-late"
 
-// writeLateText writes, at the legion-worker document's last version, a text of lateBlock as a
-// build of an earlier release writes it (refstest.MainE4cb76f8BlockTextsUpsert), whose trigger, on
-// a database the copy has run on, owes the document a copy: the one span the subject's copy then
-// lacks.
 func writeLateText(t *testing.T, database *store.Store, fixture *blocktexttest.Fixture) {
 	t.Helper()
 	worker := fixture.Documents[1]
@@ -586,8 +526,6 @@ func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 	})
 }
 
-// startTheDrop runs C2 on a connection of its own, in a transaction of its own, and answers its
-// end, nil once it commits, and the connection's backend.
 func startTheDrop(t *testing.T, subject *store.Store) (<-chan error, uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -612,15 +550,11 @@ func startTheDrop(t *testing.T, subject *store.Store) (<-chan error, uint32) {
 	return ended, conn.PgConn().PID()
 }
 
-// dropDuringTheCensus is what awaitTheDrop saw of C2 while the census paused: whether it ended,
-// and its error if it did.
 type dropDuringTheCensus struct {
 	ended bool
 	err   error
 }
 
-// awaitTheDrop waits, from the census's hook, until C2's backend pid waits on a lock or C2 ends,
-// and answers which.
 func awaitTheDrop(t *testing.T, subject *store.Store, pid uint32, dropped <-chan error) dropDuringTheCensus {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("C2's backend %d to wait on a lock, or C2 to end", pid), func() (dropDuringTheCensus, bool) {
@@ -638,15 +572,11 @@ func awaitTheDrop(t *testing.T, subject *store.Store, pid uint32, dropped <-chan
 	})
 }
 
-// takenCensus is what a census a test runs off its goroutine answered.
 type takenCensus struct {
 	report *StoreReport
 	err    error
 }
 
-// awaitTheCensusBehind waits until a session of the census (applicationName) queues behind a lock
-// drop, C2's open transaction, holds, or the census ends, which then fails t: a census that never
-// waited for C2 read across it.
 func awaitTheCensusBehind(t *testing.T, subject *store.Store, drop pgx.Tx, census <-chan takenCensus) {
 	t.Helper()
 	ctx := context.Background()

@@ -12,7 +12,6 @@ go_library(
         "main_410f5341_block_texts.go",
         "main_e4cb76f8_block_texts.go",
     ],
-    # ContractFile reads store's contract SQL for every test that imports this helper.
     data = ["//packages/envoy/internal/dispatch/store:files_block_texts_contract"],  # keep
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",

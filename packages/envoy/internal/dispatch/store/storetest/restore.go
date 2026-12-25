@@ -51,8 +51,6 @@ func Restore(t testing.TB, source *store.Store) *store.Store {
 	dump.Stdout = pw
 	dump.Stderr = &dumpStderr
 
-	// --no-comments skips COMMENT ON EXTENSION statements that fail for non-superuser test roles
-	// when an extension such as vector is preinstalled in template1 by the superuser.
 	restore := exec.CommandContext(ctx, restorePath, "--no-owner", "--no-privileges", "--no-comments", "--exit-on-error", "--dbname", destURL)
 	restore.Stdin = pr
 	restore.Stderr = &restoreStderr

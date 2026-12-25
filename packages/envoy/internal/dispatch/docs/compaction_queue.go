@@ -106,8 +106,6 @@ const (
 	tryCompacted
 	tryLater
 	tryDone
-	// tryUnfoldable: the compaction left the rows as stored, since they do not fold
-	// (compactUnfoldable); the attempt holds how many rows and bytes it left.
 	tryUnfoldable
 )
 

@@ -25,9 +25,6 @@ const (
 	ProductionTableBytesARow    = 13160087552.0 / 10441877
 )
 
-// shapedDocuments is how many documents of production's shape History writes, shapedSections the
-// sections of each, shapedItems the items of a section's list, and shapedLongItems those of the
-// long list every third document opens with; shapedLongEvery is that third.
 const (
 	shapedDocuments = 64
 	shapedSections  = 8
@@ -36,11 +33,6 @@ const (
 	shapedLongEvery = 2
 )
 
-// shapedDocument is one document of production's shape, as a model its versions render: a title
-// and sections, each a heading, an introduction and a bullet list, which every third section sets
-// in a blockquote; every third item of a list holds a list of two items of its own. Its texts are
-// drawn from the fixture's sources (shapedPool), each prefixed with its place in the document, so
-// no text of one block occurs by coincidence in another's.
 type shapedDocument struct {
 	number   int
 	title    string
@@ -58,8 +50,6 @@ type shapedItem struct {
 	sub  []string
 }
 
-// shapedVersions is how many versions document is written in: 7 for the first 25 of the documents
-// and 8 for the rest, which with History's other documents is 7.40 indexed versions a document.
 func shapedVersions(document int) int {
 	if document < 25 {
 		return 7
@@ -67,7 +57,6 @@ func shapedVersions(document int) int {
 	return 8
 }
 
-// newShapedDocument is the first version of document number.
 func newShapedDocument(number int) *shapedDocument {
 	d := &shapedDocument{number: number, title: fmt.Sprintf("Shaped document %02d", number)}
 	for section := range shapedSections {
@@ -94,8 +83,6 @@ func newShapedDocument(number int) *shapedDocument {
 	return d
 }
 
-// edit changes the document for version: one leaf, taken in turn from the document's own start,
-// gets a sentence more, as a leaf edit of a version write does.
 func (d *shapedDocument) edit(version int) {
 	var leaves []*string
 	for index := range d.sections {
@@ -112,7 +99,6 @@ func (d *shapedDocument) edit(version int) {
 	*leaf += fmt.Sprintf(" Revised in version %d.", version)
 }
 
-// markdown is the document's markdown as its model now holds it.
 func (d *shapedDocument) markdown() string {
 	var markdown strings.Builder
 	markdown.WriteString("# " + d.title + "\n")
@@ -132,14 +118,10 @@ func (d *shapedDocument) markdown() string {
 	return markdown.String()
 }
 
-// shapedLeaf is the text of the leaf at place: from 115 to 675 bytes of the sources' prose, more
-// of them short than long, as production's leaves are.
 func shapedLeaf(place string) string {
 	return shapedText(place, 115+int(560*math.Pow(shapedUnit(place), 1.6)))
 }
 
-// shapedUnit is a number in [0, 1) that place gives, the same in every run: FNV-1a of place, whose
-// high bits two places differing in their last character share, mixed by splitmix64's finalizer.
 func shapedUnit(place string) float64 {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(place))
@@ -150,8 +132,6 @@ func shapedUnit(place string) float64 {
 	return float64(mixed>>11) / float64(1<<53)
 }
 
-// shapedText is about bytes bytes of the sources' prose (shapedPool), from a start that place
-// gives, prefixed with place: the pool's pieces one after the other, the last cut at a word.
 func shapedText(place string, bytes int) string {
 	pool := shapedPool()
 	at := int(shapedUnit(place+"/start") * float64(len(pool)))
@@ -170,10 +150,6 @@ func shapedText(place string, bytes int) string {
 	return strings.TrimRight(text, " \\`*_[")
 }
 
-// shapedPool is the prose of the fixture's sources (designSource and workerSource), one piece a
-// paragraph line or list item, its markers and front matter taken off: no heading, table row or
-// code line, and no character that would open a block, a link or raw markup where a piece starts
-// a list item or sits inside a blockquote.
 var shapedPool = sync.OnceValue(func() []string {
 	var pool []string
 	for _, source := range []string{designSource, workerSource} {

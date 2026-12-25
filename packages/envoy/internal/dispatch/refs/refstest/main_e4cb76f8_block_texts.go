@@ -2,16 +2,6 @@ package refstest
 
 import "github.com/sjawhar/envoy/internal/dispatch/versions"
 
-// The statements of this file are each reader of a document's block texts as main has it at
-// commit e4cb76f8 of cybermonklabs/legion, frozen: the oracle a read under the block-text rule is
-// held to, since each reads document_block_texts by name, as every build before the rule does,
-// where this build's readers read the view document_block_history. Each says which reader it
-// copies, what it binds and what it answers. They never follow an edit to the reader they copy,
-// which is what they exist to be compared with. A statement main builds from Go values is written
-// with main's values in place; where main writes in a visibility predicate, which reads
-// graph_nodes alone and no block text, the statement is a func that takes the predicate as refs
-// renders it, since this package imports nothing of refs.
-
 // MainE4cb76f8BlockTextAt is the statement of refs.BlockTextAt (internal/dispatch/refs/block_texts.go,
 // BlockTextAt) as main has it at commit e4cb76f8 of cybermonklabs/legion, frozen: the oracle a
 // pinned read of a block text under the block-text rule is held to, which reads
@@ -100,8 +90,6 @@ const MainE4cb76f8RecordedBlockTexts = `
 		where t.text is not null
 	`
 
-// mainE4cb76f8DocumentColumns is refs' documentColumns("a") at e4cb76f8: the columns of the
-// artifacts row a a block candidate's reference is made of.
 const mainE4cb76f8DocumentColumns = `a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary`
 
 // MainE4cb76f8PinnedBlockAddress is the address of a pinned block's node as main's two prefix
@@ -212,9 +200,6 @@ const MainE4cb76f8OutermostContainers = `
 		from outermost
 		group by outermost.artifact_id, outermost.block_id`
 
-// mainE4cb76f8PartOfAsOf is partOfAsOf (internal/dispatch/refs/block_containers.go) at e4cb76f8,
-// the lateral MainE4cb76f8OutermostContainerAt reads one step of its walk by, over the block node
-// at address, an expression of the statement.
 func mainE4cb76f8PartOfAsOf(address string) string {
 	return `
 				select newest.to_kind, newest.to_id from (

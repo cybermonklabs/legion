@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// sizingProject is the project the documents of the sizing fixture belong to.
 const sizingProject = "SIZE"
 
 // The sizes of document_blocks a block, block_refs a link and document_search a document, on a
@@ -36,12 +35,9 @@ func TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape(t *testing.T) {
 
 	type sizingDocument struct {
 		id, slug string
-		// blocks are the ids of the blocks of its first version, in document order.
-		blocks []string
+		blocks   []string
 	}
 	written := make([]sizingDocument, documents)
-	// link is the link of a slot of document: a block of the document slot+1 places before it,
-	// round the fixture, from that document's first version; none while that document is unwritten.
 	link := func(document int) func(slot int) string {
 		return func(slot int) string {
 			target := written[((document-1-slot)%documents+documents)%documents]
@@ -118,14 +114,10 @@ func TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape(t *testing.T) {
 	})
 }
 
-// sizingShape is what the sizing fixture is held to production by, and the items its sizes are
-// divided by.
 type sizingShape struct {
 	documents, versions, blocks, links, searchRows int64
 }
 
-// readSizingShape counts the documents, the indexed versions, the document_blocks rows, the
-// block_refs rows and the document_search rows database holds.
 func readSizingShape(t *testing.T, database *store.Store) sizingShape {
 	t.Helper()
 	var shape sizingShape
@@ -138,7 +130,6 @@ func readSizingShape(t *testing.T, database *store.Store) sizingShape {
 	return shape
 }
 
-// blocksInOrder is the id of each block GET …/blocks lists for the document, in document order.
 func blocksInOrder(t *testing.T, handler http.Handler, artifactID string) []string {
 	t.Helper()
 	var ids []string

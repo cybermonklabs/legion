@@ -110,7 +110,6 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 	cases.Pass("block_refs", storetest.CaseRestore)
 }
 
-// listedBlockIDs is the id of each block GET …/blocks lists for the document, sorted.
 func listedBlockIDs(t *testing.T, handler http.Handler, artifactID string) []string {
 	t.Helper()
 	var ids []string
@@ -121,7 +120,6 @@ func listedBlockIDs(t *testing.T, handler http.Handler, artifactID string) []str
 	return slices.Compact(ids)
 }
 
-// documentBlockIDs is the block id of each document_blocks row of the document, sorted.
 func documentBlockIDs(t *testing.T, database *store.Store, artifactID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select block_id from document_blocks where artifact_id = $1`, artifactID)
@@ -136,11 +134,8 @@ func documentBlockIDs(t *testing.T, database *store.Store, artifactID string) []
 	return ids
 }
 
-// ruleLink is a block_refs row as the rule reads it: the block that holds the link, the link's
-// kind and its target's kind and id.
 type ruleLink [4]string
 
-// requireBlockRefs fails unless the document's block_refs rows (readBlockRefs) are exactly want.
 func requireBlockRefs(t *testing.T, database *store.Store, artifactID, stage string, want []ruleLink) {
 	t.Helper()
 	var got []ruleLink
@@ -155,7 +150,6 @@ func requireBlockRefs(t *testing.T, database *store.Store, artifactID, stage str
 	}
 }
 
-// ruleAnswer is GET target as alice, its body as answered; any status but 200 fails the test.
 func ruleAnswer(t *testing.T, handler http.Handler, target string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -165,12 +159,8 @@ func ruleAnswer(t *testing.T, handler http.Handler, target string) string {
 	return response.Body.String()
 }
 
-// tableSizeItem is a table and the item a table-size: line divides its bytes by.
 type tableSizeItem struct{ table, item string }
 
-// logTableSizes logs the table-size: line of each table and item on database, for a rule test
-// whose one document is no fixture of IssueTableItems: its items are the table's rows, and for a
-// document the documents it holds rows of.
 func logTableSizes(t *testing.T, database *store.Store, fixture string, sizes []tableSizeItem) {
 	t.Helper()
 	for _, size := range sizes {

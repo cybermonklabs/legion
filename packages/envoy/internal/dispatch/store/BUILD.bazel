@@ -67,7 +67,6 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql",
@@ -197,7 +196,6 @@ filegroup(
     ],
 )
 
-# The contract SQL ContractFile reads for every test that imports refstest.
 # keep
 filegroup(
     name = "files_block_texts_contract",

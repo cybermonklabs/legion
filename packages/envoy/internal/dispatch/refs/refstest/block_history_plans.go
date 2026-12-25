@@ -24,10 +24,7 @@ const (
 	SeededVersions  = 6
 	SeededList      = "list"
 
-	seededProject = "BHP"
-	// seededRewrittenEvery and seededDeletedEvery say which items a version after the first
-	// writes: item n at version v where n + v is a multiple of the first, and the last version
-	// deletes every item whose number is a multiple of the second.
+	seededProject        = "BHP"
 	seededRewrittenEvery = 3
 	seededDeletedEvery   = 8
 )
@@ -148,15 +145,8 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 	return documents
 }
 
-// seededSchemaVersion is the schema version each seeded version records: its text is one
-// paragraph, an element every version of the block manifest reads, for which pmdoc.DocumentSince
-// answers 1.
 const seededSchemaVersion = 1
 
-// seedVersions writes SeededVersions versions of each of documents in tx, each whole and dated at
-// tx's start, version v of a document reading "Version v of <its slug>", through the version
-// accessor's bulk write (versions.Form.CopyVersions), which writes each version's form row beside
-// it.
 func seedVersions(ctx context.Context, tx pgx.Tx, documents []SeededDocument) error {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {

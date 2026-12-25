@@ -25,24 +25,15 @@ const (
 	blockSpansCopyMigration = 20261225063001
 )
 
-// mainBlockTextsUpsert is an earlier release's upsert of document_block_texts, which that release
-// runs directly against the table.
 const mainBlockTextsUpsert = `
 	insert into document_block_texts (artifact_id, block_id, version, text)
 	select $1::uuid, t.id, $2, t.text from unnest($3::text[], $4::text[]) as t (id, text)
 	on conflict (artifact_id, block_id, version) do update set text = excluded.text`
 
-// mainBlockTextRead is an earlier release's read of block $2 of document $1 as version $3 records
-// it, the latest text at or before that version (main's refs.BlockTextAt), which that release runs
-// directly against document_block_texts.
 const mainBlockTextRead = `
 	select text from document_block_texts where artifact_id = $1::uuid and block_id = $2 and version <= $3
 	order by version desc limit 1`
 
-// mainProcessRegisterInsert is an earlier release's registration insert into server_processes. It
-// writes no server_process_block_spans row, so C1's explicit precondition query counts its row,
-// live or not yet pruned, and C1's guard (document_block_spans_copy_every_process_registered)
-// refuses C1 beside it. Once C1 has committed, nothing refuses the insert.
 const mainProcessRegisterInsert = `
 	insert into server_processes (instance, commit, dashboard_build, signing_keys,
 		schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
@@ -63,12 +54,8 @@ const thisBuildProcessRegisterInsert = `
 	select instance from registered
 	on conflict (instance) do nothing`
 
-// guardConstraint is C1's guard: the check on the copy's one row that refuses C1 while a
-// server_processes row has no server_process_block_spans row, which C1 adds and drops again.
 const guardConstraint = "document_block_spans_copy_every_process_registered"
 
-// guardFunction is the function C1's guard calls, which C1 creates and drops again, as
-// to_regprocedure names it.
 const guardFunction = "block_texts_contract_unregistered_processes()"
 
 func readBlockSpansTestdata(t *testing.T, name string) string {
@@ -104,8 +91,6 @@ func seedBlockSpansDocument(t *testing.T, s *Store, slug string) string {
 	return artifactID
 }
 
-// blockTextsAsStored includes the table's file, every row's xmin and every column in key order.
-// A table rewrite changes the file, and even an update that changes no value changes xmin.
 func blockTextsAsStored(t *testing.T, s *Store) string {
 	t.Helper()
 	return readText(t, s, `
@@ -153,9 +138,6 @@ func requireConstraintError(t *testing.T, err error, wantConstraint string) {
 	}
 }
 
-// requireC1LeftNoGuard fails t where s's catalog still holds C1's guard once C1 has committed: its
-// check, guardConstraint, or its function, guardFunction, both of which C1 drops again in the same
-// migration, so that nothing C1 leaves reads another table.
 func requireC1LeftNoGuard(t *testing.T, s *Store) {
 	t.Helper()
 	var constraint, function bool
@@ -173,9 +155,6 @@ func requireC1LeftNoGuard(t *testing.T, s *Store) {
 	}
 }
 
-// requireContractDropped fails t for each object C2 drops that s's catalog still holds after C2,
-// document_block_texts, owe_block_texts_copy(), document_block_spans_owed and
-// document_block_spans_copy, and for C1's guard function, which C1 dropped again.
 func requireContractDropped(t *testing.T, s *Store) {
 	t.Helper()
 	var texts, owe, owed, copyRow, guard bool
@@ -204,9 +183,6 @@ func requireContractDropped(t *testing.T, s *Store) {
 	}
 }
 
-// registryRows is what a restore of a dump taken between C1 and C2 must hold of the dumped
-// database: the copy's one row, each server_processes row and each server_process_block_spans
-// row, each table's rows as one JSON array in key order.
 type registryRows struct {
 	copyRow, processes, registrations string
 }
@@ -256,7 +232,6 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 			}
 		}
 	}
-	// A's triggers are its last statements; nothing before A puts a trigger of its own on the table.
 	requireOwnTriggers := func(want int) {
 		t.Helper()
 		var got int
@@ -273,7 +248,6 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	set := migrationsThrough(t, blockSpansCopyMigration)
 	beforeVersion := schemaVersion(t, s)
 
-	// Refuse only the version record, after A's SQL has run, without changing either file.
 	const refuseVersion = "block_spans_version_record_control"
 	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
 		alter table schema_migrations add constraint %s check (version <> %d)
@@ -289,7 +263,6 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	requireOwnTriggers(0)
 	requireOldTexts("A's failed version insert")
 
-	// A and B are pending in one run. B's failed record must undo B, not A.
 	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
 		alter table schema_migrations drop constraint %s;
 		alter table schema_migrations add constraint %s check (version <> %d)
@@ -354,8 +327,6 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 			spans, owed, sweeping, copiedAt, verifiedAt)
 	}
 
-	// The deployment applies this build's later migrations, and then this build's background pass
-	// copies the old rows. Both contract transactions still run over the nonempty old table.
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's later migrations: %v", err)
 	}
@@ -373,8 +344,6 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	if len(wantHistory) != 2 {
 		t.Fatalf("history before C1 has %d rows, want both old rows", len(wantHistory))
 	}
-	// These are the definitions and constraints that C1 or C2 can change. The row snapshots
-	// also require the dropped tables to exist again after a failed C2.
 	const contractShape = `
 		select jsonb_build_array(
 			pg_get_viewdef('public.document_block_history'::regclass),
@@ -438,7 +407,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 	docRollback := seedBlockSpansDocument(t, s, "rollback")
 	docViaFunc := seedBlockSpansDocument(t, s, "via-func")
 
-	// Direct insert (as an earlier build writes) marks the document owed with generation 1.
 	if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, docDirect, 1, []string{"b1"}, []string{"first text"}); err != nil {
 		t.Fatalf("legacy insert: %v", err)
 	}
@@ -450,7 +418,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Errorf("generation after insert = %d, want 1", gen1)
 	}
 
-	// Direct upsert hitting on conflict ... do update raises generation.
 	if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, docDirect, 1, []string{"b1"}, []string{"updated text"}); err != nil {
 		t.Fatalf("legacy on conflict update: %v", err)
 	}
@@ -462,7 +429,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Errorf("generation after on conflict update = %d, want > %d", gen2, gen1)
 	}
 
-	// Deleting the owed row and updating an existing document_block_texts row marks it owed again.
 	if _, err := s.Pool.Exec(ctx, `delete from document_block_spans_owed where artifact_id = $1::uuid`, docDirect); err != nil {
 		t.Fatalf("clear owed row: %v", err)
 	}
@@ -477,7 +443,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Errorf("generation after update on cleared doc = %d, want 1", gen3)
 	}
 
-	// A rolled-back transaction leaves no mark.
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin rollback tx: %v", err)
@@ -496,8 +461,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Error("rolled-back legacy write left an owed row")
 	}
 
-	// A write through write_legacy_block_texts writes the row, leaves no owed mark on an unmarked
-	// document, and resets the transaction-local setting to '' before returning.
 	tx2, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin write_legacy_block_texts tx: %v", err)
@@ -525,7 +488,6 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Error("write_legacy_block_texts left an owed row on an unmarked document")
 	}
 
-	// Calling write_legacy_block_texts on an already-owed document raises its generation.
 	if _, err := s.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, $2, $3::text[], $4::text[])`,
 		docDirect, 2, []string{"b2"}, []string{"second version"}); err != nil {
 		t.Fatalf("write_legacy_block_texts on owed doc: %v", err)
@@ -719,8 +681,6 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 // since docs imports store.
 var CopyBlockTextsToTheEnd func(t *testing.T, s *Store)
 
-// copyBlockTextsToTheEnd runs CopyBlockTextsToTheEnd on s, failing t where this test binary holds
-// no copy arm.
 func copyBlockTextsToTheEnd(t *testing.T, s *Store) {
 	t.Helper()
 	if CopyBlockTextsToTheEnd == nil {
@@ -735,11 +695,6 @@ func TestARemovedDocumentLeavesNothingOwed(t *testing.T) {
 	c1SQL := readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql")
 	c2SQL := readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql")
 
-	// api imports store, so calling api's HTTP removal route from package store would be an import
-	// cycle; both builds remove a document with `delete from artifacts where id = $1` (api's removal
-	// route, removeArtifact in internal/dispatch/api/artifact_removal.go). Here we test both a
-	// document with legacy rows alone and one that also carries held spans rows referencing a holder
-	// in document_block_spans.
 	cases := []struct {
 		name      string
 		withSpans bool
@@ -842,7 +797,6 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 	c1SQL := readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql")
 	c2SQL := readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql")
 
-	// States 1–3: legacy writes across C1 census, C1 commit, and C2 drop.
 	sWrite := openMigratedTestStore(t, blockSpansCopyMigration)
 	doc := seedBlockSpansDocument(t, sWrite, "spec")
 	if _, err := sWrite.Pool.Exec(ctx, `update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now()`); err != nil {
@@ -861,7 +815,6 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		err := execSQLTx(ctx, sWrite, c1SQL)
 		requireConstraintError(t, err, "document_block_spans_owed_drained")
 
-		// C2 does not run; the text is still in document_block_texts.
 		var text string
 		if err := sWrite.Pool.QueryRow(ctx, `select text from document_block_texts where artifact_id = $1::uuid and block_id = 'b-inner' and version = 1`, doc).Scan(&text); err != nil {
 			t.Fatalf("read document_block_texts after failed C1: %v", err)
@@ -872,8 +825,6 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 	})
 
 	t.Run("owed row drained, C1 commits, legacy write fails and write_legacy_block_texts succeeds", func(t *testing.T) {
-		// Copy rows into document_block_spans (using rune offsets over multibyte text: "café " is
-		// 5 runes, "naïve" is 5 runes) and drain the owed row.
 		if _, err := sWrite.Pool.Exec(ctx, `
 			insert into document_block_spans (artifact_id, block_id, version, text, held_in, start, length) values
 				($1::uuid, 'b-outer', 1, 'café naïve résumé', null, null, null),
@@ -889,11 +840,9 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 			t.Fatalf("commit C1: %v", err)
 		}
 		requireC1LeftNoGuard(t, sWrite)
-		// Main's statement fails with the drained constraint.
 		_, err := sWrite.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 2, []string{"b-legacy"}, []string{"blocked"})
 		requireConstraintError(t, err, "document_block_spans_owed_drained")
 
-		// A write through write_legacy_block_texts succeeds (and keeps spans in sync).
 		if _, err := sWrite.Pool.Exec(ctx, `insert into document_block_spans (artifact_id, block_id, version, text) values ($1::uuid, 'b-new', 2, 'after C1')`, doc); err != nil {
 			t.Fatalf("insert span after C1: %v", err)
 		}
@@ -911,7 +860,6 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 			t.Fatalf("commit C2: %v", err)
 		}
 		requireContractDropped(t, sWrite)
-		// write_legacy_block_texts is now a no-op so this build's writer keeps committing.
 		if _, err := sWrite.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, 3, array['b-noop'], array['noop'])`, doc); err != nil {
 			t.Fatalf("write_legacy_block_texts after C2: %v", err)
 		}
@@ -921,11 +869,6 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		}
 	})
 
-	// States 4–8: an earlier build's process across C1's census, C1's commit and C2's. C1's guard
-	// refuses beside its row, live or not yet pruned, and C1 commits once the row is gone. Nothing
-	// fences server_processes after C1, so an earlier build can still register in the window this
-	// change accepts: after C1 its legacy write fails at the owed table's constraint, and after C2
-	// its block-text read and write find no table.
 	sProc := openMigratedTestStore(t, blockSpansCopyMigration)
 	docProc := seedBlockSpansDocument(t, sProc, "spec")
 	if _, err := sProc.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, 1, array['b1'], array['still here'])`, docProc); err != nil {
@@ -1050,8 +993,6 @@ func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
 		}
 		return text
 	}
-	// readsProcesses is whether the step reads server_processes, and so must hold exactly
-	// AccessShareLock on it, where the others may hold none.
 	steps := []struct {
 		name, sql      string
 		readsProcesses bool
@@ -1063,8 +1004,6 @@ func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
 	}
 	for _, step := range steps {
 		if err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			// The tables Exec's first lock takes, read as Exec reads them: on the pinned transaction,
-			// before the migration's statements run.
 			if err := s.locking.Pin(ctx, tx); err != nil {
 				return err
 			}
@@ -1136,8 +1075,6 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
-			// The copy's tick reads the tables of every later migration too (the owner lock's
-			// artifact_deletions, the block index's event cursor), so the store is migrated whole.
 			s := openTestStore(t)
 			doc := seedBlockSpansDocument(t, s, "spec")
 			if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1, []string{"b-outer", "b-inner"}, []string{"alpha beta", "beta"}); err != nil {
@@ -1184,8 +1121,6 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 				"--file", dump, s.Pool.Config().ConnString()).CombinedOutput(); err != nil {
 				t.Fatalf("%s of the database between C1 and C2: %v (%s)", clients.Dump, err, strings.TrimSpace(string(out)))
 			}
-			// The restores run one after another, each into a database its subtest drops as it
-			// ends, so a variant holds one restored database and one restore's four jobs at a time.
 			for i := range restores {
 				t.Run(fmt.Sprintf("restore %d of %d", i+1, restores), func(t *testing.T) {
 					restored := openEmptyTestStore(t)

@@ -19,13 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// docUpdatesCompactionOff is TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows's negative
-// control: the service's store compacts nothing, so the document keeps every row.
 var docUpdatesCompactionOff = flag.Bool("doc-updates-compaction-off", false,
 	"wrap the document store of TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows in one whose compaction does nothing, which the test must fail")
 
-// noCompactionStore is a document store whose compaction does nothing, as shutdownCompactStore
-// wraps one.
 type noCompactionStore struct {
 	VersionedStore
 }
@@ -48,8 +44,6 @@ func TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// aged is how long ago each row after the first was written, oldest first; the first is as
-		// old as the oldest of them.
 		aged []time.Duration
 	}{
 		{"16 rows after the first past the tail", slices.Repeat([]time.Duration{5 * time.Minute}, compactMinRows)},
@@ -73,8 +67,6 @@ func TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows(t *testing.T) {
 			steps := quickCompactionQueue(service, 20*time.Millisecond)
 
 			artifactID := createDocument(t, database, "Row 0.\n")
-			// The rows are written through a store no service notes, so the queue reaches the
-			// document only when the test notes it.
 			writer, history := NewPgVersioned(database), newProofHistory(t, 101)
 			var markdown strings.Builder
 			const young = 3
@@ -111,7 +103,6 @@ func TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows(t *testing.T) {
 	}
 }
 
-// ageUpdateRow makes the document's row version written age before the database's clock.
 func ageUpdateRow(t *testing.T, database *store.Store, artifactID string, version int64, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -121,8 +112,6 @@ func ageUpdateRow(t *testing.T, database *store.Store, artifactID string, versio
 	}
 }
 
-// coldDocumentText is the document's text as a service with no room open reads it from the store
-// (Service.Text, whose read loads no room).
 func coldDocumentText(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
@@ -138,7 +127,6 @@ func coldDocumentText(t *testing.T, database *store.Store, artifactID string) st
 	return text
 }
 
-// replayedMarkdown is what the document's stored rows replay into (PgVersioned.LoadDocument).
 func replayedMarkdown(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	loaded := loadDocument(t, NewPgVersioned(database), artifactID)
@@ -148,7 +136,6 @@ func replayedMarkdown(t *testing.T, database *store.Store, artifactID string) st
 	return docMarkdown(loaded.Doc)
 }
 
-// requireReadsAsBefore fails unless a cold load and a replay of the document read text and replay.
 func requireReadsAsBefore(t *testing.T, database *store.Store, artifactID, stage, text, replay string) {
 	t.Helper()
 	if got := coldDocumentText(t, database, artifactID); got != text {
@@ -159,8 +146,6 @@ func requireReadsAsBefore(t *testing.T, database *store.Store, artifactID, stage
 	}
 }
 
-// requireRowsAsWritten fails unless got are want's rows, version for version and byte for byte; a
-// restore writes each row again, so their transactions differ.
 func requireRowsAsWritten(t *testing.T, got, want []updateRow) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -173,8 +158,6 @@ func requireRowsAsWritten(t *testing.T, got, want []updateRow) {
 	}
 }
 
-// productionDocUpdatesRowsPerDocument is doc_updates' rows a document in production: 63,178 rows
-// for 63,029 documents, 121 of them owed a compaction.
 const productionDocUpdatesRowsPerDocument = 63178.0 / 63029
 
 // The size of doc_updates a row and a document, on a fixture of production's mix: the rule test
@@ -198,8 +181,6 @@ func TestTheDocUpdatesFixtureIsShapedLikeProductions(t *testing.T) {
 	})
 	versioned := NewPgVersioned(database)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	// link is a link of a slot of document, to a block of another fixture document: the fixture's
-	// texts hold links at production's rate, as the documents of the block index's sizing do.
 	link := func(document int) func(slot int) string {
 		return func(slot int) string {
 			other := (document + 1 + slot) % documents
@@ -222,7 +203,6 @@ func TestTheDocUpdatesFixtureIsShapedLikeProductions(t *testing.T) {
 		}
 		evictRoomLoadRoom(t, service, artifactID)
 		ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
-		// The service's queue may reach the document first, once its rows are past the tail.
 		compactUnderTail(t, versioned, artifactID)
 		if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 			t.Fatalf("document %d holds %d rows after its compaction, want one folded row", document, rows)

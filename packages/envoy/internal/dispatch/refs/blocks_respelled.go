@@ -33,17 +33,11 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 	return kept
 }
 
-// recordedBlock names one text the block index recorded: a block of a document and the version
-// that recorded it.
 type recordedBlock struct {
 	ID      string
 	Version int
 }
 
-// recordedBlockTexts reads the text recorded of block ids[i] of document artifactID at exactly
-// recordedAt[i], for each i, through document_block_history: the text that version stored for the
-// block, whatever a later version stored. A pair whose version recorded the block deleted, or
-// recorded nothing of it, has no entry. It is one statement for every pair.
 func recordedBlockTexts(ctx context.Context, q store.Queryer, artifactID string, ids []string, recordedAt []int) (map[recordedBlock]string, error) {
 	rows, err := q.Query(ctx, `
 		select t.block_id, t.version, t.text

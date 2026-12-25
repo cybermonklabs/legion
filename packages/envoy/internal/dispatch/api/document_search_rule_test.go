@@ -73,7 +73,6 @@ func TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions(t *testing.T) {
 	cases.Pass("document_search", storetest.CaseRestore)
 }
 
-// requireOneSearchRow fails unless document_search holds one row, the document's, at version.
 func requireOneSearchRow(t *testing.T, database *store.Store, artifactID string, version int, stage string) {
 	t.Helper()
 	var rows, number int
@@ -89,9 +88,6 @@ func requireOneSearchRow(t *testing.T, database *store.Store, artifactID string,
 	}
 }
 
-// keywordSearchResults is the results of the keyword search for word (keywords_only), as JSON:
-// the answer's results alone, since its time and its record's id differ from one search to the
-// next.
 func keywordSearchResults(t *testing.T, handler http.Handler, word string) string {
 	t.Helper()
 	answer := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {"true"}}.Encode())
@@ -102,7 +98,6 @@ func keywordSearchResults(t *testing.T, handler http.Handler, word string) strin
 	return string(results)
 }
 
-// searchFound reports whether the results hold the document.
 func searchFound(t *testing.T, results, artifactID string) bool {
 	t.Helper()
 	var hits []displaymodel.SearchResult

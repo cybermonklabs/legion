@@ -23,23 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// blockHistoryPlanModel is the embedder identity the seeded window of
-// TestEachBlockHistoryStatementReadsThroughItsKeys is stored under and its meaning search asks
-// for.
 const blockHistoryPlanModel = "block-history-plans"
 
-// The two items of a seeded document (refstest.SeedBlockHistory) the seeded window covers, in
-// its order, and the word the meaning search asks for, which is in the current text of the second
-// alone: the item's own number. The test writes the word into the document's latest version too
-// (TestEachBlockHistoryStatementReadsThroughItsKeys), so the document is a keyword hit for it.
 var (
 	blockHistoryCovered = []string{refstest.SeededItem(1), refstest.SeededItem(3)}
 	blockHistoryWord    = "3"
 )
 
-// blockHistoryStatement is one statement of this package that reads document_block_history, with
-// the arguments its caller binds, and answer, which runs it and writes out what it read of the
-// block history, failing t where it read nothing of it.
 type blockHistoryStatement struct {
 	name      string
 	statement explaintest.Statement
@@ -91,8 +81,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	`, document.ID, blockHistoryPlanModel, embed.Literal(queryVector()), blockHistoryCovered); err != nil {
 		t.Fatalf("seed a window over two items of %s: %v", document.RefKey, err)
 	}
-	// The seeded markdown names no item, and the present's meaning statement reads a document's
-	// windows only where its keyword arm keeps the document (searchOwnWindowLegs).
 	written, err := database.Pool.Exec(ctx, `
 		update artifact_versions set markdown = 'Version 6 of history-001, whose item 3 the seeded window covers.'
 		where artifact_id = $1::uuid and number = $2
@@ -166,9 +154,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 }
 
-// blocksAtTheSeededCut runs statement, blockIndexAtTheCutStatement bound under a cut after the
-// seed, and answers the blocks it read, each with its text, in block id order. It fails t unless
-// they are the seeded document's list and every item its last version kept.
 func blocksAtTheSeededCut(t *testing.T, database *store.Store, statement explaintest.Statement) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)
@@ -200,12 +185,6 @@ func blocksAtTheSeededCut(t *testing.T, database *store.Store, statement explain
 	return strings.Join(blocks, "\n")
 }
 
-// coveredBlockOfTheSeededHit runs statement, the meaning statement of a search of the present for
-// blockHistoryWord, and answers the covered block of its one hit that carries a window: the second
-// `block_id` of the page's columns, the lateral's own, after the block a hit's row itself names.
-// The seeded document is a keyword hit for the word, so its own window is its meaning row
-// (searchOwnWindowLegs). It fails t unless that block is the second block the seeded window
-// covers, whose text alone holds the word.
 func coveredBlockOfTheSeededHit(t *testing.T, database *store.Store, statement explaintest.Statement) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)
@@ -242,8 +221,6 @@ func coveredBlockOfTheSeededHit(t *testing.T, database *store.Store, statement e
 	return covered[0]
 }
 
-// seedBlockHistoryReading places one seeded item as a reading of an issue's ask, so the entries
-// statement reaches its history subquery rather than comparing two empty answers.
 func seedBlockHistoryReading(t *testing.T, database *store.Store, document refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -293,7 +270,6 @@ func seedBlockHistoryReading(t *testing.T, database *store.Store, document refst
 	}
 }
 
-// readingOfTheSeededEntry runs the entries statement and requires the one reading's latest text.
 func readingOfTheSeededEntry(t *testing.T, database *store.Store, statement explaintest.Statement) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)

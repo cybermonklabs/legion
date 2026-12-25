@@ -68,20 +68,13 @@ func SizingDocument(document, version int, link func(slot int) string) string {
 	return joinLines(lines)
 }
 
-// sizingWindow is the run of the sources' top-level blocks a sizing document is drawn from, and
-// how many blocks it holds.
 type sizingWindow struct {
 	lines  []string
 	blocks int
 }
 
-// sizingWindows is each sizing document's window, by its document, made once.
 var sizingWindows sync.Map
 
-// sizingWindowOf is document's window: the sources' top-level blocks from its own start on, as
-// many as bring the blocks the run parses into nearest ProductionBlocksPerDocument. A run is
-// counted whole, since a list that follows a list continues it; the segments' own counts, which
-// that can only lower, give the first run to count.
 func sizingWindowOf(document int) sizingWindow {
 	if window, made := sizingWindows.Load(document); made {
 		return window.(sizingWindow)
@@ -125,7 +118,6 @@ func sizingWindowOf(document int) sizingWindow {
 	return window
 }
 
-// countBlocks is how many identified blocks the markdown of lines renders.
 func countBlocks(lines []string) int {
 	tree, err := pmdoc.Parse(joinLines(lines))
 	if err != nil {
@@ -143,10 +135,6 @@ func joinLines(lines []string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// sizingSegments is the top-level blocks of the fixture's sources, in order, each as its lines, the
-// worker skill's front matter left out. A top-level block starts after a blank line, outside a
-// code block, at a line that is not indented: an indented line after a blank one continues the
-// list item above it.
 var sizingSegments = sync.OnceValue(func() [][]string {
 	var segments [][]string
 	for _, source := range []string{designSource, workerSource} {
@@ -187,7 +175,6 @@ var sizingSegments = sync.OnceValue(func() [][]string {
 	return segments
 })
 
-// sizingSegmentBlocks is how many blocks each of sizingSegments renders alone.
 var sizingSegmentBlocks = sync.OnceValue(func() []int {
 	segments := sizingSegments()
 	blocks := make([]int, len(segments))

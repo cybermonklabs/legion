@@ -230,9 +230,6 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 	t.Helper()
 	for _, arm := range arms {
 		corpus := corpora[arm]
-		// The block texts are counted through the relation the arm's own schema reads them
-		// from (costBlockHistory), and the rows this child's build stores of them in
-		// document_block_spans beside it.
 		history := costBlockHistory(t, arm)
 		counts := []struct {
 			name      string
@@ -341,9 +338,6 @@ type writeCostEditRows struct {
 	textVersion, tupleSeq  int64
 }
 
-// costBlockHistory is the relation arm's schema reads the block texts of a document's versions
-// from: document_block_history, the view of migration 20261225063000, where arm's build made it,
-// and document_block_texts, the one table that held them, on a commit before that migration.
 func costBlockHistory(t *testing.T, arm *costArm) string {
 	t.Helper()
 	var view bool
@@ -407,9 +401,6 @@ func readWriteCostEditRows(t *testing.T, arm *costArm, document string, before *
 	keyed("block_refs", `
 		select r.block_id || ' ' || r.kind || ' -> ' || r.to_kind || ':' || r.to_id, to_jsonb(r)::text
 		from block_refs r where r.artifact_id = $1::uuid`, document)
-	// The block texts a version appended are read through the relation the arm's own schema
-	// reads them from, each row as the table that held them alone rendered it: the view's
-	// present is left out, so both arms print one shape.
 	history := costBlockHistory(t, arm)
 	read.textVersion = arm.count(t, `
 		select coalesce(max(version), 0) from `+history+` where artifact_id = $1::uuid`, document)

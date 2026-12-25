@@ -8,14 +8,11 @@ import (
 	"unicode/utf8"
 )
 
-// holdRow is one row HoldTexts takes: a block id and its text, nil for a deletion.
 type holdRow struct {
 	id   string
 	text *string
 }
 
-// runeSubstr is substr(s, start + 1, length) as Postgres reads it over a UTF-8 database: length
-// characters from character start, both counted in runes.
 func runeSubstr(s string, start, length int) string {
 	runes := []rune(s)
 	if start < 0 || length < 0 || start+length > len(runes) {
@@ -24,9 +21,6 @@ func runeSubstr(s string, start, length int) string {
 	return string(runes[start : start+length])
 }
 
-// holdTextsByScanning is HoldTexts as the rule states it, each holder searched from its start
-// for every row: the reference HoldTexts' search of a long holder through its suffix array is
-// held to.
 func holdTextsByScanning(ids []string, texts []*string) []BlockSpan {
 	spans := make([]BlockSpan, len(texts))
 	var order []int
@@ -58,10 +52,6 @@ func holdTextsByScanning(ids []string, texts []*string) []BlockSpan {
 	return spans
 }
 
-// longHolderRows is a list of 400 numbered items, about 14 KB of text with a multibyte arrow in
-// each item, its items, and two more rows equal to an item well past the list's first 4,096
-// bytes, so the list is searched past them through its suffix array and its rune offsets are
-// counted from its marks.
 func longHolderRows() []holdRow {
 	words := []string{"repo → clone", "clone → workspace", "issue ID → repo", "daemon → controller", "port → legion"}
 	var list strings.Builder
@@ -74,10 +64,6 @@ func longHolderRows() []holdRow {
 	return append(rows, holdRow{"again-a", rows[389].text}, holdRow{"again-b", rows[389].text}, holdRow{"list", new(list.String())})
 }
 
-// manyHolderRows is 20 paragraphs that hold no other, so a row is looked up past the first
-// scanHolders holders in the version's texts: one row that only a short paragraph holds, and
-// one, "onehead", that only the end of one text and the start of the next spell in HoldTexts'
-// order, which no text holds.
 func manyHolderRows() []holdRow {
 	var rows []holdRow
 	for n := 1; n <= 20; n++ {
@@ -99,9 +85,6 @@ func TestHoldTextsStoresEachByteOfAVersionOnce(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		rows []holdRow
-		// want is each held row's span, by id; every row with a text that is not named is its own
-		// text, and every deletion the zero span. A nil want holds the rows to the reference alone,
-		// and held of them held.
 		want map[string]BlockSpan
 		held int
 	}{{
@@ -140,7 +123,6 @@ func TestHoldTextsStoresEachByteOfAVersionOnce(t *testing.T) {
 			{"p9", new("The same paragraph.")},
 			{"p10", new("The same paragraph.")},
 		},
-		// "p10" sorts before "p9" byte for byte.
 		want: map[string]BlockSpan{"p9": {HeldIn: "p10", Start: 0, Length: 19}},
 	}, {
 		name: "multibyte text before and inside the span",

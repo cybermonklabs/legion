@@ -33,26 +33,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// blockTextsLoseHistory is TestEachBlockTextReadAnswersAsBeforeTheRule's negative control: after
-// the contract migrations it deletes from the subject the spans row of one past version of one
-// block whose text is its own, holds no other row and is not the block's next text, and leaves
-// the oracle as it is, so the subject's pinned read answers another text there and the test must
-// fail, naming the block and the version.
 var blockTextsLoseHistory = flag.Bool("block-texts-lose-history", false,
 	"delete from the subject, after the contract migrations, the spans row of one past version of one block, which TestEachBlockTextReadAnswersAsBeforeTheRule must then fail naming")
 
-// historyReader is who the reads of the inventory that answer for a person read for: the author
-// of every version the fixture writes.
 var historyReader = model.Actor{Kind: "user", ID: "alice"}
 
-// historyOrigins are the origins the inventory reads first lines under, the test servers'.
 var historyOrigins = text.NewOrigins("https://dispatch.example")
 
-// historyViewer is what the prefix reads read for historyReader: a person who reads every project,
-// since which project a block's document is in is no part of what this test compares.
 var historyViewer = refs.Viewer{Human: true, Projects: model.Viewer{All: true}, Origins: historyOrigins}
 
-// historyCopyTicks is the most ticks the subject's copy runs before the test fails.
 const historyCopyTicks = 100
 
 // The block-text history's readers in refs answer after the block-text rule as main's statements
@@ -128,8 +117,6 @@ func TestEachBlockTextReadAnswersAsBeforeTheRule(t *testing.T) {
 		database := phase.database()
 		cases := rowCases()
 		differ := map[string]int{}
-		// Each document is read and compared on its own, and its answers dropped before the next,
-		// so what the test holds does not grow with the fixture.
 		for _, d := range readDocuments(t, oracle) {
 			for _, row := range rows {
 				want, err := row.oracle(ctx, oracle, []readDocument{d})
@@ -153,26 +140,19 @@ func TestEachBlockTextReadAnswersAsBeforeTheRule(t *testing.T) {
 	}
 }
 
-// historyRow is one row of the inventory: a reader, read on the subject through this build's
-// reader, and on the oracle through main's statement of it, each answering, by a key naming the
-// document, the block and the version where it reads one, the whole answer written out.
 type historyRow struct {
 	name            string
 	subject, oracle func(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error)
 }
 
-// rowCase is a case a row is there for, which main's answers on the oracle must read at least
-// once, since two equal answers that never reach it would hold nothing of it.
 type rowCase struct {
 	row, what string
 	reads     func(key, answer string) bool
 	read      bool
 }
 
-// rowCaseList is every row's cases, as the answers read so far have met them.
 type rowCaseList []*rowCase
 
-// rowCases are the cases of the inventory's rows.
 func rowCases() rowCaseList {
 	holds := func(part string) func(string, string) bool {
 		return func(_, answer string) bool { return strings.Contains(answer, part) }
@@ -211,7 +191,6 @@ func rowCases() rowCaseList {
 	}
 }
 
-// see marks each case of row that one of answers, main's on the oracle, reads.
 func (cases rowCaseList) see(row string, answers map[string]string) {
 	for _, c := range cases {
 		if c.row != row || c.read {
@@ -226,7 +205,6 @@ func (cases rowCaseList) see(row string, answers map[string]string) {
 	}
 }
 
-// require fails t for each case main's answers on the oracle never read in phase.
 func (cases rowCaseList) require(t *testing.T, phase string) {
 	t.Helper()
 	for _, c := range cases {
@@ -236,12 +214,8 @@ func (cases rowCaseList) require(t *testing.T, phase string) {
 	}
 }
 
-// shownDifferences is how many keys of one row a phase's failure names, before it counts the rest.
 const shownDifferences = 10
 
-// requireSameAnswers fails t for each key got and want answer otherwise, naming phase, the row
-// and the key, while shown, the keys of the row the phase has named so far, is under
-// shownDifferences, and answers how many keys differ.
 func requireSameAnswers(t *testing.T, phase, row string, got, want map[string]string, shown int) int {
 	t.Helper()
 	keys := slices.Sorted(maps.Keys(want))
@@ -271,12 +245,8 @@ func requireSameAnswers(t *testing.T, phase, row string, got, want map[string]st
 	return differ
 }
 
-// shownTextBytes is the longest text an answer writes out whole: a longer one is written as its
-// head, its length and its digest, so an answer stays small however long the text it reads.
 const shownTextBytes = 160
 
-// shownText writes out text, quoted, or "no text" for none; a text longer than shownTextBytes as
-// its first characters, its bytes and the head of its sha256.
 func shownText(text *string) string {
 	if text == nil {
 		return "no text"
@@ -288,10 +258,6 @@ func shownText(text *string) string {
 	return fmt.Sprintf("%s… (%d bytes, sha256 %s)", strconv.Quote((*text)[:shownTextBytes/2]), len(*text), hex.EncodeToString(sum[:8]))
 }
 
-// readDocument is one document of the inventory as the oracle holds it: its id, slug and ref_key,
-// its highest version, every block its history records, the blocks its current version holds,
-// each block its history records deleted at the latest version that did, and every key of its
-// history.
 type readDocument struct {
 	id, slug, refKey string
 	versions         int
@@ -300,15 +266,12 @@ type readDocument struct {
 	recorded         []refs.RecordedBlock
 }
 
-// node is the node id of block of d, the address the store keys it by.
 func (d readDocument) node(block string) string { return d.refKey + "#" + block }
 
-// key names block of d at version in a row's answer.
 func (d readDocument) key(block string, version int) string {
 	return d.slug + " " + block + "@v" + strconv.Itoa(version)
 }
 
-// graphNode is d as the node of the artifact a block's node names its parent.
 func (d readDocument) graphNode() model.GraphNode {
 	issue := blocktexttest.Issue
 	return model.GraphNode{
@@ -317,8 +280,6 @@ func (d readDocument) graphNode() model.GraphNode {
 	}
 }
 
-// readDocuments is every document of the fixture's issue as the oracle holds it, read from its
-// tables; which keys a row reads is no read under test.
 func readDocuments(t *testing.T, oracle *store.Store) []readDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -370,7 +331,6 @@ func readDocuments(t *testing.T, oracle *store.Store) []readDocument {
 	return documents
 }
 
-// blockHistoryRows are the rows of the inventory, one for each of the history's readers in refs.
 func blockHistoryRows() []historyRow {
 	return []historyRow{
 		{"BlockTextAt", subjectBlockTextAt, oracleBlockTextAt},
@@ -387,15 +347,12 @@ func blockHistoryRows() []historyRow {
 	}
 }
 
-// pinnedRead is one block of one document at one version.
 type pinnedRead struct {
 	document readDocument
 	block    string
 	version  int
 }
 
-// pinnedReads is every block of every document at every version, and at the version past the
-// last, which the document does not have.
 func pinnedReads(documents []readDocument) []pinnedRead {
 	var reads []pinnedRead
 	for _, d := range documents {
@@ -408,13 +365,11 @@ func pinnedReads(documents []readDocument) []pinnedRead {
 	return reads
 }
 
-// blockRead is one block of one document.
 type blockRead struct {
 	document readDocument
 	block    string
 }
 
-// everyBlock is every block of every document.
 func everyBlock(documents []readDocument) []blockRead {
 	var reads []blockRead
 	for _, d := range documents {
@@ -425,12 +380,8 @@ func everyBlock(documents []readDocument) []blockRead {
 	return reads
 }
 
-// readersAtOnce is how many reads of a row run at once on the subject: each is a statement through
-// the pool, and reading them one after another would spend the row on round trips.
 const readersAtOnce = 4
 
-// readEach runs read for each of items, readersAtOnce at a time, and answers each answer under the
-// key it names, or the first error.
 func readEach[T any](items []T, read func(item T) (key, answer string, err error)) (map[string]string, error) {
 	answers := make(map[string]string, len(items))
 	var mutex sync.Mutex
@@ -458,11 +409,8 @@ func readEach[T any](items []T, read func(item T) (key, answer string, err error
 	return answers, first
 }
 
-// batchRows is how many statements one batch of the oracle's reads sends.
 const batchRows = 2000
 
-// batchEach sends, in batches of batchRows, one statement for each of items that queue queues on
-// the oracle, whose callback sets the item's answer under its key, and answers them.
 func batchEach[T any](ctx context.Context, database *store.Store, items []T, queue func(batch *pgx.Batch, item T, answer func(key, text string))) (map[string]string, error) {
 	answers := make(map[string]string, len(items))
 	set := func(key, text string) { answers[key] = text }
@@ -478,7 +426,6 @@ func batchEach[T any](ctx context.Context, database *store.Store, items []T, que
 	return answers, nil
 }
 
-// valueOf is a nullable integer, 0 for none.
 func valueOf(value *int) int {
 	if value == nil {
 		return 0
@@ -486,7 +433,6 @@ func valueOf(value *int) int {
 	return *value
 }
 
-// writtenBlockVersion writes out what BlockTextAt answers.
 func writtenBlockVersion(read refs.BlockVersion) string {
 	return fmt.Sprintf("exists=%t indexed=%t earliest=%d text=%s removed=%d",
 		read.Exists, read.Indexed, read.Earliest, shownText(read.Text), read.RemovedVersion)
@@ -499,8 +445,6 @@ func subjectBlockTextAt(ctx context.Context, database *store.Store, documents []
 	})
 }
 
-// oracleBlockTextAt is main's BlockTextAt: its statement, and its Go, which answers no text where
-// the version is not indexed and 0 for no earliest version and no deletion.
 func oracleBlockTextAt(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return batchEach(ctx, database, pinnedReads(documents), func(batch *pgx.Batch, r pinnedRead, answer func(string, string)) {
 		batch.Queue(refstest.MainE4cb76f8BlockTextAt, r.document.id, r.block, r.version).QueryRow(func(row pgx.Row) error {
@@ -547,8 +491,6 @@ func subjectRecordedBlockTextAt(ctx context.Context, database *store.Store, docu
 	})
 }
 
-// oracleRecordedBlockTextAt is main's RecordedBlockTextAt at 410f5341: its statement, which
-// answers "" for a version the document does not have or that recorded no text of the block.
 func oracleRecordedBlockTextAt(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return batchEach(ctx, database, pinnedReads(documents), func(batch *pgx.Batch, r pinnedRead, answer func(string, string)) {
 		batch.Queue(refstest.Main410f5341RecordedBlockTextAt, r.document.id, r.block, r.version).QueryRow(func(row pgx.Row) error {
@@ -562,7 +504,6 @@ func oracleRecordedBlockTextAt(ctx context.Context, database *store.Store, docum
 	})
 }
 
-// deref is text, or "" for none.
 func deref(text *string) string {
 	if text == nil {
 		return ""
@@ -570,7 +511,6 @@ func deref(text *string) string {
 	return *text
 }
 
-// writtenMaker writes out who made a block and when, as a node answers them.
 func writtenMaker(madeBy []model.Actor, madeAt *time.Time) string {
 	by, _ := json.Marshal(madeBy)
 	at := "no time"
@@ -580,7 +520,6 @@ func writtenMaker(madeBy []model.Actor, madeAt *time.Time) string {
 	return fmt.Sprintf("made by %s at %s", by, at)
 }
 
-// writtenNode writes out a node whole, its times in UTC.
 func writtenNode(node model.GraphNode) (string, error) {
 	node.MadeAt, node.ChangedAt = utc(node.MadeAt), utc(node.ChangedAt)
 	written, err := json.Marshal(node)
@@ -609,13 +548,10 @@ func subjectBlockNodes(ctx context.Context, database *store.Store, documents []r
 	})
 }
 
-// mainBlockFirstVersion reads main's blockFirstVersion alone for the block $2 of document $1.
 var mainBlockFirstVersion = `select first.version, first.known, first.authors, first.created_at
 	from (select $1::uuid as artifact_id, $2::text as block_id) b
 	` + refstest.MainE4cb76f8BlockFirstVersion("first", "b.artifact_id", "b.block_id")
 
-// mainMaker is main's blockFirst.maker: the authors and time of the block's first version where
-// Dispatch knows the block was made there, else nobody at no time.
 func mainMaker(known *bool, authors []byte, createdAt *time.Time) ([]model.Actor, *time.Time, error) {
 	if known == nil || !*known {
 		return []model.Actor{}, nil, nil
@@ -624,7 +560,6 @@ func mainMaker(known *bool, authors []byte, createdAt *time.Time) ([]model.Actor
 	return actors, utc(createdAt), err
 }
 
-// mainActors is main's storedActors: a version's authors, nobody for none.
 func mainActors(raw []byte) ([]model.Actor, error) {
 	var actors []model.Actor
 	if raw != nil {
@@ -638,7 +573,6 @@ func mainActors(raw []byte) ([]model.Actor, error) {
 	return actors, nil
 }
 
-// utc is at in UTC, so two reads of one instant write out alike.
 func utc(at *time.Time) *time.Time {
 	if at == nil {
 		return nil
@@ -647,17 +581,11 @@ func utc(at *time.Time) *time.Time {
 	return &in
 }
 
-// mainStoredBlockNode reads the state and the visibility `graph_nodes` holds for the block node
-// $1, as main's RemovedBlockNode reads them beside its statement (its storedNode join). It reads no
-// block text, so the oracle reads it with main's current code.
 var mainStoredBlockNode = func() string {
 	join, columns := refs.StoredNodeJoin(`'`+refs.StoredKindOf(refs.BlockNodeKind)+`'`, "$1")
 	return `select ` + columns + ` from (select 1) one ` + join
 }()
 
-// oracleBlockNodes is main's blockFirstVersion under a current block's node, and main's
-// RemovedBlockNode, its statement and the node its Go builds from it, for a removed one, with the
-// node's stored state and visibility (mainStoredBlockNode).
 func oracleBlockNodes(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return batchEach(ctx, database, everyBlock(documents), func(batch *pgx.Batch, r blockRead, answer func(string, string)) {
 		key := r.document.key(r.block, 0)
@@ -716,7 +644,6 @@ func oracleBlockNodes(ctx context.Context, database *store.Store, documents []re
 	})
 }
 
-// writtenRecorded writes out the text a recorded read gave a key, or that it gave none.
 func writtenRecorded(body string, recorded bool) string {
 	if !recorded {
 		return "no text recorded"
@@ -748,8 +675,6 @@ func subjectRecordedBlockTexts(ctx context.Context, database *store.Store, docum
 	return answers, nil
 }
 
-// oracleRecordedBlockTexts is main's statement of respelledBlocks' read, sent once for each
-// version of each document with that version's keys, since it names no version in its answer.
 func oracleRecordedBlockTexts(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	answers := map[string]string{}
 	for _, d := range documents {
@@ -782,20 +707,14 @@ func oracleRecordedBlockTexts(ctx context.Context, database *store.Store, docume
 	return answers, nil
 }
 
-// prefixedProbes are the prefixes the prefix rows resolve at each version of the prefixed
-// document: the prefix two blocks share, each whole id, one of them written in capitals, and one
-// no block carries.
 var prefixedProbes = []string{"cafe0001", prefixedA, prefixedB, prefixedC, prefixedD, strings.ToUpper(prefixedA), "cafe0003"}
 
-// prefixedPin is one probe at one pinned version of the prefixed document.
 type prefixedPin struct {
 	document readDocument
 	version  int
 	prefix   string
 }
 
-// prefixedPins is every probe at every version of the prefixed document, and at the version past
-// its last.
 func prefixedPins(documents []readDocument) []prefixedPin {
 	var pins []prefixedPin
 	for _, d := range documents {
@@ -811,10 +730,8 @@ func prefixedPins(documents []readDocument) []prefixedPin {
 	return pins
 }
 
-// key names the pin in a row's answer.
 func (p prefixedPin) key() string { return p.document.key(p.prefix, p.version) }
 
-// writtenCandidate writes out a candidate whole.
 func writtenCandidate(candidate refs.Candidate) string {
 	written, err := json.Marshal(candidate)
 	if err != nil {
@@ -823,7 +740,6 @@ func writtenCandidate(candidate refs.Candidate) string {
 	return string(written)
 }
 
-// writtenCandidates writes out candidates whole, in order.
 func writtenCandidates(candidates []refs.Candidate) string {
 	written := make([]string, len(candidates))
 	for index, candidate := range candidates {
@@ -849,10 +765,6 @@ func subjectResolvePrefix(ctx context.Context, database *store.Store, documents 
 	})
 }
 
-// mainBlockCandidate is main's blockCandidate over a row of its prefix statements: a block of the
-// document the row's columns name, body its text. Its first line is main's firstLineOfPiece of
-// body, written out here: a block's text is a piece, so a U+FEFF it starts with is its first
-// character, and its line is cut to 160 runes, the bound of refs' firstLineRunes.
 func mainBlockCandidate(blockID, body string, id, issueKey *string, project string, session, slug, kind *string, primary *bool) refs.Candidate {
 	line := mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(body), 160, "…", historyOrigins)
 	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: line, FirstLinePiece: true}
@@ -868,8 +780,6 @@ func mainBlockCandidate(blockID, body string, id, issueKey *string, project stri
 	return candidate
 }
 
-// scanMainBlockCandidate scans a row of main's prefix statements, after the columns before, as a
-// candidate.
 func scanMainBlockCandidate(row pgx.Row, before ...any) (refs.Candidate, error) {
 	var blockID, body string
 	var id, issueKey, session, slug, kind *string
@@ -881,8 +791,6 @@ func scanMainBlockCandidate(row pgx.Row, before ...any) (refs.Candidate, error) 
 	return mainBlockCandidate(blockID, body, id, issueKey, project, session, slug, kind, primary), nil
 }
 
-// mainChoice is main's choosePrefixCandidate for a block's prefix over found, written out: the id
-// written exactly as the prefix wins, then the one candidate, else no match or every candidate.
 func mainChoice(prefix string, found []refs.Candidate) string {
 	for _, candidate := range found {
 		if candidate.ID == prefix {
@@ -898,8 +806,6 @@ func mainChoice(prefix string, found []refs.Candidate) string {
 	return "ambiguous: " + writtenCandidates(found)
 }
 
-// mainVisibleBlock is the visibility predicate main's prefix statements write for a reader, bound
-// at $4.
 var mainVisibleBlock = ` and ` + refs.VisibleKind(refs.BlockNodeKind, refstest.MainE4cb76f8PinnedBlockAddress, "$4")
 
 func oracleResolvePrefix(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
@@ -945,9 +851,6 @@ func subjectResolvePrefixes(ctx context.Context, database *store.Store, document
 	return answers, nil
 }
 
-// oracleResolvePrefixes is main's statement of blockShortIDCandidates for every pin at once, each
-// pin's candidates chosen among as main chooses, an ambiguous pin answering no candidate, as
-// ResolvePrefixes answers none.
 func oracleResolvePrefixes(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	pins := prefixedPins(documents)
 	if len(pins) == 0 {
@@ -985,12 +888,10 @@ func oracleResolvePrefixes(ctx context.Context, database *store.Store, documents
 	return answers, nil
 }
 
-// blockTarget is block of d as BlockTexts addresses it.
 func blockTarget(d readDocument, block string) refs.Target {
 	return refs.Target{Kind: refs.BlockNodeKind, ID: d.node(block)}
 }
 
-// writtenBlockText writes out what BlockTexts answers of one target.
 func writtenBlockText(body string, held bool, document refs.DocumentBlock) string {
 	if !held {
 		return "no text"
@@ -1045,7 +946,6 @@ func oracleBlockTexts(ctx context.Context, database *store.Store, documents []re
 	return answers, nil
 }
 
-// writtenContainer writes out a block's outermost container as OutermostContainers answers it.
 func writtenContainer(body string, held bool) string {
 	if !held {
 		return "no container"
@@ -1072,8 +972,6 @@ func subjectOutermostContainers(ctx context.Context, database *store.Store, docu
 	return answers, nil
 }
 
-// oracleOutermostContainers is main's OutermostContainers: its statement, and its Go, which
-// leaves out a container whose latest row recorded it deleted.
 func oracleOutermostContainers(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	answers := map[string]string{}
 	for _, d := range documents {
@@ -1108,7 +1006,6 @@ func oracleOutermostContainers(ctx context.Context, database *store.Store, docum
 	return answers, nil
 }
 
-// writtenContainerAt writes out what OutermostContainerAt answers.
 func writtenContainerAt(body string, held, stated bool) string {
 	return fmt.Sprintf("stated=%t %s", stated, writtenContainer(body, held))
 }
@@ -1120,9 +1017,6 @@ func subjectOutermostContainerAt(ctx context.Context, database *store.Store, doc
 	})
 }
 
-// oracleOutermostContainerAt is main's OutermostContainerAt: its statement, with main's kinds
-// bound, and its Go, which answers no container where the store states none or the walk reads no
-// text.
 func oracleOutermostContainerAt(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return batchEach(ctx, database, pinnedReads(documents), func(batch *pgx.Batch, r pinnedRead, answer func(string, string)) {
 		batch.Queue(refstest.MainE4cb76f8OutermostContainerAt, r.document.id, r.block, r.version,
@@ -1138,13 +1032,6 @@ func oracleOutermostContainerAt(ctx context.Context, database *store.Store, docu
 	})
 }
 
-// The prefixed document: four paragraphs whose block ids are short ids as text.IsIDPrefix reads
-// them, two of them sharing the prefix cafe0001, and cafe0002 both a whole id and a prefix of
-// cafe0002-aa, and a fifth, prefixedE, whose id is no short id. Its second version edits A and
-// deletes B, its third is one no block-aware build indexed, and its fourth restores B, deletes D
-// and adds prefixedE, whose text no version before it held: the pass over the third and fourth
-// versions records that text at the fourth (textSince), after a version no block-aware build
-// indexed, so the block is first seen there and no version says who made it.
 const (
 	prefixedSlug = "prefixed"
 	prefixedA    = "cafe0001-aa"
@@ -1154,22 +1041,15 @@ const (
 	prefixedE    = "epsilon"
 )
 
-// The respelled document: r1, whose first version another renderer spelled with an escaped stop,
-// which its second writes in this build's spelling, so KeepRespelled keeps it; and r2, which each
-// version rewords, one block with two texts at two versions.
 const (
 	respelledSlug = "respelled"
 	respelledOne  = "Respelled one\\."
 )
 
-// handCreated is when the hand-made documents were made; each version is dated an hour after the
-// one before it.
 var handCreated = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 
-// handParagraph is one paragraph of a hand-made version: its block id and its text.
 type handParagraph struct{ id, text string }
 
-// handParagraphs is a version of paragraphs, a blank line between each two, and its blocks.
 func handParagraphs(paragraphs ...handParagraph) (string, []spanBlock) {
 	var markdown strings.Builder
 	blocks := make([]spanBlock, len(paragraphs))
@@ -1184,13 +1064,8 @@ func handParagraphs(paragraphs ...handParagraph) (string, []spanBlock) {
 	return markdown.String(), blocks
 }
 
-// respelledProbe is the version of the respelled document KeepRespelled is read over: r1 in the
-// spelling its first version stored, which its candidate keeps, and r2 reworded again, which it
-// does not.
 var respelledProbe = []handParagraph{{"r1", respelledOne}, {"r2", "Second paragraph three."}}
 
-// writeHandDocuments writes the prefixed and the respelled documents into database through this
-// build's writer, each version a hand-made one (writeHandVersion).
 func writeHandDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	prefixed := blocktexttest.NewDocument(t, database, prefixedSlug, handCreated)
@@ -1213,7 +1088,6 @@ func writeHandDocuments(t *testing.T, database *store.Store) {
 	}
 }
 
-// handVersionAt is when version number of the hand-made document d was written.
 func handVersionAt(d *blocktexttest.Document, number int) time.Time {
 	created := handCreated
 	if d.Slug == respelledSlug {
@@ -1222,10 +1096,6 @@ func handVersionAt(d *blocktexttest.Document, number int) time.Time {
 	return created.Add(time.Duration(number) * time.Hour)
 }
 
-// writeHandVersion records version number of d, markdown with blocks, with no renderer stamp, as
-// another renderer version left it, and, where indexed, indexes it through refs.IndexBlocks and
-// appends what the index stated, all in one transaction and every id and time the same in every
-// run.
 func writeHandVersion(t *testing.T, database *store.Store, d *blocktexttest.Document, number int, markdown string, blocks []spanBlock, indexed bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -1242,7 +1112,6 @@ func writeHandVersion(t *testing.T, database *store.Store, d *blocktexttest.Docu
 	}
 }
 
-// queueHandVersion is writeHandVersion's writes in tx, answering their error.
 func queueHandVersion(ctx context.Context, tx pgx.Tx, d *blocktexttest.Document, number int, markdown string, blocks []spanBlock, indexed bool) error {
 	at := handVersionAt(d, number)
 	id := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("https://dispatch.example/block-history-reads/%s/%d", d.Slug, number)))
@@ -1272,12 +1141,6 @@ func queueHandVersion(ctx context.Context, tx pgx.Tx, d *blocktexttest.Document,
 	return nil
 }
 
-// keptRespelled is KeepRespelled over the respelled document's next version (respelledProbe),
-// planned and written through refs.IndexBlocks, which runs it, in a transaction it rolls back: the
-// texts the version records, which leave out each candidate KeepRespelled keeps, and the changed
-// version each block keeps, a kept one its stored version. It runs this build's writer on either
-// database: main's KeepRespelled is Go, and its read of the block history is RecordedBlockTexts'
-// row, held to main's statement.
 func keptRespelled(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	var respelled readDocument
 	for _, d := range documents {
@@ -1320,9 +1183,6 @@ func keptRespelled(ctx context.Context, database *store.Store, documents []readD
 	return answers, rows.Err()
 }
 
-// buildHistory writes, into database, the history both databases of the inventory hold, by the
-// same steps: the fixture, the hand-made documents, the history in main's shape, a later version
-// this build writes, and the part_of of every fixture block in the store.
 func buildHistory(t *testing.T, database *store.Store) *blocktexttest.Fixture {
 	t.Helper()
 	fixture := blocktexttest.History(t, database)
@@ -1336,11 +1196,6 @@ func buildHistory(t *testing.T, database *store.Store) *blocktexttest.Fixture {
 	return fixture
 }
 
-// placeBlocks states in the store, from version from of d on, the part_of of every block each
-// indexed version of d places, where the block index places it (refs.PlaceBlocks): an assertion
-// dated at the version where a block is first placed or placed elsewhere, after the retraction of
-// where it stood. The fixture appends nothing the index states, and OutermostContainerAt walks
-// these tuples.
 func placeBlocks(t *testing.T, database *store.Store, d *blocktexttest.Document, from int) {
 	t.Helper()
 	type farEnd struct{ kind, id string }
@@ -1391,9 +1246,6 @@ func placeBlocks(t *testing.T, database *store.Store, d *blocktexttest.Document,
 	}
 }
 
-// writeLaterEdit writes the later edit of the typed-blocks document of fixture, through this
-// build's writer, and places its blocks: the callout's last item reworded and the code block
-// deleted. After the contract migrations the write names neither dropped table, so it commits.
 func writeLaterEdit(t *testing.T, database *store.Store, fixture *blocktexttest.Fixture) {
 	t.Helper()
 	typed := fixture.Documents[2]
@@ -1408,9 +1260,6 @@ func writeLaterEdit(t *testing.T, database *store.Store, fixture *blocktexttest.
 	placeBlocks(t, database, typed, len(typed.Versions))
 }
 
-// loseAPastText deletes, from subject's spans, the row of one past version of one block whose
-// text is its own, which no row of its version is held in and which the block's next row does
-// not repeat, as a copy that lost it would leave it (-block-texts-lose-history).
 func loseAPastText(t *testing.T, subject *store.Store) {
 	t.Helper()
 	var artifact, block string

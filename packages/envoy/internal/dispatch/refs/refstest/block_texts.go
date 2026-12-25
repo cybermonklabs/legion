@@ -177,7 +177,6 @@ func RequireSpansConsistent(t testing.TB, db Database, hold Hold) {
 	}
 }
 
-// storage says how a row is stored: in its holder at its span, or as its own text.
 func storage(heldIn string, start, length int) string {
 	if heldIn == "" {
 		return "as its own text"
@@ -185,13 +184,11 @@ func storage(heldIn string, start, length int) string {
 	return fmt.Sprintf("in %s at %d+%d", heldIn, start, length)
 }
 
-// versionKey is one version of one document.
 type versionKey struct {
 	Artifact string
 	Version  int
 }
 
-// compareVersionKeys orders versions by document and then by number.
 func compareVersionKeys(a, b versionKey) int {
 	if byArtifact := strings.Compare(a.Artifact, b.Artifact); byArtifact != 0 {
 		return byArtifact
@@ -199,11 +196,6 @@ func compareVersionKeys(a, b versionKey) int {
 	return a.Version - b.Version
 }
 
-// spanRow is one row of document_block_spans as storedSpans reads it: its block, its own text
-// (text) or its holder and span, and the text it reads as (reads): its own, or the characters of
-// its holder's text it spans, as the contract view's substr reads them. reads is nil for a
-// deletion, and for a held row whose holder is absent, held or a deletion or whose span passes the
-// holder's end.
 type spanRow struct {
 	block         string
 	text          *string
@@ -212,8 +204,6 @@ type spanRow struct {
 	reads         *string
 }
 
-// storedSpans is every row of document_block_spans in tx, by document version, each with the text
-// it reads as, and a line for each held row that reads as none.
 func storedSpans(t testing.TB, tx pgx.Tx) (map[versionKey][]spanRow, []string) {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
@@ -241,7 +231,6 @@ func storedSpans(t testing.TB, tx pgx.Tx) (map[versionKey][]spanRow, []string) {
 		for index, row := range version {
 			byID[row.block] = index
 		}
-		// runeStarts is, by holder, the byte offset of each rune of its text, and its length last.
 		runeStarts := map[string][]int{}
 		for index := range version {
 			row := &version[index]
@@ -335,7 +324,6 @@ func RequireEverySpanReadsAsTheOldTable(t testing.TB, db Database) {
 	}
 }
 
-// quoted is text quoted, or "a deletion" for none.
 func quoted(text *string) string {
 	if text == nil {
 		return "a deletion"
@@ -374,7 +362,6 @@ func RequireEveryOldTextHasItsSpan(t testing.TB, db Database) {
 	}
 }
 
-// first is at most n of lines, and a line counting the rest where there are more.
 func first(lines []string, n int) []string {
 	if len(lines) <= n {
 		return lines

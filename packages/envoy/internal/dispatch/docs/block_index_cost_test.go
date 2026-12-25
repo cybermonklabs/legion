@@ -17,28 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockIndexBudgetOver is TestTheInRequestBlockIndexKeepsItsBudget's negative control: it holds
-// the measured cost to a bound of 10,000 blocks in place of deferBlockIndexBlocks, which the
-// in-request budget does not fit, so the test must fail, naming each path and the bound.
 var blockIndexBudgetOver = flag.Bool("block-index-budget-over", false,
 	"hold TestTheInRequestBlockIndexKeepsItsBudget to a bound of 10,000 blocks, which it must fail")
 
-// blockIndexBudgetSlow is TestTheInRequestBlockIndexKeepsItsBudget's other negative control: it
-// slows the rule's index by slowedBlockMicros a block, added to the span indexTimed times
-// (indexDelay), and the test must fail, naming each path and its ratio.
 var blockIndexBudgetSlow = flag.Bool("block-index-budget-slow", false,
 	"slow the rule's index in TestTheInRequestBlockIndexKeepsItsBudget by 500 µs a block, which it must fail")
 
-// slowedBlockMicros is the delay a block blockIndexBudgetSlow adds to the rule's index. It is
-// about what main's shape takes a block on the costliest path, a new version that rewrites every
-// item, 475 to 549 µs a block in a pod of two CPUs with no load, so the rule takes about twice
-// main's there and many times it on the other two paths. 46 µs a block, a tenth of it, would
-// leave the rewrite at about 1.16 times main's, inside the line.
 const slowedBlockMicros = 500
 
-// measuredBlockMicros is the in-request index's cost a block on a two-core pod that
-// deferBlockIndexBlocks was set from, and inRequestIndexBudget the budget it holds that index to
-// (reference_excerpts.go).
 const (
 	measuredBlockMicros  = 46
 	inRequestIndexBudget = 100 * time.Millisecond
@@ -105,8 +91,6 @@ func TestTheInRequestBlockIndexKeepsItsBudget(t *testing.T) {
 	created := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	for _, path := range []struct {
 		name string
-		// next writes, on document d through ctx, the version run r of the path indexes, and
-		// answers it.
 		next func(ctx context.Context, t *testing.T, d *blocktexttest.Document, r int) blocktexttest.Version
 	}{{
 		name: "a new version that changes one item",
@@ -130,7 +114,6 @@ func TestTheInRequestBlockIndexKeepsItsBudget(t *testing.T) {
 			if err := oweDocumentIndex(ctx, database.Pool, d.ID, refs.BlockIndexMarkingRule); err != nil {
 				t.Fatalf("owe %s a re-index of version %d: %v", d.Slug, version.Number, err)
 			}
-			// The last item respelled in place, so every block keeps its id and its offsets.
 			last := strings.LastIndex(version.Markdown, "- "+word+"\n")
 			version.Markdown = version.Markdown[:last] + "- " + strings.Replace(word, "z", "w", 1) + version.Markdown[last+len(word)+2:]
 			return version
@@ -144,10 +127,6 @@ func TestTheInRequestBlockIndexKeepsItsBudget(t *testing.T) {
 		}
 		versions := make([]blocktexttest.Version, len(shapes))
 		for r := range runs {
-			// The rule's turn is first on even runs and main's shape's on odd ones, both to write
-			// what the run indexes and then to index it, so the two indexes are timed back to back.
-			// Each index starts on a collected heap, so neither pays for collecting what the run's
-			// writes or the other index left.
 			order := []int{r % 2, (r + 1) % 2}
 			for _, index := range order {
 				versions[index] = path.next(shapes[index].ctx, t, documents[index], r)
@@ -174,7 +153,6 @@ func TestTheInRequestBlockIndexKeepsItsBudget(t *testing.T) {
 	}
 }
 
-// fasterHalfMean is the mean of the faster half of times, len(times)/2 of them.
 func fasterHalfMean(times []time.Duration) time.Duration {
 	sorted := slices.Sorted(slices.Values(times))
 	var sum time.Duration
@@ -184,8 +162,6 @@ func fasterHalfMean(times []time.Duration) time.Duration {
 	return sum / time.Duration(len(sorted)/2)
 }
 
-// costList is a bullet list of items items, each the paragraph word, but item changed (counted
-// from 1), which reads replacement where changed is not -1.
 func costList(items int, word string, changed int, replacement string) string {
 	var list strings.Builder
 	for item := 1; item <= items; item++ {
@@ -198,10 +174,6 @@ func costList(items int, word string, changed int, replacement string) string {
 	return list.String()
 }
 
-// indexTimed indexes version of d through ctx as a write indexes it in its own request, and
-// answers the time from the plan of its block index (planBlockIndex, refs.BlockIndexing) to its
-// commit, with what the index states appended under no event before the commit, plus the delay
-// ctx holds under indexDelay, if any.
 func indexTimed(ctx context.Context, t *testing.T, database *store.Store, d *blocktexttest.Document, version blocktexttest.Version) time.Duration {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -239,6 +211,4 @@ func indexTimed(ctx context.Context, t *testing.T, database *store.Store, d *blo
 	return took
 }
 
-// indexDelay is the key of the delay a context hands indexTimed to add to the span it times:
-// blockIndexBudgetSlow's, on the rule's context only.
 type indexDelay struct{}

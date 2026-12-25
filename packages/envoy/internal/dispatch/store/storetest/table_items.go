@@ -1,12 +1,5 @@
 package storetest
 
-// The inventories of the tables: each table and item whose size the tests measure, with the
-// fixture of production's shape that measures it (IssueTableItems), and each table that keeps its
-// rows by a rule, with the test that holds the rule and its restore (IssueTableCases). A measuring
-// test records each size through TableSizes and a rule test each case through RuleCases, and the
-// recorder fails the test, naming the table, for an entry it left out. So a table that drops out
-// of a test fails that test rather than leaving a hole in the measurements.
-
 import (
 	"context"
 	"slices"
@@ -106,7 +99,6 @@ func LogTableSize(t testing.TB, fixture, table, item string, rows, items, bytes 
 		fixture, table, rows, item, items, bytes, perItem(bytes, rows), perItem(bytes, items))
 }
 
-// perItem is bytes over items, rounded down, and 0 for no item.
 func perItem(bytes, items int64) int64 {
 	if items <= 0 {
 		return 0
@@ -126,16 +118,13 @@ func MeasureTable(t testing.TB, database *store.Store, table string) (rows, byte
 	return rows, bytes
 }
 
-// tableItem names an entry a recorder keeps: a table and an item of IssueTableItems within its
-// fixture, or a table and a case of IssueTableCases.
 type tableItem struct{ table, item string }
 
 // TableSizeRecorder records the sizes one measuring test logs on its fixture (TableSizes).
 type TableSizeRecorder struct {
-	t       testing.TB
-	fixture string
-	mu      sync.Mutex
-	// measured is the items each entry was measured over, by its table and item.
+	t        testing.TB
+	fixture  string
+	mu       sync.Mutex
 	measured map[tableItem]int64
 }
 
@@ -196,7 +185,6 @@ func (r *TableSizeRecorder) Measure(database *store.Store, table, item string, i
 	r.Record(table, item, rows, items, bytes)
 }
 
-// fixtureNames reports whether an entry of IssueTableItems names table by item on fixture.
 func fixtureNames(fixture, table, item string) bool {
 	return slices.ContainsFunc(IssueTableItems, func(entry TableItem) bool {
 		return entry.Table == table && entry.Item == item && entry.Fixture == fixture

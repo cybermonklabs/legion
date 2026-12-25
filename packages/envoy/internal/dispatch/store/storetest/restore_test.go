@@ -31,8 +31,6 @@ func TestARestoreKeepsEveryRowViewAndConstraint(t *testing.T) {
 
 	source := Open(t)
 
-	// Seed a document with block texts, spans (including a held span), and an owed row so the
-	// restore carries live rows across foreign keys, check constraints, triggers, and views.
 	var artifactID string
 	if err := source.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name, default_assignee) values ('RST', 'Restore', 'alice@d.example') returning key),

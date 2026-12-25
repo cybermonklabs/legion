@@ -279,20 +279,15 @@ func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name string
-		// change runs before the pass.
+		name            string
 		change          func(t *testing.T)
 		documents, rows int64
 		bytes           int64
-		// folds is how many times the unfoldable document's rows have been folded once the pass ends.
-		folds int
+		folds           int
 	}{
 		{name: "the first sweep", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
 		{name: "a second sweep, which skips the document through knownUnfoldable", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
 		{name: "after the document's rows change and fold", change: func(t *testing.T) {
-			// Every row written again, the first holding "x" too, as the writer of
-			// unfoldableHistory wrote it before the later rows, which lean on it: the fold then
-			// parks none of them.
 			base := crdt.New(crdt.WithClientID(7))
 			text := base.GetText("t")
 			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
@@ -337,7 +332,6 @@ func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 	}
 }
 
-// documentRowsAndBytes is how many doc_updates rows the document holds and their bytes.
 func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string) (rows, bytes int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -348,8 +342,6 @@ func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string
 	return rows, bytes
 }
 
-// unfoldableLines is each line the sweep logged of the documents whose rows do not fold, in order,
-// as its attributes.
 func unfoldableLines(logs *logtest.Recorder) []map[string]int64 {
 	var lines []map[string]int64
 	for _, record := range logs.Records() {
