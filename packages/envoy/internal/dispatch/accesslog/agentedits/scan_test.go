@@ -18,12 +18,13 @@ import (
 // README names, and cut there before it was written, since this repository is public.
 //
 // Each row below holds the scanner to one shape a line takes: an edit of the id route, an edit of
-// the issue slug route, an edit whose status is not 200, a `POST` of a route that is no edit
-// route, a write that is no edit at all, a line whose `user_agent` the log quoted, and a line of
-// another message. Each asserts the whole value the scanner answers, so a field it kept that it
-// should not have fails the row; and every cut field's value carries the word `placeholder`, so a
-// row also fails where a value of `caller`, `credential`, `host`, `address`, `peer` or
-// `user_agent` reaches what the scanner keeps.
+// the issue slug route, the same with no path, as the production file's cut leaves a slug route's
+// line, an edit whose status is not 200, a `POST` of a route that is no edit route, a write that
+// is no edit at all, a line whose `user_agent` the log quoted, and a line of another message.
+// Each asserts the whole value the scanner answers, so a field it kept that it should not have
+// fails the row; and every cut field's value carries the word `placeholder`, so a row also fails
+// where a value of `caller`, `credential`, `host`, `address`, `peer` or `user_agent` reaches what
+// the scanner keeps.
 //
 // This test imports the scanner directly. job.sh therefore runs it in its own package,
 // rather than copying it into a comparison checkout without the scanner.
@@ -52,6 +53,13 @@ func TestAgentEditShareReadsTheAccessLogLines(t *testing.T) {
 				At: at(t, "2026-11-30T15:41:29.165Z"), Message: accesslog.Message, Method: "POST",
 				Route: slugRoute, Path: "/api/v1/issues/ISSUE-1/artifacts/a-document/edits",
 				CallerKind: accesslog.KindSession, Status: 200, ElapsedMS: 145,
+			},
+		},
+		{
+			fixture: "edit-slug-route-no-path.txt",
+			want: agentedits.Line{
+				At: at(t, "2026-11-30T15:41:29.165Z"), Message: accesslog.Message, Method: "POST",
+				Route: slugRoute, CallerKind: accesslog.KindSession, Status: 200, ElapsedMS: 145,
 			},
 		},
 		{

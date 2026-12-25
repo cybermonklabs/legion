@@ -74,7 +74,7 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 				t.Logf("the edit replacing %q in the %s document answered %d", find, name, status)
 			}
 		}
-		edit(document.marker, first)
+		edit(editCostEditedText(document.marker), first)
 		reader := holdEditCostRoom(t, server.URL, id)
 		edit(first, second)
 		reader.Close()

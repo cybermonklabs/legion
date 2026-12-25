@@ -94,37 +94,37 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	to := from.Add(hours * time.Hour)
 
 	// The shapes the fixture's documents are built from, each with the block a later change
-	// rewrites last. `flagged` holds a code block whose language "~`" does not read back:
-	// the live tree and its markdown are both flagged at the narrowed flag. `added` holds
-	// the language " ~note", whose leading space the parse trims, so the markdown is flagged
-	// where the live tree is not. `front` holds a front-matter node that is not first and
-	// `firstFront` a first one the parser does not read whole. Neither parses back as front
-	// matter: the live tree is flagged and the markdown is not. `refused` holds an inline `<!--`, whose
-	// render pmdoc refuses to parse at all, and `spanHTML` a code span across lines beside an
-	// inline html node that is one complete tag, whose render the parse reads back flagged by
-	// neither writer.
-	flagged := func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostCodeBlock("~`", "x := 1"), block)
+	// rewrites last and the document's marker in each flagged block. `flagged` holds a code
+	// block whose language "~`" does not read back: the live tree and its markdown are both
+	// flagged at the narrowed flag. `added` holds the language " ~note", whose leading space
+	// the parse trims, so the markdown is flagged where the live tree is not. `front` holds a
+	// front-matter node that is not first and `firstFront` a first one the parser does not
+	// read whole. Neither parses back as front matter: the live tree is flagged and the
+	// markdown is not. `refused` holds an inline `<!--`, whose render pmdoc refuses to parse at
+	// all, and `spanHTML` a code span across lines beside an inline html node that is one
+	// complete tag, whose render the parse reads back flagged by neither writer.
+	flagged := func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostCodeBlock("~`", marker), block)
 	}
-	plain := func(block *pmdoc.Node) *pmdoc.Node {
+	plain := func(_ string, block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("A document of plain text.")), block)
 	}
-	added := func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostCodeBlock(" ~note", "x := 1"), block)
+	added := func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostCodeBlock(" ~note", marker), block)
 	}
-	front := func(block *pmdoc.Node) *pmdoc.Node {
+	front := func(marker string, block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("Intro.")),
-			editCostFrontmatter("---\n~~~\n---"), block)
+			editCostFrontmatter("---\n~~~\n"+marker+"\n---"), block)
 	}
-	firstFront := func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostFrontmatter("---\nx"), block)
+	firstFront := func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostFrontmatter("---\n"+marker), block)
 	}
-	refused := func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostParagraph(editCostHTML("<!--")), block)
+	refused := func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostParagraph(editCostHTML("<!--"), editCostText(" "+marker)), block)
 	}
-	spanHTML := func(block *pmdoc.Node) *pmdoc.Node {
+	spanHTML := func(marker string, block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(
-			editCostParagraph(editCostText("a\n~~~\nb", pmdoc.Mark{Type: "inlineCode"})),
+			editCostParagraph(editCostText("a\n~~~\n"+marker, pmdoc.Mark{Type: "inlineCode"})),
 			editCostParagraph(editCostHTML("<span>")), block)
 	}
 
@@ -137,11 +137,11 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	var order []string
 	documents := map[string]editCostDocument{}
 	rooms := map[string]*storedRoom{}
-	seed := func(slug string, compacted bool, shape func(*pmdoc.Node) *pmdoc.Node) {
+	seed := func(slug string, compacted bool, shape func(string, *pmdoc.Node) *pmdoc.Node) {
 		t.Helper()
 		marker := editCostDiagnosticMarker(slug)
 		document := editCostDocument{
-			slug: slug, name: slug + ".md", marker: marker, tree: shape(editCostEdited(marker)),
+			slug: slug, name: slug + ".md", marker: marker, tree: shape(marker, editCostEdited(marker)),
 			compacted: compacted, versionAgo: versionAgo,
 		}
 		id, room := seedEditCostDocument(t, ctx, database, document)
@@ -151,10 +151,10 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	}
 	// change writes shape into the document's room and stores the update a room's flush writes
 	// at storedAt, with the version a settlement writes for it where versioned says so.
-	change := func(slug string, shape func(*pmdoc.Node) *pmdoc.Node, storedAt time.Time, versioned bool) {
+	change := func(slug string, shape func(string, *pmdoc.Node) *pmdoc.Node, storedAt time.Time, versioned bool) {
 		t.Helper()
 		document := documents[slug]
-		tree := shape(editCostChanged(document.marker))
+		tree := shape(document.marker, editCostChanged(document.marker))
 		rooms[slug].commit(t, ctx, database, document.id, tree, storedAt)
 		if versioned {
 			appendEditCostVersion(t, ctx, database, document.id, tree,
@@ -204,7 +204,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// whose markdown the parse refuses, and two more for the writers that flag them.
 	for _, row := range []struct {
 		slug      string
-		shape     func(*pmdoc.Node) *pmdoc.Node
+		shape     func(string, *pmdoc.Node) *pmdoc.Node
 		versioned bool
 	}{
 		{"exact-agree-flagged", flagged, true},
@@ -256,8 +256,17 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	//   - `html-block-start` holds an inline html `<pre>` tag alone in its paragraph, which
 	//     the renderer writes at the start of a line: a block of HTML of kind 1, which no
 	//     blank line ends, so the block reads back by itself and still takes the block after
-	//     it.
-	folded := func(block *pmdoc.Node) *pmdoc.Node {
+	//     it;
+	//   - `markdown-only-html-block-start` is read only as markdown the round-trip class flags
+	//     for its code block's language "~`", after a paragraph holding the inline html `<pre>`
+	//     mid-line, which the parse keeps as inline html, a start of kind 1: the code block's
+	//     fence takes in every line after it, so the paragraph stands before it;
+	//   - `current-no-state` holds a version and no stored update, so its request reads the
+	//     version's plain markdown and its document has no state today, and
+	//     `current-refused-plain` is plain at every state its request could have read, beside
+	//     an update no fold can apply stored past the margin, so the fold of its state today
+	//     is refused: the current trees' high share counts each as flagged.
+	folded := func(_ string, block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("Two spellings of one label.")),
 			editCostFootnoteDefinition("note", "The first."),
 			editCostFootnoteDefinition("Note", "The second."), block)
@@ -266,14 +275,19 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	seed("folded-markdown", true, folded)
 	seed("markdown-only-added", true, added)
 	seed("markdown-only-span-html", true, spanHTML)
-	seed("html-block-start", false, func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostParagraph(editCostHTML("<pre>")),
+	seed("markdown-only-html-block-start", true, func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(
+			editCostParagraph(editCostText("Before "), editCostHTML("<pre>"), editCostText("x"), editCostHTML("</pre>"), editCostText(" after.")),
+			editCostCodeBlock("~`", marker), block)
+	})
+	seed("html-block-start", false, func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostParagraph(editCostHTML("<pre>"), editCostText(" "+marker)),
 			editCostParagraph(editCostText("A paragraph the block of HTML would take.")), block)
 	})
-	seed("code-language-reads-back", false, func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostCodeBlock("~note", "x := 1"), block)
+	seed("code-language-reads-back", false, func(marker string, block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostCodeBlock("~note", marker), block)
 	})
-	for _, slug := range []string{"folded-markdown", "markdown-only-added", "markdown-only-span-html"} {
+	for _, slug := range []string{"folded-markdown", "markdown-only-added", "markdown-only-span-html", "markdown-only-html-block-start"} {
 		storeUpdatesBeyondTheMargin(t, ctx, database, documents[slug].id, beyondTheMargin())
 	}
 	seed("current-trees-flagged", false, plain)
@@ -282,6 +296,15 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		slug: "folded-no-state", name: "folded-no-state.md", marker: editCostDiagnosticMarker("folded-no-state"),
 		id: seedEditCostArtifact(t, ctx, database, "folded-no-state", "folded-no-state.md"),
 	}
+	noState := editCostDocument{
+		slug: "current-no-state", name: "current-no-state.md", marker: editCostDiagnosticMarker("current-no-state"),
+		id: seedEditCostArtifact(t, ctx, database, "current-no-state", "current-no-state.md"),
+	}
+	appendEditCostVersion(t, ctx, database, noState.id, plain(noState.marker, editCostEdited(noState.marker)), 1,
+		time.Now().UTC().Add(-versionAgo), false)
+	documents[noState.slug] = noState
+	seed("current-refused-plain", false, plain)
+	storeUnreadableUpdate(t, ctx, database, documents["current-refused-plain"].id, beyondTheMargin())
 
 	code, out := runAgentEditShare(t, env, strings.Join(lines, "\n")+"\n",
 		"--from", from.Format(time.RFC3339), "--hours", fmt.Sprint(hours))
@@ -304,8 +327,9 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: edit lines in_window=17 outside_window=0 other_routes=0",
 		"agent-edit-share: route /api/v1/artifacts/{id}/edits lines=17",
 		"agent-edit-share: status 200 lines=17",
+		"agent-edit-share: unknown outcome lines=0",
 		"agent-edit-share: agent edits=17 flagged=9 not_flagged=3 uncertain=5",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 reference=0",
 		// 9 of 17 flagged, and 14 of 17 flagged or uncertain.
 		"agent-edit-share: share low=0.53 high=0.82",
 		"agent-edit-share: cause \"verbatim text\" flagged=9",
@@ -337,13 +361,14 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// refused comment and code span beside standalone HTML stay flagged; " ~note" stays
 	// unmarked on the live tree. The five flagged markdown states now agree with the exact
 	// class. The dangerous cell still leaves the four clean markdown requests uncertain,
-	// and the unreadable-in-range request stays uncertain.
+	// and the unreadable-in-range request stays uncertain. The two documents whose state today
+	// the fold refuses carry the current trees' high share to 11 of 17.
 	//
 	// The folded-label bracket cannot decide a flagged markdown state from its misread
 	// parse: those five requests and the refused-markdown request enter its high share.
 	for _, want := range []string{
 		"agent-edit-share: narrowed agent edits=17 flagged=9 not_flagged=3 uncertain=5",
-		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: narrowed share low=0.53 high=0.82",
 		"agent-edit-share: narrowed flagged documents low=9 high=14",
 		"agent-edit-share: narrowed states exact=26 exact_flagged=17 markdown=8 markdown_flagged=5 unread=2",
@@ -354,7 +379,8 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=0 kind_2=4 kind_3=0 kind_5=0 sum=4 kind_4=0",
 		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=6 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=3",
 		"agent-edit-share: narrowed exact_class no_markdown=1 refused=2 dangerous=6",
-		"agent-edit-share: narrowed current trees documents=17 flagged=9 not_flagged=6 no_state=0 refused=2 flagged_edits=9 share=0.53",
+		"agent-edit-share: narrowed current trees documents=17 flagged=9 not_flagged=6 no_state=0 refused=2 flagged_edits=9 unknown_edits=2 share low=0.53 high=0.65",
+		"agent-edit-share: narrowed current trees unknown route /api/v1/artifacts/{id}/edits edits=2",
 		"agent-edit-share: folded labels requests low=0 high=6 share low=0.00 high=0.35",
 		"agent-edit-share: folded labels documents low=0 high=6",
 		"agent-edit-share: folded labels undecided markdown_changed=5 no_state=0 refused=1",
@@ -445,7 +471,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	run("a day whose table holds no disagreeing cell",
 		append(plainEdits(), line("compacted-plain"), line("exact-agree-flagged")), 0,
 		"agent-edit-share: agent edits=11 flagged=1 not_flagged=10 uncertain=0",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: share low=0.09 high=0.09",
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
 		// The code language does not read back, so its request stays flagged at the narrowed
@@ -456,12 +482,12 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: verdict pass")
 
 	// The dangerous cell alone: one exactly classed state is flagged and its markdown is not,
-	// so a markdown class of not flagged counts as flagged for the high share. The same day is
-	// inconclusive.
+	// so a markdown class of not flagged counts as flagged for the high share. The same day
+	// fails, though its low share and its share by current trees are at most 10%.
 	run("a day whose table holds a state its exact class flags and its markdown does not",
-		append(plainEdits(), line("compacted-plain"), line("exact-disagree-flagged")), 3,
+		append(plainEdits(), line("compacted-plain"), line("exact-disagree-flagged")), 1,
 		"agent-edit-share: agent edits=11 flagged=1 not_flagged=9 uncertain=1",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: share low=0.09 high=0.18",
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=2 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
 		// The same cell at the narrowed flag: the later front-matter node is flagged there and
@@ -471,14 +497,15 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: narrowed share low=0.09 high=0.18",
 		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=2 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=2",
-		"agent-edit-share: verdict inconclusive")
+		"agent-edit-share: narrowed current trees documents=3 flagged=1 not_flagged=2 no_state=0 refused=0 flagged_edits=1 unknown_edits=0 share low=0.09 high=0.09",
+		"agent-edit-share: verdict fail")
 
 	// The other disagreeing cell moves nothing: a state its exact class does not flag whose
 	// markdown does is posted and changes no class, so the same day passes again.
 	run("a day whose table holds a state its markdown flags and its exact class does not",
 		append(plainEdits(), line("compacted-plain"), line("exact-agree-flagged"), line("exact-disagree-plain")), 0,
 		"agent-edit-share: agent edits=12 flagged=1 not_flagged=11 uncertain=0",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: share low=0.08 high=0.08",
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=18",
 		// The other direction at the narrowed flag, where the round-trip class flags the
@@ -493,9 +520,9 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// the document holding an update no fold can apply inside the request's range is uncertain
 	// on a day whose table holds no disagreeing cell.
 	run("a day holding a state with no stored markdown at its cursor",
-		append(plainEdits(), line("unreadable-in-range"), line("exact-agree-flagged")), 3,
+		append(plainEdits(), line("unreadable-in-range"), line("exact-agree-flagged")), 1,
 		"agent-edit-share: agent edits=11 flagged=1 not_flagged=9 uncertain=1",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: share low=0.09 high=0.18",
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
 		// The narrowed flag answers it the same way: the state no reading classes leaves the
@@ -503,7 +530,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: narrowed agent edits=11 flagged=1 not_flagged=9 uncertain=1",
 		"agent-edit-share: narrowed share low=0.09 high=0.18",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=0",
-		"agent-edit-share: verdict inconclusive")
+		"agent-edit-share: verdict fail")
 
 	// A writer-rule flag alone must not fail the real command entrypoint.
 	run("a code language whose rendering reads back",
@@ -561,7 +588,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	run("a day holding a markdown state whose re-rendered parse changes only an unmarked block",
 		append(plainEdits(), line("markdown-only-span-html")), 0,
 		"agent-edit-share: narrowed agent edits=10 flagged=0 not_flagged=9 uncertain=1",
-		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 reference=0",
 		"agent-edit-share: narrowed share low=0.00 high=0.10",
 		// The nine plain edits are of one document, whose two states the fold reads.
 		"agent-edit-share: narrowed states exact=2 exact_flagged=0 markdown=1 markdown_flagged=0 unread=0",
@@ -570,15 +597,33 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 
 	// The share by the documents' current stored trees carries the verdict on its own: one of
 	// the nine edits is of a document plain at every state its request could have read and
-	// flagged today. Its current-tree share exceeds 10% despite a zero high share, so the day fails.
+	// flagged today. Its current-tree share exceeds 10% despite a zero high share, so the day
+	// fails.
 	run("a day whose current trees' share per edit passes 10% and whose high share does not",
 		append(plainEdits()[:8], line("current-trees-flagged")), 1,
 		"agent-edit-share: agent edits=9 flagged=0 not_flagged=9 uncertain=0",
 		"agent-edit-share: share low=0.00 high=0.00",
 		"agent-edit-share: current trees documents=2 flagged=1 not_flagged=1 no_state=0 refused=0 flagged_edits=1 share=0.11",
 		"agent-edit-share: narrowed share low=0.00 high=0.00",
-		"agent-edit-share: narrowed current trees documents=2 flagged=1 not_flagged=1 no_state=0 refused=0 flagged_edits=1 share=0.11",
+		"agent-edit-share: narrowed current trees documents=2 flagged=1 not_flagged=1 no_state=0 refused=0 flagged_edits=1 unknown_edits=0 share low=0.11 high=0.11",
 		"agent-edit-share: verdict fail")
+
+	// A request whose document's state today is unknown counts as flagged in the high share by
+	// current trees, whatever its request read: one of nine edits is of a document holding no
+	// stored update, and one of a document whose state today the fold refuses. Each request
+	// read plain states alone, so the day fails on that share alone.
+	for _, row := range []struct{ slug, current string }{
+		{"current-no-state", "no_state=1 refused=0"},
+		{"current-refused-plain", "no_state=0 refused=1"},
+	} {
+		run("a day one of whose nine edits is of a document whose state today is unknown: "+row.slug,
+			append(plainEdits()[:8], line(row.slug)), 1,
+			"agent-edit-share: narrowed agent edits=9 flagged=0 not_flagged=9 uncertain=0",
+			"agent-edit-share: narrowed share low=0.00 high=0.00",
+			"agent-edit-share: narrowed current trees documents=2 flagged=0 not_flagged=1 "+row.current+" flagged_edits=0 unknown_edits=1 share low=0.00 high=0.11",
+			"agent-edit-share: narrowed current trees unknown route /api/v1/artifacts/{id}/edits edits=1",
+			"agent-edit-share: verdict fail")
+	}
 
 	// A flagged state holding a block of HTML that outlives a blank line: the `<pre>` tag the
 	// renderer writes at the start of its paragraph's line opens a block of kind 1, which runs
@@ -588,10 +633,19 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	run("a day holding a flagged state whose inline html opens a block of HTML outliving a blank line",
 		append(plainEdits(), line("html-block-start")), 0,
 		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=1 kind_2=0 kind_3=0 kind_5=0 sum=1 kind_4=0")
+
+	// The same count of a flagged state read only as its stored version's markdown: the
+	// round-trip class flags it for its code block's language, and its paragraph's inline html
+	// `<pre>`, which stands mid-line, is a start of kind 1.
+	run("a day holding a flagged state read only as markdown whose inline html holds a start of a block of HTML",
+		append(plainEdits(), line("markdown-only-html-block-start")), 0,
+		"agent-edit-share: narrowed agent edits=10 flagged=1 not_flagged=9 uncertain=0",
+		"agent-edit-share: narrowed states exact=2 exact_flagged=0 markdown=1 markdown_flagged=1 unread=0",
+		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=1 kind_2=0 kind_3=0 kind_5=0 sum=1 kind_4=0")
 }
 
-// editCostDiagnosticMarker is the word the last block of the diagnostic fixture's document named
-// slug carries, which no line of the output may hold.
+// editCostDiagnosticMarker is the word the last block and each flagged block of the diagnostic
+// fixture's document named slug carry, which no line of the output may hold.
 func editCostDiagnosticMarker(slug string) string {
 	return "EDITCOSTDIAG" + strings.ToUpper(strings.ReplaceAll(slug, "-", ""))
 }

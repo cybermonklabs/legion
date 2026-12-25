@@ -99,11 +99,19 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 // verbatim text, classified by agentEditNarrowedFlag. Writer-rule counts remain diagnostic.
 //
 // It reads DATABASE_URL and the access log's lines on stdin, one line per entry, and writes
-// nothing. Of each line it keeps what the measurement counts and no caller (agentedits), and of
-// each edit line in the window it reads the states its request could have seen - every stored
-// state between the last version dated before the span and the newest update stored after it
+// nothing. Of each line it keeps what the measurement counts and no caller (agentedits). An agent
+// edit is an edit line of the window answered 200; an edit line answered a server error or 499,
+// whose outcome no stored row proves, is posted apart by its status and stands in no share. Of
+// each agent edit it reads the states its request could have seen - every stored state between
+// the last version dated before the span and the newest update stored after it
 // (docs.TreesAtVersions) - and flags each with the layout's own function. It prints counts,
 // shares and a verdict, and never a document's text, a path, an id or a caller.
+//
+// It holds a connection only across reads that follow one another with nothing computed between
+// them, and closes it before it computes on what they read, so it holds one at a time and none
+// idle: the read login allows two connections and ends a session idle past its
+// idle_session_timeout, which the classification of one document can outlast. Each connection
+// parses DATABASE_URL afresh, so it reads a password file refreshed during the run.
 //
 // After every line above it it prints the diagnostic (agentEditDiagnostic): what the stored
 // version markdown and the documents' current states say of the states the fold cannot read,
@@ -119,10 +127,11 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 // `gcloud` and the command that reads the lines bound the range once. `--tally` reads the
 // `dispatch: agent edit` lines instead and prints their paths and whole-render causes.
 //
-// Exit 0 means the narrowed high share and current-tree share are both at most 10%.
-// Exit 1 means the narrowed low share or current-tree share is above 10%: either proves the
-// bound was exceeded. Exit 3 means the bracket straddles the bound or a write line exceeded
-// the server's keyed-write duration bound. Exit 2 means the command could not run.
+// Exit 0 means the narrowed high share and the high share by the documents' current stored trees
+// are both at most 10%, and exit 1 that either is above it; a request whose document's current
+// tree is unknown counts as flagged in that second share. Exit 3 means a write line exceeded the
+// server's keyed-write duration bound, which makes the day inconclusive. Exit 2 means the command
+// could not run.
 func agentEditShare(ctx context.Context, args []string, databaseURL string, in io.Reader, out io.Writer) int {
 	flags := flag.NewFlagSet(agentEditShareLabel, flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -159,14 +168,7 @@ func agentEditShare(ctx context.Context, args []string, databaseURL string, in i
 	if err := agentedits.Read(in, measured.take); err != nil {
 		return agentEditRefuse(out, err.Error())
 	}
-	// One connection, no pool: the read login's limit is two, and every statement reads one
-	// document's rows for one range (pgx.Connect).
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return agentEditRefuse(out, fmt.Sprintf("open the database: %v", err))
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	if err := measured.classify(ctx, conn); err != nil {
+	if err := measured.classify(ctx, databaseURL); err != nil {
 		return agentEditRefuse(out, err.Error())
 	}
 	return measured.report(out)
@@ -234,9 +236,6 @@ const (
 	// agentEditCallerKind is a caller kind other than `session`: a person's call, a personal
 	// token's and the shared token's may not be an agent's edit.
 	agentEditCallerKind
-	// agentEditNon200 is a line whose status is a server error or 499: a commit error leaves the
-	// outcome unknown, and a committed edit can write no version.
-	agentEditNon200
 	// agentEditReference is a slug route's request, whose document is unknown whatever it
 	// resolves to today: a rename changes a filename and keeps the slug.
 	agentEditReference
@@ -245,7 +244,7 @@ const (
 
 // agentEditReasonNames name the reasons on the output's `uncertain` line, in their own order.
 var agentEditReasonNames = [agentEditReasons]string{
-	"states_differ", "unknown_state", "no_state", "caller_kind", "non_200", "reference",
+	"states_differ", "unknown_state", "no_state", "caller_kind", "reference",
 }
 
 // agentEditRequest is one agent edit of the window: the line's facts the measurement keeps, and
@@ -255,7 +254,7 @@ type agentEditRequest struct {
 	document string
 	// start and end are the request's span, each end widened by agentEditClockSkew.
 	start, end time.Time
-	status     int
+	route      string
 	callerKind string
 	// reasons are why the request's class is unknown; a request with none is flagged or not.
 	reasons [agentEditReasons]bool
@@ -351,15 +350,22 @@ func (m *agentEditMeasurement) take(line agentedits.Line) {
 	}
 	m.requests = append(m.requests, agentEditRequest{
 		document: agentEditDocument(line), start: start, end: end,
-		status: line.Status, callerKind: line.CallerKind,
+		route: line.Route, callerKind: line.CallerKind,
 	})
 }
 
-// agentEditStatus reports whether an edit line of that status is an agent edit: a success, and a
-// server error or a client that closed, whose outcome no stored row proves or disproves. Any
-// other status is a refusal, whose transaction rolled back.
+// agentEditStatus reports whether an edit line of that status is an agent edit: a success. A
+// server error or a client that closed leaves the outcome unknown (agentEditUnknownOutcome), and
+// any other status is a refusal, whose transaction rolled back.
 func agentEditStatus(status int) bool {
-	return status == http.StatusOK || status >= http.StatusInternalServerError || status == accesslog.StatusClientClosed
+	return status == http.StatusOK
+}
+
+// agentEditUnknownOutcome reports whether no stored row proves or disproves the edit of an edit
+// line of that status: a commit error answers a server error, and a committed edit can write no
+// version.
+func agentEditUnknownOutcome(status int) bool {
+	return status >= http.StatusInternalServerError || status == accesslog.StatusClientClosed
 }
 
 // agentEditDocument is the document an id route's path names, and the empty string for a slug
@@ -376,24 +382,41 @@ func agentEditDocument(line agentedits.Line) string {
 	return id.String()
 }
 
-// agentEditDB is what a run reads the documents through: one connection, which both the history
-// reads and docs.TreesAtVersions take.
+// agentEditDB is what one group of a document's reads takes: a connection of its own
+// (readAgentEdit).
 type agentEditDB interface {
 	docs.StoredOrderDB
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// agentEditConnect opens each connection of a run; a test wraps it to count them.
+var agentEditConnect = pgx.Connect
+
+// agentEditBetweenReads runs after each group of a document's reads, once its connection is
+// closed and before the command computes on what it read: a no-op, where a test pauses.
+var agentEditBetweenReads = func() {}
+
+// readAgentEdit runs read on a connection of its own, closed before it returns.
+func readAgentEdit[T any](ctx context.Context, databaseURL string, read func(db agentEditDB) (T, error)) (T, error) {
+	conn, err := agentEditConnect(ctx, databaseURL)
+	if err != nil {
+		var none T
+		return none, fmt.Errorf("open the database: %w", err)
+	}
+	answer, err := read(conn)
+	_ = conn.Close(ctx)
+	agentEditBetweenReads()
+	return answer, err
+}
+
 // classify reads the states of every request's document and flags each request by them. A
 // request of a slug route, and one whose path names no document, is read from the line alone.
-func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) error {
+func (m *agentEditMeasurement) classify(ctx context.Context, databaseURL string) error {
 	ofDocument := make(map[string][]int)
 	for at := range m.requests {
 		request := &m.requests[at]
 		if request.callerKind != accesslog.KindSession {
 			request.reasons[agentEditCallerKind] = true
-		}
-		if request.status != http.StatusOK {
-			request.reasons[agentEditNon200] = true
 		}
 		if request.document == "" {
 			request.reasons[agentEditReference] = true
@@ -404,14 +427,15 @@ func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) err
 		if request.document == "" {
 			// A request whose path names no document has no state the command can read, as
 			// a document the store holds no state of has none, so no reading of it can
-			// prove its labels unfolded (readNarrowed).
+			// prove its labels unfolded (readNarrowed), and its current tree is unknown.
 			request.narrowed.undecided, request.narrowed.reason = true, agentEditFoldNoState
+			request.narrowed.currentUnknown = true
 			continue
 		}
 		ofDocument[request.document] = append(ofDocument[request.document], at)
 	}
 	for _, document := range slices.Sorted(maps.Keys(ofDocument)) {
-		if err := m.classifyDocument(ctx, db, document, ofDocument[document]); err != nil {
+		if err := m.classifyDocument(ctx, databaseURL, document, ofDocument[document]); err != nil {
 			return err
 		}
 	}
@@ -431,40 +455,41 @@ func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) err
 
 // classifyDocument reads one document's states once for every request of it: the history bounds
 // each request's cursors, and the fold of all of them together answers each state's tree.
-func (m *agentEditMeasurement) classifyDocument(ctx context.Context, db agentEditDB, document string, requests []int) error {
-	history, err := readAgentEditHistory(ctx, db, document)
+func (m *agentEditMeasurement) classifyDocument(ctx context.Context, databaseURL, document string, requests []int) error {
+	var history agentEditHistory
+	cursors := make([][]int64, len(requests))
+	read, err := readAgentEdit(ctx, databaseURL, func(db agentEditDB) ([]docs.StoredTree, error) {
+		var err error
+		if history, err = readAgentEditHistory(ctx, db, document); err != nil {
+			return nil, err
+		}
+		asked := make(map[int64]bool)
+		for index, at := range requests {
+			cursors[index] = history.cursors(m.requests[at])
+			for _, cursor := range cursors[index] {
+				asked[cursor] = true
+			}
+		}
+		return docs.TreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
+	})
 	if err != nil {
 		return err
 	}
-	asked := make(map[int64]bool)
-	cursors := make([][]int64, len(requests))
-	for index, at := range requests {
-		cursors[index] = history.cursors(m.requests[at])
-		for _, cursor := range cursors[index] {
-			asked[cursor] = true
-		}
-	}
-	states := make(map[int64]agentEditState, len(asked))
-	narrowed := make(map[int64]agentEditNarrowedState, len(asked))
-	if len(asked) > 0 {
-		read, err := docs.TreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
-		if err != nil {
-			return err
-		}
-		for _, state := range read {
-			flag := agentEditFlag(state)
-			states[state.Cursor] = flag
-			m.diagnostic.takeFlagged(flag, state.Tree)
-			narrowedFlag := agentEditNarrowedFlag(state)
-			narrowed[state.Cursor] = narrowedFlag
-			m.narrowed.take(narrowedFlag)
-		}
+	states := make(map[int64]agentEditState, len(read))
+	narrowed := make(map[int64]agentEditNarrowedState, len(read))
+	for _, state := range read {
+		flag := agentEditFlag(state)
+		states[state.Cursor] = flag
+		m.diagnostic.takeFlagged(flag, state.Tree)
+		narrowedFlag := agentEditNarrowedFlag(state)
+		narrowed[state.Cursor] = narrowedFlag
+		m.narrowed.take(narrowedFlag)
 	}
 	for index, at := range requests {
 		m.requests[at].read(cursors[index], states)
 		m.requests[at].readNarrowed(cursors[index], narrowed)
 	}
-	return m.diagnose(ctx, db, document, history, requests, cursors, states, narrowed)
+	return m.diagnose(ctx, databaseURL, document, history, requests, cursors, states, narrowed)
 }
 
 // agentEditDiagnosed is one request the diagnostic reads: the two states it reads of it, and
@@ -483,12 +508,12 @@ type agentEditDiagnosed struct {
 // alone leaves unknown, and the two states of every request the fold classes exactly as two
 // rows of the table. It reads the stored version markdown at those states' cursors, and the
 // document's current stored state; each read is its own read-only transaction over this
-// document's rows.
+// document's rows, on a connection of its own.
 //
 // Its narrowed table includes every state of each exactly classed request: before, inside
 // the span and after, not just the boundaries. It also classifies the document's current
 // stored tree for the narrowed current-tree share.
-func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, document string,
+func (m *agentEditMeasurement) diagnose(ctx context.Context, databaseURL, document string,
 	history agentEditHistory, requests []int, cursors [][]int64,
 	states map[int64]agentEditState, narrowed map[int64]agentEditNarrowedState) error {
 	read := make([]agentEditDiagnosed, 0, len(requests))
@@ -517,7 +542,9 @@ func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, doc
 	parsed := make(map[int64]agentEditClass, len(asked))
 	narrowedParsed := make(map[int64]agentEditClass, len(asked))
 	if len(asked) > 0 {
-		markdown, err := docs.MarkdownTreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
+		markdown, err := readAgentEdit(ctx, databaseURL, func(db agentEditDB) ([]docs.StoredTree, error) {
+			return docs.MarkdownTreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
+		})
 		if err != nil {
 			return err
 		}
@@ -528,14 +555,20 @@ func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, doc
 	}
 	// Read the document's current state once, counting it once per document and once per edit
 	// of that document for the current-tree share and the unknown-request diagnostic.
-	state, err := docs.CurrentStoredTree(ctx, db, document)
+	state, err := readAgentEdit(ctx, databaseURL, func(db agentEditDB) (docs.StoredTree, error) {
+		return docs.CurrentStoredTree(ctx, db, document)
+	})
 	if err != nil {
 		return err
 	}
 	current := agentEditClassOf(state)
 	m.currentTrees[current]++
 	m.currentTreeEdits[current] += len(requests)
-	m.narrowed.takeCurrent(state, len(requests))
+	if class := m.narrowed.takeCurrent(state, len(requests)); class == agentEditNoStateRead || class == agentEditStateRefused {
+		for _, at := range requests {
+			m.requests[at].narrowed.currentUnknown = true
+		}
+	}
 	for _, index := range narrowedExact {
 		for _, cursor := range cursors[index] {
 			m.narrowed.count(narrowed[cursor].flagged, narrowedParsed[cursor])
@@ -906,7 +939,7 @@ func (r *agentEditRequest) exactToTheFold() bool {
 	if r.states.foldedFlagged > 0 && r.states.folded > r.states.foldedFlagged {
 		return false
 	}
-	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
+	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditReference]
 }
 
 // The contained-verbatim classification supplies the verdict while the writer-rule reading
@@ -933,6 +966,10 @@ type agentEditNarrowed struct {
 	// bracket's high share adds, and reason is the first reason it cannot.
 	undecided bool
 	reason    agentEditFoldReason
+	// currentUnknown says no class stands for the current stored tree of the request's
+	// document: it has none, the reading refused it, or the request names no document. The
+	// high share by current trees counts such a request as flagged.
+	currentUnknown bool
 }
 
 // agentEditNarrowedStates is one request's stored states at the narrowed flag, as
@@ -1055,7 +1092,7 @@ func (r *agentEditRequest) narrowedExactToTheFold() bool {
 	if r.narrowed.states.exactFlagged > 0 && r.narrowed.states.exact > r.narrowed.states.exactFlagged {
 		return false
 	}
-	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
+	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditReference]
 }
 
 // agentEditVersion is one version of a document as the measurement reads it: when its transaction
@@ -1219,9 +1256,15 @@ func (m *agentEditMeasurement) writeReport(out *strings.Builder) int {
 			fmt.Fprintf(out, "%s: route %s lines=%d\n", agentEditShareLabel, route, lines)
 		}
 	}
+	unknownOutcome, byStatus := 0, ""
 	for _, status := range slices.Sorted(maps.Keys(m.statusLines)) {
 		fmt.Fprintf(out, "%s: status %d lines=%d\n", agentEditShareLabel, status, m.statusLines[status])
+		if agentEditUnknownOutcome(status) {
+			unknownOutcome += m.statusLines[status]
+			byStatus += fmt.Sprintf(" status_%d=%d", status, m.statusLines[status])
+		}
 	}
+	fmt.Fprintf(out, "%s: unknown outcome lines=%d%s\n", agentEditShareLabel, unknownOutcome, byStatus)
 
 	var flagged, notFlagged, uncertain int
 	var reasons [agentEditReasons]int
@@ -1290,10 +1333,8 @@ func (m *agentEditMeasurement) writeReport(out *strings.Builder) int {
 	switch {
 	case m.pastTheBound:
 		verdict, code = "inconclusive", 3
-	case narrowed.low > agentEditShareBound || narrowed.currentShare > agentEditShareBound:
+	case narrowed.high > agentEditShareBound || narrowed.currentHigh > agentEditShareBound:
 		verdict, code = "fail", 1
-	case narrowed.high > agentEditShareBound:
-		verdict, code = "inconclusive", 3
 	}
 	fmt.Fprintf(out, "%s: verdict %s\n", agentEditShareLabel, verdict)
 	for _, residue := range agentEditResidue {
@@ -1314,7 +1355,10 @@ const agentEditFoldedBound = 0.01
 type agentEditNarrowedTotals struct {
 	flagged, notFlagged, uncertain       int
 	reasons                              [agentEditReasons]int
-	low, high, currentShare              float64
+	low, high                            float64
+	currentShare, currentHigh            float64
+	currentUnknown                       int
+	unknownRoutes                        map[string]int
 	flaggedDocuments, uncertainDocuments int
 	foldedRequests, undecidedRequests    int
 	foldReasons                          [agentEditFoldReasons]int
@@ -1327,7 +1371,8 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 	var reasons [agentEditReasons]int
 	var foldedRequests, undecidedRequests int
 	var foldReasons [agentEditFoldReasons]int
-	var references int
+	var references, currentUnknown int
+	unknownRoutes := map[string]int{}
 	foldedDocuments, bracketDocuments := map[string]bool{}, map[string]bool{}
 	flaggedDocuments, uncertainDocuments := map[string]bool{}, map[string]bool{}
 	for at := range m.requests {
@@ -1352,6 +1397,10 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 				foldReasons[request.narrowed.reason]++
 			}
 		}
+		if request.narrowed.currentUnknown {
+			currentUnknown++
+			unknownRoutes[request.route]++
+		}
 		if request.document == "" {
 			references++
 			continue
@@ -1371,9 +1420,11 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 		}
 	}
 	low, high := agentEditShareOf(flagged, agentEdits), agentEditShareOf(flagged+uncertain, agentEdits)
+	currentFlagged := m.narrowed.currentEdits[agentEditFlagged]
 	return agentEditNarrowedTotals{
-		flagged: flagged, notFlagged: notFlagged, uncertain: uncertain, reasons: reasons,
-		low: low, high: high, currentShare: agentEditShareOf(m.narrowed.currentEdits[agentEditFlagged], agentEdits),
+		flagged: flagged, notFlagged: notFlagged, uncertain: uncertain, reasons: reasons, low: low, high: high,
+		currentShare: agentEditShareOf(currentFlagged, agentEdits), currentHigh: agentEditShareOf(currentFlagged+currentUnknown, agentEdits),
+		currentUnknown: currentUnknown, unknownRoutes: unknownRoutes,
 		flaggedDocuments: len(flaggedDocuments), uncertainDocuments: len(uncertainDocuments) + references,
 		foldedRequests: foldedRequests, undecidedRequests: undecidedRequests, foldReasons: foldReasons,
 		foldedDocuments: len(foldedDocuments), bracketDocuments: len(bracketDocuments) + references,
@@ -1408,11 +1459,14 @@ func (m *agentEditMeasurement) reportNarrowed(out *strings.Builder, agentEdits i
 		agentEditShareLabel, m.narrowed.exact[0][0], m.narrowed.exact[0][1], m.narrowed.exact[1][0], m.narrowed.exact[1][1])
 	fmt.Fprintf(out, "%s: narrowed exact_class no_markdown=%d refused=%d dangerous=%d\n", agentEditShareLabel,
 		m.narrowed.exactNoMarkdown, m.narrowed.exactRefused, m.narrowed.exact[agentEditTableAt(true)][agentEditTableAt(false)])
-	fmt.Fprintf(out, "%s: narrowed current trees documents=%d flagged=%d not_flagged=%d no_state=%d refused=%d flagged_edits=%d share=%.2f\n",
+	fmt.Fprintf(out, "%s: narrowed current trees documents=%d flagged=%d not_flagged=%d no_state=%d refused=%d flagged_edits=%d unknown_edits=%d share low=%.2f high=%.2f\n",
 		agentEditShareLabel, m.narrowed.documents(), m.narrowed.current[agentEditFlagged],
 		m.narrowed.current[agentEditNotFlagged], m.narrowed.current[agentEditNoStateRead],
 		m.narrowed.current[agentEditStateRefused], m.narrowed.currentEdits[agentEditFlagged],
-		totals.currentShare)
+		totals.currentUnknown, totals.currentShare, totals.currentHigh)
+	for _, route := range slices.Sorted(maps.Keys(totals.unknownRoutes)) {
+		fmt.Fprintf(out, "%s: narrowed current trees unknown route %s edits=%d\n", agentEditShareLabel, route, totals.unknownRoutes[route])
+	}
 
 	foldedLow, foldedHigh := agentEditShareOf(totals.foldedRequests, agentEdits), agentEditShareOf(totals.undecidedRequests, agentEdits)
 	fmt.Fprintf(out, "%s: folded labels requests low=%d high=%d share low=%.2f high=%.2f\n", agentEditShareLabel,
@@ -1677,8 +1731,8 @@ func (n *agentEditNarrowedRun) take(state agentEditNarrowedState) {
 // labels in the folded-label bracket's own count of those trees, and the document's own agent
 // edits under each: the fold of the stored history reads each tree exactly, so
 // NarrowedVerbatimBlocks answers both counts at once. edits is how many of the window's agent
-// edits the document took.
-func (n *agentEditNarrowedRun) takeCurrent(state docs.StoredTree, edits int) {
+// edits the document took. It answers the tree's class.
+func (n *agentEditNarrowedRun) takeCurrent(state docs.StoredTree, edits int) agentEditClass {
 	var class agentEditClass
 	switch {
 	case state.Refused != "":
@@ -1705,6 +1759,7 @@ func (n *agentEditNarrowedRun) takeCurrent(state docs.StoredTree, edits int) {
 	}
 	n.current[class]++
 	n.currentEdits[class] += edits
+	return class
 }
 
 // documents is how many edited documents the run read a current stored tree of.

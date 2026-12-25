@@ -1,4 +1,5 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+agent_edit_share_idle_test.go 2 timing-as-subject the test's subject is the read login's one-second idle limit, which only real time spent idle can trigger
 attribute_removal_test.go 1 pending
 connection_budget_test.go 1 pending
 decision_census_test.go 3 pending

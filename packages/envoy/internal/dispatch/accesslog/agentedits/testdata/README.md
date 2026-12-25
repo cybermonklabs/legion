@@ -2,7 +2,8 @@
 
 Each file beside this one is one line of Dispatch's access log, captured from production on
 2026-12-03 with the `gcloud logging read` command written beside it below, and then cut for this
-public repository before the file was written. `TestAgentEditShareReadsTheAccessLogLines` reads
+public repository before the file was written; one file, `edit-slug-route-no-path.txt`, is
+another file's line cut further, as named below. `TestAgentEditShareReadsTheAccessLogLines` reads
 them, so the scanner is held to the lines a pod writes rather than to lines this repository made
 up.
 
@@ -25,6 +26,11 @@ Every captured line was cut this way, before any file here was written:
 
 A line the test cuts in the middle of a quoted value is made in the test from one of these
 fixtures, not stored here.
+
+`edit-slug-route-no-path.txt` is `edit-slug-route-200.txt` with its `path` field taken out and
+every other byte kept, which is the shape a slug route's line takes in the file the measurement
+reads in production: that file's cut keeps a path only on a line of the two id routes, whose path
+names a document by its id, so it names no issue key and no document slug.
 
 ## The captures
 
