@@ -1140,7 +1140,7 @@ func crcJudgeHeld(t *testing.T, f *Fanout, step, key string, hold time.Duration)
 // checks' ReconcileHeld, fires before the purge clears its hold.
 func TestMarksVCopy15CR48(t *testing.T) {
 	t.Parallel()
-	t.Run("the setting names the marks-on object", func(t *testing.T) {
+	if !t.Run("the setting names the marks-on object", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key"))
 		hold := newCRCStepHold("restore-wake")
@@ -1157,8 +1157,10 @@ func TestMarksVCopy15CR48(t *testing.T) {
 		}
 		hold.Release()
 		crcAwaitFirstWakePaid(t, r, "the re-created key's wake", 1, nativeaccounts.RigOwner)
-	})
-	t.Run("under none", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("under none", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		rev := r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key"))
 		opts := crcNoneOptions(t, r, "fanout-a", CopyHooks{})
@@ -1174,7 +1176,9 @@ func TestMarksVCopy15CR48(t *testing.T) {
 		if got := f.ReconcileHeld(t, 0, "reconcile_put", native.WakeKeyKey); got != 0 {
 			t.Fatalf("under none the unreadable wake-key is held at the purge's step (%v), want it held as planted alone", got)
 		}
-	})
+	}) {
+		return
+	}
 }
 
 // copy rules CR49: let two owners of partition 0 race to create wake-key, so one create is refused,
