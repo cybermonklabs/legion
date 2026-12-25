@@ -12,6 +12,7 @@ REPO = re.compile('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\Z')
 GOOD = {'success', 'neutral', 'skipped'}
 EVENTS = ('status', 'repository_ruleset')
 PROFILES = ('legion', 'queue')
+LEGION_APP = 5341240
 QUEUE_NOT_APPLICABLE = ('the profile legion holds no merge queue: the bot merges, and main requires merge-bot '
                         'from its App alone')
 
@@ -91,6 +92,8 @@ class Probe:
             need({'bot', 'native'} <= c['routes'].keys(), 'both bot and native queue routes are required')
         else:
             need('bot' in c['routes'], 'the bot route is required')
+            need((c.get('actor_app_ids') or {}).get('post') == LEGION_APP,
+                 f'the profile legion posts merge-bot as App {LEGION_APP}, and the candidate pins its posting identity to another App')
         for r in c['routes'].values():
             need(text(r['source']) and ident(r['app_id']) and text(r['deployment_id']) and r['role'] in c['images'],
                  'route has no authorized App, deployment or image')
@@ -109,8 +112,9 @@ class Probe:
              and type(rules['queue']) is bool, 'review/queue policy missing')
         own = 'merge-window' if rules['queue'] else 'merge-bot'
         if self.profile == 'legion':
-            need(not rules['queue'] and set(rules['checks']) == {'merge-bot'} and ident(rules['checks']['merge-bot']),
-                 'the profile legion requires merge-bot alone and no merge queue')
+            need(not rules['queue'] and set(rules['checks']) == {'merge-bot'} and rules['checks']['merge-bot'] == LEGION_APP
+                 and (self.candidate.get('actor_app_ids') or {}).get('post') == LEGION_APP,
+                 f'the profile legion requires merge-bot from App {LEGION_APP} alone, posted by that App, and no merge queue')
         else:
             need(own in rules['checks'] and len(rules['checks']) >= 2
                  and all(map(ident, rules['checks'].values())), 'required check identities missing')

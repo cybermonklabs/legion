@@ -448,9 +448,12 @@ it as `cybermonklabs/legion`, by full name or by id, under another name than `--
 default branch other than `main`: GitHub answers a renamed repository's old name with the repository
 it names now, and sends writes there too. It follows no redirect of a write, since a 307 re-sends
 the write, its token and its body to where it points. It then reads the rules GitHub applies to
-`main` (`GET /repos/<repo>/rules/branches/main`) and records them; a rule above that is not met
-refuses the run before its first write, and so does CODEOWNERS that owns the run's files; a record
-of such rules or such a read gives UNKNOWN. Every read of a pull request asks API version
+`main` (`GET /repos/<repo>/rules/branches/main`) and `main`'s classic branch protection
+(`GET /repos/<repo>/branches/main/protection`) and records both. A rule above that is not met
+refuses the run before its first write, and so do a `workflows` rule, a classic protection that
+requires a status check, a classic protection the token cannot read (any answer but a 200 or a
+404 `Branch not protected`) and CODEOWNERS that owns the run's files; a record of such rules or
+such a read gives UNKNOWN. Every read of a pull request asks API version
 `2022-11-28`: GitHub's default version, `2026-03-10`, answers no `merge_commit_sha`.
 
 Before its first write it also reads, with `GH_TOKEN`, each ruleset that applies one of those rules

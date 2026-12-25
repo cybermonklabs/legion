@@ -13,8 +13,9 @@ bash "$probe" --repo OWNER/DISPOSABLE --profile legion --candidate candidate.jso
 
 `--profile` selects the rules that the judge reads, and judging requires it:
 
-- `legion` has the rules of `required-set`'s profile `cutover`: `merge-bot` from the bot's App alone is the required check, and no target has a merge queue.
-  `ci` is not required there, and the judge refuses a target that requires `ci-ok`, `ci` or any other check beside `merge-bot`.
+- `legion` has the rules of `required-set`'s profile `cutover`: `merge-bot` from App 5341240 alone is the required check, and no target has a merge queue.
+  `ci` is not required there, and the judge refuses a target that requires `ci-ok`, `ci` or any other check beside `merge-bot`, or `merge-bot` from another App.
+  The candidate's posting identity (`actor_app_ids.post`) must be App 5341240, so the judged `merge-bot` is the one that identity posts.
   It runs every arm but `queue`, and records `queue` as not applicable, with its reason.
   It needs no `enqueue` actor and no `native` route, and refuses an `enqueue` actor.
 - `queue` is for a repository that holds a merge queue: it needs both the `bot` and `native` routes and the `enqueue` actor, and runs every arm.

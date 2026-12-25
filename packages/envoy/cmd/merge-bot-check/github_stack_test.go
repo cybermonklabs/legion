@@ -190,8 +190,19 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, append(checks, map[string]any{"context": "ci"}), "main_rules", 1, "parameters", "required_status_checks")
 		}, nil, 3, []string{"main's rules require ci from any App", "the profile cutover requires merge-bot from App 5341240 alone"}},
 		{"rules that also require ci from a second ruleset", func(r map[string]any) {
-			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 28951581, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 15368}}}}), "main_rules")
-		}, nil, 3, []string{"main's rules require ci from App 15368"}},
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 31000003, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 15368}}}}), "main_rules")
+			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000003, "current_user_can_bypass": "never"}), "ruleset_bypass")
+		}, nil, 3, []string{"main's rules require ci from App 15368 (ruleset 31000003)"}},
+		{"classic protection that requires ci", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection requires status checks ci", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"classic protection the token cannot read", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 403, "message": "Resource not accessible by integration"}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection is unreadable: HTTP 403"}},
+		{"no classic protection recorded", func(r map[string]any) { stackSet(r, nil, "main_protection") }, nil, 3, []string{"the record holds no classic branch protection for main"}},
+		{"a required workflow", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "workflows", "ruleset_id": 28951581}), "main_rules")
+		}, nil, 3, []string{"main's rules hold a workflows rule (ruleset 28951581)"}},
 		{"replayed with --profile cutover", func(map[string]any) {}, append([]string{"--profile", "cutover"}, stackReplayFlags...), 0, []string{"main took the plain pull request #43 first"}},
 		{"the bot's token can always bypass the rules' ruleset", func(r map[string]any) {
 			stackSet(r, "always", "ruleset_bypass", 0, "current_user_can_bypass")

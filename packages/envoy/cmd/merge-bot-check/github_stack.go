@@ -57,8 +57,14 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		rules = []branchRule{}
 	}
 	r.MainRules = &rules
+	protection, err := readMainProtection(ctx, c, o.repo)
+	if err != nil {
+		return err
+	}
+	r.MainProtection = &protection
 	var unmet result
 	checkStackRules(&unmet, r.MainRules)
+	checkStackProtection(&unmet, r.MainProtection)
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
 	}

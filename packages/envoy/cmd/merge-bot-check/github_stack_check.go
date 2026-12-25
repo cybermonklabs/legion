@@ -26,6 +26,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 		out.fail("the record is of %s, not a scratch repository", r.Repo)
 	}
 	checkStackRules(&out, r.MainRules)
+	checkStackProtection(&out, r.MainProtection)
 	checkStackBypass(&out, r.MainRules, r.RulesetBypass)
 	checkCodeOwners(&out, r.MainRules, r.CodeOwners)
 	bot := ""
@@ -101,6 +102,8 @@ func checkStackRules(out *result, rules *[]branchRule) {
 		switch rule.Type {
 		case "merge_queue":
 			out.unread("main's rules hold a merge_queue rule (ruleset %d)", rule.RulesetID)
+		case "workflows":
+			out.unread("main's rules hold a workflows rule (ruleset %d), which requires workflow runs beside merge-bot: the profile %s requires merge-bot from App %d alone", rule.RulesetID, stackProfileCutover, legionAppID)
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
@@ -155,6 +158,14 @@ func checkStackRules(out *result, rules *[]branchRule) {
 	}
 	if !mergeBot {
 		out.unread("main's rules do not require merge-bot from App %d", legionAppID)
+	}
+}
+
+func checkStackProtection(out *result, protection *branchProtection) {
+	var read result
+	checkMainProtection(&read, protection)
+	for _, problem := range append(read.failures, read.unknown...) {
+		out.unread("%s: the profile %s requires merge-bot from App %d alone", problem, stackProfileCutover, legionAppID)
 	}
 }
 

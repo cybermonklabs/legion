@@ -19,11 +19,11 @@ spec.loader.exec_module(probe)
 
 REPO = 'example/disposable'
 BASE, TREE, SQUASH = 'a' * 40, 'b' * 40, 'c' * 40
-BOT_APP, OTHER_APP = 20, 99
+BOT_APP, OTHER_APP = 5341240, 99
 IMAGES = {role: 'sha256:' + c * 64 for role, c in zip(('dispatch', 'listener', 'window'), 'abc')}
 ACTORS = {'read': 'reader[bot]', 'stage': 'stage[bot]', 'post': 'checks[bot]', 'merge': 'merger[bot]'}
 LEGION = {'approvals': 1, 'codeowners': True, 'checks': {'merge-bot': BOT_APP}, 'queue': False}
-BOT = {'source': 'app:20', 'app_id': BOT_APP, 'role': 'dispatch', 'deployment_id': 'bot'}
+BOT = {'source': f'app:{BOT_APP}', 'app_id': BOT_APP, 'role': 'dispatch', 'deployment_id': 'bot'}
 NATIVE = {'source': 'app:30', 'app_id': 30, 'role': 'window', 'deployment_id': 'native'}
 APPROVAL = 'At least 1 approving review is required by reviewers with write access.'
 WRONG_APP = 'Required status check "merge-bot" was not set by the expected GitHub app.'
@@ -32,9 +32,11 @@ WRONG_APP = 'Required status check "merge-bot" was not set by the expected GitHu
 def candidate(profile='legion'):
     c = {'repository': REPO, 'repository_id': 700, 'authorization': 'https://example.org/authorization',
          'commit': 'f' * 40, 'images': dict(IMAGES), 'actors': dict(ACTORS), 'rules': {'main': copy.deepcopy(LEGION)},
-         'routes': {'bot': dict(BOT)}}
+         'routes': {'bot': dict(BOT)},
+         'actor_app_ids': {'read': 7, 'stage': 8, 'post': BOT_APP, 'merge': 9}}
     if profile == 'queue':
         c['actors']['enqueue'] = 'queue[bot]'
+        c['actor_app_ids']['enqueue'] = 11
         c['routes']['native'] = dict(NATIVE)
         c['rules']['main']['checks']['ci-ok'] = 10
     return c
@@ -133,7 +135,7 @@ class CheckDenialOnLegion(unittest.TestCase):
         for p in a.values():
             p['rules'] = copy.deepcopy(rules)
             p['checks'].append(dict(check(p['head'], 10, n=9), name='ci-ok'))
-        with self.assertRaisesRegex(probe.Unknown, 'merge-bot alone'):
+        with self.assertRaisesRegex(probe.Unknown, 'merge-bot from App 5341240 alone'):
             new(c=c).check_denial(a, False)
 
     def test_a_review_refusal_with_the_review_met_is_unknown(self):
@@ -179,8 +181,22 @@ class PhaseRules(unittest.TestCase):
         rules = dict(LEGION, queue=True)
         c = candidate()
         c['rules']['main'] = copy.deepcopy(rules)
-        with self.assertRaisesRegex(probe.Unknown, 'merge-bot alone'):
+        with self.assertRaisesRegex(probe.Unknown, 'merge-bot from App 5341240 alone'):
             new(c=c).phase(phase(rules=rules), None)
+
+    def test_legion_rules_that_pin_merge_bot_to_another_app_are_unknown(self):
+        rules = copy.deepcopy(LEGION)
+        rules['checks']['merge-bot'] = OTHER_APP
+        c = candidate()
+        c['rules']['main'] = copy.deepcopy(rules)
+        with self.assertRaisesRegex(probe.Unknown, 'merge-bot from App 5341240 alone, posted by that App'):
+            new(c=c).phase(phase(rules=rules), None)
+
+    def test_legion_rules_whose_posting_identity_is_another_app_are_unknown(self):
+        c = candidate()
+        c['actor_app_ids']['post'] = OTHER_APP
+        with self.assertRaisesRegex(probe.Unknown, 'posted by that App'):
+            new(c=c).phase(phase(), None)
 
     def test_the_queue_profile_keeps_an_ordinary_required_check(self):
         c = candidate('queue')
@@ -198,7 +214,14 @@ class Bind(unittest.TestCase):
     def test_legion_refuses_an_enqueue_identity(self):
         c = candidate()
         c['actors']['enqueue'] = 'queue[bot]'
+        c['actor_app_ids']['enqueue'] = 11
         with self.assertRaisesRegex(probe.Unknown, 'identities'):
+            new(c=c).bind()
+
+    def test_legion_refuses_a_posting_identity_of_another_app(self):
+        c = candidate()
+        c['actor_app_ids']['post'] = OTHER_APP
+        with self.assertRaisesRegex(probe.Unknown, 'posting identity'):
             new(c=c).bind()
 
     def test_evidence_of_another_profile_is_unknown(self):
