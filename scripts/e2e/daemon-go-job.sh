@@ -129,7 +129,7 @@ retry() {
     [ -z "$errors" ] || printf '%s\n' "$errors" >&2
     if [ "$rc" = 0 ]; then
       printf '%s' "$(<"$work/retry.out")"
-      return
+      return 0
     fi
     if [ "$rc" = 125 ] || [ "$rc" -ge 128 ] || [ "$mode" = once ]; then return 1; fi
     if [[ $mode = snap && $errors != *'transient scope'* ]]; then return 1; fi

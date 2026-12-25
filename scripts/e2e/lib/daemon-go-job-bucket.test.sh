@@ -130,8 +130,16 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     : >"$output/step-2.stderr.log"
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+      touch "$FAKE_GCS/cancelled-job-created" "$FAKE_GCS/unfinished-job"
+      kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"
+    fi
     printf daemon-go-fake ;;
   *' get job '*)
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+      [ ! -f "$FAKE_GCS/unfinished-job" ] || printf '{"metadata":{"uid":"fixture-uid","resourceVersion":"7"},"status":{"active":1}}'
+      exit 0
+    fi
     if [[ ${FAKE_STALL_GET:-} = true && ! -e "$FAKE_GCS/first-get-started" ]]; then
       touch "$FAKE_GCS/first-get-started"
       /bin/sleep 6
@@ -146,6 +154,10 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
       fi
     fi
     printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+  *' delete --raw /apis/batch/v1/namespaces/builds/jobs/daemon-go-fake '*)
+    [[ ${FAKE_CANCEL_DURING_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
+    jq -e '.preconditions == {uid:"fixture-uid", resourceVersion:"7"}' "$file" >/dev/null
+    rm -- "$FAKE_GCS/unfinished-job" ;;
   *' delete job '*) ;;
   *) exit 1 ;;
 esac
@@ -266,8 +278,14 @@ submit() {
     '{bucket: "example-west", labelDomain: "example.test", managerKubeconfig: $kube, nodeSelector: {pool: "build"}, owner: "o", project: "p"}
       + (if $worker == null then {} else {worker: $worker} end) + ($extra // {})' >"$scratch/$name.json"
   status=0
+  # shellcheck disable=SC2016 # The child records its own PID before exec.
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
+    bash -c '
+      if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+        printf "%s\n" "$$" >"$FAKE_GCS/launcher-pid"
+      fi
+      exec bash "$@"
+    ' _ "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
     --session s --session-title "$title" --out "$scratch/$name" 2>&1 |
     while IFS= read -r line; do
       printf '%s\n' "$line"
@@ -438,6 +456,12 @@ if read -r server_stat 2>/dev/null <"/proc/$server_pid/stat" && [[ $server_stat 
 fi
 expect 'the Bazel server is still alive after caller EOF' "$server_state" running
 kill -- "$server_pid" 2>/dev/null || true
+
+FAKE_CANCEL_DURING_CREATE=true submit cancelled-create null
+expect 'TERM during creation preserves the launcher exit status' "$status" 143
+expect 'the cancelled invocation submitted a Job' "$(test -f "$FAKE_GCS/cancelled-job-created" && echo created || echo missing)" created
+expect 'cancelling creation deletes the unfinished Job with matching preconditions' \
+  "$(test ! -e "$FAKE_GCS/unfinished-job" && echo deleted || echo running)" deleted
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash
