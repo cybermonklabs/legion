@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
@@ -6,11 +7,13 @@ import { createHandler, defineRoute } from "../http";
 import {
   createReader,
   isRecoveryReadFailure,
+  operatorCause,
   recoveryFailureSummary,
   StoreIncompleteError,
   type StoreReader,
   StoreResponseError,
   StoreUnavailableError,
+  UnreadSessionsError,
 } from "./store";
 
 const valueSchema = z.strictObject({ value: z.number() });
@@ -672,4 +675,57 @@ test("a recovery read that ended early defers its sessions, as other transport f
   expect(recoveryFailureSummary(short)).toBe("answer ended early");
   // Invalid SQL is still no recovery failure.
   expect(isRecoveryReadFailure(new Error("The activity store returned invalid JSON."))).toBe(false);
+});
+
+test("the operator's cause names the error's class and its code, and no query or answer", () => {
+  expect(operatorCause(new StoreIncompleteError(2, 1))).toBe("StoreIncompleteError (1 of 2 rows)");
+  expect(operatorCause(new StoreResponseError(503))).toBe("StoreResponseError (HTTP 503)");
+  expect(operatorCause(new StoreResponseError(500, 159, "Code: 159. DB::Exception: Timeout"))).toBe(
+    "StoreResponseError (ClickHouse 159)"
+  );
+  expect(operatorCause(new UnreadSessionsError([{ host: "a", sessionId: "b" }], 241))).toBe(
+    "UnreadSessionsError (ClickHouse 241, 1 session)"
+  );
+  expect(
+    operatorCause(
+      new UnreadSessionsError(
+        [
+          { host: "a", sessionId: "b" },
+          { host: "a", sessionId: "c" },
+        ],
+        159
+      )
+    )
+  ).toBe("UnreadSessionsError (ClickHouse 159, 2 sessions)");
+  expect(operatorCause(new StoreUnavailableError(new StoreIncompleteError(2, 1)))).toBe(
+    "StoreUnavailableError (answer ended early)"
+  );
+  // A real SQLite error: its class is in `name`, not in the constructor Bun builds it from.
+  let sqlite: unknown = null;
+  try {
+    new Database(":memory:").run("SELECT nothing FROM nowhere");
+  } catch (error) {
+    sqlite = error;
+  }
+  expect((sqlite as Error).name).toBe("SQLiteError");
+  expect(operatorCause(sqlite)).toBe("SQLiteError (SQLITE_ERROR)");
+  expect(operatorCause(Object.assign(new Error("SQLite failed"), { code: "SQLITE_FULL" }))).toBe(
+    "Error (SQLITE_FULL)"
+  );
+  // A class with no plain name, and a value that is no error, say only what they are.
+  class $Odd extends Error {}
+  const odd = new $Odd("odd");
+  odd.name = "";
+  expect(operatorCause(odd)).toBe("Error");
+  expect(operatorCause(null)).toBe("object");
+  // A code that is not a plain name, and a value that is no error at all, say only the class.
+  expect(operatorCause(Object.assign(new Error("odd"), { code: "SELECT 1 FROM t" }))).toBe("Error");
+  expect(operatorCause("a string")).toBe("string");
+  for (const text of [
+    operatorCause(new StoreResponseError(500, 159, "Code: 159. DB::Exception: Timeout")),
+    operatorCause(new StoreUnavailableError(new StoreResponseError(502, undefined, "bad gateway"))),
+  ]) {
+    expect(text).not.toContain("DB::Exception");
+    expect(text).not.toContain("gateway");
+  }
 });
