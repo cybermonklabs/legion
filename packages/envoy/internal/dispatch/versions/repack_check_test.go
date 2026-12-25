@@ -53,6 +53,25 @@ func sessionLimit(t *testing.T, conn *pgx.Conn, name, where string) time.Duratio
 	return time.Duration(milliseconds) * time.Millisecond
 }
 
+// beforeSourceRead acts once, before the first statement on the source connection it traces whose
+// SQL holds marker, so a test can change the source between two of RepackCheck's reads; ran says
+// whether it acted.
+type beforeSourceRead struct {
+	marker string
+	act    func()
+	ran    bool
+}
+
+func (b *beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !b.ran && strings.Contains(data.SQL, b.marker) {
+		b.ran = true
+		b.act()
+	}
+	return ctx
+}
+
+func (*beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // TestTheRepackCheckNamesWhatAPassBreaks: RepackCheck copies the documents with the most versions
 // from a source, read on a connection of its own outside any transaction in batches of a few
 // versions, into a scratch database, records a manifest of every version, runs the pass it is
@@ -62,7 +81,9 @@ func sessionLimit(t *testing.T, conn *pgx.Conn, name, where string) time.Duratio
 // whose bases a later batch reads. A pass that writes nothing leaves old-form rows, which
 // OldFormAfter counts, and the stalled loop is an error; a pass that deletes a version is named
 // in Differing by its artifact and number. A selection of fewer versions than MinVersions is
-// refused before any pass. No report or error holds a version's text. The scratch session connects
+// refused before any pass, and so is a copy that holds fewer, a version gone from the source after
+// the selection read it; a version written after the read of a document's sizes is left out of
+// the copy. No report or error holds a version's text. The scratch session connects
 // while the role in the scratch database sets statement_timeout, lock_timeout and
 // idle_in_transaction_session_timeout, so it starts at each of them, and RepackCheck leaves each
 // at none.
@@ -85,7 +106,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	noGate := func(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 	logger := slog.New(slog.DiscardHandler)
 
-	check := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
+	checkTraced := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, tracer pgx.QueryTracer, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
 		t.Helper()
 		scratch := storetest.Open(t)
 		database := scratch.Pool.Config().ConnConfig.Database
@@ -107,7 +128,12 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		onRole("reset lock_timeout")
 		onRole("reset idle_in_transaction_session_timeout")
 		connect := func(ctx context.Context) (*pgx.Conn, error) {
-			return pgx.Connect(ctx, source.Pool.Config().ConnString())
+			config, err := pgx.ParseConfig(source.Pool.Config().ConnString())
+			if err != nil {
+				return nil, err
+			}
+			config.Tracer = tracer
+			return pgx.ConnectConfig(ctx, config)
 		}
 		for _, limit := range repackScratchLimits {
 			if before := sessionLimit(t, conn, limit.name, "on the scratch session before RepackCheck"); before != limit.set {
@@ -126,6 +152,10 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}
 		t.Logf("RepackCheck: %s", printed)
 		return report, err
+	}
+	check := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
+		t.Helper()
+		return checkTraced(t, source, options, nil, pass)
 	}
 	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, BatchBytes: 8 << 10, StopAfterCalls: 2}
 
@@ -295,6 +325,61 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		})
 		if err == nil || called {
 			t.Fatalf("RepackCheck of 36 versions with MinVersions 37 answered %v, with the pass called: %t; want a refusal before any pass", err, called)
+		}
+	})
+
+	t.Run("a copy that holds fewer versions than MinVersions is refused before any pass", func(t *testing.T) {
+		t.Parallel()
+		shrinking := storetest.Open(t)
+		document := seedDocument(t, shrinking, "SHRINK", "SHRINK-1", 1, "shrink")
+		for n := 1; n <= 36; n++ {
+			insertWholeVersion(t, shrinking, document, n, repackText("shrink", n), 1)
+		}
+		deleted := &beforeSourceRead{marker: "order by v.number", act: func() {
+			if _, err := shrinking.Pool.Exec(ctx, `
+				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 5 returning id)
+				delete from artifact_version_forms f using gone where f.version_id = gone.id`, document); err != nil {
+				t.Fatalf("delete version 5 after the selection read 36 versions: %v", err)
+			}
+		}}
+		called := false
+		_, err := checkTraced(t, shrinking, options, deleted, func(*store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(context.Context) (versions.PassReport, error) {
+				called = true
+				return versions.PassReport{}, nil
+			}
+		})
+		if !deleted.ran {
+			t.Fatal("no read of a document's version sizes ran on the source, so no version was deleted between the selection and the copy")
+		}
+		if err == nil || called || !strings.Contains(err.Error(), "the copy holds 35 versions") {
+			t.Fatalf("RepackCheck of a copy of 35 versions, one deleted after the selection read 36, with MinVersions 36 answered %v, with the pass called: %t; want a refusal naming the 35 copied before any pass", err, called)
+		}
+	})
+
+	t.Run("a version written after the copy reads a document's sizes is left out of the copy", func(t *testing.T) {
+		t.Parallel()
+		growing := storetest.Open(t)
+		document := seedDocument(t, growing, "GROW", "GROW-1", 1, "grow")
+		for n := 1; n <= 36; n++ {
+			insertWholeVersion(t, growing, document, n, repackText("grow", n), 1)
+		}
+		added := &beforeSourceRead{marker: "t.number between", act: func() {
+			insertWholeVersion(t, growing, document, 37, repackText("grow", 37), 1)
+		}}
+		report, err := checkTraced(t, growing, options, added, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(ctx context.Context) (versions.PassReport, error) {
+				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+			}
+		})
+		if !added.ran {
+			t.Fatal("no batch of versions was read on the source, so no version was written between the read of the sizes and the copy")
+		}
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if report.Versions != 36 {
+			t.Errorf("the copy holds %d versions, want the 36 the read of the sizes named, with version 37, written after that read, left out", report.Versions)
 		}
 	})
 }
