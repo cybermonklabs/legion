@@ -659,6 +659,25 @@ check "names the file, the line and the name" \
   "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read the expression unknown_group")"
 rm "$root/$dir/test_groups.bzl"
 
+echo "case: rule 1 refuses each statement that changes a group after it is bound"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+GROUPS = [["TestA"]]
+GROUPS[0][0] = "Te" + "stGoneSubscript"
+GROUPS.extra = ["Te" + "stGoneAttribute"]
+GROUPS += [["Te" + "stGoneAugmented"]]
+BZL
+defaults
+run_check groups_mutated
+check "exits 1" "$(is "$status" 1)"
+check "refuses an assignment to a subscript of a group" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: this check does not read the assignment to GROUPS\[0\]\[0\], so a name it gives a group is unchecked")"
+check "refuses an assignment to an attribute" \
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the assignment to GROUPS.extra")"
+check "refuses an augmented assignment" \
+  "$(contains "$out" "^$dir/test_groups.bzl:4: this check does not read the statement GROUPS += \[\['Te' [+] 'stGoneAugmented'\]\]")"
+check "names nothing else, since each name is split across two literals" "$(is "$(grep -c . <<<"$out")" 3)"
+rm "$root/$dir/test_groups.bzl"
+
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'

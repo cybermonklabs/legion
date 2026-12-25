@@ -300,8 +300,10 @@ def group_names(path: Path) -> tuple:
     holds it alone as a group's line (GROUP_LINE), so a name written inside another string counts
     too, and where a top-level assignment's value (group_value) holds it, so a name two literals
     build counts. The file is never run, as Python or as Starlark. A top-level statement other than
-    a docstring, a load(), a def or an assignment this reader reads whole is refused with its line,
-    since a name it gives a group would otherwise go unchecked. SyntaxError where Python, whose
+    a docstring, a load(), a def or an assignment of a value this reader reads whole to plain names
+    is refused with its line, since a name it gives a group would otherwise go unchecked: an
+    assignment to a subscript or an attribute, which changes a group already bound, an augmented
+    assignment, a loop and a conditional are each refused. SyntaxError where Python, whose
     grammar holds Starlark's, cannot parse the file."""
     text = path.read_text()
     tree = ast.parse(text, str(path))
@@ -326,14 +328,21 @@ def group_names(path: Path) -> tuple:
             unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
             continue
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
-            unread.append((statement.lineno, f"the {type(statement).__name__.lower()} statement"))
+            unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
+            continue
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        outside = [target for target in targets if not isinstance(target, ast.Name)]
+        if outside:
+            unread.append((statement.lineno,
+                           f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
             continue
         try:
             value = group_value(statement.value)
         except Unsupported as error:
             unread.append((statement.lineno, str(error)))
             continue
-        names |= {(statement.lineno, name) for name in strings_in(value)
+        built = strings_in(value) | ({value} if isinstance(value, str) else set())
+        names |= {(statement.lineno, name) for name in built
                   if GROUP_NAME.fullmatch(name) and name not in literal}
     return sorted(names), unread
 
