@@ -1,3 +1,4 @@
+import { isIssueCloseRefusal } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -83,6 +84,13 @@ export const ISSUES_NOT_LOADED = "Could not load issues.";
 
 const mergeReason = (into: string, title: string) =>
   `Merged into ${into} (“${title}”) from the issues table.`;
+
+function mergeCloseRefusal(source: string, error: unknown, context = ""): Error {
+  const message = apiErrorMessage(error, "The page could not reach Dispatch.");
+  return new Error(`The source epic ${source} remains open: ${context}${message}`, {
+    cause: error,
+  });
+}
 
 const REOPEN: StatusChangeInput = { status: "in_progress" };
 
@@ -586,17 +594,28 @@ export function useIssueTableActions({
         apply([{ key, input: { title } }])
       );
   };
+  const preflightMergeClose = async (source: string) => {
+    try {
+      await dryRunStatusChange(client, source, { status: "done" });
+    } catch (error) {
+      if (isParentStatusConflict(error)) return;
+      throw mergeCloseRefusal(source, error);
+    }
+  };
+
   const refuseHeldClose = async (source: string, current: readonly IssueSummary[]) => {
     const row = current.find((issue) => issue.key === source);
     if (row === undefined || (row.progress.children?.total ?? 0) === 0) return;
     try {
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
-      if (!isParentStatusConflict(error))
-        throw new Error(
-          `The source epic ${source} remains open: Dispatch could not check the issues under it. ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
-          { cause: error }
-        );
+      if (!isParentStatusConflict(error)) {
+        const context =
+          error instanceof ApiError && isIssueCloseRefusal(error.status, error.code)
+            ? ""
+            : "Dispatch could not check the issues under it. ";
+        throw mergeCloseRefusal(source, error, context);
+      }
       const held = (error.issues ?? []).map(
         ({ key, title }) => `${key} “${title}” (project ${issueProject(key)})`
       );
@@ -663,6 +682,7 @@ export function useIssueTableActions({
     if (!canBegin()) return;
     const sends = [...mergeMembers(issues, from), from];
     return perform(`Merged “${titleOf(from)}” into “${titleOf(into)}”.`, sends, async () => {
+      await preflightMergeClose(from);
       const descendants = await listAll();
       const members = mergeMembers(descendants, from);
       const record = recovery.begin({ kind: "merge", keys: members, source: from, target: into });
@@ -802,9 +822,16 @@ export function useIssueTableActions({
       if (!record) return undefined;
       const kind = kinds[record.kind];
       const resend = resendsStep(record);
-      if (kind.guard !== null && recovery.refused(record.id).some(resend)) {
-        const current = await listAll();
-        if (!held() || !kind.guard(record, current)) return undefined;
+      const resending = recovery.refused(record.id).some(resend);
+      const source = record.kind === "merge" ? record.source : undefined;
+      const beforeResends =
+        source !== undefined || (kind.guard !== null && resending) ? await listAll() : undefined;
+      if (!held()) return undefined;
+      if (beforeResends !== undefined) {
+        if (resending && kind.guard !== null && !kind.guard(record, beforeResends))
+          return undefined;
+        if (source !== undefined && !sourceClosed(beforeResends, source))
+          await preflightMergeClose(source);
       }
       const guarded = held();
       if (!guarded) return undefined;

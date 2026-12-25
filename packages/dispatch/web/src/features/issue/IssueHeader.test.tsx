@@ -41,7 +41,8 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
@@ -174,6 +175,77 @@ function header(drawn: IssueDetails = details): {
     user,
   };
 }
+
+test.each([
+  [409, "ISSUE_CHECKS_NOT_PASSING", "The deployment check did not pass."],
+  [409, "ISSUE_CLOSE_BASIS_CHANGED", "The issue's close basis changed. Try again."],
+  [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the deployment check."],
+] as const)(
+  "a close refused with %i %s shows the server's message in Not saved and leaves the issue open",
+  async (status, code, message) => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    client.setQueryData(issueQuery(base.key).queryKey, details);
+    const restoreReads = mockHeaderReads();
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const fetch = globalThis.fetch;
+    const patches: { body: unknown; key: string | null }[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input) === "/api/v1/issues/CORE-1" && init?.method === "PATCH") {
+        patches.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+          key: new Headers(init.headers).get("Idempotency-Key"),
+        });
+        return Response.json({ code, error: message }, { status });
+      }
+      return fetch(input, init);
+    }) as typeof globalThis.fetch);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <main>
+              <CachedHeader isClosed={false} />
+            </main>
+          </MarginProvider>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const trigger = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+        name: "Status In progress",
+      });
+      const pressedAt = Date.now();
+      await user.click(screen.getByRole("button", { name: "Close issue" }));
+      await waitFor(
+        () => {
+          const pending = screen.getByRole("region", { name: "Pending changes" });
+          expect(
+            within(pending).getByText(`Not saved: CORE-1 set to done — ${message}`)
+          ).toBeInTheDocument();
+          expect(trigger).not.toHaveAttribute("aria-disabled");
+          expect(trigger).toHaveAccessibleName("Status In progress");
+        },
+        { timeout: FIRST_BACKOFF_MS / 2 }
+      );
+      expect(Date.now() - pressedAt).toBeLessThan(FIRST_BACKOFF_MS);
+      expect(patches).toEqual([{ body: { status: "done" }, key: expect.any(String) }]);
+      expect(client.getQueryData<IssueDetails>(issueQuery(base.key).queryKey)?.status).toBe(
+        "in_progress"
+      );
+    } finally {
+      view.unmount();
+      realClock();
+      fetched.mockRestore();
+      subscribers.mockRestore();
+      restoreReads();
+    }
+  }
+);
 
 async function pressAsBrowser(press: () => void): Promise<void> {
   await act(async () => {

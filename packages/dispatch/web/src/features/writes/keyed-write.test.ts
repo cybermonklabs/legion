@@ -8,6 +8,7 @@ import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {
+  FIRST_BACKOFF_MS,
   keyExpired,
   keySpent,
   MAX_BACKOFF_MS,
@@ -199,6 +200,71 @@ test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and re
     jest.useRealTimers();
   }
 });
+
+test("503 ISSUE_CHECKS_UNREADABLE ends the write with the server's refusal before backoff", async () => {
+  const unreadable = new ApiError(503, {
+    code: "ISSUE_CHECKS_UNREADABLE",
+    error: "Dispatch could not read the issue's checks.",
+  });
+  const stop = new AbortController();
+  let attempts = 0;
+  let refusal: unknown;
+  jest.useFakeTimers();
+  const ended = writeUnderKey(
+    () => {
+      attempts += 1;
+      return Promise.reject(unreadable);
+    },
+    keyMinted(Date.now()),
+    { carried: null, signal: stop.signal }
+  ).catch((error: unknown) => {
+    refusal = error;
+  });
+  try {
+    await settle();
+    const beforeBackoff = refusal;
+    jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(beforeBackoff).toBe(unreadable);
+    expect(refusedByDispatch(beforeBackoff)).toBe(true);
+  } finally {
+    stop.abort();
+    await ended;
+    jest.useRealTimers();
+  }
+});
+
+test.each(["ISSUE_CHECKS_CHANGED", "UNAVAILABLE"])(
+  "503 %s retries after the first backoff",
+  async (code) => {
+    const stop = new AbortController();
+    let attempts = 0;
+    jest.useFakeTimers();
+    const ended = writeUnderKey(
+      () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new ApiError(503, { code, error: "try again" }))
+          : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null, signal: stop.signal }
+    ).catch((error: unknown) => error);
+    try {
+      await settle();
+      expect(attempts).toBe(1);
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      expect(attempts).toBe(2);
+      expect(await ended).toEqual({ key: "CORE-1" });
+    } finally {
+      stop.abort();
+      await ended;
+      jest.useRealTimers();
+    }
+  }
+);
 
 const bodySave = {
   body: { body: "Beta" },
