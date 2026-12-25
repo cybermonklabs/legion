@@ -1,0 +1,18 @@
+[Unit]
+Description=Legion Activity branch preview
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+EnvironmentFile=%E/legion-activity-preview/preview.env
+ExecStart=/bin/bash "%S/legion-activity-preview/activity-preview.sh" serve
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=20s
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=default.target
