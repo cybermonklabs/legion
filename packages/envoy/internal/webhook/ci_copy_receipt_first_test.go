@@ -93,6 +93,11 @@ func (r *ciLaneRig) anotherListenersCopy(t *testing.T) {
 
 func lastNames(receipts []storedReceipt, copy *nats.RawStreamMsg, epoch int64) bool {
 	last := receipts[len(receipts)-1]
+	for _, receipt := range receipts {
+		if !receipt.ReceiptFirst {
+			return false
+		}
+	}
 	return len(receipts) >= 2 && receipts[0].Provisional && !last.Provisional &&
 		last.RawStream == receiptFirstCopies && last.RawSequence == copy.Sequence && last.RawEpoch == epoch
 }

@@ -1,17 +1,134 @@
 package cievents
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type snapshotProbe struct {
+	*store.Pool
+	between func()
+	fired   bool
+}
+
+func (p *snapshotProbe) fire(sql string) {
+	if !p.fired && strings.Contains(sql, "ci_receipt_uncovered") {
+		p.fired = true
+		p.between()
+	}
+}
+
+func (p *snapshotProbe) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	p.fire(sql)
+	return p.Pool.Query(ctx, sql, args...)
+}
+
+func (p *snapshotProbe) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.Pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return probedTx{Tx: tx, probe: p}, nil
+}
+
+type probedTx struct {
+	pgx.Tx
+	probe *snapshotProbe
+}
+
+func (t probedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	t.probe.fire(sql)
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+// A read of a head's record takes its facts and its receipt debts from one snapshot: a repair that
+// commits a newer status and settles its receipt between the read's status query and its receipt
+// query leaves the read either the old status behind the unanswered receipt or the new status, never
+// the old status with no receipt left to hold it.
+// Mutant: each query of the read on its own snapshot (the old success reads whole; fails).
+func TestAReadTakesFactsAndReceiptDebtsFromOneSnapshot(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("b", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	old := testStatus{sha, "ci/x", "success", 101, stamp(10), botA}
+	newer := testStatus{sha, "ci/x", "failure", 102, stamp(20), botA}
+	applyEach(t, pool, old.delivery(t, seq.take()))
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream) values (lower($1), 1, $2, 'status', 0, 'ci/x', 0, 'newer-status', $3, 6, $4, $5)`,
+		testRepo, sha, testEpoch, at(150), cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	probe := &snapshotProbe{Pool: pool, between: func() {
+		applyEach(t, pool, newer.delivery(t, seq.take()))
+		if _, err := pool.Exec(ctx, `update ci_receipt_debts set answered_through = raw_seq where delivery_guid = 'newer-status'`); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	head, err := Read(ctx, probe, testRepo, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !probe.fired {
+		t.Fatalf("control: the repair never committed between the read's queries")
+	}
+	gap, held := head.Touched("ci/x")
+	statuses := statusesOf(head, "ci/x")
+	before := held && gap.Reason == GapCICopyNotApplied
+	after := !held && reflect.DeepEqual(statuses, []cievidence.Status{newer.served()})
+	if !before && !after {
+		t.Errorf("a read across the repair's commit gives gap %+v (%t) and statuses %+v; want the receipt's gap, or the newer status whole", gap, held, statuses)
+	}
+}
+
+// A delivery the record does not take, an older status of the context or the one it holds again,
+// says nothing of the time after a lane gap, so it leaves the context marked status_before_lane_gap;
+// a newer status delivered after the gap clears the mark.
+// Mutant: every delivery of the context advancing its last message time (the older status clears the
+// mark; fails).
+func TestAnOlderOrRepeatedStatusDeliveredAfterAGapLeavesItMarked(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("c", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	held := testStatus{sha, "ci/x", "success", 102, stamp(20), botA}
+	applyEach(t, pool, held.delivery(t, seq.take()))
+	insertLaneGap(t, pool, at(200))
+	marked := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
+		return ok && gap.Reason == GapStatusBeforeLaneGap
+	}
+	if !marked() {
+		t.Fatalf("control: the status stored before the gap is not marked")
+	}
+	seq.next = 300
+	applyEach(t, pool, testStatus{sha, "ci/x", "pending", 101, stamp(10), botA}.delivery(t, seq.take()))
+	if !marked() {
+		t.Errorf("an older status delivered after the gap cleared the mark")
+	}
+	applyEach(t, pool, held.delivery(t, seq.take()))
+	if !marked() {
+		t.Errorf("the held status delivered again after the gap cleared the mark")
+	}
+	applyEach(t, pool, testStatus{sha, "ci/x", "failure", 103, stamp(30), botA}.delivery(t, seq.take()))
+	if marked() {
+		t.Errorf("control: a newer status delivered after the gap left the mark")
+	}
+}
 
 type sender struct {
 	login string
@@ -457,6 +574,72 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 		}
 		exec(`delete from ci_loss_recovery`)
 		exec(`delete from ci_event_gaps`)
+	}
+}
+
+// A dedicated receipt with no receipt_first mark was stored by a listener of an earlier release,
+// which stores a copy before its receipt and so can store a copy that no receipt names. Dispatch
+// records the latest such receipt, and one stored at or after five minutes before the lane's latest
+// activation keeps every loss range under that activation from covering; one stored earlier, or a
+// marked receipt, changes nothing.
+// Mutants: the mark not read (the late copy-first receipt leaves the gap clear; fails); the
+// activation time not compared (the receipt from before the activation marks the gap; fails).
+func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("d", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/y", "success", 101, stamp(10), botA}.delivery(t, seq.take()))
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 5, 7, $2, $3, $3, false)`,
+		testEpoch, at(100), at(200))
+	exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+		receipt_covered_at, receipt_covered_epoch) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5)`, testEpoch, at(100), at(200), at(260), testEpoch+1)
+	marked := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/y")
+		return ok && gap.Reason == GapStatusBeforeLaneGap
+	}
+	if marked() {
+		t.Fatalf("control: the covered gap marks ci/y")
+	}
+	var activated time.Time
+	if err := pool.QueryRow(ctx, `select recorded_at from ci_lane_controls order by generation desc limit 1`).Scan(&activated); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(raw Raw) {
+		t.Helper()
+		if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the receipt at %d: %+v", raw.StreamSeq, r)
+		}
+	}
+	early := splitReceipt(t, 91, "copy-first-before", 700, 5, 1, 900)
+	early.PublishedAt = activated.Add(-10 * time.Minute)
+	apply(early)
+	if marked() {
+		t.Errorf("a copy-first receipt stored before the activation marks the covered gap")
+	}
+	subject := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":93,"raw_stream":%q,"raw_epoch":700,"raw_sequence":7,"receipt_first":true}`,
+		readerSHA, cievidence.CopiesStream)
+	first := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "receipt-first", Topic: subject, Payload: payload,
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey("receipt-first")}, 900, 2)
+	first.Stream, first.PublishedAt = cievidence.ReceiptsStream, activated.Add(time.Hour)
+	apply(first)
+	if marked() {
+		t.Errorf("a receipt-first receipt stored after the activation marks the covered gap")
+	}
+	late := splitReceipt(t, 92, "copy-first-after", 700, 6, 3, 900)
+	late.PublishedAt = activated.Add(time.Hour)
+	apply(late)
+	if !marked() {
+		t.Errorf("a copy-first receipt stored after the activation leaves the covered gap clear")
 	}
 }
 

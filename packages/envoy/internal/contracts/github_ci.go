@@ -49,7 +49,8 @@ type GitHubCIReceiptRepository struct {
 // The listener stores a provisional receipt of the dedicated receipt stream before its copy, naming
 // the sequence after the copy stream's last as it read it, and an exact receipt naming the copy's
 // own sequence once the copy is stored; a receipt with no provisional mark, as an earlier release
-// stores, is exact.
+// stores, is exact. A listener that stores each receipt before its copy marks every receipt of the
+// dedicated stream receipt_first; one of an earlier release stores its receipt after its copy.
 type GitHubCIReceipt struct {
 	Repository   GitHubCIReceiptRepository `json:"repository"`
 	HeadSHA      string                    `json:"head_sha"`
@@ -62,6 +63,7 @@ type GitHubCIReceipt struct {
 	RawSequence  uint64                    `json:"raw_sequence"`
 	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
 	Provisional  bool                      `json:"provisional,omitempty"`
+	ReceiptFirst bool                      `json:"receipt_first,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
