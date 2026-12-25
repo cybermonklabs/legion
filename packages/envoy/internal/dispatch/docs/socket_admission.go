@@ -175,6 +175,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
+	if r.Header.Get(UpdateReceiptsHeader) == "1" {
+		admission.end.receipts = newSocketReceipts(room)
+	}
 	s.schemaAdmissions.admit(admission)
 	defer s.schemaAdmissions.remove(admission)
 	query := r.URL.Query()
