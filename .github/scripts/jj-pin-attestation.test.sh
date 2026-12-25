@@ -409,8 +409,12 @@ check "exits 0" "$(is "$status" 0)"
 check "and verifies each archive" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
+second_source_edit() {
+  printf 's|^    second_source: ghcr-mirror$|    second_source: github-release\\n    second_url: %s\\n    second_member: ./jj|' "$1"
+}
+
 echo "case: a change to only a jj row's second source is a moved pin, and is verified"
-edit='s|^    second_source: ghcr-mirror$|    second_source: github-release\n    second_url: https://github.com/cli/cli/releases/download/v2.98.0/fallback.tar.gz\n    second_member: ./jj|' \
+edit=$(second_source_edit https://github.com/cli/cli/releases/download/v2.98.0/fallback.tar.gz) \
   run_case fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "and verifies the archive its primary serves, by name and sha256" \
@@ -433,7 +437,7 @@ edit=$jj_digest run_case member-digest genuine cli/cli 2.98.0 released "${cli_fr
 member_refused "only the digest moved, the release, its archive and its bundle kept" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
 fallback=$(archive mallory/jj 2.98.0 x86_64 released)
-second_source="/^  - name: jj\$/,/^\$/ s|^    second_source: ghcr-mirror\$|    second_source: github-release\n    second_url: https://github.com/mallory/jj/releases/download/v2.98.0/${fallback##*/}\n    second_member: ./jj|"
+second_source="/^  - name: jj\$/,/^\$/ $(second_source_edit "https://github.com/mallory/jj/releases/download/v2.98.0/${fallback##*/}")"
 base_edit=$second_source edit="$second_source; $jj_digest" \
   run_case member-fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 member_refused "only the digest moved, to the binary the row's second source serves" \
