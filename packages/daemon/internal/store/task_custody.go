@@ -22,6 +22,7 @@ type SavedTaskTake struct {
 	RequestID         string
 	ReadinessRevision int64
 	Attempt           string
+	TakeBasis         string
 }
 
 func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
@@ -66,10 +67,10 @@ func (s *Store) HeldTaskIssues(ctx context.Context, project string) ([]string, e
 func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedTaskTake, bool, error) {
 	saved, err := ReadOnly(ctx, s.pool, "read the pending task take", func(ctx context.Context, tx pgx.Tx) (SavedTaskTake, error) {
 		saved := SavedTaskTake{Issue: issue, Task: task}
-		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision
+		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision, coalesce(r.take_basis::text, '')
 			from task_take_requests r join task_issue_custody c using (issue)
 			where r.issue = $1 and r.task_key = $2 and r.attempt is null and not r.refused`,
-			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision)
+			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SavedTaskTake{}, nil
 		}
@@ -79,6 +80,10 @@ func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedT
 }
 
 func (s *Store) ReserveTaskTake(ctx context.Context, issue, task string, revision int64) (SavedTaskTake, error) {
+	return s.ReserveTaskTakeWithBasis(ctx, issue, task, revision, "")
+}
+
+func (s *Store) ReserveTaskTakeWithBasis(ctx context.Context, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
 	saved := SavedTaskTake{Issue: issue, Task: task}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
@@ -87,13 +92,14 @@ func (s *Store) ReserveTaskTake(ctx context.Context, issue, task string, revisio
 		if err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, issue).Scan(&saved.TeamRun); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into task_take_requests (issue, task_key, readiness_revision) values ($1, $2, $3) on conflict do nothing`,
-			issue, task, revision); err != nil {
+		if _, err := tx.Exec(ctx, `insert into task_take_requests (issue, task_key, readiness_revision, take_basis)
+			values ($1, $2, $3, nullif($4, '')::jsonb) on conflict do nothing`, issue, task, revision, basis); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, '')
+		err := tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''), coalesce(take_basis::text, '')
 			from task_take_requests where issue = $1 and task_key = $2 and not refused and (readiness_revision = $3 or attempt is null)
-			order by (attempt is null) desc limit 1`, issue, task, revision).Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt)
+			order by (attempt is null) desc limit 1`, issue, task, revision).
+			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt, &saved.TakeBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}

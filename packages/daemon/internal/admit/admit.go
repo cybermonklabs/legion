@@ -1085,17 +1085,12 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.Status != "todo" {
 			return nil
 		}
-		if summary.Parent != "" {
-			if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
-				return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
-			}
-			recorded, err := a.store.Issue(ctx, tx, summary.Key)
-			if err != nil {
-				return fmt.Errorf("re-read %s after recording it under its parent's tree: %w", summary.Key, err)
-			}
-			if recorded != nil {
-				return nil
-			}
+		recorded, err := a.engine.RecordChildAdmission(ctx, tx, summary)
+		if err != nil {
+			return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
+		}
+		if recorded {
+			return nil
 		}
 		if !handed {
 			a.log.Debug("admission: not handed to Legion", "issue", summary.Key, "label", dispatch.LegionLabel)
@@ -2109,6 +2104,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
+				if issue.Key != issue.Tree && issue.Status == "todo" && (takes || candidate.Holds) {
+					issue.Status = "in_progress"
+					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
+						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
+					}
+					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
+						return admitted, released, err
+					}
+				}
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}

@@ -403,11 +403,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
-	if local.stoppedBy == "" && !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && snapshot.Labeled) {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	if local.stoppedBy == "" && !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	closed := snapshot.Status == "done"
-	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !snapshot.Labeled && !closed
+	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
 	origin := snapshot.OpeningGitHubReference
 	facts := taskgraph.Issue{
 		Runnable:       snapshot.Open && !stopped && !closed && snapshot.Status != "todo" && snapshot.Status != "triage",

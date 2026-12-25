@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -62,7 +63,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 	t.Cleanup(server.Close)
 	var got []notify.Message
 	now := deadline.Add(-time.Minute)
-	runner := &outbox{pool: pool, records: record.NewStore(), now: func() time.Time { return now }, dispatchProject: "LEGION",
+	runner := &outbox{pool: taskImportGatedOutboxPool(t, pool), records: record.NewStore(), now: func() time.Time { return now }, dispatchProject: "LEGION",
 		dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), log: quietLogger(),
 		reportSender: func(_ context.Context, msg notify.Message) error {
 			got = append(got, msg)
@@ -144,8 +145,17 @@ func TestTaskImportKeepsTheOriginalOwedNoticeUntilTheIssueIsImported(t *testing.
 		jsonb_build_object('outbox', jsonb_build_array(to_jsonb(o))) from outbox o where id = $1`, rowID); err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{pool: pool, records: records, now: time.Now, dispatchProject: "LEGION", project: "legion", log: quietLogger(),
+	runner := &outbox{pool: taskImportGatedOutboxPool(t, pool), records: records, now: time.Now, dispatchProject: "LEGION", project: "legion", log: quietLogger(),
 		notices: publisher, supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	row.ID = rowID
+	if err := runner.waitRetainedTaskNotice(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice gate returned %v, want an ordinary wait for the import receipt", err)
+	}
+	unretained := row
+	unretained.ID++
+	if err := runner.waitRetainedTaskNotice(ctx, unretained); err != nil {
+		t.Fatalf("an ordinary notice inherited the retained notice's hold: %v", err)
+	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -172,4 +182,17 @@ func TestTaskImportKeepsTheOriginalOwedNoticeUntilTheIssueIsImported(t *testing.
 	if _, present := outboxRowOf(t, pool, rowID); present {
 		t.Fatal("the accepted original notice remains queued")
 	}
+}
+
+func taskImportGatedOutboxPool(t *testing.T, source *store.Pool) *store.Pool {
+	t.Helper()
+	gated, err := store.OpenGated(t.Context(), source.Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return gated.Pool()
 }

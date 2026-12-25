@@ -1,0 +1,20 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/task",
+      "addFieldPaths": [
+        "bootToken",
+        "deliveryId",
+        "generation",
+        "taskLaunch",
+        "taskLaunch.attempt",
+        "taskLaunch.issue",
+        "taskLaunch.launch",
+        "taskLaunch.task"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

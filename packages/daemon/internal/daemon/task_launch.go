@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,7 +34,15 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	}
 	if pending || slot.Ready {
 		if !pending {
-			saved, err = w.bootStore.ReserveTaskTake(ctx, snapshot.Issue, slot.Key, slot.ReadinessRevision)
+			var basis string
+			if len(slot.DependencyInputs) != 0 {
+				encoded, err := json.Marshal(slot.DependencyInputs)
+				if err != nil {
+					return err
+				}
+				basis = string(encoded)
+			}
+			saved, err = w.bootStore.ReserveTaskTakeWithBasis(ctx, snapshot.Issue, slot.Key, slot.ReadinessRevision, basis)
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
 				return nil
 			}
@@ -44,8 +53,14 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		if saved.Attempt != "" {
 			return nil
 		}
+		var inputs []dispatch.WorkflowDependencyInput
+		if saved.TakeBasis != "" {
+			if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
+				return fmt.Errorf("read the saved dependency inputs for %s task %s: %w", saved.Issue, saved.Task, err)
+			}
+		}
 		grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
-			TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision,
+			TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
 		})
 		if taskCustodyRefusal(err) {
 			return w.bootStore.RefuseTaskTake(ctx, saved)
@@ -146,6 +161,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	agent := taskAgentKey(snapshot, attempt)
 	name := agent
+	if agent == "owner" {
+		name = string(claim.RoleArchitect)
+		role = claim.RoleArchitect
+	}
 	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
 		sum := sha256.Sum256([]byte(agent))
 		name = fmt.Sprintf("task-%x", sum[:12])
