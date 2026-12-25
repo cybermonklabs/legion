@@ -206,9 +206,13 @@ A session's inspector starts reading the first transcript page when it opens, an
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
+   A foreground write keeps the earlier known checkpoint while history is incomplete.
+   A partial write can move it later by returning `invalidates: true` when it withholds previously prepared data.
    Register at most one history step per surface.
    The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
-   Paginated and cached reads of a partial surface include its checkpoint as well as the generation.
+   Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
+   Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
+   Cache partial pages by the checkpoint as well as the generation.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
