@@ -234,6 +234,33 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		}
 	})
 
+	t.Run("the pod-update scheduler", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+		release := &projectRelease{}
+		rig.s.plan.release = release
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+			t.Fatalf("the walk that opened the round asked %d time(s), want none before a walk reads the round recorded", len(rows))
+		}
+
+		release.mark()
+		for range 2 {
+			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+			rig.tick()
+		}
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+			t.Fatalf("the scheduler enqueued %d ask(s) of the open round while the release holds, want none", len(rows))
+		}
+
+		release.unmark()
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+			t.Fatalf("the ask-only pass after the mark cleared enqueued %d ask(s), want one", len(rows))
+		}
+	})
+
 	t.Run("the relaunch of the unfinished launches", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		ctx, cancel := context.WithCancel(context.Background())

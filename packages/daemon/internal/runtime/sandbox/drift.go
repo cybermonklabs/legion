@@ -3,14 +3,18 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -285,8 +289,51 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	for _, app := range appauth.Roles {
 		owners[app] = ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
 	}
+	readHolders := r.podSlotHolders(ctx, pod)
+	_, stored := runtime.StoredReads(ctx)
+	pending := false
+	var unread error
+	for _, role := range roles {
+		lacked := slices.Contains(lacking, role)
+		facets := r.driftedFacets(pod, role, lacked)
+		if !lacked {
+			facet, err := r.slotOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
+			if errors.Is(err, runtime.ErrReadPending) {
+				pending = true
+				continue
+			}
+			if err != nil {
+				if !stored {
+					return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+				}
+				if unread == nil {
+					unread = err
+				}
+				continue
+			}
+			if facet.kind != "" {
+				facets = append(facets, facet)
+			}
+		}
+		for _, facet := range facets {
+			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
+		}
+	}
+	if unread != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, unread)
+	}
+	if pending {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: the narrowed GitHub owners of its slots: %w", of, runtime.ErrReadPending)
+	}
+	if floor, below := r.contracts.Below(contract); below {
+		drifted = append(drifted, floor)
+	}
+	return drifted, nil
+}
+
+func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (map[slotKey]slotHolder, error) {
 	var holders map[slotKey]slotHolder
-	readHolders := func() (map[slotKey]slotHolder, error) {
+	return func() (map[slotKey]slotHolder, error) {
 		if holders != nil {
 			return holders, nil
 		}
@@ -298,26 +345,77 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		holders = read
 		return read, err
 	}
-	for _, role := range roles {
-		lacked := slices.Contains(lacking, role)
-		facets := r.driftedFacets(pod, role, lacked)
-		if !lacked {
-			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
-			if err != nil {
-				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-			}
-			if facet.kind != "" {
-				facets = append(facets, facet)
-			}
-		}
-		for _, facet := range facets {
-			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
+}
+
+func (r *Runtime) slotOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
+	owners map[appauth.AppRole][]string, holders func() (map[slotKey]slotHolder, error)) (driftedFacet, error) {
+	landed, stored := runtime.StoredReads(ctx)
+	if _, _, reads := ghOwnerProjection(pod, role, owners); !stored || !reads {
+		return r.slotGhOwnerDrift(ctx, pod, uid, role, narrowed, owners, holders)
+	}
+	answer, held := r.narrowed.take(narrowedSlot{pod: pod.UID, role: role}, r.now(), r.lifetime, landed, func(reading context.Context) narrowedAnswer {
+		facet, err := r.slotGhOwnerDrift(reading, pod, uid, role, narrowed, owners, r.podSlotHolders(reading, pod))
+		return narrowedAnswer{facet: facet, err: err}
+	})
+	if !held {
+		return driftedFacet{}, runtime.ErrReadPending
+	}
+	return answer.facet, answer.err
+}
+
+const narrowedAnswerLife = time.Hour
+
+type narrowedReads struct {
+	mu      sync.Mutex
+	answers map[narrowedSlot]narrowedAnswer
+	reading map[narrowedSlot]bool
+}
+
+type narrowedSlot struct {
+	pod  types.UID
+	role claim.Role
+}
+
+type narrowedAnswer struct {
+	facet driftedFacet
+	err   error
+	asked time.Time
+}
+
+func (n *narrowedReads) take(slot narrowedSlot, now time.Time, lifetime context.Context, landed func(),
+	read func(context.Context) narrowedAnswer) (narrowedAnswer, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.answers == nil {
+		n.answers, n.reading = map[narrowedSlot]narrowedAnswer{}, map[narrowedSlot]bool{}
+	}
+	for kept, answer := range n.answers {
+		if now.Sub(answer.asked) > narrowedAnswerLife {
+			delete(n.answers, kept)
 		}
 	}
-	if floor, below := r.contracts.Below(contract); below {
-		drifted = append(drifted, floor)
+	answer, held := n.answers[slot]
+	if held {
+		answer.asked = now
+		n.answers[slot] = answer
 	}
-	return drifted, nil
+	if !n.reading[slot] {
+		n.reading[slot] = true
+		go func() {
+			reading, cancel := context.WithTimeout(lifetime, apiTimeout)
+			defer cancel()
+			got := read(reading)
+			got.asked = now
+			n.mu.Lock()
+			n.answers[slot] = got
+			delete(n.reading, slot)
+			n.mu.Unlock()
+			if !held {
+				landed()
+			}
+		}()
+	}
+	return answer, held
 }
 
 func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, error) {

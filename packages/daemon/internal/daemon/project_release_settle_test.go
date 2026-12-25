@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) 
 		Issue: podUpdateIssue, Tree: podUpdateIssue, PodUID: podUpdatePod, ConfiguredImage: true}}}
 	release := testReleaser(ctx, mark, releasingStore{r.st}, r.sup, listed)
 	release.pods, release.log = &roundPods{releasePods: listed, rt: r.rt}, r.log
+	release.podUpdates = r.s.awaitPodUpdates
 	return release
 }
 
@@ -108,14 +110,21 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
 	next := r.restart()
+	next.s.plan.release = &projectRelease{}
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	claims, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims at the next boot: %v", err)
 	}
-	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
-		r.t.Fatalf("the next boot's finish of the standing records: %v", err)
-	}
+	letGo := next.holdRecords(recordReads)
+	walked := make(chan struct{})
+	go func() {
+		defer close(walked)
+		next.s.walkAndStart(next.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	next.awaitRecordsHeld(recordReads)
+	letGo()
+	testwait.Receive(r.t, "the next boot's walk to end", walked)
 	if told := next.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
 		r.t.Errorf("the next boot told the architect %+v, want no notice: no recorded replacement took the pod the release deleted", told)
 	}
@@ -247,23 +256,133 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 	}
 }
 
-const sweepInFlightWindow = 2 * time.Second
+const inFlightWindow = 2 * time.Second
 
-func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
+type heldOrphansRuntime struct {
+	*fake.Runtime
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	letOnce sync.Once
+}
+
+func (r *heldOrphansRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return r.Runtime.ReconcileOrphans(ctx, known, grace)
+}
+
+func (r *heldOrphansRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
+
+func (r *podUpdateRig) walkPassInFlight() <-chan struct{} {
+	r.t.Helper()
+	claims := r.snapshot()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		var operations sync.WaitGroup
+		r.s.walkAndStart(pg.ForConcurrentWorker(context.Background()), claims, make(chan struct{}, 1), func(op func()) {
+			operations.Go(op)
+		}, true)
+		operations.Wait()
+	}()
+	return passed
+}
+
+func TestProjectReleaseWaitsForAPodUpdatePassInFlight(t *testing.T) {
 	t.Parallel()
-	rig := podlessBreakingRound(t)
-	mark := &projectRelease{}
-	rig.s.plan.release = mark
-	rig.rt.FailReplaceIssuePod(runtime.ErrProjectReleased)
+	for _, tc := range []struct {
+		name string
+		lock recordLock
+	}{
+		{name: "a walk pass in flight", lock: recordReads},
+		{name: "a replacement the walk started in flight", lock: recordWrites},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podlessBreakingRound(t)
+			mark := &projectRelease{}
+			rig.s.plan.release = mark
+			rig.rt.FailReplaceIssuePod(runtime.ErrProjectReleased)
 
-	letGo := rig.holdRecordWrites()
+			letGo := rig.holdRecords(tc.lock)
+			passed := rig.walkPassInFlight()
+			t.Cleanup(func() { letGo(); <-passed })
+			rig.awaitRecordsHeld(tc.lock)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			started := make(chan error, 1)
+			go func() {
+				_, ok, err := rig.roundReleaser(ctx, mark).Start(ctx, time.Second, false)
+				if err == nil && !ok {
+					err = errors.New("the start answered without recording a release")
+				}
+				started <- err
+			}()
+			testwait.Eventually(t, "the release to set its mark", mark.held)
+			if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(started) > 0 || len(rig.rt.CallsOf("EndIssuePod")) > 0 }) {
+				t.Errorf("the release recorded itself or deleted the pod while %s; without that wait its settle reads no record and deletes the pod, and the round ends as a replacement made, with a notice to the architect, over the pod the release deleted", tc.name)
+			}
+			letGo()
+			testwait.Receive(t, "the walk pass and its replacement to end", passed)
+			if err := testwait.Receive(t, "the release's start to answer", started); err != nil {
+				t.Fatalf("Start = %v; want the release recorded", err)
+			}
+			line := rig.roundReleaseLine()
+
+			if line.Outcome != api.ReleaseDeletedLost {
+				t.Errorf("the pod's line is %s, want deleted_lost by what its launcher read", lineJSON(line))
+			}
+			methods := rig.rt.Methods()
+			replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })
+			if ended := slices.Index(methods, "EndIssuePod"); replaced < 0 || ended < 0 || replaced > ended {
+				t.Errorf("the runtime was called %v, want the round's replacement by issue asked before the release's delete of the pod", methods)
+			}
+			if records := rig.replacementRecords(); records != 0 {
+				t.Errorf("the store holds %d pod_replacements record(s) once the release deleted the pod, want none", records)
+			}
+			if told := rig.rows(record.OutboxKindNotice); len(told) != 0 {
+				t.Errorf("the outbox holds the notices %+v, want none: no replacement took the pod the release deleted", told)
+			}
+			rig.wantNoNoticeAtTheNextBoot()
+		})
+	}
+}
+
+func heldReplacement(t *testing.T, rig *podUpdateRig) (letGo func(), passed <-chan struct{}) {
+	t.Helper()
+	letGo = rig.holdRecords(recordWrites)
+	passed = rig.walkPassInFlight()
+	t.Cleanup(func() { letGo(); <-passed })
+	rig.awaitRecordsHeld(recordWrites)
+	return letGo, passed
+}
+
+func heldSweepPass(t *testing.T, rig *podUpdateRig) (letGo func(), passed <-chan struct{}) {
+	t.Helper()
+	held := &heldOrphansRuntime{Runtime: rig.rt, entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = held
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
 		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
 	}()
-	t.Cleanup(func() { letGo(); <-swept })
-	rig.awaitRecordWriteHeld()
+	t.Cleanup(func() { held.letGo(); <-swept })
+	testwait.Receive(t, "the sweep pass to reach its orphan reconciliation", held.entered)
+	return held.letGo, swept
+}
+
+func TestProjectReleaseWaitsForASweepPassInFlight(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+	letGo, passed := heldSweepPass(t, rig)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -276,83 +395,74 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 		started <- err
 	}()
 	testwait.Eventually(t, "the release to set its mark", mark.held)
-	if testwait.Holds(sweepInFlightWindow, testwait.Poll, func() bool { return len(started) > 0 || len(rig.rt.CallsOf("EndIssuePod")) > 0 }) {
-		t.Errorf("the release recorded itself or deleted the pod while a pass of the sweep that read its mark clear was still in flight, want it to wait for that pass")
+	if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(started) > 0 }) {
+		t.Errorf("the release recorded itself while a pass of the sweep that read the mark clear was still in its orphan reconciliation, want it to wait for that pass")
 	}
 	letGo()
-	testwait.Receive(t, "the pass of the sweep to end", swept)
-	if err := testwait.Receive(t, "the release's start to answer", started); err != nil {
+	testwait.Receive(t, "the sweep pass to end", passed)
+	if err := testwait.Receive(t, "the release's start to answer once the pass ended", started); err != nil {
 		t.Fatalf("Start = %v; want the release recorded", err)
 	}
-	line := rig.roundReleaseLine()
-
-	if line.Outcome != api.ReleaseDeletedLost {
-		t.Errorf("the pod's line is %s, want deleted_lost by what its launcher read", lineJSON(line))
-	}
-	methods := rig.rt.Methods()
-	replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })
-	if ended := slices.Index(methods, "EndIssuePod"); replaced < 0 || ended < 0 || replaced > ended {
-		t.Errorf("the runtime was called %v, want the round's replacement by issue asked before the release's delete of the pod", methods)
-	}
-	if records := rig.replacementRecords(); records != 0 {
-		t.Errorf("the store holds %d pod_replacements record(s) once the release deleted the pod, want none", records)
-	}
-	if told := rig.rows(record.OutboxKindNotice); len(told) != 0 {
-		t.Errorf("the outbox holds the notices %+v, want none: no replacement took the pod the release deleted", told)
-	}
-	rig.wantNoNoticeAtTheNextBoot()
+	rig.roundReleaseLine()
 }
 
-func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
+func TestProjectReleaseCancelsItsWaitForAPassInFlight(t *testing.T) {
 	t.Parallel()
-	rig := podlessBreakingRound(t)
-	mark := &projectRelease{}
-	rig.s.plan.release = mark
+	for _, tc := range []struct {
+		name       string
+		hold       func(*testing.T, *podUpdateRig) (func(), <-chan struct{})
+		reconciled int
+	}{
+		{name: "a replacement the scheduler started", hold: heldReplacement},
+		{name: "a sweep pass", hold: heldSweepPass, reconciled: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podlessBreakingRound(t)
+			mark := &projectRelease{}
+			rig.s.plan.release = mark
+			letGo, passed := tc.hold(t, rig)
 
-	letGo := rig.holdRecordWrites()
-	swept := make(chan struct{})
-	go func() {
-		defer close(swept)
-		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
-	}()
-	t.Cleanup(func() { letGo(); <-swept })
-	rig.awaitRecordWriteHeld()
+			releaseCtx, cancelRelease := context.WithCancel(context.Background())
+			t.Cleanup(cancelRelease)
+			reqCtx, cancelReq := context.WithCancel(context.Background())
+			t.Cleanup(cancelReq)
+			type startAnswer struct {
+				started bool
+				err     error
+			}
+			answered := make(chan startAnswer, 1)
+			go func() {
+				_, ok, err := rig.roundReleaser(releaseCtx, mark).Start(reqCtx, time.Second, false)
+				answered <- startAnswer{started: ok, err: err}
+			}()
+			testwait.Eventually(t, "the release to set its mark", mark.held)
+			if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(answered) > 0 }) {
+				t.Fatalf("the start answered %+v while %s was held, want it waiting for that pass", <-answered, tc.name)
+			}
 
-	releaseCtx, cancelRelease := context.WithCancel(context.Background())
-	t.Cleanup(cancelRelease)
-	reqCtx, cancelReq := context.WithCancel(context.Background())
-	t.Cleanup(cancelReq)
-	type startAnswer struct {
-		started bool
-		err     error
-	}
-	answered := make(chan startAnswer, 1)
-	go func() {
-		_, ok, err := rig.roundReleaser(releaseCtx, mark).Start(reqCtx, time.Second, false)
-		answered <- startAnswer{started: ok, err: err}
-	}()
-	testwait.Eventually(t, "the release to set its mark", mark.held)
+			cancelReq()
+			got := testwait.Receive(t, "the cancelled start to answer while the pass stays held", answered)
+			if got.started || !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("Start = started %t, %v; want started false, %v", got.started, got.err, context.Canceled)
+			}
+			if mark.held() {
+				t.Errorf("the project release mark stayed held after the cancelled start answered, want it cleared")
+			}
 
-	cancelReq()
-	got := testwait.Receive(t, "the cancelled start to answer while the pass of the sweep stays held", answered)
-	if got.started || !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("Start = started %t, %v; want started false, %v", got.started, got.err, context.Canceled)
-	}
-	if mark.held() {
-		t.Errorf("the project release mark stayed held after the cancelled start answered, want it cleared")
-	}
-
-	letGo()
-	testwait.Receive(t, "the held pass of the sweep to end", swept)
-	rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
-	if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != 2 {
-		t.Errorf("the sweep called ReconcileOrphans %d time(s) across the held pass and the pass after, want 2: the cancelled start clears the mark", reconciled)
-	}
-	if _, found, err := rig.st.ReadProjectRelease(context.Background(), podUpdateProject); err != nil || found {
-		t.Errorf("ReadProjectRelease = found %t, %v; want no release recorded", found, err)
-	}
-	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
-		t.Errorf("the cancelled release ended pods %+v, want none", ended)
+			letGo()
+			testwait.Receive(t, "the held pass to end", passed)
+			rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+			if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != tc.reconciled+1 {
+				t.Errorf("the sweeps called ReconcileOrphans %d time(s), want %d: the cancelled start clears the mark", reconciled, tc.reconciled+1)
+			}
+			if _, found, err := rig.st.ReadProjectRelease(context.Background(), podUpdateProject); err != nil || found {
+				t.Errorf("ReadProjectRelease = found %t, %v; want no release recorded", found, err)
+			}
+			if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+				t.Errorf("the cancelled release ended pods %+v, want none", ended)
+			}
+		})
 	}
 }
 

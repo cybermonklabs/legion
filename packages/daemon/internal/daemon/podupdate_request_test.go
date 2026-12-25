@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -312,6 +315,204 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
+type heldActRuntime struct {
+	*fake.Runtime
+	issue   string
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	letOnce sync.Once
+}
+
+func (r *heldActRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue != r.issue {
+		return r.Runtime.ReadAct(ctx, issue, act, decide)
+	}
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return decide(ctx, runtime.ActNotMade)
+}
+
+func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
+
+func heldStandingFinish(t *testing.T, bound time.Duration) (*podUpdateRig, *heldActRuntime, *podUpdateRoute) {
+	t.Helper()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "launch-reset-1", podUpdatePod)); err != nil {
+		t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
+	}
+	held := &heldActRuntime{Runtime: rig.rt, issue: podUpdateIssue, entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = held
+	rig.s.plan.orphanSweep = time.Second
+	rig.s.plan.release = &projectRelease{}
+	rig.s.podRoundRecordBound = bound
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); held.letGo(); rig.s.wg.Wait() })
+	testwait.Receive(t, "the scheduler's finish of the launch's record to read its act", held.entered)
+	return rig, held, newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+}
+
+const podUpdateWaitLine = "supervise: the project's controller asked for the replacement of this issue's pod while an operation on it is in flight; the request waits for that operation's end"
+
+func TestPodUpdateTheControllerAsksForWaitsForTheIssuesStandingRecordsFinish(t *testing.T) {
+	t.Parallel()
+	waitingRequest := func(t *testing.T, rig *podUpdateRig, route *podUpdateRoute) <-chan podUpdateAnswer {
+		t.Helper()
+		answered := make(chan podUpdateAnswer, 1)
+		go func() {
+			status, body := route.ask(podUpdateIssue)
+			answered <- podUpdateAnswer{status, body}
+		}()
+		awaitWait(t, rig, answered, 1)
+		return answered
+	}
+	opened := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer) {
+		t.Helper()
+		got := testwait.Receive(t, "the waiting request's answer once the issue's operations end", answered)
+		var round api.PodUpdateResponse
+		if err := json.Unmarshal(got.body, &round); got.status != http.StatusOK || err != nil || round != requestedRound {
+			t.Fatalf("the request answered %d %s once the issue's operations ended, want 200 %+v", got.status, got.body, requestedRound)
+		}
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		if posted := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdatePostedLine+`"`); len(posted) != 1 {
+			t.Errorf("lines %q = %d, want one: the round opens once", podUpdatePostedLine, len(posted))
+		}
+	}
+	noRound := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, while string) {
+		t.Helper()
+		select {
+		case got := <-answered:
+			t.Fatalf("the request answered %d %s while %s, want it to wait", got.status, got.body, while)
+		default:
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q while %s, want none", c.UpdateRound, while)
+		}
+	}
+	t.Run("the finish ends within the bound", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		noRound(t, rig, answered, "the issue's record is being finished")
+		held.letGo()
+		opened(t, rig, answered)
+	})
+	t.Run("another operation starts before the request's next turn", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		turn := rig.s.podUpdateWalkTurn()
+		turn <- struct{}{}
+		held.letGo()
+		testwait.Eventually(t, "the finish of the launch's record to end", func() bool {
+			_, active := rig.s.podOperationEnd(podUpdateIssue)
+			return !active
+		})
+		if registered := rig.s.beginPodOperations([]podOperation{{issue: podUpdateIssue}}, nil); len(registered) != 1 {
+			t.Fatalf("registered %d operations of %s, want the second one", len(registered), podUpdateIssue)
+		}
+		<-turn
+		awaitWait(t, rig, answered, 2)
+		noRound(t, rig, answered, "a second operation of the issue is in flight")
+		rig.s.endPodOperation(podUpdateIssue, false)
+		opened(t, rig, answered)
+	})
+	t.Run("the finish outlasts the bound", func(t *testing.T) {
+		t.Parallel()
+		rig, _, route := heldStandingFinish(t, 2*time.Second)
+		if refusal := route.refused(podUpdateIssue, http.StatusServiceUnavailable, "POD_UPDATE_BUSY"); !strings.Contains(refusal, "was in flight") {
+			t.Errorf("the refusal says %q, want it to name the operation in flight", refusal)
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q after the refusal, want none", c.UpdateRound)
+		}
+		if _, active := rig.s.podOperationEnd(podUpdateIssue); !active {
+			t.Fatal("the finish of the issue's record ended before the refusal, want it in flight past the bound")
+		}
+	})
+	t.Run("the project release sets its mark while the request waits", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		rig.s.plan.release.mark()
+		waited := make(chan error, 1)
+		go func() { waited <- rig.s.awaitPodUpdates(context.Background()) }()
+		if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(waited) > 0 || len(answered) > 0 }) {
+			t.Fatal("the release's wait or the request answered while the finish was held, want both to wait for it")
+		}
+		held.letGo()
+		if err := testwait.Receive(t, "the release's wait for the finish to end", waited); err != nil {
+			t.Fatalf("awaitPodUpdates = %v, want nil once the finish ended", err)
+		}
+		got := testwait.Receive(t, "the waiting request's answer once the finish ends", answered)
+		var failure api.Failure
+		if err := json.Unmarshal(got.body, &failure); got.status != http.StatusConflict || err != nil || failure.Code != "PROJECT_RELEASED" ||
+			!strings.Contains(failure.Error, api.ProjectReleaseHeldSentence) {
+			t.Fatalf("the request answered %d %s once the finish ended, want 409 PROJECT_RELEASED with the release's sentence", got.status, got.body)
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q while the project release holds, want none", c.UpdateRound)
+		}
+	})
+}
+
+type podUpdateAnswer struct {
+	status int
+	body   []byte
+}
+
+func awaitWait(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, waits int) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the request to wait for the issue's operation %d times, or to answer", waits), func() bool {
+		return len(answered) > 0 || len(loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateWaitLine+`"`)) >= waits
+	})
+	if len(answered) > 0 {
+		t.Fatalf("the request answered before its wait %d for the issue's operation, want it to wait", waits)
+	}
+}
+
+func TestPodUpdateTheControllerAsksForOverAnOpenRoundIsAnsweredAtOnceWhileItsReplacementIsInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
+	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA, fleetIssueB)
+	rig.answer(fleetIssueA)
+	blocked := &blockedSchedulingRuntime{Runtime: rig.rt, held: rig.tokens[fleetClaim{fleetIssueA, claim.RoleArchitect}],
+		orphanEntered: make(chan struct{}), callEntered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = blocked
+	rig.s.plan.orphanSweep = time.Second
+	rig.s.podRoundRecordBound = 10 * time.Second
+	rig.s.refreshGate = supervise.NewRefreshGate(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
+	testwait.Receive(t, "the replacement of A's pod to hold its runtime call", blocked.callEntered)
+	if _, active := rig.s.podOperationEnd(fleetIssueA); !active {
+		t.Fatal("A's replacement is not registered in flight")
+	}
+	round := rig.round(fleetIssueA)
+	if c := rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateRound != round {
+		t.Fatalf("A's architect records round %q, want the open round %q", c.UpdateRound, round)
+	}
+
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	status, body := route.ask(fleetIssueA)
+	var got api.PodUpdateResponse
+	if err := json.Unmarshal(body, &got); status != http.StatusOK || err != nil || got.Round != round || got.Opened {
+		t.Fatalf("the request answered %d %s, want 200 with the open round %q, not opened", status, body, round)
+	}
+}
+
 const podUpdatePostedLine = "supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted"
 
 func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
@@ -432,7 +633,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	next := supervise.PodRound(podUpdateReplacementPod)
 	route.answered(podUpdateIssue, api.PodUpdateResponse{Round: next, Reasons: requestedPodUpdateReasons, Opened: true})
 
-	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+	rig.s.walkNow(rig.ctx, snapshot)
 
 	if messages := rig.messages(); len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
@@ -461,7 +662,7 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	held.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	held.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, held)
-	rig.s.podRoundRecordBound = 300 * time.Millisecond
+	rig.s.podRoundRecordBound = 2 * time.Second
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	architect := rig.token(issue, claim.RoleArchitect)
@@ -610,6 +811,54 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
+	}
+}
+
+// A controller request whose bind of a pause's unbound stops is still waiting at its bound opens
+// no round: the bind's cancelled wait is no answer, so the request answers 503 POD_UPDATE_BUSY as
+// any read past the bound does. The negative control is a request that goes on to open the round.
+func TestPodUpdateTheControllerAsksForIsBusyWhenItsPauseStopBindOutlivesItsBound(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, "")
+
+	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
+	conn, release, err := rig.s.supervisor.store.PG().Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection to hold the stop rows: %v", err)
+	}
+	t.Cleanup(release)
+	t.Cleanup(conn.Release)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the stop rows: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `select id from project_pause_stops where issue = $1 for update`, podUpdateIssue); err != nil {
+		t.Fatalf("lock the stop rows: %v", err)
+	}
+
+	rig.s.podRoundRecordBound = 300 * time.Millisecond
+	answer, asked, err := rig.s.postRequestedPodUpdate(rig.ctx, podUpdateIssue)
+	var refused *api.PodUpdateRefused
+	if !errors.As(err, &refused) || refused.Refusal != api.PodUpdateBusy {
+		t.Fatalf("the request answered %+v asking %v with error %v, want POD_UPDATE_BUSY while its bind of the stops waits past its bound", answer, asked, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("release the stop rows: %v", err)
+	}
+	for _, role := range roles {
+		handled := make(chan struct{})
+		rig.sup.drained(rig.tokens[role], handled)
+		testwait.Receive(t, "the "+string(role)+"'s machine to handle the events posted before", handled)
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Errorf("the %s records round %q after the busy request, want none", role, c.UpdateRound)
+		}
+	}
+	if asks := rig.asks(); len(asks) != 0 {
+		t.Errorf("the busy request left %d asks, want none: %+v", len(asks), asks)
 	}
 }
 

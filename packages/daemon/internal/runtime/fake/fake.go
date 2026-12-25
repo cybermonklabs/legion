@@ -87,6 +87,7 @@ type Runtime struct {
 	holdSuspend           func(runtime.Locator)
 	suspendedOver         map[string]bool
 	onRead                func()
+	readHold              <-chan struct{}
 	took                  map[string]bool
 	roundTook             map[string]bool
 	replaced              map[string]string
@@ -260,18 +261,32 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
-	return r.workspaceWork(issue)
+	work, err := r.workspaceWork(issue)
+	hold := r.readHold
+	r.mu.Unlock()
+	if held := r.heldRead(ctx, issue, hold); held != nil {
+		return runtime.WorkspaceWork{}, held
+	}
+	return work, err
 }
 
 func (r *Runtime) OnWorkspaceWork(during func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onRead = during
+}
+
+// HoldWorkspaceWork holds each later workspace read until release closes or the read's context
+// ends. A held read answers the workspace as it was when the read began; one whose context ends
+// first answers its context's error and is recorded as a WorkspaceWorkCancelled call.
+func (r *Runtime) HoldWorkspaceWork(release <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.readHold = release
 }
 
 func (r *Runtime) reading() {
@@ -283,10 +298,24 @@ func (r *Runtime) reading() {
 	}
 }
 
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) heldRead(ctx context.Context, issue string, hold <-chan struct{}) error {
+	if hold == nil {
+		return nil
+	}
+	select {
+	case <-hold:
+		return nil
+	case <-ctx.Done():
+		r.mu.Lock()
+		r.calls = append(r.calls, Call{Method: "WorkspaceWorkCancelled", Issue: issue})
+		r.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
@@ -296,6 +325,11 @@ func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads boo
 	}
 	work, err := r.workspaceWork(issue)
 	work.PodUID = pod
+	hold := r.readHold
+	r.mu.Unlock()
+	if held := r.heldRead(ctx, issue, hold); held != nil {
+		return runtime.WorkspaceWork{}, held
+	}
 	return work, err
 }
 

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Daemon API entry pod-update-busy-past-bound: `issues/pod-update` answers 503
+  `POD_UPDATE_BUSY` once one 30 s bound passes, which its wait for a sweep's walk, its wait for an
+  operation of the issue in flight and its reads under that walk's turn share, and no round has
+  opened then; a release of the project begun during its wait answers 409 `PROJECT_RELEASED`, and
+  a round already open over the issue's pod is answered with no wait. Codes, statuses and shapes
+  do not change.
+time: 2026-12-23T15:15:00Z
+custom:
+    Issue: pr8914

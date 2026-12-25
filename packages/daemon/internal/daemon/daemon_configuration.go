@@ -71,6 +71,8 @@ type overrides struct {
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	sandboxOptions          func(*sandbox.Options)
+	wrapRuntime             func(runtime.Runtime) runtime.Runtime
 	storeOpenRetry          *bootprobe.Retry
 	clusterCheckBound       time.Duration
 	storeOpenBound          time.Duration

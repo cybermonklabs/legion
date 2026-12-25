@@ -143,6 +143,12 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// ErrReadPending answers a reading that waits on no read of the API server (WithStoredReads)
+// where the runtime holds no answer yet: it has started that read off the caller's path, and a
+// later reading takes its answer. It says nothing of the pod: no reason, no gone pod and no failed
+// read.
+var ErrReadPending = errors.New("the runtime holds no answer yet, and reads it off the caller's path")
+
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
@@ -385,6 +391,29 @@ func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.
 		return max(budget, defaultBudget)
 	}
 	return defaultBudget
+}
+
+type storedReadsKey struct{}
+
+// WithStoredReads marks ctx as a reading that waits on no read of the cluster's API server: the
+// pod-update walk's, which decides every issue after the one it reads. A runtime answers such a
+// reading from the last answer it holds and starts the next read off the caller's path where none
+// is in flight, so a held answer is refreshed for a later reading; where it holds no answer yet it
+// answers ErrReadPending until that first read has landed. landed, where it is not nil, is called
+// once such a first read lands, so the caller can read again then; a refresh of a held answer
+// calls nothing.
+func WithStoredReads(ctx context.Context, landed func()) context.Context {
+	if landed == nil {
+		landed = func() {}
+	}
+	return context.WithValue(ctx, storedReadsKey{}, landed)
+}
+
+// StoredReads is whether ctx is a reading WithStoredReads marked, and the call it asks for once a
+// pending read lands.
+func StoredReads(ctx context.Context) (landed func(), stored bool) {
+	landed, stored = ctx.Value(storedReadsKey{}).(func())
+	return landed, stored
 }
 
 type WorkspaceWorkReader interface {

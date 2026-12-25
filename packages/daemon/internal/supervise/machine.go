@@ -1127,10 +1127,22 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// The lock is taken without waiting, as PublishUpdateAsk takes it: a relaunch holds it through the
+// runtime's resume for minutes, and the sweep's walk that tells a round decides every issue after
+// it. Held, the call answers ErrMachineBusy having stamped nothing, and the next walk tells the
+// round again where no claim of it carries the mark (internal/daemon's markUpdateTold). So it
+// answers while the claim's writes are held back (askHeld) or a write is owed: its write would
+// settle the owed one, which runs the acts and the reports the failed decisions held back, behind
+// the workflow's fact gate and with no bound (settleOwedWrite).
 func (m *Machine) PodUpdateTold(ctx context.Context, round string) (bool, error) {
 	return m.markRound(ctx, round, &m.claim.UpdateToldAt)
 }
 
+// ErrMachineBusy is PublishUpdateAsk or PodUpdateTold finding the machine's lock held — a decision
+// in flight, or another locked section — or the claim's writes held back after a claim write the
+// store refused, or, for PodUpdateTold, a claim write owed, so it published nothing and marked
+// nothing. The caller tries again later, at the moment the answer names where it names one
+// (wait.UntilAt); nothing of the ask or the mark happened.
 var ErrMachineBusy = errors.New("the claim's machine is busy")
 
 type UpdateAskOutcome int
@@ -1204,11 +1216,16 @@ func writesHeldUntil(at time.Time) error {
 }
 
 func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time) (bool, error) {
-	m.mu.Lock()
+	if !m.mu.TryLock() {
+		return false, ErrMachineBusy
+	}
 	defer m.unlock()
 	m.section = "PodUpdateTold"
-	if err := m.rereadWait(); err != nil {
+	if err := m.askHeld(); err != nil {
 		return false, err
+	}
+	if m.owedWrite != nil {
+		return false, fmt.Errorf("%w: a claim write is owed, whose settlement waits on the workflow", ErrMachineBusy)
 	}
 	if m.claim.UpdateRound != round || *mark != nil {
 		return false, nil
@@ -1217,6 +1234,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	*mark = &at
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		*mark = nil
+		m.deferRefusal()
 		return false, err
 	}
 	return true, nil

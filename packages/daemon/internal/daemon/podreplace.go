@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -297,7 +299,7 @@ func (s *supervision) endTakenRounds(ctx context.Context, issue string, took []s
 	}
 }
 
-func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
+func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, error) {
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	lost := lostClaims(group, rec.Round, earlierWork)
 	return s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
@@ -312,87 +314,217 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	s.log.Info("supervise: the finish of a launch's act took this record of the update round's replacement of the issue's pod with it; the round ends as that act, with no notice of its own",
 		append(attrs, "unansweredMembers", namesOf(lostClaims(group, rec.Round, earlierWork)))...)
-	s.endPodUpdates(r.Issue, group, rec.Round)
+	s.endPodUpdates(r.Issue, rec.Round)
 }
 
-func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+type standingRecord struct {
+	store.PodReplacement
+	rec replacementRecord
+}
+
+func (r standingRecord) takes(pod string) bool {
+	return slices.Contains(r.Targets(), runtime.PodAct(pod))
+}
+
+type standingRecords struct {
+	issue    string
+	records  []standingRecord
+	claims   []supervise.Claim
+	roundPod string
+	decided  map[actKey]targetDecided
+}
+
+type actReading int
+
+const (
+	unread actReading = iota
+	readActs
+)
+
+type handOn struct {
+	records  []standingRecord
+	decided  map[actKey]targetDecided
+	roundPod bool
+}
+
+type standingWalk struct {
+	held      map[string]bool
+	finishing map[string]standingRecords
+	marked    map[string]bool
+}
+
+func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (standingWalk, error) {
+	active, marked := s.podOperationMarks()
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
-		return nil, err
+		return standingWalk{}, err
 	}
-	held := map[string]bool{}
-	decided := map[actKey]targetDecided{}
-	went := map[string]bool{}
-	for _, r := range sweepOrder(standing) {
-		if ctx.Err() != nil {
-			return held, ctx.Err()
+	walk := standingWalk{held: maps.Clone(active), finishing: map[string]standingRecords{}, marked: marked}
+	for _, f := range s.issueStanding(standing, claims) {
+		if active[f.issue] {
+			continue
 		}
+		h, holds := s.decideStanding(ctx, f, unread)
+		if marked[f.issue] || len(h.records) == 0 {
+			if holds {
+				walk.held[f.issue] = true
+			}
+			continue
+		}
+		f.records, f.decided = h.records, h.decided
+		walk.finishing[f.issue] = f
+		if holds || h.roundPod || f.roundPod == "" {
+			walk.held[f.issue] = true
+		}
+	}
+	return walk, nil
+}
+
+func (s *supervision) issueStanding(standing []store.PodReplacement, claims []supervise.Claim) []standingRecords {
+	var issues []standingRecords
+	at := map[string]int{}
+	for _, r := range sweepOrder(standing) {
 		var rec replacementRecord
 		if err := json.Unmarshal(r.Record, &rec); err != nil {
 			s.log.Error("supervise: the record of a replacement of an issue's pod is one this daemon cannot read; it stands",
 				"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "error", err)
 			continue
 		}
-		ofRound := rec.Round != ""
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
-		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
+		i, ok := at[r.Issue]
+		if !ok {
+			i, at[r.Issue] = len(issues), len(issues)
+			group := claimsOf(claims, r.Issue)
+			issues = append(issues, standingRecords{issue: r.Issue, claims: group, roundPod: s.openRoundPod(r.Issue, group), decided: map[actKey]targetDecided{}})
+		}
+		issues[i].records = append(issues[i].records, standingRecord{PodReplacement: r, rec: rec})
+	}
+	for _, f := range issues {
+		if f.roundPod != "" {
+			slices.SortStableFunc(f.records, func(a, b standingRecord) int {
+				switch {
+				case a.takes(f.roundPod) == b.takes(f.roundPod):
+					return 0
+				case a.takes(f.roundPod):
+					return -1
+				}
+				return 1
+			})
+		}
+	}
+	return issues
+}
+
+func (s *supervision) openRoundPod(issue string, group []supervise.Claim) string {
+	round := openPodRound(group)
+	if round == "" || s.roundOver(issue, group, round) {
+		return ""
+	}
+	return strings.TrimPrefix(round, supervise.PodRoundPrefix)
+}
+
+func (s *supervision) decideStanding(ctx context.Context, f standingRecords, reading actReading) (handOn, bool) {
+	holds := false
+	var h handOn
+	went := map[string]bool{}
+	read := map[runtime.RecordedAct]bool{}
+	for i, r := range f.records {
+		if ctx.Err() != nil {
+			return handOn{}, true
+		}
+		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", r.rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
 			continue
 		}
-		keys := targetKeys(r)
-		if was, ok := decidedOf(decided, keys); ok {
+		keys := targetKeys(r.PodReplacement)
+		if was, ok := decidedOf(f.decided, keys); ok {
 			switch {
 			case was.walk:
 				s.log.Info("supervise: the walk ends the round of a record of the same target decided at this sweep as a launch's replacement; this record of a replacement of the issue's pod is the walk's too", attrs...)
 				continue
 			case !was.finished:
 				s.log.Info("supervise: a record of the same target decided at this sweep stands; this record of a replacement of the issue's pod stands with it", attrs...)
-				held[r.Issue] = held[r.Issue] || holds
+				holds = holds || s.holdsRound(f, r)
 				continue
 			}
 		}
-		if ofRound && rec.By == viaLaunch.String() {
-			if _, replaced := s.launchReplaced(r.Issue, rec.Round); replaced {
-				decide(decided, keys, targetDecided{walk: true})
+		if r.rec.Round != "" && r.rec.By == viaLaunch.String() {
+			if _, replaced := s.launchReplaced(r.Issue, r.rec.Round); replaced {
+				decide(f.decided, keys, targetDecided{walk: true})
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
-		switch {
-		case errors.Is(err, runtime.ErrTurnBusy):
-			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case err != nil:
-			if ctx.Err() == nil {
-				s.log.Error("supervise: read whether a recorded replacement took the issue's pod, or forget the record of one that took nothing; its record stands",
-					append(attrs, "error", err)...)
+		roundPod := f.roundPod != "" && r.takes(f.roundPod)
+		spent := f.roundPod != "" && (read[r.Act] || !roundPod && len(read) > 0)
+		if reading == unread || spent {
+			if reading == unread {
+				if h.records == nil {
+					h.records, h.decided = f.records[i:], maps.Clone(f.decided)
+				}
+				h.roundPod = h.roundPod || roundPod
+			} else {
+				s.log.Info("supervise: this finish has read the acts it may read before the issue's update round is decided; this record of a replacement of the issue's pod stands for a later walk", attrs...)
 			}
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case state == runtime.ActUncertain:
-			s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case state == runtime.ActNotMade:
-			s.log.Info("supervise: a recorded replacement of the issue's pod took nothing: its target is still in use, the pod running as the issue's own or the Sandbox of the volume running a pod on it; its record is forgotten", attrs...)
-		case !ofRound:
-			taken := rec.taken(r)
-			finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)
-			decideFinish(decided, went, keys, targetDecided{finished: err == nil && finish.Found}, finish)
-			s.endTakenRounds(ctx, r.Issue, finish.Took)
-		default:
-			s.log.Info("supervise: a recorded replacement of the issue's pod took it: its call did not answer so, its daemon stopped, or the store refused the architect's workspace-taken notice; its round, where it is not over, ends as that replacement, from the read made before it",
-				attrs...)
-			finish, ended := s.endRecordedRound(ctx, s.noticeGroup(claimsOf(claims, r.Issue)), r, rec)
-			if !ended {
-				held[r.Issue] = held[r.Issue] || holds
-			}
-			decideFinish(decided, went, keys, targetDecided{finished: ended}, finish)
+			decide(f.decided, keys, targetDecided{})
+			holds = holds || s.holdsRound(f, r)
+			continue
+		}
+		read[r.Act] = true
+		ofRound := s.holdsRound(f, r)
+		if s.finishRecord(ctx, f, r, keys, went, attrs) {
+			holds = holds || ofRound
 		}
 	}
-	return held, nil
+	return h, holds
+}
+
+func (s *supervision) finishRecord(ctx context.Context, f standingRecords, r standingRecord, keys []actKey, went map[string]bool, attrs []any) bool {
+	state, err := s.readAct(ctx, r.PodReplacement)
+	switch {
+	case errors.Is(err, runtime.ErrTurnBusy):
+		s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
+	case err != nil:
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read whether a recorded replacement took the issue's pod, or forget the record of one that took nothing; its record stands",
+				append(attrs, "error", err)...)
+		}
+	case state == runtime.ActUncertain:
+		s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
+	case state == runtime.ActNotMade:
+		s.log.Info("supervise: a recorded replacement of the issue's pod took nothing: its target is still in use, the pod running as the issue's own or the Sandbox of the volume running a pod on it; its record is forgotten", attrs...)
+		return false
+	case r.rec.Round == "":
+		taken := r.rec.taken(r.PodReplacement)
+		finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
+		s.endTakenRounds(ctx, r.Issue, finish.Took)
+		return !finished
+	default:
+		s.log.Info("supervise: a recorded replacement of the issue's pod took it: its call did not answer so, its daemon stopped, or the store refused the architect's workspace-taken notice; its round, where it is not over, ends as that replacement, from the read made before it",
+			attrs...)
+		finish, err := s.endRecordedRound(ctx, s.noticeGroup(f.claims), r.PodReplacement, r.rec)
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
+		return !finished
+	}
+	decide(f.decided, keys, targetDecided{})
+	return true
+}
+
+func (s *supervision) holdsRound(f standingRecords, r standingRecord) bool {
+	return r.rec.Round != "" && !s.roundOver(f.issue, f.claims, r.rec.Round)
+}
+
+func (s *supervision) finishStanding(ctx context.Context, f standingRecords) bool {
+	started := time.Now().UTC()
+	defer func() {
+		completed := time.Now().UTC()
+		s.log.Info("supervise: pod update standing records finish completed", "issue", f.issue, "records", len(f.records),
+			"startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds())
+	}()
+	_, holds := s.decideStanding(ctx, f, readActs)
+	return holds
 }
 
 func sweepOrder(standing []store.PodReplacement) []store.PodReplacement {

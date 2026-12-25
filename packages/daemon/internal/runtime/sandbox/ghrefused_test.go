@@ -7,10 +7,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -19,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func refusedProjectRepos() []ghrepo.Repository {
@@ -324,10 +329,7 @@ func narrowedGitHubContract(t *testing.T) int {
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, slot)
-	return slices.DeleteFunc(driftReasonsOf(t, g, g.r, loc), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name)
-	})
+	return ghReasonsOf(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
 func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
@@ -380,9 +382,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}
-			if named := slices.DeleteFunc(implementer, func(reason runtime.DriftReason) bool {
-				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleImplementer))
-			}); len(named) != 0 {
+			if named := ghReasonsOf(implementer, claim.RoleImplementer); len(named) != 0 {
 				t.Errorf("the implementer's gh drift = %+v, want none for an owner its App cannot mint", named)
 			}
 
@@ -408,6 +408,90 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			again, err := g.r.Spawn(g.ctx, nextGeneration(spec, 2))
 			if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Errorf("the complete pod's next launch = %+v, %v; want the same pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
+// The pod-update walk's drift read of a narrowed pod (runtime.WithStoredReads) waits on no read of
+// a slot's Secret. The walk's first read answers runtime.ErrReadPending at once, and a second
+// walk's read, made while the tester's Secret read hangs, answers it too. The Secret read's answer
+// calls the walk back (landed), and the walk's read after that answers the tester's missing owner
+// as the synchronous read does. A Secret read that fails is an answer too: the walk's read then
+// answers that failure, not pending again.
+//
+// The negative controls: slotOwnerDrift reading the Secret whatever the reading (the flag ignored)
+// fails the hanging row on the walk's first read, which does not return; and a failed read whose
+// answer is not held fails the failing row, whose walk reads stay pending.
+func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hang bool
+	}{
+		{name: "a read that hangs", hang: true},
+		{name: "a read that fails"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, asymmetricOwnerRig(narrowedGitHubContract(t), planOfTheRigsIssue))
+			loc := g.spawn(workerSpec(t))
+			podName := loc.Sandbox.Name
+			tester := roleSecretName(podName, claim.RoleTester)
+			holdContract(t, g, g.r, podName, strconv.Itoa(narrowedGitHubContract(t)))
+			projectGhItems(t, g, g.r, podName, ghItemsFor("sjawhar"))
+			want := slotGhReasons(t, g, loc, claim.RoleTester)
+			if len(want) != 1 || !strings.Contains(want[0].Text, "acme") {
+				t.Fatalf("setup: the synchronous read of the tester's gh drift = %+v, want one reason naming its missing acme directory", want)
+			}
+
+			var reads atomic.Int32
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(free)
+			g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.(k8stesting.GetAction).GetName() != tester {
+					return false, nil, nil
+				}
+				reads.Add(1)
+				if !tc.hang {
+					return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+				}
+				<-release
+				return false, nil, nil
+			})
+			landed := make(chan struct{}, 8)
+			reading := runtime.WithStoredReads(g.ctx, func() { landed <- struct{}{} })
+			walkRead := func() (runtime.DriftReasons, error) {
+				return awaitDrift(t, func() (runtime.DriftReasons, error) {
+					return g.r.PodDrift(reading, runtime.Known{Claim: loc.Claim, Locator: &loc})
+				})
+			}
+
+			if _, err := walkRead(); !errors.Is(err, runtime.ErrReadPending) {
+				t.Fatalf("the walk's first drift read answered %v, want runtime.ErrReadPending while the tester's Secret has not been read", err)
+			}
+			if tc.hang {
+				testwait.Eventually(t, "the tester's Secret read to start off the walk's path", func() bool { return reads.Load() == 1 })
+				if _, err := walkRead(); !errors.Is(err, runtime.ErrReadPending) {
+					t.Fatalf("the walk's second drift read answered %v while the tester's Secret read hangs, want runtime.ErrReadPending", err)
+				}
+				free()
+			}
+			testwait.Receive(t, "the tester's Secret read to call the walk back once it lands", landed)
+			got, err := walkRead()
+			if !tc.hang {
+				if err == nil || errors.Is(err, runtime.ErrReadPending) || !strings.Contains(err.Error(), "read the tester slot's Secret") {
+					t.Fatalf("the walk's drift read after the tester's Secret read failed answered %v, want that failure", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the walk's drift read after the tester's Secret read landed: %v", err)
+			}
+			named := ghReasonsOf(got, claim.RoleTester)
+			if !slices.Equal(named, want) {
+				t.Fatalf("the walk's drift read of the tester's slot = %+v, want the synchronous read's %+v", named, want)
 			}
 		})
 	}
@@ -521,5 +605,227 @@ func TestOwnerDriftReportsFailureToReadTheCurrentSlotsPlanRole(t *testing.T) {
 	reasons, err := g.r.PodDrift(g.ctx, runtime.Known{Claim: secondImplementer, Locator: &slotLoc})
 	if err == nil || !strings.Contains(err.Error(), "the issue's plan is unavailable") {
 		t.Errorf("PodDrift = %+v, %v; want the plan read's error, not a claim that the projection is complete", reasons, err)
+	}
+}
+
+func walkDrift(t *testing.T, g *rig, reading context.Context, podUID string, roles ...claim.Role) (runtime.DriftReasons, error) {
+	t.Helper()
+	return awaitDrift(t, func() (runtime.DriftReasons, error) { return g.r.IssuePodDrift(reading, testTree, podUID, roles) })
+}
+
+func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtime.DriftReasons, error) {
+	t.Helper()
+	type answer struct {
+		reasons runtime.DriftReasons
+		err     error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		reasons, err := read()
+		done <- answer{reasons, err}
+	}()
+	got := testwait.Receive(t, "the walk's drift read to answer", done)
+	return got.reasons, got.err
+}
+
+func ghReasonsOf(reasons runtime.DriftReasons, role claim.Role) runtime.DriftReasons {
+	name := roleVolume(claim.SlotVolumeGH, role)
+	return slices.DeleteFunc(slices.Clone(reasons), func(reason runtime.DriftReason) bool {
+		return !strings.Contains(reason.Text, name)
+	})
+}
+
+// After an outage of the Secret reads, one stored read of the walk starts the next read of every
+// narrowed slot, not only of the first slot whose held answer failed: a walk that stopped at that
+// slot would refresh one slot a walk, so a pod of n slots would stay unread for n walks after the
+// API server recovered. Every slot's first answer, each a failure, has called the walk back before
+// the API server recovers, so no first answer's callback stands in for a refresh. The read once it
+// recovered answers the first slot's held failure with no partial drift and starts a read of each
+// slot; a refresh of a held answer calls the walk back none, and the read after the refreshes end
+// answers every slot's missing owner as the synchronous read does.
+//
+// The negative control: drift returning at the first slot's failure fails the refresh check, only
+// the architect slot's Secret having been read again, and the read after it, which still answers
+// the tester slot's held failure.
+func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
+	t.Parallel()
+	contract := narrowedGitHubContract(t)
+	g := newRig(t, nil, asymmetricOwnerRig(contract, planOfTheRigsIssue))
+	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	holdContract(t, g, g.r, name, strconv.Itoa(contract))
+	projectGhItems(t, g, g.r, name, ghItemsFor("sjawhar"))
+	roles := []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleReviewer}
+	want, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, roles)
+	if err != nil {
+		t.Fatalf("setup: the synchronous drift read: %v", err)
+	}
+	for _, role := range roles {
+		if named := ghReasonsOf(want, role); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, "acme") {
+			t.Fatalf("setup: the synchronous read of the %s slot = %+v, want one narrowed-owner reason naming its missing acme directory", role, named)
+		}
+	}
+
+	slots := map[string]claim.Role{}
+	for _, role := range roles {
+		slots[roleSecretName(name, role)] = role
+	}
+	var outage atomic.Bool
+	outage.Store(true)
+	var mu sync.Mutex
+	recovered := map[claim.Role]int{}
+	g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		role, slot := slots[a.(k8stesting.GetAction).GetName()]
+		switch {
+		case !slot:
+			return false, nil, nil
+		case outage.Load():
+			return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+		}
+		mu.Lock()
+		recovered[role]++
+		mu.Unlock()
+		return false, nil, nil
+	})
+	landed := make(chan struct{}, 8)
+	reading := runtime.WithStoredReads(g.ctx, func() { landed <- struct{}{} })
+
+	if reasons, err := walkDrift(t, g, reading, loc.Sandbox.PodUID, roles...); !errors.Is(err, runtime.ErrReadPending) || reasons != nil {
+		t.Fatalf("the walk's first read during the outage = %+v, %v; want runtime.ErrReadPending and no partial drift", reasons, err)
+	}
+	for range roles {
+		testwait.Receive(t, "each slot's failed first Secret read to call the walk back", landed)
+	}
+
+	outage.Store(false)
+	reasons, err := walkDrift(t, g, reading, loc.Sandbox.PodUID, roles...)
+	if err == nil || errors.Is(err, runtime.ErrReadPending) || reasons != nil ||
+		!strings.Contains(err.Error(), "read the architect slot's Secret") || !strings.Contains(err.Error(), "etcdserver: request timed out") {
+		t.Fatalf("the walk's read once the API server recovered = %+v, %v; want the architect slot's held failure, the first slot's, and no partial drift", reasons, err)
+	}
+	testwait.Eventually(t, "the Secret reads the read once the API server recovered started to end", func() bool {
+		g.r.narrowed.mu.Lock()
+		defer g.r.narrowed.mu.Unlock()
+		return len(g.r.narrowed.reading) == 0
+	})
+	mu.Lock()
+	for _, role := range roles {
+		if recovered[role] != 1 {
+			t.Errorf("the read once the API server recovered started %d reads of the %s slot's Secret, want 1 for each slot (%v)", recovered[role], role, recovered)
+		}
+	}
+	mu.Unlock()
+
+	got, err := walkDrift(t, g, reading, loc.Sandbox.PodUID, roles...)
+	if err != nil {
+		t.Fatalf("the walk's read after every slot's refresh ended = %+v, %v; want the drift those refreshes read", got, err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the walk's read after every slot's refresh ended = %+v, want the synchronous read's %+v", got, want)
+	}
+	select {
+	case <-landed:
+		t.Fatal("a refresh of a held answer called the walk back: only a slot's first answer asks for another walk")
+	default:
+	}
+}
+
+// A pod its Sandbox makes again, as Agent Sandbox does after an eviction or a node loss, is another
+// pod under the same Sandbox uid, built from the template as it stands then: here a template whose
+// tester projection holds sjawhar alone, where the pod before it held acme alone. Each lacks an
+// owner, so each reads its slot's Secret. The walk's stored reads keep each pod's answers and reads
+// apart. The new pod's first read is pending on its own Secret read, whether the old pod left an
+// answer held or a read in flight, and once its answer lands it reads its own projection. An old
+// read that ends after the new pod's answer leaves that answer as it was. The old pod's read is held
+// on the client's rate limiter, outside the fake client's lock, so the new pod's read runs while it
+// waits.
+//
+// The negative control: keying a slot's answers and reads by the Sandbox's uid fails the held row,
+// whose new pod reads the old pod's answer at once, and the flight row, whose new pod starts no read
+// of its own while the old pod's runs, so its own answer never calls the walk back.
+func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		flight bool
+	}{
+		{name: "an old held answer"},
+		{name: "an old flight", flight: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limit := newBlockingLimiter(t)
+			contract := narrowedGitHubContract(t)
+			g := newRig(t, nil, withClientLimiter(limit), asymmetricOwnerRig(contract, planOfTheRigsIssue))
+			loc := g.spawn(workerSpec(t))
+			name := loc.Sandbox.Name
+			holdContract(t, g, g.r, name, strconv.Itoa(contract))
+			projectGhItems(t, g, g.r, name, ghItemsFor("acme"))
+			old := g.pod(name)
+			if held := ghItems(t, old, claim.RoleTester); !slices.Equal(held, ghItemsFor("acme")) {
+				t.Fatalf("setup: the old pod's tester projection = %+v, want acme's directory alone", held)
+			}
+			oldLanded, newLanded := make(chan struct{}, 8), make(chan struct{}, 8)
+			oldReading := runtime.WithStoredReads(g.ctx, func() { oldLanded <- struct{}{} })
+			newReading := runtime.WithStoredReads(g.ctx, func() { newLanded <- struct{}{} })
+
+			limit.blocked.Store(tc.flight)
+			if reasons, err := walkDrift(t, g, oldReading, string(old.UID), claim.RoleTester); !errors.Is(err, runtime.ErrReadPending) || reasons != nil {
+				t.Fatalf("the walk's first read of the old pod = %+v, %v; want runtime.ErrReadPending and no partial drift", reasons, err)
+			}
+			if tc.flight {
+				testwait.Receive(t, "the old pod's Secret read to be held at the client's rate limiter", limit.waiting)
+				limit.blocked.Store(false)
+			} else {
+				testwait.Receive(t, "the old pod's first answer to call the walk back", oldLanded)
+			}
+
+			projectGhItems(t, g, g.r, name, ghItemsFor("sjawhar"))
+			recreated := g.recreatePod(name, string(old.UID))
+			pod, sandbox := g.pod(name), g.sandbox(name)
+			if pod == nil || sandbox == nil {
+				t.Fatalf("setup: the tracker holds the pod %v and the Sandbox %v of %s after the recreation", pod, sandbox, name)
+			}
+			if string(pod.UID) != recreated || pod.UID == old.UID || !ownedBy(old, sandbox.UID) || !ownedBy(pod, sandbox.UID) {
+				t.Fatalf("setup: the recreated pod %s, owned by %+v, want a pod of a uid other than %s, owned by the old pod's Sandbox %s", pod.UID, pod.OwnerReferences, old.UID, sandbox.UID)
+			}
+			if made := templateContract(sandbox.Spec.PodTemplate.Metadata.Annotations); !made.Present || made.Recorded != strconv.Itoa(contract) {
+				t.Fatalf("setup: the Sandbox's template records the contract %+v, want the narrowed-github-credentials contract %d", made, contract)
+			}
+			if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor("sjawhar")) {
+				t.Fatalf("setup: the recreated pod's tester projection = %+v, want sjawhar's directory alone", held)
+			}
+
+			if reasons, err := walkDrift(t, g, oldReading, string(old.UID), claim.RoleTester); !errors.Is(err, runtime.ErrPodGone) || reasons != nil {
+				t.Fatalf("the walk's read of the old pod = %+v, %v; want runtime.ErrPodGone, whatever it left held or in flight", reasons, err)
+			}
+			if reasons, err := walkDrift(t, g, newReading, recreated, claim.RoleTester); !errors.Is(err, runtime.ErrReadPending) || reasons != nil {
+				t.Fatalf("the walk's first read of the recreated pod = %+v, %v; want runtime.ErrReadPending until its own Secret read lands, not the old pod's answer", reasons, err)
+			}
+			testwait.Receive(t, "the recreated pod's own first answer to call the walk back", newLanded)
+			readsItsOwn := func(when string) {
+				t.Helper()
+				reasons, err := walkDrift(t, g, newReading, recreated, claim.RoleTester)
+				if err != nil {
+					t.Fatalf("the walk's read of the recreated pod %s = %+v, %v; want its own answer", when, reasons, err)
+				}
+				if named := ghReasonsOf(reasons, claim.RoleTester); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, " sjawhar, now ") {
+					t.Fatalf("the walk's read of the recreated pod's tester slot %s = %+v, want one narrowed-owner reason for the sjawhar projection it holds, not the old pod's answer", when, named)
+				}
+			}
+			readsItsOwn("once its own answer landed")
+			if !tc.flight {
+				return
+			}
+
+			testwait.Eventually(t, "the recreated pod's refresh to end, the old pod's read alone in flight", func() bool {
+				g.r.narrowed.mu.Lock()
+				defer g.r.narrowed.mu.Unlock()
+				return len(g.r.narrowed.reading) == 1
+			})
+			limit.release()
+			testwait.Receive(t, "the old pod's read, released last, to call the walk back", oldLanded)
+			readsItsOwn("after the old pod's read ended")
+		})
 	}
 }

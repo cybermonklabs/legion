@@ -772,9 +772,19 @@ func claimSettled(t *testing.T, sup *supervisor, token claim.Token) {
 
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
-	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
-		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
+	since := r.mark()
+	r.eventually("a full pod-update walk after this moment with no operation in flight", func() bool {
+		walks := 0
+		settled := false
+		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
+			if line["mode"] != "walk" {
+				continue
+			}
+			walks++
+			active, ok := line["activeOperations"].(float64)
+			settled = ok && active == 0
+		}
+		return walks >= 2 && settled
 	})
 }
 

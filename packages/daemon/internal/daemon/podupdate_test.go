@@ -303,13 +303,45 @@ func (r *podUpdateRig) worker() context.Context {
 	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
+func (s *supervision) walkNow(ctx context.Context, claims []supervise.Claim) {
+	s.walkFrom(ctx, func() []supervise.Claim { return claims })
+}
+
+func (s *supervision) walkFrom(ctx context.Context, read func() []supervise.Claim) {
+	rewalk := make(chan struct{}, 1)
+	for walks := 1; ; walks++ {
+		if walks > 100 {
+			panic("walkFrom: 100 walks in a row each asked for another")
+		}
+		s.walkAndStart(ctx, read(), rewalk, func(op func()) { op() }, walks == 1)
+		select {
+		case <-rewalk:
+		default:
+			return
+		}
+	}
+}
+
+func (s *supervision) finishNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	standing, err := s.standingReplacements(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range s.beginPodOperations(podOperationsOf(standing, nil), standing.marked) {
+		s.runPodOperation(pg.Worker(ctx, pg.ClassSupervise), op, make(chan struct{}, 1))
+	}
+	return standing.held, nil
+}
+
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
+		}
+		return claims
+	})
 }
 
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
@@ -428,8 +460,18 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 
 func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(supervise.Claim) bool) supervise.Claim {
 	r.t.Helper()
+	testwait.Eventually(r.t, fmt.Sprintf("%s: %s", role, what), r.sweptTo(role, want))
+	return r.claimOf(role)
+}
+
+func (r *podUpdateRig) awaitSweptWithin(role claim.Role, what string, bound time.Duration, want func(supervise.Claim) bool) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, bound, testwait.Poll, fmt.Sprintf("%s: %s", role, what), r.sweptTo(role, want))
+}
+
+func (r *podUpdateRig) sweptTo(role claim.Role, want func(supervise.Claim) bool) func() bool {
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: %s", role, what), func() bool {
+	return func() bool {
 		if want(r.claimOf(role)) {
 			return true
 		}
@@ -439,8 +481,7 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 		}
 		r.tick()
 		return want(r.claimOf(role))
-	})
-	return r.claimOf(role)
+	}
 }
 
 func (r *podUpdateRig) signal(role claim.Role, head string) {
@@ -1154,7 +1195,7 @@ func (r *podUpdateRig) tickBackIn(pod string) {
 			claims[i].Locator = podUpdateLocator(claims[i].Token, podUpdateIssue, pod)
 		}
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.walkNow(r.ctx, claims)
 }
 
 func (r *podUpdateRig) settle(role claim.Role) {
@@ -1277,7 +1318,7 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	group := rig.snapshot()
 	rig.suspendByOperator(claim.RoleImplementer)
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times with no claim recording a process in it", len(calls))
@@ -1375,7 +1416,7 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	rig.suspendByOperator(claim.RoleImplementer)
 	rig.s.runtime = &podGoneAfterTheDriftRead{Runtime: rig.rt}
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	rig.awaitClaim(claim.RoleImplementer, "its round to end with the pod that is not there",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -1864,7 +1905,7 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 			c.State, c.UpdateSignalledAt != nil)
 	}
 
-	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+	rig.s.walkNow(rig.ctx, snapshot)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times from a snapshot the implementer's turn has outrun", len(calls))
@@ -2011,7 +2052,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 		rig.rt.HoldReplacePod(nil)
 		rig.startInPod(claim.RoleTester, podUpdatePod)
 	})
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times under a role the group never held", len(calls))
@@ -2284,6 +2325,7 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
+		r.awaitPostedOf(token, "the "+string(role)+"'s machine")
 		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}

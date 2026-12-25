@@ -156,30 +156,52 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		s.sweepOnce(ctx)
+		if !s.sweepOnce(ctx) {
+			return
+		}
 	}
 }
 
-func (s *supervision) sweepOnce(ctx context.Context) {
+func (s *supervision) sweepOnce(ctx context.Context) bool {
+	started := time.Now()
 	claims, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("reconcile orphans: read the claims", "error", err)
 		}
-		return
+		return true
 	}
+	claimsSeconds := time.Since(started).Seconds()
+	var orphans, repositoryCaches, holds, plugins float64
 	s.plan.release.sweep(func() {
+		step := time.Now()
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		orphans = time.Since(step).Seconds()
+		step = time.Now()
 		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
 			s.sweepRepositoryCaches(ctx, caches)
 		}
+		repositoryCaches = time.Since(step).Seconds()
+		step = time.Now()
 		s.reconcilePodReplacementHolds(ctx, claims)
+		holds = time.Since(step).Seconds()
+		step = time.Now()
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		s.reconcilePodUpdates(ctx, claims)
+		plugins = time.Since(step).Seconds()
 	})
+	step := time.Now()
 	s.backstopStalledTurns(ctx, claims)
+	if ctx.Err() != nil {
+		return false
+	}
+	completed := time.Now()
+	s.log.Info("supervise: orphan sweep completed",
+		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
+		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", completed.Sub(step).Seconds())
+	return true
 }
 
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {

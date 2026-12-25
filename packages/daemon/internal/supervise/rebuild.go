@@ -105,6 +105,17 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.reread(ctx, refusal.store)
 }
 
+func (m *Machine) deferRefusal() {
+	refusal := m.refusal
+	if refusal == nil {
+		return
+	}
+	m.refusal = nil
+	m.giveBackHeld()
+	m.rereadOwed = refusal.store
+	m.arm(TimerReread, 0, "")
+}
+
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
 	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)

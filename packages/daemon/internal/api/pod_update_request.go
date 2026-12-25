@@ -33,6 +33,7 @@ const (
 	PodUpdateNotRecorded
 	PodUpdateBusy
 	PodUpdatePauseHeld
+	PodUpdateReleased
 )
 
 type PodUpdateRefused struct {
@@ -59,6 +60,8 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 		return http.StatusServiceUnavailable, "POD_UPDATE_BUSY"
 	case PodUpdatePauseHeld:
 		return http.StatusConflict, "POD_HELD_BY_PAUSE"
+	case PodUpdateReleased:
+		return http.StatusConflict, projectReleased
 	default:
 		return http.StatusInternalServerError, "POD_UPDATE_FAILED"
 	}

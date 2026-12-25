@@ -1683,3 +1683,47 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 		})
 	}
 }
+
+// The told mark settles no claim write the machine owes. Settling it runs the acts and the reports
+// the failed decisions held back, behind the workflow's fact gate and with no bound, and the mark
+// is made on the pod-update walk, which decides every issue after it. So with a write owed the
+// mark answers ErrMachineBusy, stamps nothing and settles nothing, as PublishUpdateAsk answers; once
+// a decision of the claim has landed the write, the mark is made.
+//
+// The negative control is the mark that writes over the owed write: its write settles it, and the
+// owed report is made on the mark's caller.
+func TestThePodUpdateToldMarkSettlesNoOwedClaimWrite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	reports := watchReports(h)
+	h.store.fail("PutClaim", brokenConnection())
+	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+		t.Fatal("the turn start whose write failed returned no error")
+	}
+	if h.m.owedWrite == nil {
+		t.Fatal("the turn start whose write failed left no write owed, which this test needs")
+	}
+	h.store.fail("PutClaim", nil)
+
+	told, err := h.m.PodUpdateTold(h.ctx, testRound)
+	if told || !errors.Is(err, ErrMachineBusy) {
+		t.Fatalf("the told mark over an owed write answered %t, %v; want false and ErrMachineBusy", told, err)
+	}
+	if seen := reports(); len(seen) != 0 {
+		t.Fatalf("the told mark made the reports %v, want none: the owed write is not the mark's to settle", states(seen))
+	}
+	if h.m.owedWrite == nil || h.claim().UpdateToldAt != nil {
+		t.Fatalf("after the told mark the write is owed %t and the claim records told at %v, want it still owed and no mark",
+			h.m.owedWrite != nil, h.claim().UpdateToldAt)
+	}
+
+	h.must(StreamTurnEnd{Claim: testToken})
+	if h.m.owedWrite != nil {
+		t.Fatal("the turn end whose write landed left the write owed")
+	}
+	if told, err := h.m.PodUpdateTold(h.ctx, testRound); !told || err != nil {
+		t.Fatalf("the told mark after the write landed answered %t, %v; want true and no error", told, err)
+	}
+}

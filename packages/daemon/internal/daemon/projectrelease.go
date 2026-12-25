@@ -109,6 +109,7 @@ type projectReleaser struct {
 	mark               *projectRelease
 	store              projectReleaseStore
 	machines           *supervisor
+	podUpdates         func(ctx context.Context) error
 	pods               runtime.ProjectPods
 	noWorkflow         bool
 	enqueue            func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
@@ -130,6 +131,7 @@ type projectReleaser struct {
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		podUpdates:   s.awaitPodUpdates,
 		noWorkflow:   w == nil,
 		enqueue:      s.plan.enqueue,
 		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,
@@ -261,9 +263,13 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	if !r.mark.mark() {
 		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
 	}
-	if err := r.mark.awaitSweep(ctx); err != nil {
+	wait := r.mark.awaitSweep(ctx)
+	if wait == nil && r.podUpdates != nil {
+		wait = r.podUpdates(ctx)
+	}
+	if wait != nil {
 		r.mark.unmark()
-		return api.ProjectReleaseResponse{}, false, err
+		return api.ProjectReleaseResponse{}, false, wait
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
 	release, takenOver, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)

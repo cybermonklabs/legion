@@ -62,6 +62,9 @@ type supervision struct {
 	podUpdateOpened         map[string]podUpdateOpening
 	podUpdateWalkOnce       sync.Once
 	podUpdateWalk           chan struct{}
+	podUpdateActiveMu       sync.Mutex
+	podUpdateActive         map[string]chan struct{}
+	podUpdateFinished       map[string]bool
 	podRoundRecordBound     time.Duration
 	podUpdateRoundsMu       sync.Mutex
 	podUpdateRounds         api.PodUpdateRounds
@@ -299,6 +302,14 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	}
 }
 
+func (s *supervision) wrapRuntime(wrap func(runtime.Runtime) runtime.Runtime) {
+	if wrap == nil {
+		return
+	}
+	s.runtime = wrap(s.runtime)
+	s.supervisor.deps.Runtime = s.runtime
+}
+
 func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
 	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
@@ -435,7 +446,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -450,6 +461,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	go func() {
 		defer s.wg.Done()
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.schedulePodUpdates(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	s.raisePluginFloors(s.claims, bootTimeoutOf(s.supervisor.ctx))

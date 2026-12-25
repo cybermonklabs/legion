@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -30,21 +31,55 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)
-	select {
-	case turn <- struct{}{}:
-		stopWaiting()
-	case <-waiting.Done():
-		stopWaiting()
-		ended := "the request's wait for it passed its bound"
-		if err := ctx.Err(); err != nil {
-			ended = fmt.Sprintf("the request ended (%v)", err)
+	defer stopWaiting()
+	busy := "a sweep of this daemon's update rounds held its walk over the project's issues until %[1]s: the request for %[2]s waits for that walk while it lives and at most %[3]s. Nothing was read and nothing was opened; ask again in %[4]s, once that sweep has moved on"
+	for {
+		select {
+		case turn <- struct{}{}:
+		case <-waiting.Done():
+			return s.refuseBusyPodUpdate(ctx, issue, bound, busy)
 		}
-		retry := s.plan.orphanSweep
-		return api.PodUpdateResponse{}, nil, &api.PodUpdateRefused{Refusal: api.PodUpdateBusy, RetryAfter: retry, Message: fmt.Sprintf(
-			"a sweep of this daemon's update rounds held its walk over the project's issues until %s: the request for %s waits for that walk while it lives and at most %s. Nothing was read and nothing was opened; ask again in %s, once that sweep has moved on",
-			ended, issue, bound, retry)}
+		answer, asked, err := func() (api.PodUpdateResponse, []claim.Token, error) {
+			defer func() { <-turn }()
+			return s.decideRequestedPodUpdate(ctx, waiting, issue)
+		}()
+		if err != nil && waiting.Err() != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return s.refuseBusyPodUpdate(ctx, issue, bound,
+				"a read the decision of the request for %[2]s makes under the walk's turn, of the pod's repository or of a project's pause's holds, did not answer until %[1]s: the request holds the turn while it lives and at most %[3]s, all told, and gave it back. Nothing was opened; ask again in %[4]s")
+		}
+		var inFlight podOperationInFlight
+		if !errors.As(err, &inFlight) {
+			return answer, asked, err
+		}
+		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod while an operation on it is in flight; the request waits for that operation's end",
+			"issue", issue, "bound", bound)
+		select {
+		case <-inFlight.end:
+		case <-waiting.Done():
+			return s.refuseBusyPodUpdate(ctx, issue, bound,
+				"a replacement of the pod of %[2]s, or the finish of a record one left standing, was in flight until %[1]s: the request waits for it while it lives and at most %[3]s, and opens no round beside it. Nothing was opened; ask again in %[4]s, once it has ended")
+		}
+		busy = "a sweep of this daemon's update rounds held its walk over the project's issues until %[1]s: the request for %[2]s waited for an operation on its pod to end, and then waits for that walk while it lives and at most %[3]s, all told. Nothing was opened; ask again in %[4]s, once that sweep has moved on"
 	}
-	defer func() { <-turn }()
+}
+
+type podOperationInFlight struct{ end <-chan struct{} }
+
+func (podOperationInFlight) Error() string { return "an operation on the issue's pod is in flight" }
+
+func (s *supervision) refuseBusyPodUpdate(ctx context.Context, issue string, bound time.Duration, message string) (api.PodUpdateResponse, []claim.Token, error) {
+	ended := "the request's wait for it passed its bound"
+	if err := ctx.Err(); err != nil {
+		ended = fmt.Sprintf("the request ended (%v)", err)
+	}
+	retry := s.plan.orphanSweep
+	return api.PodUpdateResponse{}, nil, &api.PodUpdateRefused{Refusal: api.PodUpdateBusy, RetryAfter: retry, Message: fmt.Sprintf(message, ended, issue, bound, retry)}
+}
+
+func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+	if s.plan.release.held() {
+		return refusePodUpdate(api.PodUpdateReleased, "the pod update of %s refused: %s", issue, api.ProjectReleaseHeldSentence)
+	}
 	claims, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -69,7 +104,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, issue, group, now)
+	holds, err := s.podPauseHolds(waits, issue, group, now)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
@@ -87,7 +122,11 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	case open != "":
 		return refusePodUpdate(api.PodUpdatePodChanging,
 			"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
-	case pod == "":
+	}
+	if end, active := s.podOperationEnd(issue); active {
+		return api.PodUpdateResponse{}, nil, podOperationInFlight{end: end}
+	}
+	if pod == "" {
 		return refusePodUpdate(api.PodUpdateNoPod,
 			"no claim of %s records a process in a pod: each one is suspended or between launches, or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
 	}
@@ -102,12 +141,15 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	for i, c := range asked {
 		tokens[i] = c.Token
 	}
-	built, err := s.podBuiltFrom(ctx, issue, group)
+	built, err := s.podBuiltFrom(waits, issue, group)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
+	if err := waits.Err(); err != nil {
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("the reads before the opening of %s's round: %w", issue, err)
+	}
 	clock := s.roundClockAt(now, holds[issue])
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)

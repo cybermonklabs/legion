@@ -16,27 +16,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func (r *podUpdateRig) holdRecordWrites() (letGo func()) {
+type recordLock struct {
+	mode, statements, what string
+}
+
+var (
+	recordWrites = recordLock{mode: "share", statements: "%insert into pod_replacements%", what: "a write of the replacement's record"}
+	recordReads  = recordLock{mode: "access exclusive", statements: "%from pod_replacements%", what: "a read of the replacements' records"}
+)
+
+func (r *podUpdateRig) holdRecords(lock recordLock) (letGo func()) {
 	r.t.Helper()
 	tx, err := r.pool.BeginTx(context.Background(), pgx.TxOptions{})
 	if err != nil {
-		r.t.Fatalf("begin the transaction that holds the record writes: %v", err)
+		r.t.Fatalf("begin the transaction that holds %s: %v", lock.what, err)
 	}
 	var once sync.Once
 	letGo = func() { once.Do(func() { _ = tx.Rollback(context.Background()) }) }
 	r.t.Cleanup(letGo)
-	if _, err := tx.Exec(context.Background(), `lock table pod_replacements in share mode`); err != nil {
+	if _, err := tx.Exec(context.Background(), `lock table pod_replacements in `+lock.mode+` mode`); err != nil {
 		r.t.Fatalf("lock the records of pod replacements: %v", err)
 	}
 	return letGo
 }
 
-func (r *podUpdateRig) awaitRecordWriteHeld() {
+func (r *podUpdateRig) awaitRecordsHeld(lock recordLock) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "a write of the replacement's record to wait for the lock", func() bool {
+	testwait.Eventually(r.t, lock.what+" to wait for the lock", func() bool {
 		var waiting int
 		err := r.pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike '%insert into pod_replacements%'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike $1`, lock.statements).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 }
@@ -60,7 +69,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 			rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
 
-			letGo := rig.holdRecordWrites()
+			letGo := rig.holdRecords(recordWrites)
 			sweepCtx := pg.Worker(context.Background(), pg.ClassSupervise)
 			swept := make(chan struct{})
 			go func() {
@@ -70,11 +79,11 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 					if err != nil {
 						return
 					}
-					rig.s.reconcilePodUpdates(sweepCtx, claims)
+					rig.s.walkNow(sweepCtx, claims)
 				}
 			}()
 			t.Cleanup(func() { letGo(); testwait.Receive(t, "the sweep to end", swept) })
-			rig.awaitRecordWriteHeld()
+			rig.awaitRecordsHeld(recordWrites)
 			if tc.turn {
 				rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleImplementer]})
 			}

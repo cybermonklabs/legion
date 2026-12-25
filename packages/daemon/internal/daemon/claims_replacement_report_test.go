@@ -48,7 +48,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 		t.Fatalf("the retried reviewer is %s waiting on %+v, want it waiting on pod %s", c.State, c.AwaitsPod, podUpdatePod)
 	}
 
-	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
+	if _, err := next.s.finishNow(next.ctx, claims); err != nil {
 		t.Fatalf("finish the replacements: %v", err)
 	}
 	lines := loggedLines(t, logs.String(), podUpdateReplacedLine)

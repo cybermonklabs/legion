@@ -606,7 +606,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 			c.Generation, c.UpdateSignalledAt != nil, read)
 	}
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times over a relaunch of the implementer that has sent no report", len(calls))
@@ -633,7 +633,7 @@ func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	rig.settleAll()
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times with the issue's claims in two pods", len(calls))

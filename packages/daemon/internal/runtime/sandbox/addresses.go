@@ -450,15 +450,8 @@ const builtAppAnnotation = "legion.dev/github-built-app"
 
 func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
 	owners map[appauth.AppRole][]string, holders func() (map[slotKey]slotHolder, error)) (driftedFacet, error) {
-	projected, found := ghProjectionOf(pod, role)
-	if !found || (projected.secret && !projected.pairs) ||
-		slices.ContainsFunc(projected.dirs, func(dir string) bool { return strings.Contains(dir, "/") }) {
-		return driftedFacet{}, nil
-	}
-	lacks := func(dir string) bool { return !slices.Contains(projected.dirs, dir) }
-	if !slices.ContainsFunc(appauth.Roles, func(app appauth.AppRole) bool {
-		return slices.ContainsFunc(owners[app], lacks)
-	}) {
+	projected, lacks, reads := ghOwnerProjection(pod, role, owners)
+	if !reads {
 		return driftedFacet{}, nil
 	}
 	slot := slotOf(role)
@@ -501,6 +494,21 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 	}
 	slices.Sort(projected.dirs)
 	return driftedFacet{kind, movedAddress{where: name, held: ghDirsName(projected.dirs), handed: ghDirsName(served)}}, nil
+}
+
+func ghOwnerProjection(pod *corev1.Pod, role claim.Role, owners map[appauth.AppRole][]string) (ghProjection, func(string) bool, bool) {
+	projected, found := ghProjectionOf(pod, role)
+	if !found || (projected.secret && !projected.pairs) ||
+		slices.ContainsFunc(projected.dirs, func(dir string) bool { return strings.Contains(dir, "/") }) {
+		return ghProjection{}, nil, false
+	}
+	lacks := func(dir string) bool { return !slices.Contains(projected.dirs, dir) }
+	if !slices.ContainsFunc(appauth.Roles, func(app appauth.AppRole) bool {
+		return slices.ContainsFunc(owners[app], lacks)
+	}) {
+		return ghProjection{}, nil, false
+	}
+	return projected, lacks, true
 }
 
 type ghProjection struct {
