@@ -424,8 +424,7 @@ It acts as three identities, as production's common case does, and reads each on
 environment; no flag takes a token, and none reaches the record:
 
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
-  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
-  broker, `GITHUB_APP_SJAWHAR_AGENT` releases such a token.
+  request: it pushes the branches and opens the pull requests and their stacks.
 - `GH_REVIEWER_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
   pull request. GitHub refuses an author's approval of its own pull request, and counts this one
   because App 5341240 is not the author.

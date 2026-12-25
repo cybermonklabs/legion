@@ -3,6 +3,8 @@
 Run this check only on a repository authorized for disposal.
 It does not deploy the candidate, install Apps, push branches, or change or restore rules.
 The operator supplies the actual main-built Dispatch, listener and merge-window images, equivalently scoped identities with no bypass, and a disposable repository that can exercise both the bot and native queue routes.
+Set `GITHUB_PROBE_PROTECTED_REPOSITORIES` to the space-separated deployment repositories that the probe must never read or write.
+The probe requires this list for live commands and always protects the Legion source repository too.
 Keep the authorization and the image-build and deployment records with the results.
 Restore and read back the scratch rules even if a check fails.
 

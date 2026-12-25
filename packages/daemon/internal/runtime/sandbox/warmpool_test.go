@@ -396,9 +396,8 @@ func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 }
 
 // Every write the daemon makes to an adopted warm pod's pod and Sandbox during its adoption is one
-// the namespace's admission policy of the issue label (agent-infra's
-// cluster-grants/legionissuelabel.go) admits from the project's daemon: the pod patch changes the
-// issue label alone, to an issue key of the project, on a pod of the project's account; each
+// the namespace's issue-label admission policy admits from the project's daemon: the pod patch
+// changes the issue label alone, to an issue key of the project, on a pod of the project's account; each
 // Sandbox patch that names the issue label adds the issue's key on the Sandbox and its pod
 // template and touches nothing else; and every other Sandbox patch, the tree label's and the
 // gateway-class mark's, names no issue label and replaces no whole labels map, template metadata
