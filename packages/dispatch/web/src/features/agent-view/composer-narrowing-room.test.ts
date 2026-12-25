@@ -14,9 +14,8 @@ let resize: ResizeControl;
 const spies: { mockRestore: () => void }[] = [];
 
 function measured<T extends HTMLElement>(element: T, height: number): T {
-  spies.push(
-    spyOn(element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 454, height))
-  );
+  const box: HTMLElement = element;
+  spies.push(spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 454, height)));
   return element;
 }
 
