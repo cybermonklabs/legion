@@ -594,7 +594,7 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, r
 	if record.SessionID == "" || watcher == nil {
 		return nil
 	}
-	return s.writeOverLeader(ctx, watcher, record.SessionID, "record the interest change on", knownWrite{kind: knownInterest, registration: registration, record: record}, sent)
+	return s.writeOverLeader(ctx, watcher, record.SessionID, "record the interest change on", knownWrite{kind: knownInterest, registration: registration, read: true, record: record}, sent)
 }
 
 func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -897,7 +897,9 @@ func (s *KnownSessions) sweep() {
 	defer s.mu.Unlock()
 	for key, record := range s.records.All() {
 		if record.LastSeen < cutoff {
-			s.dropLocked(key)
+			s.records.Remove(key)
+			s.topics.Remove(key)
+			delete(s.unknown, key)
 		}
 	}
 	for key, row := range s.census.All() {
@@ -905,12 +907,6 @@ func (s *KnownSessions) sweep() {
 			s.census.Remove(key)
 		}
 	}
-}
-
-func (s *KnownSessions) dropLocked(key string) {
-	s.records.Remove(key)
-	s.topics.Remove(key)
-	delete(s.unknown, key)
 }
 
 func (s *KnownSessions) touchDue(ctx context.Context) {

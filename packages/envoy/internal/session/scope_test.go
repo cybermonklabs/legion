@@ -318,15 +318,7 @@ func scoped(sessionID, principal string, projects []string) KnownSession {
 
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
 	t.Helper()
-	entry, err := known.watch().KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
-	}
-	var record KnownSession
-	if err := json.Unmarshal(entry.Value(), &record); err != nil {
-		t.Fatalf("decode %s's record %s: %v", sessionID, entry.Value(), err)
-	}
-	return record.ScopeProjects()
+	return storedRecord(t, known, sessionID).ScopeProjects()
 }
 
 func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *testing.T) {
@@ -549,7 +541,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	}
 }
 
-func TestAnInterestChangeWritesNoRecordWhereNoneIsAndOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
+func TestAnInterestChangeWritesTheEntrysRegistrationWhereNoRecordIsAndOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 	t.Parallel()
 	const kept, left, added = "notifications.team.kept", "notifications.team.left", "notifications.team.added"
 	const principal = "person:ada@example.com"
@@ -584,7 +576,8 @@ func TestAnInterestChangeWritesNoRecordWhereNoneIsAndOnlyTakesTopicsOffARecordWi
 				})
 			}
 			change := KnownSession{SessionID: sessionID, Title: "the interest change's", Capabilities: []string{"steer"}, Topics: []string{kept, added}}
-			if err := known.RecordWithin(testwait.Context(t), change, registrationNaming("PUB"), nil); err != nil {
+			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+			if err := known.RecordWithin(testwait.Context(t), change, entry, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			got, found, err := known.Read(testwait.Context(t), sessionID)
@@ -592,8 +585,10 @@ func TestAnInterestChangeWritesNoRecordWhereNoneIsAndOnlyTakesTopicsOffARecordWi
 				t.Fatalf("read the record after the interest change: %v", err)
 			}
 			if row.stored == nil {
-				if found {
-					t.Errorf("an interest change of a session with no record wrote %+v; want no record", got)
+				if !found || got.Title != entry.Title || !slices.Equal(got.Capabilities, entry.Capabilities) || !slices.Equal(got.Topics, change.Topics) ||
+					got.LastSeen != clock.UnixMilli() || got.PrincipalRecorded || got.ScopeRecorded() || !slices.Equal(got.ScopeProjects(), entry.Projects) {
+					t.Errorf("an interest change of a session with no record wrote %+v (found %t); want the entry's own registration: its title %q, capabilities %v and projects %v, the row's topics %v, the clock's time and no principal recorded",
+						got, found, entry.Title, entry.Capabilities, entry.Projects, change.Topics)
 				}
 				return
 			}
@@ -661,16 +656,8 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the later registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}
-			entry, err := known.watch().KV().Get(sessionID)
-			if err != nil {
-				t.Fatalf("read the stored record: %v", err)
-			}
-			var stored KnownSession
-			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-				t.Fatalf("decode the stored record: %v", err)
-			}
-			if slices.Contains(stored.Topics, left) {
-				t.Errorf("the stored record follows %s, which the session unsubscribed while its registration's write was held: %s", left, entry.Value())
+			if stored := storedRecord(t, known, sessionID); slices.Contains(stored.Topics, left) {
+				t.Errorf("the stored record follows %s, which the session unsubscribed while its registration's write was held: %+v", left, stored)
 			}
 		})
 	}
@@ -714,101 +701,79 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
-			entry, err := known.watch().KV().Get(sessionID)
-			if err != nil {
-				t.Fatalf("read the stored record after the unsubscribe: %v", err)
-			}
-			var after KnownSession
-			if err := json.Unmarshal(entry.Value(), &after); err != nil {
-				t.Fatalf("decode the stored record: %v", err)
-			}
 			wantSeen := old.LastSeen
 			if row.movesTime {
 				wantSeen = clock.UnixMilli()
 			}
-			if after.LastSeen != wantSeen || after.Title != old.Title || !slices.Equal(after.Topics, old.Topics) {
-				t.Errorf("the unsubscribe changed the record to %s; want its fields kept and last_seen %d", entry.Value(), wantSeen)
+			if after := storedRecord(t, known, sessionID); after.LastSeen != wantSeen || after.Title != old.Title || !slices.Equal(after.Topics, old.Topics) {
+				t.Errorf("the unsubscribe changed the record to %+v; want its fields kept and last_seen %d", after, wantSeen)
 			}
 			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept, unsubscribed}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}
-			entry, err = known.watch().KV().Get(sessionID)
-			if err != nil {
-				t.Fatalf("read the stored record: %v", err)
-			}
-			var stored KnownSession
-			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-				t.Fatalf("decode the stored record: %v", err)
-			}
-			if slices.Contains(stored.Topics, unsubscribed) {
-				t.Errorf("the stored record follows %s, which the session unsubscribed while its registration's write was held: %s", unsubscribed, entry.Value())
+			if stored := storedRecord(t, known, sessionID); slices.Contains(stored.Topics, unsubscribed) {
+				t.Errorf("the stored record follows %s, which the session unsubscribed while its registration's write was held: %+v", unsubscribed, stored)
 			}
 		})
 	}
 }
 
-func TestAReapATouchAClaimAndAStopWriteNothingOverARecordPastTheRetention(t *testing.T) {
+func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegistrationAndTopics(t *testing.T) {
 	t.Parallel()
-	const principal, sessionID = "person:ada@example.com", "ses_aged_writers"
-	writers := []struct {
-		name  string
-		write func(ctx context.Context, known *KnownSessions, registration SessionEntry) error
-	}{
-		{"reap", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
-			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
-		}},
-		{"daily_touch", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
-			return known.touch(ctx, known.watch(), ListEntry{SessionID: sessionID, SessionEntry: registration}, known.now())
-		}},
-		{"claim", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
-			claim := ClaimRegistration{AdmissionToken: registration.AdmissionToken, UpdatedAt: registration.UpdatedAt}
-			return known.RecordClaimScopeWithin(ctx, sessionID, []string{"PUB"}, claim, func(context.Context) (SessionEntry, bool, error) { return registration, true, nil }, nil)
-		}},
-		{"clean_stop", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
-			return known.RecordStopScopeWithin(ctx, sessionID, standing(registration, true), nil)
-		}},
-	}
+	const kept, other, unsubscribed = "notifications.team.kept", "notifications.team.other", "notifications.team.unsubscribed"
+	const principal, title = "person:ada@example.com", "the record's own"
 	for _, row := range []struct {
-		name    string
-		age     time.Duration
-		expired bool
+		name   string
+		title  string
+		topics []string
+		fenced bool
 	}{
-		{"a record past the retention", KnownSessionRetention + time.Hour, true},
-		{"control: a record inside the retention", 2 * 24 * time.Hour, false},
+		{"a registration of the same scope whose title changed", "the later registration's", []string{kept}, true},
+		{"the same registration, whose row holds a topic the record lacks", title, []string{kept, other}, true},
+		{"control: the same registration with the record's own topics", title, []string{kept}, false},
 	} {
-		for _, writer := range writers {
-			t.Run(writer.name+"/"+row.name, func(t *testing.T) {
-				t.Parallel()
-				clock := time.Now()
-				known := openKnown(t, func() time.Time { return clock })
-				ctx := testwait.Context(t)
-				value, err := json.Marshal(KnownSession{SessionID: sessionID, Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"},
-					LastSeen: clock.Add(-row.age).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})})
-				if err != nil {
-					t.Fatal(err)
-				}
-				before, err := known.watch().KV().Put(sessionID, value)
-				if err != nil {
-					t.Fatalf("write the record: %v", err)
-				}
-				registration := SessionEntry{MachineID: "test-machine", Title: "a later registration's", Capabilities: []string{"steer"}, Projects: []string{"PUB"},
-					AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
-				if err := writer.write(ctx, known, registration); err != nil {
-					t.Fatalf("the %s write: %v", writer.name, err)
-				}
-				entry, err := known.watch().KV().Get(sessionID)
-				if err != nil {
-					t.Fatalf("read the stored record: %v", err)
-				}
-				switch {
-				case row.expired && entry.Revision() != before:
-					t.Errorf("the %s write wrote over a record past the retention: %s; want it left as it was, at revision %d", writer.name, entry.Value(), before)
-				case !row.expired && entry.Revision() == before:
-					t.Errorf("control: the %s write left a record inside the retention its scope covers at revision %d; want it written", writer.name, before)
-				}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := time.Now()
+			known := openKnown(t, func() time.Time { return clock })
+			ctx := testwait.Context(t)
+			const sessionID = "ses_refresh_skip"
+			value, err := json.Marshal(KnownSession{SessionID: sessionID, Title: title, Capabilities: []string{"aside"}, Topics: []string{kept},
+				LastSeen: clock.Add(-time.Minute).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := known.watch().KV().Put(sessionID, value)
+			if err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			testwait.Eventually(t, "the copy of the record", func() bool {
+				_, found := known.Get(sessionID)
+				return found
 			})
-		}
+			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the registration: %v", err)
+			}
+			entry := SessionEntry{Title: row.title, Capabilities: []string{"aside"}, Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: row.topics}, entry, nil); err != nil {
+				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
+			}
+			if !row.fenced {
+				if head, err := known.watch().KV().Get(sessionID); err != nil || head.Revision() != before {
+					t.Errorf("control: an interest change of the record's own registration and topics inside the refresh age left %v, %v; want revision %d, no write", head, err, before)
+				}
+				return
+			}
+			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: []string{"aside"}, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
+				t.Errorf("the registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
+			}
+			if stored := storedRecord(t, known, sessionID); slices.Contains(stored.Topics, unsubscribed) {
+				t.Errorf("the stored record follows %s, which the session unsubscribed while its registration's write was held: %+v", unsubscribed, stored)
+			}
+		})
 	}
 }
 

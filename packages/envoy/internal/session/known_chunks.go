@@ -158,18 +158,6 @@ func (s *KnownSessions) ownLayout(sessionID string, layout kvchunk.Layout) kvchu
 	return layout
 }
 
-func (s *KnownSessions) dropRecordsOfLocked(chunk string) {
-	generation, ok := kvchunk.ChunkGeneration(chunk)
-	if !ok {
-		return
-	}
-	for key, row := range s.records.All() {
-		if row.stored().Generation == generation {
-			s.dropLocked(key)
-		}
-	}
-}
-
 func (s *KnownSessions) purgeChunkMarkers(ctx context.Context) (int, error) {
 	watcher := s.watch()
 	if watcher == nil {

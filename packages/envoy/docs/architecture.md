@@ -2160,15 +2160,18 @@ on the session's known-session record, and marks it recorded (`session.KnownSess
 principal the bucket's stream leader holds, writing over the revision they read it at, so a
 listener whose copy has not applied another listener's registration yet never writes the
 principal that registration replaced back over it; where the leader does not answer they write
-nothing. Before a registration changes anything of the session (its entry, its consumer, its
+nothing. Where the leader holds no record, or one whose chunks are gone, an interest change
+writes the session entry's own registration with the interest row's topics and no principal
+recorded. Before a registration changes anything of the session (its entry, its consumer, its
 relay, a role claim it releases or renews), the listener reads the session's record from the
 bucket's leader, and where it names another principal, recorded, writes it again with no
 principal recorded over the revision the read found, keeping its topics, title, capabilities,
 last_seen, key thumbprint and proof hash, whatever its age
 (`session.KnownSessions.AdmitRegistration`): from then on the gate refuses every
 handover to or from the session until the registration's own write records the new principal,
-while a send to the session and a publish's count still find the record if that write never
-comes, as for a stopped session whose registration is refused after its admission, and the next
+while, for a record inside its 30 days, a send to the session still finds the record if that
+write never comes, and so does a publish's count for a session with no interest row, as for a
+stopped session whose registration is refused after its admission, and the next
 registration's key is judged against the key and proof hash the record kept. A record
 stored in chunks is joined and written again with every topic it held, and one whose chunks are
 gone is written whole from its manifest's view. A leader that does not answer, and a clear the

@@ -45,6 +45,8 @@ func (w knownWrite) next(held KnownSession, found, expired bool, now int64) (Kno
 		next := held
 		next.Principal, next.PrincipalRecorded = "", false
 		return next, true
+	case !found && w.kind == knownInterest:
+		return w.entryRegistration(now), true
 	case !found:
 		return KnownSession{}, false
 	case w.kind == knownInterest:
@@ -65,13 +67,24 @@ func (w knownWrite) next(held KnownSession, found, expired bool, now int64) (Kno
 	return next, true
 }
 
+func (w knownWrite) entryRegistration(now int64) KnownSession {
+	record := KnownSession{
+		Title: w.registration.Title, Capabilities: slices.Clone(w.registration.Capabilities), Topics: slices.Clone(w.record.Topics), LastSeen: now,
+	}
+	if w.registration.ScopeRecorded() {
+		record.Scope = &KnownScope{projects: slices.Clone(w.registration.Projects), registration: w.registration.AdmissionToken}
+	}
+	return record
+}
+
 func (w knownWrite) followed(held KnownSession, expired bool, now int64) (KnownSession, bool) {
 	next := held
 	next.Topics = slices.DeleteFunc(slices.Clone(held.Topics), func(topic string) bool { return !slices.Contains(w.record.Topics, topic) })
 	switch {
 	case expired || !held.ScopeRecorded() || !held.covers(w.registration):
 		return next, true
-	case len(next.Topics) == len(held.Topics) && now-held.LastSeen < KnownSessionRefreshAge.Milliseconds():
+	case len(next.Topics) == len(held.Topics) && len(w.record.Topics) == len(held.Topics) && now-held.LastSeen < KnownSessionRefreshAge.Milliseconds() &&
+		w.sameRegistration(w.registration.ScopeRecorded(), w.registration.Projects, held):
 		return KnownSession{}, false
 	}
 	next.LastSeen = now
@@ -86,7 +99,7 @@ func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) 
 	next := held
 	next.Scope = scope
 	switch {
-	case !w.sameRegistration(next, held):
+	case !w.sameRegistration(next.ScopeRecorded(), scope.projects, held):
 		next.Title, next.Capabilities, next.Topics = "", nil, nil
 		if w.read {
 			next.Title, next.Capabilities = w.registration.Title, slices.Clone(w.registration.Capabilities)
@@ -98,8 +111,8 @@ func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) 
 	return next, true
 }
 
-func (w knownWrite) sameRegistration(next, held KnownSession) bool {
-	if next.ScopeRecorded() != held.ScopeRecorded() || next.ScopeRecorded() && !slices.Equal(next.Scope.projects, held.Scope.projects) {
+func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownSession) bool {
+	if scoped != held.ScopeRecorded() || scoped && !slices.Equal(projects, held.Scope.projects) {
 		return false
 	}
 	return !w.read || held.Title == w.registration.Title && slices.Equal(held.Capabilities, w.registration.Capabilities)
@@ -186,8 +199,10 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 	for attempt := 1; ; attempt++ {
 		held, err := s.readHeld(ctx, watcher, sessionID)
 		switch {
-		case w.kind == knownInterest && (errors.Is(err, errKnownUndecodable) || errors.Is(err, kvchunk.ErrDamaged)):
+		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
 			return nil
+		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
+			held.record, held.found = KnownSession{}, false
 		case err != nil && knownBucketGone(ctx, held.kv):
 			return nil
 		case err != nil:

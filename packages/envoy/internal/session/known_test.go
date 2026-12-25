@@ -245,6 +245,70 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	}
 }
 
+func TestAReapATouchAClaimAndAStopWriteNothingOverARecordPastTheRetention(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID = "person:ada@example.com", "ses_aged_writers"
+	writers := []struct {
+		name  string
+		write func(ctx context.Context, known *KnownSessions, registration SessionEntry) error
+	}{
+		{"reap", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
+			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
+		}},
+		{"daily_touch", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
+			return known.touch(ctx, known.watch(), ListEntry{SessionID: sessionID, SessionEntry: registration}, known.now())
+		}},
+		{"claim", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
+			claim := ClaimRegistration{AdmissionToken: registration.AdmissionToken, UpdatedAt: registration.UpdatedAt}
+			return known.RecordClaimScopeWithin(ctx, sessionID, []string{"PUB"}, claim, func(context.Context) (SessionEntry, bool, error) { return registration, true, nil }, nil)
+		}},
+		{"clean_stop", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
+			return known.RecordStopScopeWithin(ctx, sessionID, standing(registration, true), nil)
+		}},
+	}
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		expired bool
+	}{
+		{"a record past the retention", KnownSessionRetention + time.Hour, true},
+		{"control: a record inside the retention", 2 * 24 * time.Hour, false},
+	} {
+		for _, writer := range writers {
+			t.Run(writer.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				clock := time.Now()
+				known := openKnown(t, func() time.Time { return clock })
+				ctx := testwait.Context(t)
+				value, err := json.Marshal(KnownSession{SessionID: sessionID, Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"},
+					LastSeen: clock.Add(-row.age).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, err := known.watch().KV().Put(sessionID, value)
+				if err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+				registration := SessionEntry{MachineID: "test-machine", Title: "a later registration's", Capabilities: []string{"steer"}, Projects: []string{"PUB"},
+					AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
+				if err := writer.write(ctx, known, registration); err != nil {
+					t.Fatalf("the %s write: %v", writer.name, err)
+				}
+				entry, err := known.watch().KV().Get(sessionID)
+				if err != nil {
+					t.Fatalf("read the stored record: %v", err)
+				}
+				switch {
+				case row.expired && entry.Revision() != before:
+					t.Errorf("the %s write wrote over a record past the retention: %s; want it left as it was, at revision %d", writer.name, entry.Value(), before)
+				case !row.expired && entry.Revision() == before:
+					t.Errorf("control: the %s write left a record inside the retention its scope covers at revision %d; want it written", writer.name, before)
+				}
+			})
+		}
+	}
+}
+
 func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	t.Parallel()
 	var known *KnownSessions

@@ -56,13 +56,6 @@ func (l Layout) Keys() []string {
 
 func (l Layout) key(index int) string { return Prefix + l.Generation + "." + strconv.Itoa(index) }
 
-func ChunkGeneration(key string) (string, bool) {
-	if !wellFormed(key) {
-		return "", false
-	}
-	return generation(key), true
-}
-
 func IsChunkKey(key string) bool { return strings.HasPrefix(key, Prefix) }
 
 func wellFormed(key string) bool {

@@ -24,9 +24,6 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	if kvchunk.IsChunkKey(entry.Key) {
 		_ = c.s.chunks.Delivered(entry)
 		c.s.markers.Delivered(entry, c.s.now())
-		if entry.Op != kvwatch.OpPut {
-			c.s.dropRecordsOfLocked(entry.Key)
-		}
 		return
 	}
 	if strings.HasPrefix(entry.Key, CensusKeyPrefix) {

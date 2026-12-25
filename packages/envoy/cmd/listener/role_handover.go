@@ -84,14 +84,16 @@ const handoverReadBound = roleHolderReadTimeout
 // registered as (recordedPrincipal): a session the bucket holds no record of (principalAbsent:
 // none registered within the retention), one whose record names no principal a registration of
 // this build recorded (principalUnrecorded, whatever wrote the record so: among those writes, a
-// listener of an earlier build's, and a registration as another principal that cleared it and
-// whose own write failed or has not landed yet), and a store that cannot answer
-// (principalUnavailable: its bucket is not open, a listener with no known-session store at all
-// among them). The refused claim is answered 200 with a warning, and its client does not name
-// replaced again, so replaced's messages stay on its own subject. Every claim is refused its
-// handover while the bucket is not open (session.KnownSessions). What only a later claim can read
-// is the error, wrapping errHandoverUnjudged: a read the leader did not answer, and a claimant
-// whose own registration is not recorded with its principal, which its next registration writes.
+// listener of an earlier build's, a registration as another principal that cleared it and whose
+// own write failed or has not landed yet, and an interest change that wrote the session entry's
+// registration where the bucket held no record or one whose chunks were gone), and a store that
+// cannot answer (principalUnavailable: its bucket is not open, a listener with no known-session
+// store at all among them). The refused claim is answered 200 with a warning, and its client
+// does not name replaced again, so replaced's messages stay on its own subject. Every claim is
+// refused its handover while the bucket is not open (session.KnownSessions). What only a later
+// claim can read is the error, wrapping errHandoverUnjudged: a read the leader did not answer,
+// and a claimant whose own registration is not recorded with its principal, which its next
+// registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.

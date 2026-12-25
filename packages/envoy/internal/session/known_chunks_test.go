@@ -671,7 +671,7 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 	})
 }
 
-func TestAnInterestChangeLeavesARecordItCannotReadWholeNoRecord(t *testing.T) {
+func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheEntrysRegistration(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_known_interest_damaged"
 	topics := append(kvchunktest.Topics("damaged", 400), "notifications.team.left")
@@ -709,31 +709,34 @@ func TestAnInterestChangeLeavesARecordItCannotReadWholeNoRecord(t *testing.T) {
 			known := openKnownOn(t, conn, stillNow())
 			row.store(t, conn, known)
 			left := topics[:len(topics)-1]
-			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, registrationNaming(), nil); err != nil {
+			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"steer"}, UpdatedAt: 1, CredentialAt: 1}
+			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, entry, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
-			record, found := openKnownOn(t, conn, stillNow()).Get(sessionID)
-			switch {
-			case row.damaged && found:
-				t.Errorf("after an interest change a store that read the bucket afresh answers a record titled %q with %d topics and last_seen %d for one it could not read whole; want no record",
-					record.Title, len(record.Topics), record.LastSeen)
-			case !row.damaged && (!found || !slices.Equal(record.Topics, left)):
-				t.Errorf("control: after an interest change a store that read the bucket afresh answers %d topics (found %t); want the %d the change left", len(record.Topics), found, len(left))
+			want := "the damaged record's"
+			if row.damaged {
+				want = entry.Title
+			}
+			if record, found := openKnownOn(t, conn, stillNow()).Get(sessionID); !found || record.Title != want || !slices.Equal(record.Topics, left) {
+				t.Errorf("after an interest change a store that read the bucket afresh answers a record titled %q with %d topics (found %t); want %q with the %d the change left",
+					record.Title, len(record.Topics), found, want, len(left))
 			}
 		})
 	}
 }
 
-func TestAStoreThatCachedAChunkedRecordAnswersNoneOnceAChunkOfItIsDeleted(t *testing.T) {
+func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreThatCachedIt(t *testing.T) {
 	t.Parallel()
 	const sessionID, after = "ses_known_cached_damaged", "ses_known_cached_after"
-	topics := kvchunktest.Topics("cached", 400)
+	const removed = "notifications.team.removed"
+	left := kvchunktest.Topics("cached", 400)
+	topics := append(slices.Clone(left), removed)
 	for _, row := range []struct {
 		name    string
 		damaged bool
 	}{
 		{"a chunk of the cached record deleted", true},
-		{"control: the chunks of the record a rewrite replaced deleted", false},
+		{"control: the cached record whole", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -744,38 +747,29 @@ func TestAStoreThatCachedAChunkedRecordAnswersNoneOnceAChunkOfItIsDeleted(t *tes
 				t.Fatalf("record the record: %v", err)
 			}
 			requireKnownTopics(t, "the store that wrote the record", known, sessionID, topics)
-			chunks := kvchunktest.LiveChunkKeys(t, kv)
-			want := topics
 			if row.damaged {
+				chunks := kvchunktest.LiveChunkKeys(t, kv)
 				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
 					t.Fatalf("delete a chunk: %v", err)
 				}
-			} else {
-				want = kvchunktest.Topics("rewritten", 400)
-				if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: want}); err != nil {
-					t.Fatalf("rewrite the record: %v", err)
-				}
-				if live := kvchunktest.LiveChunkKeys(t, kv); slices.ContainsFunc(live, func(key string) bool { return slices.Contains(chunks, key) }) {
-					t.Fatalf("after the rewrite the bucket still holds chunks of the record it replaced: %v", live)
-				}
+			}
+			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, registrationNaming(), nil); err != nil {
+				t.Fatalf("record the interest change: %v", err)
 			}
 			if _, err := kv.Put(after, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d}`, after, stillNow()().UnixMilli()))); err != nil {
-				t.Fatalf("write a record after the delete: %v", err)
+				t.Fatalf("write a record after the interest change: %v", err)
 			}
-			testwait.Until(t, "the store to read the record written after the delete", func() (bool, bool) {
+			testwait.Until(t, "the store to read the record written after the interest change", func() (bool, bool) {
 				_, ok := known.Get(after)
 				return ok, ok
 			})
-			record, found := known.Get(sessionID)
-			counted := slices.Contains(matchedIDs(known, want[len(want)-1]), sessionID)
-			switch {
-			case row.damaged && (found || counted):
-				t.Errorf("the store that cached the record answers it (found %t, %d topics) and counts it for its topics (%t) after a chunk of it was deleted; want no record, as a store reading the bucket afresh finds",
-					found, len(record.Topics), counted)
-			case !row.damaged && (!found || !slices.Equal(record.Topics, want) || !counted):
-				t.Errorf("control: after the rewrite's delete of the chunks it replaced the store answers %d topics (found %t, counted %t); want the rewrite's %d",
-					len(record.Topics), found, counted, len(want))
+			if slices.Contains(matchedIDs(known, removed), sessionID) {
+				t.Errorf("after the interest change took %s off, the store that cached the record still counts it for that topic", removed)
 			}
+			if !slices.Contains(matchedIDs(known, left[len(left)-1]), sessionID) {
+				t.Errorf("after the interest change the store that cached the record does not count it for %s, a topic the change left", left[len(left)-1])
+			}
+			requireKnownTopics(t, "the store that cached the record", known, sessionID, left)
 		})
 	}
 }

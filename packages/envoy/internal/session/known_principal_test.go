@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
+func storedRecord(t *testing.T, known *KnownSessions, sessionID string) KnownSession {
 	t.Helper()
 	entry, err := known.watch().KV().Get(sessionID)
 	if err != nil {
@@ -28,7 +28,12 @@ func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) strin
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		t.Fatalf("decode %s's record %s: %v", sessionID, entry.Value(), err)
 	}
-	return record.Principal
+	return record
+}
+
+func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
+	t.Helper()
+	return storedRecord(t, known, sessionID).Principal
 }
 
 func register(t *testing.T, known *KnownSessions, record KnownSession) error {
@@ -745,17 +750,9 @@ func TestAClearOfAnExpiredRecordsPrincipalKeepsItsRegistrationKeyForTheNextAdmis
 			if gotKey, gotHash, issued := next.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
 				t.Errorf("a registration presenting another key and no proof gets key %q, hash %q and a fresh proof %t; want the stored %q and %q and no proof", gotKey, gotHash, issued, key, hash)
 			}
-			entry, err := known.watch().KV().Get(sessionID)
-			if err != nil {
-				t.Fatalf("read the stored record: %v", err)
-			}
-			var stored KnownSession
-			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-				t.Fatalf("decode the stored record: %v", err)
-			}
-			if stored.KeyThumbprint != key || stored.ProofHash != hash || stored.LastSeen != clock.Add(-row.age).UnixMilli() {
-				t.Errorf("the cleared record stores key %q, hash %q and last_seen %d; want the earlier registration's %q, %q and %d: %s",
-					stored.KeyThumbprint, stored.ProofHash, stored.LastSeen, key, hash, clock.Add(-row.age).UnixMilli(), entry.Value())
+			if stored := storedRecord(t, known, sessionID); stored.KeyThumbprint != key || stored.ProofHash != hash || stored.LastSeen != clock.Add(-row.age).UnixMilli() {
+				t.Errorf("the cleared record stores key %q, hash %q and last_seen %d; want the earlier registration's %q, %q and %d",
+					stored.KeyThumbprint, stored.ProofHash, stored.LastSeen, key, hash, clock.Add(-row.age).UnixMilli())
 			}
 		})
 	}
@@ -835,6 +832,55 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 				if stored := storedPrincipal(t, known, sessionID); stored != person {
 					t.Errorf("the bucket's record names %q after the person's registration; want %q", stored, person)
 				}
+			}
+		})
+	}
+}
+
+func TestAnAdminDeleteOverNoRecordOrADamagedOneFencesAFirstRegistrationsHeldWrite(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID, deleted = "person:ada@example.com", "ses_admin_delete_fence", "notifications.team.deleted"
+	for _, row := range []struct {
+		name  string
+		store func(t *testing.T, conn *nats.Conn, known *KnownSessions)
+	}{
+		{"no record", func(*testing.T, *nats.Conn, *KnownSessions) {}},
+		{"a chunked record missing a chunk", func(t *testing.T, conn *nats.Conn, known *KnownSessions) {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: kvchunktest.Topics("damaged", 400), Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+				t.Fatalf("record the earlier registration: %v", err)
+			}
+			kv := rawKnown(t, conn)
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+				t.Fatalf("delete a chunk: %v", err)
+			}
+		}},
+		{"control: a record whose scope covers the registration", func(t *testing.T, _ *nats.Conn, known *KnownSessions) {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: []string{deleted}, Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+				t.Fatalf("record the earlier registration: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			ctx := testwait.Context(t)
+			row.store(t, conn, known)
+			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the registration: %v", err)
+			}
+			entry := SessionEntry{Title: "the first registration's", Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID}, entry, nil); err != nil {
+				t.Fatalf("record the admin delete of the session's interests: %v", err)
+			}
+			registered := KnownSession{SessionID: sessionID, Title: entry.Title, Topics: []string{deleted}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
+				t.Errorf("the registration's write, held until after the admin delete, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
+			}
+			if stored := storedRecord(t, known, sessionID); slices.Contains(stored.Topics, deleted) {
+				t.Errorf("the stored record follows %s, which an admin delete removed while the registration's write was held: %+v", deleted, stored)
 			}
 		})
 	}
