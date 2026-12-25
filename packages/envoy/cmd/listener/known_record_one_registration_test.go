@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -406,6 +407,70 @@ func TestAnInterestChangeTakesNoTopicOfARegistrationWhoseEntryIsNotWrittenYet(t 
 			requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe")
 			deleteSessionEntry(t, rig, target)
 			requireNoneShown(t, rig, token, target, "the entry gone after the unsubscribe", []string{priv.topic})
+		})
+	}
+}
+
+func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteByItsPrincipal(t *testing.T) {
+	t.Parallel()
+	const principal, replaced, claimant = "service:example-fleet", "ses_rewritten_replaced", "ses_rewritten_claimant"
+	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", nil)
+	request = request.WithContext(context.WithValue(request.Context(), brokerCallerKey{}, ciphertoken.Caller{Service: "example-fleet"}))
+	if got := requestPrincipal(request); got != principal {
+		t.Fatalf("the claim's credential acts for %q; the test needs %q", got, principal)
+	}
+	for _, row := range []struct {
+		name             string
+		damaged, cleared bool
+	}{
+		{"a chunked record missing a chunk", true, false},
+		{"control: a chunked record missing a chunk whose principal another registration's admission cleared", true, true},
+		{"control: the chunked record whole", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownSessionsOn(t, conn, time.Now)
+			topics := kvchunktest.Topics("rewritten", 400)
+			registerKnown(t, known, session.KnownSession{SessionID: replaced, Principal: principal, Topics: topics})
+			registerAs(t, known, principal, claimant)
+			if row.cleared {
+				if _, err := known.AdmitRegistration(testwait.Context(t), replaced, "service:another-fleet", nil, nil); err != nil {
+					t.Fatalf("admit %s's registration as another principal: %v", replaced, err)
+				}
+			}
+			if row.damaged {
+				js, err := conn.JetStream()
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err := js.KeyValue(bus.KnownSessionBucket)
+				if err != nil {
+					t.Fatalf("open the known-session bucket: %v", err)
+				}
+				layout := kvchunktest.HeadLayout(t, kv, replaced)
+				if err := kv.Delete(layout.Keys()[layout.Chunks/2]); err != nil {
+					t.Fatalf("delete a chunk of %s's record: %v", replaced, err)
+				}
+			}
+			entry := session.SessionEntry{Title: "the replaced session's", Projects: []string{}, UpdatedAt: 1, CredentialAt: 1}
+			if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: replaced, Topics: topics[:len(topics)-1]}, entry, nil); err != nil {
+				t.Fatalf("record the interest change: %v", err)
+			}
+			why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
+			previous, stands, standsErr := handoverStands(t.Context(), clocktest.Held(), known, replaced, claimant)
+			if row.cleared {
+				if err != nil || !strings.Contains(why, "names no principal") || stands || standsErr != nil {
+					t.Errorf("handoverRefusal = %q, %v and handoverStands = %t, %v; want the claim refused and the handover not standing, as for any record whose principal was cleared", why, err, stands, standsErr)
+				}
+				return
+			}
+			if why != "" || err != nil {
+				t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want the handover to stand, both registered as %s", replaced, claimant, why, err, principal)
+			}
+			if standsErr != nil || !stands || previous != principal {
+				t.Errorf("handoverStands = %q, %t, %v; want %s, standing, no error", previous, stands, standsErr, principal)
+			}
 		})
 	}
 }

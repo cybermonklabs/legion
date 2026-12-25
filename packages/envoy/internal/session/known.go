@@ -571,6 +571,15 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	return row, s.unknown[sessionID], true
 }
 
+func (s *KnownSessions) cachedAt(sessionID string, epoch, revision uint64) (map[string]json.RawMessage, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.records.Get(sessionID); !ok || s.records.FenceFor(epoch, sessionID) != revision {
+		return nil, false
+	}
+	return s.unknown[sessionID], true
+}
+
 func (s *KnownSessions) MatchEach(topic string, visit func(KnownSession)) {
 	if !s.Opened() {
 		return
@@ -655,11 +664,11 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		}
 		return stopping.Entry, stopping.Record, nil
 	}
-	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", live, func(_ KnownSession, entry SessionEntry, found bool) (knownWrite, bool) {
-		if !found || !entry.ScopeRecorded() {
+	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", live, func(held KnownSession, entry SessionEntry, found bool) (knownWrite, bool) {
+		scope := entryScope(entry, held.Principal)
+		if !found || scope == nil {
 			return knownWrite{}, false
 		}
-		scope := &KnownScope{projects: slices.Clone(entry.Projects), registration: entry.AdmissionToken}
 		return knownWrite{kind: knownScope, registration: entry, read: true, scope: scope}, true
 	}, sent)
 }

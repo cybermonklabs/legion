@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,6 +177,65 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		t.Fatalf("touch: %v", err)
 	}
 	requireKept("TouchWithin", newer, clock.Now().UnixMilli())
+}
+
+func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsForIt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_newer_build_damaged"
+	const field, value = "newer_build_field", `{"kept":["by","both"]}`
+	topics := kvchunktest.Topics("newer", 400)
+	for _, row := range []struct {
+		name    string
+		damaged bool
+	}{
+		{"a chunked record missing a chunk", true},
+		{"control: the chunked record whole", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := stillNow()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, now)
+			ctx := testwait.Context(t)
+			kv := rawKnown(t, conn)
+			raw := fmt.Sprintf(`{"session_id":%q,"title":"written by a newer build","topics":[],"last_seen":%d,%q:%s}`, sessionID, now().UnixMilli(), field, value)
+			if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
+				t.Fatalf("put the newer build's record: %v", err)
+			}
+			testwait.Eventually(t, "the store's copy to hold the newer build's record", func() bool {
+				record, ok := known.Get(sessionID)
+				return ok && record.Title == "written by a newer build"
+			})
+			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "registered through this build", Topics: topics, Principal: "ada@example.com"}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			if row.damaged {
+				chunks := kvchunktest.LiveChunkKeys(t, kv)
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatalf("delete a chunk: %v", err)
+				}
+			}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, registrationNaming(), nil); err != nil {
+				t.Fatalf("record the interest change: %v", err)
+			}
+			handle, _ := known.watch().Handle()
+			stored, err := handle.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatalf("read the record from the leader: %v", err)
+			}
+			whole, _, _, err := kvchunk.Read(ctx, handle, sessionID, stored.Value, stored.Revision)
+			if err != nil {
+				t.Fatalf("read the record the interest change wrote whole: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(whole, &fields); err != nil {
+				t.Fatalf("the record the interest change wrote is no JSON object: %v", err)
+			}
+			if got, ok := fields[field]; !ok || string(got) != value {
+				t.Errorf("the record the interest change wrote holds %s %s (present %t); want the newer build's %s", field, got, ok, value)
+			}
+		})
+	}
 }
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {

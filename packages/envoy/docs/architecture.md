@@ -2160,9 +2160,11 @@ on the session's known-session record, and marks it recorded (`session.KnownSess
 principal the bucket's stream leader holds, writing over the revision they read it at, so a
 listener whose copy has not applied another listener's registration yet never writes the
 principal that registration replaced back over it; where the leader does not answer they write
-nothing. Where the leader holds no record, or one whose chunks are gone, an interest change
-writes the session entry's own registration with the interest row's topics and no principal
-recorded. Before a registration changes anything of the session (its entry, its consumer, its
+nothing. Where the leader holds no record, an interest change writes the session entry's own
+registration with the interest row's topics and no principal recorded; where it holds one whose
+chunks are gone, it writes the entry's scope, title and capabilities and the row's topics, and
+keeps the principal, its recorded flag, the key thumbprint and the proof hash the record's head
+still holds. Before a registration changes anything of the session (its entry, its consumer, its
 relay, a role claim it releases or renews), the listener reads the session's record from the
 bucket's leader, and where it names another principal, recorded, writes it again with no
 principal recorded over the revision the read found, keeping its topics, title, capabilities,

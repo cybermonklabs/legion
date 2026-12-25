@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -770,6 +771,81 @@ func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreTha
 				t.Errorf("after the interest change the store that cached the record does not count it for %s, a topic the change left", left[len(left)-1])
 			}
 			requireKnownTopics(t, "the store that cached the record", known, sessionID, left)
+		})
+	}
+}
+
+func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalUnderTheEntrysScope(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID          = "ses_known_damaged_keyed"
+		principal, another = "person:ada@example.com", "person:grace@example.com"
+		key, hash          = "the-registrations-key", "the-registrations-proof-hash"
+	)
+	errContinuity := errors.New("changing the registration principal requires its current key or proof")
+	topics := kvchunktest.Topics("keyed", 400)
+	left := topics[:len(topics)-1]
+	entry := SessionEntry{Title: "the entry's", Capabilities: []string{"steer"}, Projects: []string{"ACME", "PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+	for _, row := range []struct {
+		name    string
+		damaged bool
+	}{
+		{"a chunked record missing a chunk", true},
+		{"control: the chunked record whole", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			ctx := testwait.Context(t)
+			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the registration's", Topics: topics, Principal: principal,
+				KeyThumbprint: key, ProofHash: hash, Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+				t.Fatalf("record the registration: %v", err)
+			}
+			if row.damaged {
+				kv := rawKnown(t, conn)
+				chunks := kvchunktest.LiveChunkKeys(t, kv)
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatalf("delete a chunk: %v", err)
+				}
+			}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: left}, entry, nil); err != nil {
+				t.Fatalf("record the interest change: %v", err)
+			}
+			t.Run("another key with no proof gets the stored key and hash and no proof", func(t *testing.T) {
+				admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+				if err != nil {
+					t.Fatalf("admit the next registration as %s: %v", principal, err)
+				}
+				if gotKey, gotHash, issued := admission.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
+					t.Errorf("a registration presenting another key and no proof gets key %q, hash %q and a fresh proof %t; want the stored %q and %q and no proof", gotKey, gotHash, issued, key, hash)
+				}
+			})
+			t.Run("another principal presenting another key and no proof is refused before the clear", func(t *testing.T) {
+				_, err := known.AdmitRegistration(ctx, sessionID, another, nil, func(held Admission) error {
+					if stored, _, allowed := held.RegistrationKey("another-key", "", false); stored != "" && !allowed {
+						return errContinuity
+					}
+					return nil
+				})
+				if !errors.Is(err, errContinuity) {
+					t.Errorf("the admission as %s answered %v; want it refused before the clear, %v", another, err, errContinuity)
+				}
+				if record, found, err := known.Read(ctx, sessionID); err != nil || !found || record.Principal != principal || !record.PrincipalRecorded {
+					t.Errorf("the leader's record names %q, recorded %t (found %t, %v); want %s recorded", record.Principal, record.PrincipalRecorded, found, err, principal)
+				}
+			})
+			if !row.damaged {
+				return
+			}
+			t.Run("the record written holds the entry's scope, title and capabilities under the recorded principal", func(t *testing.T) {
+				record, found, err := known.Read(ctx, sessionID)
+				if err != nil || !found || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), entry.Projects) || record.Title != entry.Title ||
+					!slices.Equal(record.Capabilities, entry.Capabilities) {
+					t.Errorf("the record written over the damaged one is %q, %v, projects %v, scope recorded %t (found %t, %v); want the entry's %q, %v and %v recorded under %s",
+						record.Title, record.Capabilities, record.ScopeProjects(), record.ScopeRecorded(), found, err, entry.Title, entry.Capabilities, entry.Projects, principal)
+				}
+			})
 		})
 	}
 }
