@@ -43,7 +43,6 @@ func TestJ1AuthenticatedPlannerSelfAssignment(t *testing.T) {
 	})
 	defer stopWorker()
 
-	// Hold the issue, words, and judgments fixed while changing the signer.
 	logins := make(map[string]bool, 2)
 	for _, person := range []struct {
 		name string

@@ -52,8 +52,6 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 		}
 		answer, err = a.s.goingCandidateRead(ctx, doer, caller.actor, request.Tool, request.Arguments)
 		if err == nil && answer.Status == http.StatusOK && !answer.Cut {
-			// The worker needs only these fields. The detail route can include
-			// links or rollups which must not reach planning judgments.
 			var evidence struct {
 				Key      string          `json:"key"`
 				Project  string          `json:"project"`
@@ -85,8 +83,6 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 	return answer, nil
 }
 
-// plannerReadDoer re-enters the existing facing handlers with the already
-// authorized person. No caller-controlled headers enter this request.
 type plannerReadDoer struct {
 	server *server
 	caller resolvedCaller
@@ -102,7 +98,6 @@ func (d plannerReadDoer) Do(request *http.Request) (*http.Response, error) {
 	d.server.agentReads.ServeHTTP(out, req)
 	var body io.Reader = bytes.NewReader(out.body.Bytes())
 	if out.cut {
-		// The candidate adapter recognizes a body one byte over its bound.
 		body = io.MultiReader(body, strings.NewReader("\x00"))
 	}
 	return &http.Response{StatusCode: out.status, Header: out.header, Body: io.NopCloser(body)}, nil

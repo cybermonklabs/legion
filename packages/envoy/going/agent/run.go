@@ -106,7 +106,6 @@ func (w *worker) work() {
 		}
 		return
 	}
-	// A successful plan call has already parked the run and cleared this lease.
 	if state == agentwire.StateWaiting && w.plansChange() {
 		return
 	}

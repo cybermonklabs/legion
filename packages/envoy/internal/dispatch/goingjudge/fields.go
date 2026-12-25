@@ -52,7 +52,6 @@ func (p planningRun) planFields(input Input, state planningState, fields []field
 	state.Fields = make(map[string]any, len(arguments)+1)
 	literalWords := state.Words
 	if slices.ContainsFunc(arguments, func(arg toolspec.ToolField) bool { return arg.Name == "assignee" }) {
-		// A person named after "to" is not a status or priority literal.
 		if match := personMention.FindStringSubmatchIndex(literalWords); match != nil {
 			literalWords = literalWords[:match[0]] + " " + literalWords[match[3]:]
 		}
@@ -115,7 +114,6 @@ func (p planningRun) confirmFieldTargets(input Input, state *planningState) erro
 		case target.Key:
 			confirmed = append(confirmed, target)
 		case noMatch:
-			// A validated no-match excludes a contextual lead, not a requested target.
 		default:
 			return answers.clarify(name, "Which issue should change?")
 		}
@@ -143,8 +141,6 @@ var (
 	personMention  = regexp.MustCompile(`(?i)\bassign\s+[^;\n]+?\s+to\s+([^;,\n]+?)(?:\s+and\s+|[;,\n]|$)`)
 )
 
-// These are leads to re-read. The typed scope judgment decides whether the
-// confirmed targets cover the whole request.
 func namedFieldTargets(input Input) []string {
 	var keys []string
 	for _, raw := range wordToken.FindAllString(input.Words, -1) {
@@ -174,8 +170,6 @@ func (p planningRun) fieldValue(state planningState, words string, field toolspe
 			}
 			status = value
 		}
-		// The update route requires a reason to close an issue. This binding
-		// handles literal field edits only and cannot supply a reason.
 		if status == "done" {
 			return nil, askAbout("Closing an issue needs a reason and is not supported by this draft.")
 		}
@@ -222,7 +216,6 @@ func (p planningRun) fieldAssignee(state planningState) (string, error) {
 	if mention == "" || len(mention) > 254 {
 		return "", askAbout("Who should be assigned to the issues?")
 	}
-	// A self-reference identifies the acting person, not a directory alias.
 	if strings.EqualFold(mention, "me") || strings.EqualFold(mention, "myself") {
 		if p.ports.ActingLogin != "" {
 			return p.ports.ActingLogin, nil
@@ -277,7 +270,6 @@ func (p planningRun) fieldAssignee(state planningState) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A high likelihood does not disambiguate two exact identities.
 	if len(eligible) != 1 || answers.choice(questionID) != ids[0] {
 		return "", askAbout("Who should be assigned to the issues?", eligible...)
 	}
