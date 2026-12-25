@@ -1,18 +1,3 @@
-// Package cirecordwriters holds the rule that only Dispatch's CI intake writes its CI record.
-//
-// The intake applies each copy of the GitHub lane under one hold, records the claim of each
-// delivery it applies, and keeps the stream position its gap watch reads. A repair or backfill
-// answer reaches the record only as a message on the lane that the intake applies
-// (internal/dispatch/lanerepair), so the record is never written out of that order or around
-// those claims. The operator's purge command writes gap rows before it purges, so a purge that
-// removes unread copies leaves a record of them.
-//
-// The rule reads each statement as package sqltext folds it, in every non-test file of the
-// module, and the table a pgx.Identifier names for a CopyFrom. A test seeds these tables on
-// purpose, so test files are outside it. The migrations are SQL, which no Go analyzer reads:
-// internal/dispatch/api's TestNoMigrationOrScriptWritesTheCIRecord reads them. Writers names each
-// file allowed a write and the tables it writes, so a write that moves out of the fold's reach is
-// reported rather than passing unseen.
 package cirecordwriters
 
 import (
@@ -30,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each write of a table of Tables outside the files Writers names for it, and
-// each file of Writers whose writes the fold can see are other tables than its entry says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "cirecordwriters",
 	Doc:      "reports a write of a table of Dispatch's CI record (cirecordwriters.Tables) in a non-test file that cirecordwriters.Writers does not name for that table, and a file of cirecordwriters.Writers whose writes the fold can see are other tables than its entry says",
@@ -39,21 +22,24 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// Tables is each table of Dispatch's CI record and of its intake, sorted.
-var Tables = []string{"ci_check_runs", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections"}
+var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds", "ci_workflow_jobs", "ci_workflow_runs"}
 
-// Writers is each non-test file of the module allowed to write a table of Tables, by its path
-// within packages/envoy, with the tables it writes, sorted. Package cievents applies each copy and
-// keeps the record; the intake's own files in package delivery keep its position, its gaps and its
-// pending held claims; the purge command writes the gaps a purge makes.
 var Writers = map[string][]string{
 	"cmd/dispatch/ci_purge.go":                           {"ci_event_gaps"},
 	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
 	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
-	"internal/dispatch/cievents/record.go":               {"ci_check_runs"},
+	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
+	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds"},
+	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
 	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
+	"internal/dispatch/cievents/serving.go":              {"ci_lane_controls"},
+	"internal/dispatch/cievents/statuses.go":             {"ci_commit_statuses"},
+	"internal/dispatch/cievents/suites.go":               {"ci_check_suites"},
+	"internal/dispatch/cievents/workflow_runs.go":        {"ci_workflow_runs"},
 	"internal/dispatch/delivery/ci_event_intake.go":      {"ci_event_held"},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {"ci_event_gaps", "ci_event_positions"},
+
+	"internal/dispatch/cievents/cieventstest/cieventstest.go": {"ci_lane_controls"},
 }
 
 var write = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|copy|truncate)\s+(?:(?:table|only)\s+)*` +
@@ -61,8 +47,6 @@ var write = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|c
 
 const tableName = `(?:"?public"?\.)?"?[a-z_][a-z0-9_]*"?`
 
-// WritesIn is each table of Tables that statement, lower-cased with its whitespace collapsed,
-// writes.
 func WritesIn(statement string) []string {
 	var tables []string
 	for _, match := range write.FindAllStringSubmatch(statement, -1) {

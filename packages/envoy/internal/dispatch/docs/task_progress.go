@@ -438,7 +438,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err != nil {
 			return fmt.Errorf("lock owed issues: %w", err)
 		}
-		s.taskProgressTest.publish(ctx, tx.Conn().PgConn().PID())
+		s.taskProgressTest.publish(ctx, tx)
 		if len(taken) > 0 {
 			held := make(map[string]bool, len(taken))
 			for _, owner := range taken {
@@ -554,7 +554,7 @@ type taskProgressTest struct {
 	bounds           *taskProgressBounds
 	oweBatch         int
 	inCount          func(ctx context.Context, keys []string)
-	inPublish        func(ctx context.Context, pid uint32)
+	inPublish        func(ctx context.Context, tx pgx.Tx)
 	publishWritten   func(ctx context.Context, pid uint32)
 	afterTransaction func(taskProgressTransaction)
 	waiting          func(at time.Time, ok bool)
@@ -596,9 +596,9 @@ func (t *taskProgressTest) count(ctx context.Context, keys []string) {
 	}
 }
 
-func (t *taskProgressTest) publish(ctx context.Context, pid uint32) {
+func (t *taskProgressTest) publish(ctx context.Context, tx pgx.Tx) {
 	if t != nil && t.inPublish != nil {
-		t.inPublish(ctx, pid)
+		t.inPublish(ctx, tx)
 	}
 }
 

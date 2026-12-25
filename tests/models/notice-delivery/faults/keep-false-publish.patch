@@ -1,0 +1,12 @@
+diff --git a/tests/models/notice-delivery/notice_delivery.qnt b/tests/models/notice-delivery/notice_delivery.qnt
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -347,7 +347,7 @@
+     not(r.carried),
+     now >= r.ready,
+     (forwardFails or lose) implies spent.losses < BUDGET.losses,
+-    val keep = keepFor
++    val keep = false
+     val key = ROW_KEY
+     val live = laneLive(r.target)
+     val delivered = copies.exists(c => c.lane == r.target and c.key == key and (c.state == STORED or c.state == TAKEN))

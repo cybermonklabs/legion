@@ -133,7 +133,6 @@ func TestFaultStatusCountsTowardPropertyEnd(t *testing.T) {
 	}
 }
 
-// A fault module's one call gives each fault of a property a row with the call's time.
 func TestPropertyEndCountsEachCheckerCallOnce(t *testing.T) {
 	hold, call, other := time.Second, 2*time.Second, 2*time.Second
 	for _, tc := range []struct {

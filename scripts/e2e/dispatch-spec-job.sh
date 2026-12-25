@@ -141,7 +141,7 @@ yaml_quote() {
 
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 commit_shape='^[0-9a-f]{40}$'
-[ -n "$image" ] || refuse "no --image: name the browser CI image, by digest"
+[ -n "$image" ] || refuse "no --image: name the browser runtime image by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
 [ -n "$spec" ] || refuse "no --spec: name the spec file, packages/dispatch/e2e/<file>.e2e.ts"
 [[ $spec =~ ^packages/dispatch/e2e/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.e2e\.ts$ ]] ||

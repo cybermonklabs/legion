@@ -69,8 +69,6 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
-	// A refreshed row parked the run and cleared this very lease in its
-	// transaction. Report the review wait, not the stale lease it caused.
 	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
 		return agentwire.CallAnswer{}, refusal
 	}
@@ -137,8 +135,6 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	}
 	running, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
-	// Register before checking authority: Stop cannot fall between the authorization and the subscription.
-	// A wake may just be a frame or a reconnection. Recheck the actual lease instead of treating it as Stop.
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
@@ -166,7 +162,6 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	})
 	cancel()
 	<-watchDone
-	// The provider may return concurrently with Stop or a takeover. No result is sent under a lost lease.
 	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
@@ -180,7 +175,6 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
 }
 
-// These are the routes the socket can address before the full tool catalogue is installed.
 func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
@@ -254,9 +248,6 @@ func (a *AgentListener) readRoute(ctx context.Context, request agentwire.CallReq
 	return route, nil
 }
 
-// checkSavedRead re-enters the same gated route as the original call. A roster
-// includes claims from several projects, so its saved contents must still match
-// the authorized view; merely getting a 200 from the roster route is insufficient.
 func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *agentwire.Error {
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	route, refusal := a.readRoute(ctx, req)

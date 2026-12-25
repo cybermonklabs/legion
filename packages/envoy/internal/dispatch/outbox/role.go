@@ -1,3 +1,6 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
 package outbox
 
 import (
@@ -13,9 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -92,6 +96,8 @@ const (
 	heldStateUndated = "undated"
 	// heldStateUnresolved: the claim or the holder's session could not be read.
 	heldStateUnresolved = "unresolved"
+
+	heldControllerVacant = "unclaimed-controller"
 )
 
 // roleResolution is one role's holder as a batch resolved it, and when: at is the publisher's
@@ -103,6 +109,18 @@ type roleResolution struct {
 	resolution roles.Resolution
 	err        error
 	at         time.Time
+}
+
+var errControllerVacant = errors.New("no live session holds the controller role")
+
+func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
+	forward := forwardOf(role, item, result.resolution, result.err, result.at)
+	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
+		forward.keptFor = ""
+		forward.heldState = heldControllerVacant
+		forward.err = errControllerVacant
+	}
+	return forward
 }
 
 // resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
@@ -265,7 +283,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			if !ok {
 				continue
 			}
-			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
+			dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
 			if dest.postIntentComment != "" {

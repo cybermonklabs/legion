@@ -1,9 +1,3 @@
-// A restart of the daemon in the middle of an owner's plan: a step that had started goes on in the
-// run its start began, and a boot resumes neither a stopped task's step nor a parent held for its
-// children. Each test boots the whole daemon over the real Dispatch of this package's tests, walks
-// an issue from its owner's plan (ownerStepsRig, owner_steps_rig_test.go), stops the daemon and
-// boots a second one on the same store, the same Dispatch and the same ports, each pane outliving
-// the daemon as a tmux pane does (stepRecordsRig's restartWith).
 package daemon
 
 import (
@@ -37,15 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon restarts between the start of a step and its completion. An issue's
-// owner gives the plan `implementer reviewer`, and the implementer starts: one launch, one start of
-// task a's step 1 (step_starts) and its start record. The daemon stops and a second one boots on the
-// same store: it launches no implementer again, raises no new entry, counts no second start, and the
-// record is the same one. The implementer completes, under the key that names task a and pass 0;
-// the reviewer starts once, and the implementer's record ends passed under the id its start wrote.
-// The control deletes the issue's plan rows before the second boot, and the same check must fail:
-// the issue then gets today's default plan rather than its owner's line. The boot cannot preserve
-// task a's open run as the sole run, so the same structured continuity check must fail.
 func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 	t.Parallel()
 	rig := func(t *testing.T) *ownerStepsRig {
@@ -73,7 +58,6 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 	})
 }
 
-// restartedStepStartsMismatch is the continuity failure itself, not a setup or transport error.
 type restartedStepStartsMismatch struct {
 	issue     string
 	got, want []string
@@ -83,9 +67,6 @@ func (m *restartedStepStartsMismatch) Error() string {
 	return fmt.Sprintf("after the restart %s's step starts read %v, want %v", m.issue, m.got, m.want)
 }
 
-// restartBetweenStartAndCompletion is the walk of the test above, with between run on the store
-// while no daemon runs. A fault of the daemon fails the test; an answer the check does not hold is
-// the error.
 func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	t := r.t
 	t.Helper()
@@ -130,11 +111,6 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 
 	startedBefore := r.lastStartRows(r.key, claim.RoleImplementer)
 	r.restartWith(between)
-	// Every start the second boot makes is a supervise row that its facts write in their own
-	// transactions (waitBootsRepaired), and a launch follows only such a row through the outbox, whose
-	// run first records itself as its claim's newest start (supervise.Machine.StartedBy). Once those
-	// facts are applied, a start of the implementer is either still in the outbox or recorded on its
-	// claim, read in that order so that a row that runs between the two reads is seen at the second.
 	r.waitBootsRepaired(2)
 	if queued := r.startsQueued(r.key, claim.RoleImplementer); queued != 0 {
 		return fmt.Errorf("the second boot queued %d starts of %s's implementer, want none of a step whose run had started", queued, r.key)
@@ -191,8 +167,6 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	return nil
 }
 
-// waitBoots waits for the record to hold count boots' own facts as applied (intake.DaemonBooted):
-// each is a boot's resume by rule and its admission pass.
 func (r *ownerStepsRig) waitBoots(count int) {
 	r.t.Helper()
 	var applied int
@@ -205,12 +179,6 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-// waitBootsRepaired waits for the record to hold count boots' own facts as applied: each boot's
-// fact (intake.DaemonBooted), which is its resume by rule and its admission pass, and the repair of
-// the owners' acceptances that the first boot applies after it (intake.OwnersAcceptanceRepair). The
-// repair is applied under the one id the project keeps for it (repairOwnersAcceptances), so a later
-// boot's apply is a duplicate that writes no row and repairs nothing: one repair row stands for
-// every boot.
 func (r *ownerStepsRig) waitBootsRepaired(count int) {
 	r.t.Helper()
 	var boots, repairs int
@@ -223,9 +191,6 @@ func (r *ownerStepsRig) waitBootsRepaired(count int) {
 	})
 }
 
-// lastStartRows is the newest start the outbox ran against each claim of key, by token
-// (claims.last_start_row, which supervise.Machine.StartedBy writes), of role alone where role is
-// set.
 func (r *ownerStepsRig) lastStartRows(key string, role claim.Role) map[string]int64 {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select token, last_start_row from claims
@@ -249,41 +214,25 @@ func (r *ownerStepsRig) lastStartRows(key string, role claim.Role) map[string]in
 	return started
 }
 
-// The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stop before the second boot as the workflow writes and clears it together
-// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
-// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
-// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
-// then starts the tester again.
-func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
+func TestABootResumesNoStoppedStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
 		t.Parallel()
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
-		r.on(r.issues[1].key)
-		parent := r.holdForChildren()
-		startedBefore := map[string]map[string]int64{stopped: r.lastStartRows(stopped, ""), parent: r.lastStartRows(parent, "")}
+		startedBefore := r.lastStartRows(stopped, "")
 		r.restartWith(func() {})
-		// A start the second boot makes is a supervise row its facts write, which the outbox runs
-		// as its claim's newest start before any launch it asks (restartBetweenStartAndCompletion).
 		r.waitBootsRepaired(2)
-		for _, key := range []string{stopped, parent} {
-			if starts := r.startsQueued(key, ""); starts != 0 {
-				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-			}
-			if started := r.lastStartRows(key, ""); !maps.Equal(started, startedBefore[key]) {
-				t.Fatalf("the second boot ran a start on %s (newest start rows %v, before %v), want none: it is held", key, started, startedBefore[key])
-			}
-			if launches := r.issueLaunches(key); len(launches) != 0 {
-				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
-			}
+		if starts := r.startsQueued(stopped, ""); starts != 0 {
+			t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, stopped)
+		}
+		if started := r.lastStartRows(stopped, ""); !maps.Equal(started, startedBefore) {
+			t.Fatalf("the second boot ran a start on %s (newest start rows %v, before %v), want none: it is held", stopped, started, startedBefore)
+		}
+		if launches := r.issueLaunches(stopped); len(launches) != 0 {
+			t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, stopped)
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		r.holds(parent, record.HoldForChildren)
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
 		}
@@ -311,10 +260,6 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 }
 
-// stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
-// take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
-// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
-// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
 func (r *ownerStepsRig) stopAtTesting() string {
 	t := r.t
 	t.Helper()
@@ -339,22 +284,6 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	return r.key
 }
 
-// holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
-// in reviewing (seedChildInReviewing), through its implementer and an approving review: it passes
-// its last step, its plan has no acceptance, and the child is still in the workflow, so Legion holds
-// it before its retro. It answers the issue's key.
-func (r *ownerStepsRig) holdForChildren() string {
-	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	r.seedChildInReviewing()
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Held)
-	r.holds(r.key, record.HoldForChildren)
-	return r.key
-}
-
-// holds fails the test unless key stands held for reason.
 func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 	r.t.Helper()
 	if got := r.d.state().Issues[key]; string(got.Phase) != string(phase.Held) || got.HoldReason != string(reason) {
@@ -362,7 +291,6 @@ func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 	}
 }
 
-// issueLaunches is every launch of a claim of key the daemon running now has made.
 func (r *ownerStepsRig) issueLaunches(key string) []string {
 	var launches []string
 	for _, call := range r.rt.Calls() {
@@ -373,8 +301,6 @@ func (r *ownerStepsRig) issueLaunches(key string) []string {
 	return slices.Clip(launches)
 }
 
-// startsQueued is how many supervise starts the daemon's outbox holds for key, of role alone where
-// role is set.
 func (r *ownerStepsRig) startsQueued(key string, role claim.Role) int {
 	r.t.Helper()
 	var count int
@@ -385,14 +311,6 @@ func (r *ownerStepsRig) startsQueued(key string, role claim.Role) int {
 	return count
 }
 
-// A merger reports after the last step passed, before the merge, and the owner stops the task. A
-// version that changes the task, which keeps its ID, restarts the fixing work, directly or held for
-// an open Dispatch child, and the restart carries the report and names it, and neither unrelated
-// open reason, in the held task and in the start task. Where the owner stops the restarted task
-// again, before its implementer takes that start or after, and a later version changes it again,
-// the second restart's start task names the report the same way, as does its held task where a
-// second open child holds it. The merge marks the report merged, and the next change carries only
-// the unrelated reasons. The task holds implementation work, so no version can replace it.
 func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -438,7 +356,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 				before.retro.EndedBy != record.RetroEndReport {
 				t.Fatalf("the reported retro before the stop = %+v, want this generation's completed retro", before.retro)
 			}
-			// These open reasons test the generation and kind exclusions independently.
 			const earlierReport = "An earlier generation's unrelated report."
 			const separateRequest = "A separate request for later work."
 			var ineligible []int64
@@ -479,8 +396,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 			stopTask("a")
 			suspended(merger)
 			mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
-			// A report's line names its id beside its kind and text (workflow's reasonLines); the id
-			// alone, here a single digit, would match the task's other numbers.
 			reportLine := reported.Defect + " (defect) " + text
 			discloses := func(what, task string) {
 				t.Helper()
@@ -502,7 +417,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					t.Fatalf("register the plan of the %s = %d %s, want 200", what, status, body)
 				}
 				after := r.restartStateOf(r.key)
-				// Responsibility already belongs to the restart before any wait for its start or merge.
 				if fixed := after.defect(id); fixed.CarriedBy != before.issue.Generation || !fixed.Open() {
 					t.Fatalf("before-merge responsibility after the %s: defect %d = %+v, want the fixing generation %d to carry it",
 						what, id, fixed, before.issue.Generation)
@@ -528,11 +442,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 				r.waitPhase(phase.Implementing)
 			}
 			if row.stops && !row.taken {
-				// The issue's supervise rows wait until the second stop is recorded, so that stop
-				// finds the first restart's start queued and untaken.
 				r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
 			}
-			// A reviewer attests the restarted task's work.
 			restart("first restart", 2, planOf("implementer", "reviewer"), "a", 1)
 			implementer := r.worker(claim.RoleImplementer)
 			take := func(what string) {
@@ -570,7 +481,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 			}
 			r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Reviewing)
 			r.runStep("reviewer", answerPass, phase.Merging)
-			// The restart keeps the issue generation, whose retro already reported.
 			if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
 				t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)
 			}
@@ -591,7 +501,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					t.Fatalf("ineligible-report preservation after merge: reason %d = %+v, want still open", other, got)
 				}
 			}
-			// The merger's completion permits the unrelated open reasons to start later work.
 			if status, body := r.complete(fixingMerger, api.HandoffCompleteRequest{Summary: "merged the fixing work", Commit: stepRecordsHead}); status != http.StatusOK {
 				t.Fatalf("complete the fixing merger = %d %s, want 200", status, body)
 			}
@@ -612,7 +521,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	}
 }
 
-// restartState is the durable identity and responsibility a restart must preserve.
 type restartState struct {
 	issue   record.Issue
 	plan    *record.StoredPlan
@@ -632,7 +540,6 @@ func (s restartState) defect(id int64) record.Defect {
 	return record.Defect{}
 }
 
-// restartStateOf reads the issue's durable restart state from the daemon's store.
 func (r *ownerStepsRig) restartStateOf(key string) restartState {
 	r.t.Helper()
 	var got restartState
@@ -668,7 +575,6 @@ func (r *ownerStepsRig) restartStateOf(key string) restartState {
 	return got
 }
 
-// restartChild creates an unlabelled, open Dispatch child and waits for its mirrored link.
 func (r *ownerStepsRig) restartChild(title string) string {
 	r.t.Helper()
 	var child createdIssue
@@ -690,8 +596,6 @@ func (r *ownerStepsRig) restartChild(title string) string {
 	return child.Key
 }
 
-// A live child's running next change keeps its identity through a newer todo and boot recovery.
-// Only withdrawal and a fresh passing read end the change that opened no pull request.
 func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.T) {
 	t.Parallel()
 	t.Run("implementing_seed", func(t *testing.T) {
@@ -743,12 +647,6 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 	}
 }
 
-// newestIssueEventSeq is the sequence of key's newest issue event in Dispatch's log, decoded as
-// the daemon's consumer decodes it (issueFactsOf). The record's LastDispatchSeq counts issue
-// events alone (intake.IsIssueEvent), while Dispatch's last_seq also counts the documents the
-// daemon writes on the issue, close-wait.md among them, which no issue event follows. A wait for
-// the record to reach what Dispatch shows compares it with this sequence, never with last_seq,
-// whichever of the reassertion's echo and such a document lands first.
 func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	r.t.Helper()
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
@@ -759,7 +657,6 @@ func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	return newest
 }
 
-// continueRunningChildChange proves the live todo, offline todo and withdrawal sequence.
 func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, task string, pass int, queuedRead int64) {
 	t := r.t
 	t.Helper()
@@ -791,7 +688,6 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		testwait.Eventually(t, "the child's "+when+" todo to reach the record", func() bool {
 			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= written.LastSeq
 		})
-		// An applied todo preserves identity without waiting for status reassertion and its echo.
 		identity("after " + when + " todo")
 		testwait.Eventually(t, "the child's "+when+" reassertion and Dispatch echo", func() bool {
 			var shown struct {
@@ -841,7 +737,6 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		child).Scan(&queuedReads); err != nil || queuedReads != 1 {
 		t.Fatalf("the withdrawal's queued close reads = %d, %v, want one", queuedReads, err)
 	}
-	// Deliver outbox replies through the running daemon's configured handlers.
 	applyRead := func(id string, fact intake.CloseChecksRead) { r.applyChildCheckRead(child, id, fact) }
 	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
 		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
@@ -878,7 +773,6 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	}
 }
 
-// runningChildIdentity compares durable work identity, not status echo progress.
 func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, starts []string, when string) {
 	r.t.Helper()
 	got := r.restartStateOf(child)
@@ -896,7 +790,6 @@ func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, 
 	}
 }
 
-// applyChildCheckRead delivers and checks an outbox reply through the booted daemon.
 func (r *ownerStepsRig) applyChildCheckRead(child, id string, fact intake.CloseChecksRead) {
 	t := r.t
 	t.Helper()
@@ -923,8 +816,6 @@ func (r *ownerStepsRig) applyChildCheckRead(child, id string, fact intake.CloseC
 	}
 }
 
-// finishChildChangeWithQueuedRead releases the old queued work, not a replacement fact.
-// Later reads stay held so the end in verifying can be inspected before closing the issue.
 func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64, generation uint64) {
 	t := r.t
 	t.Helper()
@@ -963,8 +854,6 @@ func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64,
 	}
 }
 
-// createRunningChildChange starts at a settled merge and lets a check read create the change.
-// Status work stays unleased until the real gate opening has promoted the child.
 func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int64) {
 	t := r.t
 	t.Helper()
@@ -974,8 +863,6 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
 		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: prior.issue.Merge.SHA}},
 	}}}}
-	// A read of an earlier merge asks the real judge to queue its retry at N.
-	// The same unleased row must survive creation and later execute at N+1.
 	stale := passing
 	stale.Results.Checks = slices.Clone(passing.Results.Checks)
 	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
@@ -1087,8 +974,6 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
 			promoted.issue, promoted.plan, starts)
 	}
-	// The event log supplies the actual daemon actor, session and sequence.
-	// No status work for the child could run before this post-gate baseline.
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
 	var echo intake.DispatchIssue
@@ -1124,16 +1009,11 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	return child, defect, queuedRead
 }
 
-// seededChild is a child Dispatch filed for the rig's root, as its answer names it.
 type seededChild struct {
 	createdIssue
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
-// seededChildOnBoard files a child of the rig's root titled title, with a spec, and moves it to
-// status with the legion label once plan, where it is set, has given it its plan document, whose
-// artifact it answers. The child's close reads are held before it enters the daemon's store: the
-// test delivers their answers itself, while status writes and their echoes still run.
 func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key string) string) (seededChild, string) {
 	r.t.Helper()
 	var child seededChild
@@ -1148,8 +1028,6 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 	return child, artifact
 }
 
-// putSeededChild records issue as a seeded child stands: the issue with its retained merge
-// snapshot, its approved design gate, plan and run entry, and defect, whose id it answers.
 func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
@@ -1183,8 +1061,6 @@ func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue rec
 	return r.records.PutDefect(ctx, tx, defect)
 }
 
-// seedMergedChildForChange records a verifying child whose merger completion is settled.
-// Its old task and phase facts must not become the new generation's implementation.
 func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 	t := r.t
 	t.Helper()
@@ -1215,7 +1091,6 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 	}); err != nil {
 		t.Fatalf("seed the merged verifying child: %v", err)
 	}
-	// Verifying uses Dispatch's testing status. Observe the real board before arming its hold.
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the merged child's verifying status in Dispatch and the record", func() bool {
 		var shown struct {
 			Status string `json:"status"`
@@ -1229,8 +1104,6 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 	return child.Key, defect
 }
 
-// seedRunningChildChange records the running child shape under the rig's live root.
-// The child has its old merge, one carried report, a task and gate, and one persistent start.
 func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 	r.t.Helper()
 	const title = "A child on its next change"

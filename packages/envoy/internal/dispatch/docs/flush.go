@@ -39,12 +39,16 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		}
 		take(point, view)
 	})
+	return point, read, s.drainReadPoint(room, rendering, point.seq), nil
+}
+
+func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
 	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
 		(*hook)(room)
 	}
-	_, before, after := rendering.drain(point.seq)
+	_, before, after := rendering.drain(seq)
 	s.armDrainedSettle(room, after)
-	return point, read, before.settles, nil
+	return before.settles
 }
 
 func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, pointRead, error) {
@@ -126,24 +130,6 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 	return seq != point.seq
 }
 
-// RoomFlush is what one transaction stored of one room instance - a joined transaction's
-// flushThrough calls, or a room's own batch (appendRoomTx, through flushRun) - the one
-// cursor names: the classes, in commit order, with the version each was appended at, the class it
-// was stored with (changed) and the credit its append took (credits; storedClasses). repairs are
-// the versions of the repairs a settlement wrote into the instance and stored between its flushes
-// (storeRepair). state is the record whose queue the classes were last taken from, which a joined
-// transaction's commit holds locked while it commits and marks them (commitConsuming). through is
-// the highest cutoff flushRun has read the room's queue through for this flush, set before any of
-// that run is written. cut is, for a room's own batch that committed (appendRoomTx), the classes
-// of its run the closed issue's gate cut (gateAppend), left queued and unstored. caller is, for a
-// room's own batch, the class of the update whose call runs it (StoreUpdateStored): the update
-// that call drops when the gate refuses the run or cuts caller from it, in which case appendRoomTx
-// marks the room's instance (roomCursor.dropRefused) while the batch still holds the document's
-// lock. A joined transaction's flush has none. service is the service the flushed room belongs
-// to, which the store calls back into to run the flush (AppendRoomFlush).
-//
-// It crosses VersionedStore, which a test store outside this package wraps, so it is exported
-// with its fields unexported: such a store can only pass it on, as it can an UpdateCredit.
 type RoomFlush struct {
 	service  *Service
 	room     string
@@ -203,6 +189,9 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	}
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
+		if errors.Is(err, errSocketProjectAccess) {
+			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err)
+		}
 		return err
 	}
 	if stored < len(updates) {
@@ -214,29 +203,15 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 }
 
 func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
-	state := s.lockExistingState(flush.room)
+	state, taking, stored := s.measureUnstored(flush.room, flush.cursor, flush.through, through, s.beforeFlushMeasure)
 	if state == nil {
 		return nil, nil
 	}
-	var taking []*queuedClass
-	for _, class := range state.updateClasses {
-		if class.cursor != flush.cursor || !class.durable || class.seq > through || class.stored.Load() ||
-			class.seq <= flush.through {
-			continue
-		}
-		taking = append(taking, class)
-	}
-	window := state.shadowWindowLocked()
-	s.unlockState(flush.room, state)
 	flush.state = state
 	flush.through = max(flush.through, through)
 	if len(taking) == 0 {
 		return nil, nil
 	}
-	if s.beforeFlushMeasure != nil {
-		s.beforeFlushMeasure(flush.room)
-	}
-	stored := storedClasses(flush.room, window, taking)
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
@@ -245,9 +220,34 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			Credit:         stored[index].credit,
 			Observed:       class.observed,
 			landed:         class.landed,
+			admission:      class.admission,
+			instance:       class.instance,
 		}
 	}
 	return updates, taking
+}
+
+func (s *Service) measureUnstored(room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return nil, nil, nil
+	}
+	var classes []*queuedClass
+	for _, class := range state.updateClasses {
+		if class.cursor != cursor || !class.durable || class.seq <= after || class.seq > through || class.stored.Load() {
+			continue
+		}
+		classes = append(classes, class)
+	}
+	window := state.shadowWindowLocked()
+	s.unlockState(room, state)
+	if len(classes) == 0 {
+		return state, nil, nil
+	}
+	if measure != nil {
+		measure(room)
+	}
+	return state, classes, storedClasses(room, window, classes)
 }
 
 func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, first persistence.Version) {
@@ -303,6 +303,25 @@ func (l *Ledger) flushFor(room string) *RoomFlush {
 		}
 	}
 	return nil
+}
+
+func (l *Ledger) flushOf(room string, cursor *roomCursor) *RoomFlush {
+	if flush := l.flushFor(room); flush != nil && flush.cursor == cursor {
+		return flush
+	}
+	return nil
+}
+
+func (f *RoomFlush) storedThrough(seq uint64, stored func(class *queuedClass, credit *UpdateCredit)) (through uint64) {
+	if f == nil {
+		return 0
+	}
+	for index, class := range f.classes {
+		if class.seq <= seq {
+			stored(class, f.credits[index])
+		}
+	}
+	return f.through
 }
 
 var errUnclassifiedRepair = errors.New("the room recorded no class for a repair written into it")
