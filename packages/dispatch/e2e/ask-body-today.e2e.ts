@@ -1299,8 +1299,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ].map(askRead)
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const threadReads = new Set([
-    `${api}/comments/${data.threads.comment}`,
+    commentThreadRead,
     `${issue}/messages/${data.threads.message}`,
     `${issue}/messages/${data.threads.daemon}`,
   ]);
