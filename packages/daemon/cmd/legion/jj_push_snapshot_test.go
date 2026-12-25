@@ -198,7 +198,7 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 						t.Errorf("jj alone added the operations %q, newest first, want no snapshot of the working copy", ops)
 					}
 				}
-				f := newRolePushFixture(t, form, cmp.Or(row.behaviour, rolePushRecords))
+				f := newRolePushFixtureWithTiming(t, form, cmp.Or(row.behaviour, rolePushRecords), true)
 				args, want := setup(f)
 				want.snapshots = rolePushTakesNoSnapshot
 				if row.rewrite && !ignores {
@@ -211,6 +211,11 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 					row.after(f, stderr)
 				}
 				calls := f.calls()
+				for _, call := range calls {
+					if call.start <= 0 || call.end <= 0 {
+						t.Fatalf("the recording jj did not time %q: start %d, end %d", call.args, call.start, call.end)
+					}
+				}
 				f.checkCompared(calls, !ignores)
 				pushes := f.oneRealPush(calls)
 				push := calls[pushes]

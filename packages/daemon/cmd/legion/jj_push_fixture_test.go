@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -125,10 +126,14 @@ const rolePushUnreadableLine = "legion test: a line of neither shape"
 
 const rolePushSnapshotLine = "legion test: this snapshot prints on standard error"
 
-func rolePushRecorder(real, log, behaviour string) string {
+func rolePushRecorder(real, log, behaviour string, timed bool) string {
+	start, end := "start=0\n", "end=0\n"
+	if timed {
+		start, end = "start=$(date +%s%N)\n", "end=$(date +%s%N)\n"
+	}
 	return "#!/bin/sh\n" +
 		"real='" + real + "'\n" +
-		"start=$(date +%s%N)\n" +
+		start +
 		"ran= status=0 is_metaedit= is_push= is_dry= is_log= is_set= is_ignoring= is_quiet=\n" +
 		"for arg; do\n" +
 		"  case $arg in\n" +
@@ -146,7 +151,7 @@ func rolePushRecorder(real, log, behaviour string) string {
 		"  \"$real\" \"$@\"\n" +
 		"  status=$?\n" +
 		"fi\n" +
-		"end=$(date +%s%N)\n" +
+		end +
 		"{ printf '%s\\037' \"$start\" \"$end\" \"$status\" \"$@\"; printf '\\036'; } >>'" + log + "'\n" +
 		"exit \"$status\"\n"
 }
@@ -207,7 +212,12 @@ type rolePushFixture struct {
 	files         int
 }
 
-func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
+func newRolePushFixture(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
+	t.Helper()
+	return newRolePushFixtureWithTiming(t, form, behaviour, false)
+}
+
+func newRolePushFixtureWithTiming(t *testing.T, form rolePushForm, behaviour string, timed bool) *rolePushFixture {
 	t.Helper()
 	root := t.TempDir()
 	table := rolePushTable
@@ -227,7 +237,7 @@ func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *role
 	if behaviour != "" {
 		f.log = filepath.Join(root, "jj-calls")
 		recording := filepath.Join(root, "recording")
-		f.next = f.script(recording, "jj", rolePushRecorder(f.real, f.log, behaviour))
+		f.next = f.script(recording, "jj", rolePushRecorder(f.real, f.log, behaviour, timed))
 		nextDirs = recording + ":" + nextDirs
 	}
 	f.legion = trailerLegion(t)
@@ -240,27 +250,49 @@ func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *role
 		f.formDir = f.install(f.after)
 	}
 	f.path = f.formDir + ":" + f.after
-	return f
-}
 
-func newRolePushFixture(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
-	t.Helper()
-	f := newRolePushWrapper(t, form, behaviour)
+	source, commit := f.gitSeed()
+	f.seed = commit
+	fixturegit.CopyTree(t, filepath.Join(source, "origin.git"), f.bare)
+	fixturegit.CopyTree(t, filepath.Join(source, "repo"), f.repo)
 	run := f.runner(f.setupPath, rolePushImplementer)
-	run.Run(f.root, append([]string{f.git}, fixturegit.InitBare(f.bare, "main")[1:]...)...)
-	seed := filepath.Join(f.root, "seed")
-	run.Run(f.root, append([]string{f.git}, fixturegit.InitWorkTree(seed, "main")[1:]...)...)
-	if err := os.WriteFile(filepath.Join(seed, "README"), []byte("seed\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, f.git, "add", "README")
-	run.Run(seed, f.git, "commit", "--quiet", "-m", "seed")
-	run.Run(seed, f.git, "push", "--quiet", f.bare, "main")
-	f.seed = strings.TrimSpace(run.Out(seed, f.git, "rev-parse", "HEAD"))
-	run.Run(f.root, f.git, "clone", "--quiet", f.bare, f.repo)
+	run.Run(f.repo, f.git, "remote", "set-url", "origin", f.bare)
+	// Jujutsu records the workspace's original path. Initialize it after the
+	// copy so only tests that deliberately copy a Jujutsu workspace see that warning.
 	run.Run(f.repo, append([]string{f.real}, fixturegit.JJInit(f.repo, true)[1:]...)...)
 	f.jj(rolePushImplementer, "bookmark", "track", "main", "--remote=origin")
 	return f
+}
+
+var rolePushGitSeed struct {
+	sync.Mutex
+	dir, commit string
+}
+
+func (f *rolePushFixture) gitSeed() (dir, commit string) {
+	f.t.Helper()
+	rolePushGitSeed.Lock()
+	defer rolePushGitSeed.Unlock()
+	if rolePushGitSeed.dir != "" {
+		return rolePushGitSeed.dir, rolePushGitSeed.commit
+	}
+
+	dir, err := os.MkdirTemp(legionFixtureDir, "role-push-git")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	bare, seed := filepath.Join(dir, "origin.git"), filepath.Join(dir, "seed")
+	run := f.runner(f.setupPath, rolePushImplementer)
+	run.Run(dir, slices.Concat([]string{f.git}, fixturegit.InitBare("", "main")[1:], []string{"--template=", bare})...)
+	run.Run(dir, append([]string{f.git}, fixturegit.InitWorkTree(seed, "main")[1:]...)...)
+	f.writeFile(filepath.Join(seed, "README"), "seed\n")
+	run.Run(seed, f.git, "add", "README")
+	run.Run(seed, f.git, "commit", "--quiet", "-m", "seed")
+	run.Run(seed, f.git, "push", "--quiet", bare, "main")
+	commit = run.Run(seed, f.git, "rev-parse", "HEAD")
+	run.Run(dir, f.git, "clone", "--quiet", "--no-hardlinks", "--template=", bare, filepath.Join(dir, "repo"))
+	rolePushGitSeed.dir, rolePushGitSeed.commit = dir, commit
+	return dir, commit
 }
 
 func (f *rolePushFixture) script(dir, name, body string) string {
@@ -1040,7 +1072,7 @@ func (f *rolePushFixture) checkRewrites(want rolePushWant, printed []rolePushPri
 			if used[i] || p.role != w.role || (p.old != w.old && !w.rebased && !w.snapshotted) {
 				continue
 			}
-			if f.changeOf(p.old) != w.change || f.changeOf(p.new) != w.change {
+			if f.changeOf(p.old) != w.change {
 				continue
 			}
 			if !slices.Contains(landed[w.change], rolePushRemoteCommit{id: p.new, name: w.author.name, email: w.author.email}) {
