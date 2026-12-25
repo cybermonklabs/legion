@@ -125,7 +125,8 @@ const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request)
     { type: "response.created", response: { id } },
     { type: "response.output_item.done", item },
     { type: "response.completed", response: { id, usage: {
-      input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 },
+      input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1,
+      output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2,
     } } },
   ];
   return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
@@ -170,6 +171,7 @@ function terminal(label: string, env: Env, args: string[]): Terminal {
       assert.equal(child.exitCode, null, `${label} exited: ${visible()}`);
       if (visible().includes(`Finished ${route}.`)) return true;
     });
+    await ready();
   }
   async function close() {
     writeFileSync(join(output, `${label}.screen.txt`), visible());
