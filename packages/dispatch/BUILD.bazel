@@ -191,6 +191,7 @@ bun_test(
     data = _SCHEMA_ADMISSION_V44_FIXTURE + glob(["e2e/fixtures/schema-admission/legion-envoy-v37.0.0/**"]) + [
         "e2e/schema-admission.ts",
         "web/src/features/doc/schema-creatable.ts",
+        "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
 )

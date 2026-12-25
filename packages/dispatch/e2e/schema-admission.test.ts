@@ -1,7 +1,7 @@
-import { afterAll, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { schemaPairVerdict } from "./schema-admission";
 
@@ -32,8 +32,7 @@ function psqlRows(...rows: (typeof tag)[]): string {
     .join("\n");
 }
 
-const scratch = mkdtempSync(join(tmpdir(), "schema-admission-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const scratch = temporaryDirectory("schema-admission");
 
 function withoutMarker(name: string, hasManifest: boolean): string {
   const earlierDir = join(scratch, name);
