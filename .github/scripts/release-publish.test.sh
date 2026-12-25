@@ -329,12 +329,64 @@ esac
         assert run(new, held).returncode == 0 and len(tag_writes.read_text().splitlines()) == 1
 
 
+def test_image_tags():
+    import io
+    import tarfile
+
+    listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
+    assert "publish_test_images" in listener["jobs"], "release workflow cannot publish test images"
+    steps = listener["jobs"]["publish_test_images"]["steps"]
+    [step] = [s for s in steps if s.get("name") == "Publish test images"]
+    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    root = work / "test-images"
+    (root / "oci").mkdir(parents=True)
+    names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
+    for name in names:
+        index = json.dumps({"manifests": [{"digest": digest}]}).encode()
+        info = tarfile.TarInfo("index.json")
+        info.size = len(index)
+        with tarfile.open(root / "oci" / f"{name}.oci.tar", "w") as archive:
+            archive.addfile(info, io.BytesIO(index))
+    for command in ("docker", "skopeo"):
+        binary = work / "bin" / command
+        binary.write_text("""#!/bin/bash
+printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [ "${3:-}" = inspect ]; then printf '%s\\n' "$DIGEST"; fi
+""")
+        binary.chmod(0o755)
+    calls, summary = root / "calls", root / "summary"
+    def run(head):
+        calls.write_text("")
+        summary.write_text("")
+        env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+                   DIGEST=digest, RUNNER_TEMP=str(root), GITHUB_STEP_SUMMARY=str(summary),
+                   GITHUB_REPOSITORY=repo, HEAD_SHA=head)
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root,
+                              env=env, capture_output=True, text=True)
+    assert run("latest").returncode != 0 and not calls.read_text(), calls.read_text()
+    result = run(sha)
+    assert result.returncode == 0, result
+    log = calls.read_text().splitlines()
+    images = ("ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest",
+              "ghcr.io/example/project-worker")
+    copies = [line for line in log if line.startswith("skopeo ")]
+    assert len(copies) == len(names), copies
+    for name, image in zip(names, (images[0], images[0], images[1], images[1], images[2])):
+        assert any(f"oci-archive:{root}/oci/{name}.oci.tar docker://{image}@{digest}" in line
+                   for line in copies), copies
+    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
+    assert len(writes) == len(images), writes
+    assert {words[words.index("--tag") + 1] for words in writes} == {
+        f"{image}:test-{sha}" for image in images
+    }, writes
+    assert all(f"`{image}@{digest}`" in summary.read_text() for image in images), summary.read_text()
+
 errors = []
-for check in (combined_publication, latest_tag):
+for check in (combined_publication, latest_tag, test_image_tags):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: npm releases precede signing, and an older Listener release cannot move latest")
+print("PASS: npm releases precede signing; older releases cannot move latest; branch images use test tags only")
 PY

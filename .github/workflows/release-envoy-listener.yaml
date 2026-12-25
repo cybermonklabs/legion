@@ -1,4 +1,5 @@
 name: Publish the Envoy Listener release
+run-name: ${{ github.event_name == 'workflow_run' && format('Publish test images · {0}', github.event.workflow_run.head_sha) || '' }}
 on:
   workflow_call:
     inputs:
@@ -14,10 +15,16 @@ on:
       DEPLOY_KEY:
         required: true
 
+  workflow_run:
+    workflows: [Release Packages]
+    types: [completed]
+    branches-ignore: [main]
+
 permissions: {}
 
 jobs:
   publish:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -196,3 +203,55 @@ jobs:
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
+
+  publish_test_images:
+    if: >-
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: '*-oci*'
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/oci
+          merge-multiple: true
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish test images
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          publish() {
+            local image=$1 archive digest stored ref
+            shift
+            local -a sources=()
+            for archive; do
+              digest=$(tar -xOf "$RUNNER_TEMP/oci/$archive.oci.tar" index.json |
+                jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+              sources+=("$image@$digest")
+              skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/$archive.oci.tar" "docker://$image@$digest"
+            done
+            ref="$image:test-$HEAD_SHA"
+            docker buildx imagetools create --prefer-index=false --tag "$ref" "${sources[@]}"
+            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+            [[ $stored =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '`%s` → `%s@%s`\n' "$ref" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish "ghcr.io/$GITHUB_REPOSITORY/envoy" envoy-amd64 envoy-arm64
+          publish "ghcr.io/$GITHUB_REPOSITORY/loadtest" loadtest-amd64 loadtest-arm64
+          publish "ghcr.io/$GITHUB_REPOSITORY-worker" worker
