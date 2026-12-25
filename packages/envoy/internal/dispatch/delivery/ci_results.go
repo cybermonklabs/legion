@@ -3,12 +3,16 @@ package delivery
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/clock"
@@ -54,28 +58,141 @@ var ErrAttemptNotLatest = errors.New("the attempt is not the run's latest")
 
 // CIRunRead is what one CIResults.Read did: its outcome (specresults.ReadRecorded,
 // specresults.ReadRefused, CIRunReadBefore or CIRunPending), a refusal's code and words, and how
-// many results a recorded read wrote.
+// many results a recorded read wrote. A CIRunPending read of the run's latest attempt also names
+// the status GitHub gives that attempt (queued, in_progress, waiting, ...) and when it started
+// (run_started_at); one of an attempt GitHub names no such attempt of yet names neither.
 type CIRunRead struct {
 	Outcome     string
 	Code, Words string
 	Results     int
+	Status      string
+	StartedAt   time.Time
 }
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
 // once (Read). It holds the pool it records through, the App's client, the clock its page reads
-// wait on, and the reads of GitHub that do not change, held for the life of the process
-// (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
+// wait on, and the answers of GitHub that do not change, held for the life of the process: the
+// spec files of a commit, a check run and the jobs a workflow file names at a commit
+// (specresults.Reads). The delivery reconcile's reader (NewReconcile) also keeps, in Postgres for
+// each attempt it reads (ci_results_read_answers), each answer of GitHub that does not change as it
+// gets it: the listing of the spec directory at the run's commit, each spec file by its blob, a push
+// run's caller file, the completed attempt's jobs, each reporting job's artifact and the bytes of
+// its report, each check run and the jobs of the workflow file the job ran. So a read its
+// catch-up's bound on a pass's requests cuts short asks GitHub only for the rest the next time, in
+// this process or after a restart. An answer is kept whole up to CIReadAnswerBytes, and an attempt's
+// answers up to CIReadAnswersBytes in all; past either its size is kept and its bytes are not, and
+// the next read asks GitHub for it again. A read that records or refuses the run, finds it read
+// before or not its latest attempt, or that GitHub answers 404 (ErrRunNotFound), deletes its
+// attempt's answers and those of its earlier attempts, as does each pass for the answers kept
+// CIResultsRetention ago or earlier. The intake's reader keeps none of those: a read
+// the intake cannot finish is owed at once, and the delivery reconcile's reader reads it again. Its
+// zero value is not usable: NewCIResults makes one.
 type CIResults struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	clock  pageClock
 	reads  specresults.Reads
+	keeps  bool
+}
+
+// CIReadAnswerBytes is the most bytes of one answer of GitHub the delivery reconcile's CI-results
+// reader keeps in Postgres (CIResults): a spec file and a caller file are at most 1 MiB, and a
+// report SpecReportLimit.
+const CIReadAnswerBytes = SpecReportLimit
+
+// CIReadAnswersBytes is the most bytes of the answers of one attempt the delivery reconcile's
+// CI-results reader keeps in Postgres (CIResults): a set of spec files is at most 16 MiB, and the
+// rest of the 32 is a few reports.
+const CIReadAnswersBytes = 32 << 20
+
+const ciReadAnswerKeepTimeout = 10 * time.Second
+
+type ciReadAnswers struct {
+	pool *store.Pool
+	key  specresults.RunKey
+}
+
+func (a ciReadAnswers) Answer(ctx context.Context, answer string) ([]byte, bool) {
+	var body []byte
+	err := a.pool.QueryRow(ctx, `
+		select body from ci_results_read_answers
+		where repo = $1 and run_id = $2 and attempt = $3 and answer = $4 and body is not null`,
+		strings.ToLower(a.key.Repository), a.key.RunID, a.key.Attempt, answer).Scan(&body)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+			slog.Warn("dispatch delivery: read no kept answer of a CI-results read; GitHub is asked again",
+				"repo", a.key.Repository, "run_id", a.key.RunID, "attempt", a.key.Attempt, "answer", answer, "error", err)
+		}
+		return nil, false
+	}
+	return body, true
+}
+
+func (a ciReadAnswers) Keep(ctx context.Context, answer string, value []byte) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciReadAnswerKeepTimeout)
+	defer cancel()
+	err := a.keep(ctx, answer, value)
+	if err != nil {
+		slog.Warn("dispatch delivery: did not keep an answer of a CI-results read; the next read asks GitHub again",
+			"repo", a.key.Repository, "run_id", a.key.RunID, "attempt", a.key.Attempt, "answer", answer, "error", err)
+	}
+}
+
+func (a ciReadAnswers) keep(ctx context.Context, answer string, value []byte) error {
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `
+		insert into ci_results_read_answers (repo, run_id, attempt, answer, size, body)
+		select $1, $2, $3, $4, octet_length($5::bytea),
+			case when octet_length($5::bytea) <= $6 and octet_length($5::bytea) + coalesce((select sum(octet_length(k.body)) from ci_results_read_answers k
+				where k.repo = $1 and k.run_id = $2 and k.attempt = $3), 0) <= $7 then $5::bytea end
+		on conflict (repo, run_id, attempt, answer) do nothing`,
+		strings.ToLower(a.key.Repository), a.key.RunID, a.key.Attempt, answer, value, CIReadAnswerBytes, CIReadAnswersBytes); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (c *CIResults) answersOf(key specresults.RunKey) specresults.Answers {
+	if !c.keeps {
+		return nil
+	}
+	return ciReadAnswers{pool: c.pool, key: key}
+}
+
+func (c *CIResults) forgetAnswers(ctx context.Context, key specresults.RunKey) {
+	if !c.keeps {
+		return
+	}
+	if _, err := c.pool.Exec(ctx, `delete from ci_results_read_answers where repo = $1 and run_id = $2 and attempt <= $3`,
+		strings.ToLower(key.Repository), key.RunID, key.Attempt); err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch delivery: did not delete the kept answers of a finished CI-results read", "repo", key.Repository,
+			"run_id", key.RunID, "attempt", key.Attempt, "error", err)
+	}
+}
+
+func ciReadAnswersKept(ctx context.Context, pool *store.Pool, key specresults.RunKey) (int64, error) {
+	var kept int64
+	err := pool.QueryRow(ctx, `select count(*) from ci_results_read_answers where repo = $1 and run_id = $2 and attempt = $3`,
+		strings.ToLower(key.Repository), key.RunID, key.Attempt).Scan(&kept)
+	return kept, err
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, and whose page reads wait between their tries on the real clock.
+// github, and whose page reads wait between their tries on the real clock. It keeps what
+// specresults.Reads keeps (the spec files, check runs and workflow files it reads) and no other
+// answer; the delivery reconcile's reader keeps more (CIResults).
 func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
 	return &CIResults{pool: pool, github: github, clock: clock.Real()}
+}
+
+func newResumingCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
+	reader := NewCIResults(pool, github)
+	reader.keeps = true
+	return reader
 }
 
 type ciRunRefusal struct {
@@ -140,8 +257,17 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // a failed read of the caller's file, of the spec files or of the workflow file the job ran (the
 // App's 403 or 404 for one included, which is the App's access and not the run); a download that
 // GitHub refuses with its 403 or that storage does not answer; a timeout; and Postgres not
-// answering.
+// answering. The delivery reconcile's reader keeps each answer that does not change as it gets it
+// (CIResults), so the next read of an attempt a failure cut short asks GitHub only for the rest.
 func (c *CIResults) Read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
+	read, err := c.read(ctx, project, key)
+	if err == nil && read.Outcome != CIRunPending || errors.Is(err, ErrAttemptNotLatest) || errors.Is(err, ErrRunNotFound) {
+		c.forgetAnswers(ctx, key)
+	}
+	return read, err
+}
+
+func (c *CIResults) read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
 	owner, name, err := refs.SplitGitHubRepo(key.Repository)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
@@ -167,7 +293,7 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 	case latest > key.Attempt:
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d of %s: GitHub names attempt %d its latest: %w", key.RunID, key.Attempt, key.Repository, latest, ErrAttemptNotLatest)
 	case run.Status != "completed":
-		return CIRunRead{Outcome: CIRunPending}, nil
+		return CIRunRead{Outcome: CIRunPending, Status: run.Status, StartedAt: run.StartedAt}, nil
 	}
 
 	read := specresults.RunRead{RunKey: key, Project: project, WorkflowPath: run.Path, Event: valueOf(run.Event), HeadSHA: run.HeadSHA}
@@ -231,6 +357,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			key.RunID, githubapp.ShownBody(run.Path), githubapp.ShownBody(event), githubapp.ShownBody(branch), contracts.CIResultsPushPath, contracts.CIResultsPath, ciResultsBranch), nil
 	}
 
+	answers := c.answersOf(key)
 	jobsAt, ref, callerJob := run.HeadSHA, ciResultsRef, ""
 	if push {
 		ref = "refs/heads/" + branch
@@ -239,7 +366,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			return nil, refusedAs(apicode.CallNotMains, "push run %d %s", key.RunID, why), nil
 		}
 		jobsAt = called
-		job, why, err := c.readCaller(ctx, owner, name, run)
+		job, why, err := c.readCaller(ctx, answers, owner, name, run)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -253,6 +380,9 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	}
 
 	reader := specresults.NewRepository(c.github, run.Repository)
+	if answers != nil {
+		reader.KeepingAnswers(answers)
+	}
 	files, err := c.reads.FilesAt(ctx, reader, run.HeadSHA)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s of %s at %s: %w", specresults.Dir, run.Repository, run.HeadSHA, err)
@@ -261,12 +391,12 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		return nil, refusedAs(apicode.SpecFilesRefused, "%s", files.Refusal(run.Repository, run.HeadSHA)), nil
 	}
 
-	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.clock, c.github, owner, name, key.RunID, int(key.Attempt))
+	jobs, err := c.attemptJobs(ctx, answers, owner, name, key)
 	if err != nil {
 		return nil, nil, err
 	}
 	judged := &judgedRun{
-		ci: c, reader: reader, owner: owner, name: name, project: project, tree: files.Tree(), files: files,
+		ci: c, answers: answers, reader: reader, owner: owner, name: name, project: project, tree: files.Tree(), files: files,
 		base: oauthwire.Run{
 			Repository: run.Repository, WorkflowRef: run.Repository + "/" + contracts.CIResultsPath + "@" + ciResultsRef,
 			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: contracts.CIResultsPath,
@@ -321,23 +451,56 @@ func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
 
-func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
-	token, err := c.github.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", contracts.CIResultsPushPath, owner, name, err)
+func (c *CIResults) readCaller(ctx context.Context, answers specresults.Answers, owner, name string, run FetchedRun) (job, why string, err error) {
+	key := "caller@" + run.HeadSHA
+	var content []byte
+	held := false
+	if answers != nil {
+		content, held = answers.Answer(ctx, key)
 	}
-	content, err := c.github.File(ctx, token, owner, name, run.HeadSHA, contracts.CIResultsPushPath)
-	var tooLarge *githubapp.ResponseTooLargeError
-	switch {
-	case errors.Is(err, notes.ErrFileTooLarge):
-		return "", err.Error(), nil
-	case errors.As(err, &tooLarge):
-		return "", fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit), nil
-	case err != nil:
-		return "", "", fmt.Errorf("read %s of %s at %s: %w", contracts.CIResultsPushPath, run.Repository, run.HeadSHA, err)
+	if !held {
+		var token string
+		if token, err = c.github.RepositoryToken(ctx, owner, name); err != nil {
+			return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", contracts.CIResultsPushPath, owner, name, err)
+		}
+		content, err = c.github.File(ctx, token, owner, name, run.HeadSHA, contracts.CIResultsPushPath)
+		var tooLarge *githubapp.ResponseTooLargeError
+		switch {
+		case errors.Is(err, notes.ErrFileTooLarge):
+			return "", err.Error(), nil
+		case errors.As(err, &tooLarge):
+			return "", fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit), nil
+		case err != nil:
+			return "", "", fmt.Errorf("read %s of %s at %s: %w", contracts.CIResultsPushPath, run.Repository, run.HeadSHA, err)
+		}
+		if answers != nil {
+			answers.Keep(ctx, key, content)
+		}
 	}
 	job, why = callerShape(content, run.Repository)
 	return job, why, nil
+}
+
+func (c *CIResults) attemptJobs(ctx context.Context, answers specresults.Answers, owner, name string, run specresults.RunKey) ([]FetchedJob, error) {
+	const key = "jobs"
+	if answers != nil {
+		if held, ok := answers.Answer(ctx, key); ok {
+			var jobs []FetchedJob
+			if err := json.Unmarshal(held, &jobs); err == nil {
+				return jobs, nil
+			}
+		}
+	}
+	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.clock, c.github, owner, name, run.RunID, int(run.Attempt))
+	if err != nil {
+		return nil, err
+	}
+	if answers != nil {
+		if encoded, err := json.Marshal(jobs); err == nil {
+			answers.Keep(ctx, key, encoded)
+		}
+	}
+	return jobs, nil
 }
 
 func callerShape(content []byte, repository string) (job, why string) {
@@ -497,6 +660,7 @@ func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey
 
 type judgedRun struct {
 	ci                   *CIResults
+	answers              specresults.Answers
 	reader               *specresults.Repository
 	owner, name, project string
 	tree                 specgraph.Tree
@@ -510,22 +674,11 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 			githubapp.ShownBody(job.HeadSHA), fmt.Sprintf("job %q (check run %d)", job.Name, job.CheckRunID),
 			fmt.Sprintf("run %d", r.base.ID), r.base.SHA)), nil
 	}
-	artifact, refused, err := r.listedReport(ctx, id, job)
+	artifact, content, refused, err := r.report(ctx, id, job)
 	if err != nil || refused != nil {
 		return nil, refused, err
 	}
 	what := fmt.Sprintf("artifact %d, %s, of run %d", artifact.ID, artifact.Name, r.base.ID)
-	content, err := ReadArtifactFile(ctx, r.ci.clock, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
-	switch {
-	case errors.Is(err, ErrArtifactNotFound):
-		return nil, refusedAs(apicode.ArtifactExpired, "GitHub no longer holds %s, the report of job %q: %v", what, job.Name, err), nil
-	case errors.Is(err, ErrArtifactDigestMismatch):
-		return nil, refusedAs(apicode.ArtifactNotItsDigest, "the bytes of %s, the report of job %q, are not its digest: %v", what, job.Name, err), nil
-	case errors.Is(err, ErrArtifactTooLarge), errors.Is(err, ErrArtifactShape):
-		return nil, refusedAs(apicode.ArtifactShapeRefused, "%s, the report of job %q, is no zip of the one file %s within %d bytes: %v", what, job.Name, specReportFile, SpecReportLimit, err), nil
-	case err != nil:
-		return nil, nil, fmt.Errorf("read the report of job %q of run %d: %w", job.Name, r.base.ID, err)
-	}
 	ran, err := specgraph.ReadGoTestJSON(bytes.NewReader(content))
 	if err != nil {
 		return nil, refusedAs(apicode.ArtifactShapeRefused, "%s of %s, the report of job %q, is no go test -json report: %v", specReportFile, what, job.Name, err), nil
@@ -576,6 +729,46 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 		})
 	}
 	return rows, nil, nil
+}
+
+func (r *judgedRun) report(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, []byte, *ciRunRefusal, error) {
+	artifactKey, reportKey := "artifact:"+id, "report:"+id
+	artifact, listed := FetchedArtifact{}, false
+	if r.answers != nil {
+		if encoded, held := r.answers.Answer(ctx, artifactKey); held && json.Unmarshal(encoded, &artifact) == nil {
+			listed = true
+			if content, held := r.answers.Answer(ctx, reportKey); held {
+				return artifact, content, nil, nil
+			}
+		}
+	}
+	if !listed {
+		var refused *ciRunRefusal
+		var err error
+		artifact, refused, err = r.listedReport(ctx, id, job)
+		if err != nil || refused != nil {
+			return FetchedArtifact{}, nil, refused, err
+		}
+		if encoded, err := json.Marshal(artifact); err == nil && r.answers != nil {
+			r.answers.Keep(ctx, artifactKey, encoded)
+		}
+	}
+	what := fmt.Sprintf("artifact %d, %s, of run %d", artifact.ID, artifact.Name, r.base.ID)
+	content, err := ReadArtifactFile(ctx, r.ci.clock, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
+	switch {
+	case errors.Is(err, ErrArtifactNotFound):
+		return FetchedArtifact{}, nil, refusedAs(apicode.ArtifactExpired, "GitHub no longer holds %s, the report of job %q: %v", what, job.Name, err), nil
+	case errors.Is(err, ErrArtifactDigestMismatch):
+		return FetchedArtifact{}, nil, refusedAs(apicode.ArtifactNotItsDigest, "the bytes of %s, the report of job %q, are not its digest: %v", what, job.Name, err), nil
+	case errors.Is(err, ErrArtifactTooLarge), errors.Is(err, ErrArtifactShape):
+		return FetchedArtifact{}, nil, refusedAs(apicode.ArtifactShapeRefused, "%s, the report of job %q, is no zip of the one file %s within %d bytes: %v", what, job.Name, specReportFile, SpecReportLimit, err), nil
+	case err != nil:
+		return FetchedArtifact{}, nil, nil, fmt.Errorf("read the report of job %q of run %d: %w", job.Name, r.base.ID, err)
+	}
+	if r.answers != nil {
+		r.answers.Keep(ctx, reportKey, content)
+	}
+	return artifact, content, nil, nil
 }
 
 func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, *ciRunRefusal, error) {

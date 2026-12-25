@@ -594,9 +594,10 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
   nowhere, which no event reaches. The webhook redelivery sweep recovers missed merge and
-  deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
-  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
-  no event brought.
+  deploy-run deliveries instead of this pass searching or listing them. Each pass also replays
+  the owed reads of CI-results runs and runs the [CI-results catch-up](/legion/dispatch/server/ci-results-repair/)
+  an operator requested, or Dispatch requested for a loss of events it detected or for a run the event store holds completed with no read of it recorded, which reads the CI-results runs no event brought in the range it names.
+  That missing-run check reads the event store as the read login `DISPATCH_CLICKHOUSE_READ_USER` and asks GitHub nothing; without ClickHouse or that login, the process logs it UNKNOWN at ERROR once, at its first pass, and every pass sets `envoy_dispatch_ci_results_missing_check_unknown` to 1.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -631,7 +632,7 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
-again and no repository a project defaults to. While a server runs the delivery intake,
+again, no owed envelope due and no unfinished CI-results catch-up request. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
 source only once an hour has passed since its last successful sync, so while pushes keep every
 source synced its newest attempt can be any age on a healthy server. The intake counts as running
@@ -655,11 +656,10 @@ The second kind is a part of its read that a loop gives up:
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
   Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
-- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
-  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App
-  installation is suspended, or a rate limit ends the repair, also one already in force when it
-  starts. A request that the repair's own time limit cut short is not one of these.
+- The CI-results catch-up, in the delivery reconcile's pass: the listing of a requested range's
+  CI-results runs fails, a read of one of its runs fails, or a rate limit ends it. A listing or a read
+  that the catch-up's own bounds (60 requests, a fifth of the tick interval) or the pass's end cut short
+  is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -685,10 +685,9 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI-results
-  repair passes over it);
 - a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
-  its listing of that workflow's runs (the CI-results repair lists nothing there);
+  its listing of that workflow's runs (the CI-results catch-up lists nothing there), and a
+  CI-results run GitHub answers `404 Not Found` for (the catch-up closes its gap);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -840,7 +839,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_catchup` (the delivery reconcile's [CI-results catch-up](/legion/dispatch/server/ci-results-repair/)),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the

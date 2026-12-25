@@ -23,7 +23,7 @@ import (
 
 const (
 	statesMakerApp        = "dispatch-app"
-	statesMakerReconcile  = "ci-results-repair"
+	statesMakerReconcile  = "ci-results-catchup"
 	statesMakerRepair     = "ci-repair"
 	statesMakerBackfill   = "ci-backfill"
 	statesMakerSettlement = "state-settlement"
@@ -259,7 +259,7 @@ func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration
 			return
 		}
 		if time.Now().After(deadline) {
-			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
+			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results catch-up has run: %s",
 				within, g.summary(since))
 		}
 		time.Sleep(200 * time.Millisecond)

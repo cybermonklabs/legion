@@ -102,15 +102,35 @@ func (c *Reads) init() {
 	})
 }
 
+// Answers keeps the answers of GitHub that one read of a run gets and that never change, so that a
+// read cut short, in this process or after a restart, goes on from them (Repository.KeepingAnswers):
+// Answer gives the answer kept under key, and Keep keeps value under key. Neither fails the read:
+// an answer Answer cannot give is asked of GitHub again, and one Keep cannot keep is not kept.
+type Answers interface {
+	Answer(ctx context.Context, key string) ([]byte, bool)
+	Keep(ctx context.Context, key string, value []byte)
+}
+
 type Repository struct {
 	github            *githubapp.Client
 	full, owner, name string
 	token             string
+	answers           Answers
 }
 
 func NewRepository(github *githubapp.Client, repository string) *Repository {
 	owner, name, _ := strings.Cut(repository, "/")
 	return &Repository{github: github, full: repository, owner: owner, name: name}
+}
+
+// KeepingAnswers has the reads of reader (Reads.FilesAt, Reads.CheckRun and Reads.JobOfCheckRun)
+// take each answer answers keeps rather than ask GitHub for it, and keep there each answer they
+// get: the listing of the spec directory at a commit, each spec file by its blob, each check run,
+// and the jobs of each workflow file at a commit. Without it they read the spec files of a listing
+// in one call and keep nothing past the process's caches.
+func (r *Repository) KeepingAnswers(answers Answers) *Repository {
+	r.answers = answers
+	return r
 }
 
 func (r *Repository) installationToken(ctx context.Context) (string, error) {
@@ -125,11 +145,24 @@ func (r *Repository) installationToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read func() (T, error)) (T, error) {
-	if cached, ok := cache.Get(key); ok {
-		var value T
-		if err := json.Unmarshal(cached, &value); err == nil {
-			return value, nil
+func readCached[T any](ctx context.Context, cache *bytelru.Cache[string, []byte], answers Answers, key string, read func() (T, error)) (T, error) {
+	if cache != nil {
+		if cached, ok := cache.Get(key); ok {
+			var value T
+			if err := json.Unmarshal(cached, &value); err == nil {
+				return value, nil
+			}
+		}
+	}
+	if answers != nil {
+		if kept, ok := answers.Answer(ctx, key); ok {
+			var value T
+			if err := json.Unmarshal(kept, &value); err == nil {
+				if cache != nil {
+					cache.Put(key, kept)
+				}
+				return value, nil
+			}
 		}
 	}
 	value, err := read()
@@ -138,14 +171,19 @@ func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read fu
 		return zero, err
 	}
 	if encoded, err := json.Marshal(value); err == nil {
-		cache.Put(key, encoded)
+		if cache != nil {
+			cache.Put(key, encoded)
+		}
+		if answers != nil {
+			answers.Keep(ctx, key, encoded)
+		}
 	}
 	return value, nil
 }
 
 func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (githubapp.CheckRun, error) {
 	c.init()
-	return readCached(c.checkRuns, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.CheckRun, error) {
+	return readCached(ctx, c.checkRuns, reader.answers, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.CheckRun, error) {
 		token, err := reader.installationToken(ctx)
 		if err != nil {
 			return githubapp.CheckRun{}, err
@@ -156,12 +194,14 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 
 func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) (Files, error) {
 	c.init()
-	return readCached(c.checks, reader.full+"@"+commit, func() (Files, error) {
-		token, err := reader.installationToken(ctx)
-		if err != nil {
-			return Files{}, err
-		}
-		listing, err := reader.github.Dir(ctx, token, reader.owner, reader.name, commit, Dir, specgraph.IsFile)
+	return readCached(ctx, c.checks, nil, reader.full+"@"+commit, func() (Files, error) {
+		listing, err := readCached(ctx, nil, reader.answers, reader.full+"@"+commit+":"+Dir, func() (githubapp.Dir, error) {
+			token, err := reader.installationToken(ctx)
+			if err != nil {
+				return githubapp.Dir{}, err
+			}
+			return reader.github.Dir(ctx, token, reader.owner, reader.name, commit, Dir, specgraph.IsFile)
+		})
 		var tooLarge *githubapp.ResponseTooLargeError
 		switch {
 		case errors.Is(err, githubapp.ErrTreeTruncated):
@@ -188,7 +228,7 @@ func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) 
 			}
 		}
 		if files.Problems == 0 {
-			read, err := reader.github.DirFiles(ctx, token, reader.owner, reader.name, listing)
+			read, err := filesOf(ctx, reader, listing)
 			switch {
 			case errors.Is(err, notes.ErrFileTooLarge), errors.Is(err, notes.ErrSetTooLarge):
 				files = Files{Problems: 1, First: err.Error()}
@@ -200,6 +240,35 @@ func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) 
 		}
 		return files, nil
 	})
+}
+
+func filesOf(ctx context.Context, reader *Repository, listing githubapp.Dir) (map[string][]byte, error) {
+	if reader.answers == nil {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return reader.github.DirFiles(ctx, token, reader.owner, reader.name, listing)
+	}
+	read := make(map[string][]byte, len(listing.Files))
+	for _, file := range listing.Files {
+		key := reader.full + "#blob:" + file.SHA
+		content, held := reader.answers.Answer(ctx, key)
+		if !held {
+			token, err := reader.installationToken(ctx)
+			if err != nil {
+				return nil, err
+			}
+			one, err := reader.github.DirFiles(ctx, token, reader.owner, reader.name, githubapp.Dir{SHA: listing.SHA, Files: []githubapp.DirFile{file}})
+			if err != nil {
+				return nil, err
+			}
+			content = one[file.Name]
+			reader.answers.Keep(ctx, key, content)
+		}
+		read[file.Name] = content
+	}
+	return read, nil
 }
 
 func judgeSpecFiles(read map[string][]byte) Files {
@@ -394,7 +463,7 @@ func (jobs workflowJobs) named(name string) int {
 
 func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path string) (workflowJobs, error) {
 	c.init()
-	return readCached(c.workflows, reader.full+"@"+commit+":"+path, func() (workflowJobs, error) {
+	return readCached(ctx, c.workflows, reader.answers, reader.full+"@"+commit+":"+path, func() (workflowJobs, error) {
 		token, err := reader.installationToken(ctx)
 		if err != nil {
 			return workflowJobs{}, err

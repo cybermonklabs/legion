@@ -4,7 +4,7 @@ title: Legacy CI reconcile
 
 Dispatch runs the legacy CI reconcile and verify loops while it serves legacy CI evidence, with NATS and a GitHub App private key configured.
 The loops stop after [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches the current generation to the event-fed record and start again after `ci-lane legacy`.
-The [CI-results repair](/legion/dispatch/server/ci-results-repair/) runs separately, under delivery reconcile, in either mode.
+The [CI-results reads](/legion/dispatch/server/ci-results-repair/), with their owed replay and catch-up, run separately, under delivery reconcile, in either mode.
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.

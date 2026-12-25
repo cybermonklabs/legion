@@ -121,10 +121,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		// The delivery reconcile's first pass, with its CI-results repair, runs as the process
-		// starts, so each run checks that the repair sends no merge-window request.
-		"DISPATCH_TEST_RECONCILE_AT_START": "1",
-		"DISPATCH_PPROF_PORT":              "0",
+		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
+		"DISPATCH_PPROF_PORT":                       "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
@@ -213,17 +211,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		// The CI-results repair lists these runs whether or not the merge window runs.
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
-		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
-		// Every installation token starts with this lookup, the CI-results repair's too.
 		window, answer = false, installation
 	case "GET " + windowOffRepoPath:
 		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
@@ -237,8 +227,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
-		// A token for the whole installation also serves the CI-results repair. A token scoped
-		// to the repository, such as the merge window's Checks write token, still counts.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]

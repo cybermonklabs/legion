@@ -3,7 +3,6 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,50 +96,39 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *testing.T) {
+func TestIntakeLogsAMalformedCIResultsEnvelopeAndAcknowledgesIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, words, attempt string
-		change               func(*ciResultsGitHub)
-		waits                []time.Duration
-	}{
-		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
-		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway },
-			waits: []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}},
-		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := ciResultsIntakePool(t)
-			logs := captureIntakeLogs(t)
-			github := newCIResultsGitHub(t)
-			github.change(row.change)
-			natsClient := intakeTestClient(t)
-			tuning := tuningFor(t)
-			waits := fakeIntakeClock()
-			tuning.clock = waits
-			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
-			awaitBoundDurable(t, natsClient)
+	pool := ciResultsIntakePool(t)
+	logs := captureIntakeLogs(t)
+	github := newCIResultsGitHub(t)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	waits := fakeIntakeClock()
+	tuning.clock = waits
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
 
-			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
-			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
-			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, row.waits) {
-				t.Fatalf("%s waited %v before asking GitHub again, want %v", row.name, spans, row.waits)
-			}
+	topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
+	publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "2147483648"))
+	if spans := acknowledgePastPageWaits(t, natsClient, waits); len(spans) != 0 {
+		t.Fatalf("an attempt past the int32 range waited %v before asking GitHub again, want no wait", spans)
+	}
 
-			warned := false
-			for _, record := range logs() {
-				if record["level"] == "WARN" && record["msg"] == "dispatch delivery: process event" && record["subject"] == topic &&
-					strings.Contains(fmt.Sprint(record["error"]), row.words) {
-					warned = true
-				}
-			}
-			if !warned {
-				t.Errorf("no WARN \"dispatch delivery: process event\" for %s whose error holds %q; logged %v", topic, row.words, logs())
-			}
-			if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead); err != nil || len(reads) != 0 {
-				t.Fatalf("the %s recorded the reads %+v, %v; want none", row.name, reads, err)
-			}
-		})
+	warned := false
+	for _, record := range logs() {
+		if record["level"] == "WARN" && record["msg"] == "dispatch delivery: process event" && record["subject"] == topic &&
+			strings.Contains(fmt.Sprint(record["error"]), "malformed run_attempt") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no WARN \"dispatch delivery: process event\" for %s whose error holds %q; logged %v", topic, "malformed run_attempt", logs())
+	}
+	if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead); err != nil || len(reads) != 0 {
+		t.Fatalf("the malformed envelope recorded the reads %+v, %v; want none", reads, err)
+	}
+	if owed := owedCount(t, t.Context(), pool); owed != 0 {
+		t.Fatalf("the malformed envelope left %d owed envelopes, want none", owed)
 	}
 }
 

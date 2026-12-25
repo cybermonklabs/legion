@@ -41,7 +41,7 @@ var testSuppliedSettings = map[string]string{
 
 // TestTheProductionSettingsNameEveryGitHubLoopSetting holds productionGitHubLoopsFile and
 // approvalCheckFile to the server's settings table, so a test that boots the server with them runs
-// each GitHub loop as production does: the delivery reconcile with its CI-results repair and CI
+// each GitHub loop as production does: the delivery reconcile with its CI-results catch-up and CI
 // repair step, the webhook redelivery sweep, the merge window and its bot, the merge-group cancel,
 // the architecture import and the rate reading.
 //

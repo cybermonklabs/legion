@@ -25,7 +25,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
-	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
 	deliveryReconcileLeases, intakeLeases, legionIntakeLeases, ciIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake, leases.ciIntake
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
@@ -38,11 +37,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+	reconcile := state.newDeliveryReconcile()
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
-	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
@@ -72,7 +68,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+			delivery.WithLostEnvelopeCount(state.met))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()
@@ -113,6 +110,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+func (state *startupState) newDeliveryReconcile() *delivery.Reconcile {
+	appCtx := state.appCtx
+	reconcile := delivery.NewReconcile(state.database.Pool, appCtx.GitHub(), state.broker, state.attributor).
+		RecordGitHubReads(state.recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).CountLostEnvelopes(state.met)
+	if store := appCtx.APIDeps().Telemetry; store != nil {
+		reconcile.ReadEventStore(store)
+	}
+	return reconcile
 }
 
 func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
