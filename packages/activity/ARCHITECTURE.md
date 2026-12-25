@@ -85,12 +85,10 @@ A session row shows the session's observed span, not the start and end of its me
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 The reader refuses a generation that a writer without observed spans published, until the next refresh.
 
-Issue hours uses the same membership periods and incomplete-work check as Timeline.
-Active effort counts model and tool intervals.
-Waiting time stays separate.
-The refresh keeps active attribution only where the stored split and certified intervals determine it.
-The issue-hours response accounts for the row's active effort from included and omitted sessions.
-Each issue or scope counts a selected session once.
+The Timeline roles response groups the issue row's measured active effort and counts its working sessions by issue membership.
+A title or claim counts as the issue's own tie. A parent tie counts as inherited even when the subagent also shares the folder.
+The panel also shows the measured work of sessions with a tie to another issue in the window.
+That amount is part of the issue row, and the tree still counts the session and its work once.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
@@ -191,7 +189,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
-   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind (as issue time does).
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
@@ -204,10 +202,6 @@ A session's inspector starts reading the first transcript page when it opens, an
    The child and the main process exchange structured-clone messages over the channel.
    Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
    The child exits when the service stops.
-
-7. Export a default component from `web/src/surfaces/<name>/timeline-roles.tsx` to add details to a Timeline issue.
-   Timeline mounts it after the expanded issue's role and session rows.
-   The component receives `selection`, `issue`, and `generation` from Timeline so a detail read can use the same window and generation as the issue row.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.

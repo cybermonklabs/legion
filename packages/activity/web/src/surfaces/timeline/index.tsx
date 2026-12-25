@@ -5,7 +5,6 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
-  type ComponentType,
   lazy,
   memo,
   Suspense,
@@ -19,6 +18,7 @@ import {
 import type { Selection, Window } from "../../../../shared/contract";
 import {
   activityResolutionMs,
+  type IssueHours,
   rolesSchema,
   sessionsSchema,
   type Timeline,
@@ -55,11 +55,6 @@ import {
 const Minimap = lazy(() => import("./minimap"));
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
-const roleDetails = Object.entries(
-  import.meta.glob<{
-    default: ComponentType<{ selection: Selection; issue: string; generation: string }>;
-  }>("../*/timeline-roles.tsx", { eager: true })
-);
 
 function targetKey(target: Target) {
   const { kind, key } = target.group;
@@ -420,25 +415,26 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
+  const issueHours = roles.data?.issueHours;
   const lanes = useMemo(() => {
     const result: (
       | { id: string; row: (typeof visible)[number] }
-      | { id: string; issue: string }
+      | { id: string; issueHours: IssueHours }
     )[] = visible.map((row) => ({ id: row.id, row }));
-    if (expandedGroup?.kind === "issue" && roleDetails.length > 0) {
+    if (expandedGroup?.kind === "issue" && issueHours) {
       const { key } = expandedGroup;
       const last = visible.findLastIndex(
         ({ original: { target } }) => target.group.kind === "issue" && target.group.key === key
       );
       if (last >= 0)
-        result.splice(last + 1, 0, { id: JSON.stringify(["issue-role-details", key]), issue: key });
+        result.splice(last + 1, 0, { id: JSON.stringify(["issue-hours", key]), issueHours });
     }
     return result;
-  }, [expandedGroup, visible]);
+  }, [expandedGroup, issueHours, visible]);
   const virtualizer = useWindowVirtualizer({
     count: lanes.length,
     getItemKey: useCallback((index: number) => lanes[index]?.id ?? index, [lanes]),
-    estimateSize: (index) => (lanes[index] && "issue" in lanes[index] ? 280 : rowHeight),
+    estimateSize: () => rowHeight,
     overscan: 8,
     scrollMargin,
   });
@@ -526,7 +522,8 @@ function TimelineRows({
           {items.map((item) => {
             const lane = lanes[item.index];
             if (!lane) return null;
-            if ("issue" in lane) {
+            if ("issueHours" in lane) {
+              const { own, subagents, sharedSessionMs } = lane.issueHours;
               return (
                 <div
                   key={lane.id}
@@ -535,14 +532,25 @@ function TimelineRows({
                   className="absolute inset-x-0 top-0"
                   style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
                 >
-                  {roleDetails.map(([path, { default: Details }]) => (
-                    <Details
-                      key={path}
-                      selection={selection}
-                      issue={lane.issue}
-                      generation={generation}
-                    />
-                  ))}
+                  <section aria-label="Issue hours" className="grid gap-1 px-3 py-2 text-sm">
+                    <p>
+                      The issue's own agents:{" "}
+                      {own === null
+                        ? "unknown"
+                        : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
+                      . Their subagents:{" "}
+                      {subagents === null
+                        ? "unknown"
+                        : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
+                      .
+                    </p>
+                    {sharedSessionMs > 0 && (
+                      <p>
+                        {cellHours(sharedSessionMs)} are in sessions that also belong to another
+                        issue.
+                      </p>
+                    )}
+                  </section>
                 </div>
               );
             }

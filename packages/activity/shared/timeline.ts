@@ -227,9 +227,24 @@ export const timelineMoreSchema = z
   );
 /** Any page of the Timeline: the first has the totals, later pages only rows. */
 export const timelinePageSchema = z.union([timelineSchema, timelineMoreSchema]);
+const agentHours = z.strictObject({ activeMs: count, sessions: count }).nullable();
+const issueHoursSchema = z
+  .strictObject({
+    own: agentHours,
+    subagents: agentHours,
+    sharedSessionMs: count,
+  })
+  .refine(
+    ({ own, subagents, sharedSessionMs }) =>
+      sharedSessionMs <= (own?.activeMs ?? 0) + (subagents?.activeMs ?? 0)
+  );
+
+export type IssueHours = z.infer<typeof issueHoursSchema>;
+
 export const rolesSchema = z.strictObject({
   receipt: receiptSchema,
   roles: z.array(roleRowSchema),
+  issueHours: issueHoursSchema.optional(),
 });
 export const sessionsSchema = z.strictObject({
   receipt: receiptSchema,

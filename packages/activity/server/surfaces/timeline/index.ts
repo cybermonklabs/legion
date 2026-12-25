@@ -219,10 +219,7 @@ export function routes({
           (snapshot) => {
             const read = new TimelineRead(model, snapshot);
             read.checkIssue(issue);
-            return {
-              receipt: read.coverage({ issue }),
-              roles: [...read.roles(issue)].map(([role, measures]) => ({ role, ...measures })),
-            };
+            return { receipt: read.coverage({ issue }), ...read.roles(issue) };
           },
           generation
         );

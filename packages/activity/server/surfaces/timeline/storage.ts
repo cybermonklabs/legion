@@ -97,6 +97,22 @@ export const migrations: readonly Migration[] = [
       ) WITHOUT ROWID, STRICT;
     `,
   },
+  {
+    id: "issue-time.005",
+    sql: `
+      DROP TABLE IF EXISTS issue_time_generation;
+      DROP TABLE IF EXISTS issue_time_windows;
+      DROP TABLE IF EXISTS issue_time_members;
+      DROP TABLE IF EXISTS issue_time_sessions;
+      DROP TABLE IF EXISTS issue_time_parts;
+      DROP TABLE IF EXISTS issue_time_observed_days;
+      DROP TABLE IF EXISTS issue_time_session_checks;
+      DROP TABLE IF EXISTS issue_time_reconciled_generation;
+      DROP TABLE IF EXISTS issue_time_active_generation;
+      DROP TABLE IF EXISTS issue_time_active_session_checks;
+      DROP TABLE IF EXISTS issue_time_active_parts;
+    `,
+  },
 ];
 
 /** The Timeline step's surface name. Its tables are current when its last kept write is in the

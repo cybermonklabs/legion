@@ -112,26 +112,13 @@ try {
 
   await click("Expand TEST-1");
   await text("Architect");
-  await find('section[aria-label="Issue hours"][data-state="available"]');
+  await find('section[aria-label="Issue hours"] p');
   const issueHoursSummary = String(
-    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
-  );
-  assert.match(issueHoursSummary, /4\.6 h of 2,?170 h measured active effort/);
-  assert.match(issueHoursSummary, /1,?244 of 2,?682 sessions/);
-  assert.doesNotMatch(issueHoursSummary, /not measured yet/);
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)
+  ).replace(/\s+/g, " ");
   assert.match(
-    String(await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)),
-    /Waiting in split sessions:\s*1 h/
-  );
-  assert.deepEqual(
-    await evaluate(`Array.from(
-      document.querySelectorAll('section[aria-label="Issue hours"] tbody tr'),
-      row => Array.from(row.cells, cell => cell.textContent.trim())
-    )`),
-    [
-      ["Direct", "1 h", "0.5 h"],
-      ["Inherited", "2 h", "0.4 h"],
-    ]
+    issueHoursSummary,
+    /^The issue's own agents: 10 h in 6 sessions\. Their subagents: 2,?160 h in 1,?432 sessions\. 0\.5 h are in sessions that also belong to another issue\.$/
   );
   await click("Expand Architect for TEST-1");
   await text("Review browser evidence");
@@ -146,15 +133,9 @@ try {
   const detailRequests = (await evaluate(
     'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
   )) as [string, string | null, string | null, boolean][];
-  assert.deepEqual(
-    detailRequests.slice(0, 2).sort(([a], [b]) => a.localeCompare(b)),
-    [
-      ["issue-time", "fixture-generation", "24", false],
-      ["roles", "fixture-generation", "24", false],
-    ]
-  );
+  assert.deepEqual(detailRequests[0], ["roles", "fixture-generation", "24", false]);
   // The first transcript page starts when the session panel opens, before the Events tab.
-  assert.deepEqual(detailRequests.slice(2), [
+  assert.deepEqual(detailRequests.slice(1), [
     ["sessions", "fixture-generation", "24", false],
     ["transcript", "fixture-generation", "24", false],
     ["markers", "fixture-generation", "24", false],
@@ -363,6 +344,9 @@ try {
   await browser("forward");
   await browser("wait", "--url", "**hours=168");
   assert.equal(await evaluate(windowValue), "168", "Forward restores the window picker");
+  await click("Expand TEST-1");
+  await text("Their subagents: unknown.");
+  await click("Collapse TEST-1");
   await click("Scope: TEST-1 + TEST-2");
   await browser("find", "label", "Root issue keys", "fill", "TEST-999");
   await click("Apply scope");
@@ -520,9 +504,7 @@ try {
     "PASS /timeline experiments: case-preserving scope, role and session inspectors, transcript, no issue events or links, labelled empty scope"
   );
 
-  // A lane draws again when its data changes while its row stays: the roles read says the
-  // generation changed, the page reloads the overview in place, and the same generation answers
-  // new buckets. The expanded row shows that the rows were not built again.
+  // The overview changes its buckets in the same generation. The lane must redraw in place.
   await browser("set", "viewport", "1280", "900");
   const changing = `TEST-7${Date.now()}`;
   await browser("open", `${origin}/timeline?root=${changing}&hours=24`);
@@ -537,24 +519,24 @@ try {
     true,
     "The reload kept the expanded row, so the lane drew again in place"
   );
-  await find('section[aria-label="Issue hours"][data-state="available"]');
+  await click(`Collapse ${changing}`);
+  await click(`Expand ${changing}`);
+  await find('section[aria-label="Issue hours"] p');
   const singularIssueHours = String(
-    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)
+  ).replace(/\s+/g, " ");
+  assert.equal(
+    singularIssueHours,
+    "The issue's own agents: 1 h in 1 session. Their subagents: 0.5 h in 1 session."
   );
-  assert.match(singularIssueHours, /1 h of 1\.5 h measured active effort/);
-  assert.match(singularIssueHours, /1 of 2 sessions/);
-  assert.match(singularIssueHours, /0\.5 h left out of the split/);
-  await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
-  await text("1 session not measured yet.");
-  const coverageOverhang = await evaluate(`(() => {
+  const detailsOverhang = await evaluate(`(() => {
     const panel = document.querySelector('section[aria-label="Issue hours"]');
-    const detail = panel.querySelector('details[open] .coverage-detail');
-    return detail.getBoundingClientRect().bottom -
+    return panel.getBoundingClientRect().bottom -
       panel.closest('[data-index]').getBoundingClientRect().bottom;
   })()`);
   assert.ok(
-    typeof coverageOverhang === "number" && coverageOverhang <= 1,
-    `Coverage extends ${coverageOverhang} px beyond the measured issue-hours lane`
+    typeof detailsOverhang === "number" && detailsOverhang <= 1,
+    `Issue hours extends ${detailsOverhang} px beyond its measured lane`
   );
   console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {

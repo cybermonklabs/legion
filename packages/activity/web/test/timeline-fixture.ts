@@ -182,61 +182,32 @@ const server = Bun.serve({
         },
       });
     const row = redrawn ?? issue;
-    if (params.get("generation") !== generation || params.get("issue") !== row)
-      return invalid("Use the issue's generation.");
     if (redrawn && pathname === "/api/timeline/roles" && nextRead(redrawRoles, redrawn) === 1)
       return Response.json(
         { error: { code: "stale_generation", message: "The data changed. Reload this view." } },
         { status: 409 }
       );
+    if (params.get("generation") !== generation || params.get("issue") !== row)
+      return invalid("Use the issue's generation.");
     if (pathname === "/api/timeline/roles")
-      return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
-    if (pathname === "/api/timeline/issue-time") {
-      const totalActiveMs = redrawn ? timeByPart.work : busyTimeByPart.work;
-      const splitActiveMs = redrawn ? 3_600_000 : 16_560_000;
-      const omitted = redrawn ? 1 : 1_244;
       return Response.json({
-        issue: row,
-        receipt: {
-          ...receipt,
-          coverage: [
-            ...receipt.coverage,
-            {
-              source: "issue time",
-              host,
-              through: null,
-              state: "partial",
-              detail: `${omitted} ${redrawn ? "session" : "sessions"} not measured yet.`,
+        receipt,
+        roles: [{ role, sessions: 2, buckets, ...measures }],
+        issueHours: redrawn
+          ? {
+              own: { activeMs: 3_600_000, sessions: 1 },
+              subagents: { activeMs: 1_800_000, sessions: 1 },
+              sharedSessionMs: 0,
+            }
+          : {
+              own: { activeMs: hours === "168" ? busyTimeByPart.work : 36_000_000, sessions: 6 },
+              subagents:
+                hours === "168"
+                  ? null
+                  : { activeMs: busyTimeByPart.work - 36_000_000, sessions: 1_432 },
+              sharedSessionMs: 1_800_000,
             },
-          ],
-        },
-        time: {
-          state: "available",
-          sessions: redrawn ? 2 : 2_682,
-          reconciledSessions: redrawn ? 1 : 1_438,
-          omissions: [{ reason: "pending_certification", count: omitted }],
-          totalActiveMs,
-          splitActiveMs,
-          omittedActiveMs: totalActiveMs - splitActiveMs,
-          waitingMs: redrawn ? 0 : 3_600_000,
-          breakdown: {
-            directUniqueMs: 3_600_000,
-            directSharedMs: redrawn ? 0 : 1_800_000,
-            inheritedUniqueMs: redrawn ? 0 : 7_200_000,
-            inheritedSharedMs: redrawn ? 0 : 1_440_000,
-            unassignedMs: redrawn ? 0 : 2_520_000,
-            otherIssuesMs: 0,
-            outsideClassifierMs: 900_000,
-          },
-          shared: redrawn
-            ? []
-            : [
-                { attribution: "direct", issues: [row, "TEST-2"], activeMs: 1_800_000 },
-                { attribution: "inherited", issues: [row, "TEST-2"], activeMs: 1_440_000 },
-              ],
-        },
       });
-    }
     if (pathname === "/api/timeline/sessions" && params.get("role") === role) {
       const cursor = params.get("cursor");
       if (cursor !== null && cursor !== "next-session")

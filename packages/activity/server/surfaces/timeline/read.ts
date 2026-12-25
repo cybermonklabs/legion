@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt } from "../../../shared/contract";
-import type { Summary, WorkStateDuration } from "../../../shared/timeline";
+import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
   markerLabelCharacters,
@@ -14,6 +14,7 @@ import {
   readWork,
   transcriptCoverage,
   verifiedWorkCoverage,
+  type Work,
   workIncomplete,
 } from "../../model/work-sums";
 import {
@@ -257,7 +258,11 @@ export class TimelineRead {
     return { ...this.receipt, coverage: [...this.receipt.coverage, ...coverage] };
   }
 
-  private metrics({ sql, values, target }: Population, density: boolean): Map<string, Measures> {
+  private metrics(
+    { sql, values, target }: Population,
+    density: boolean,
+    work?: readonly Work[]
+  ): Map<string, Measures> {
     const base = `WITH RECURSIVE ${this.scoped}, population AS (${sql})`;
     const bindings = { ...this.bindings, ...values };
     const result = new Map<string, Measures>();
@@ -356,6 +361,7 @@ export class TimelineRead {
     }
     const stateTotals = new Map<string, WorkStateDuration[]>();
     const rows =
+      work ??
       (target &&
         targetWork(
           this.db,
@@ -520,9 +526,103 @@ export class TimelineRead {
     }
   }
 
-  roles(issue: string): Map<string, Measures> {
-    const roles = this.metrics(this.rolePopulation(issue), true);
-    return new Map([...roles].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  private issueRoleWork(issue: string) {
+    const periods = this.rowPopulation([issue]);
+    const shared = this.prepared
+      ? `EXISTS (
+          SELECT 1 FROM timeline_ties INDEXED BY timeline_ties_session
+          WHERE kind = 'issue' AND host = p.host AND session_id = p.session_id
+            AND target <> $issue AND ${inWindow}
+        )`
+      : `(p.host, p.session_id) IN (
+          SELECT host, session_id FROM (${this.members(
+            "issue_key <> $issue AND (host, session_id) IN (SELECT host, session_id FROM issue_periods)"
+          )}) WHERE ${inWindow}
+        )`;
+    const inherited = `EXISTS (SELECT 1 FROM json_each(m.evidence) WHERE value = 'parent')
+      AND NOT EXISTS (SELECT 1 FROM json_each(m.evidence) WHERE value IN ('title', 'claim'))`;
+    const members = `FROM issue_periods p JOIN memberships m
+      ON m.issue_key = $issue AND m.host = p.host AND m.session_id = p.session_id`;
+    const inIssueWindow = "p.from_at < $to AND p.to_at > $from";
+    const issuePeriods = `WITH issue_periods AS MATERIALIZED (${periods.sql})`;
+    const bindings = { ...this.bindings, ...periods.values, issue, unknown: unrecordedRole };
+    const rows = readWork(
+      this.db,
+      `${issuePeriods}, population AS MATERIALIZED (
+        SELECT json_array(coalesce(m.role, $unknown), p.host, p.session_id,
+          ${inherited}, ${shared}) AS rowKey,
+          p.host, p.session_id, p.from_at, p.to_at
+        ${members} WHERE ${inIssueWindow}
+      )`,
+      bindings
+    );
+    const sessions = new Map<
+      string,
+      { role: string; inherited: number; shared: number; entries: Work[] }
+    >();
+    const work = rows.map((row) => {
+      let session = sessions.get(row.rowKey);
+      if (!session) {
+        const [role, , , inherited, shared] = JSON.parse(row.rowKey) as [
+          string,
+          string,
+          string,
+          number,
+          number,
+        ];
+        session = { role, inherited, shared, entries: [] };
+        sessions.set(row.rowKey, session);
+      }
+      session.entries.push(row);
+      return { ...row, rowKey: session.role };
+    });
+    const own = { activeMs: 0, sessions: 0, incomplete: false };
+    const subagents = { activeMs: 0, sessions: 0, incomplete: false };
+    let sharedSessionMs = 0;
+    for (const { inherited, shared, entries } of sessions.values()) {
+      const time = workTimeParts(entries);
+      const part = inherited ? subagents : own;
+      if (time?.unknown) part.incomplete = true;
+      if (!time?.work) continue;
+      part.activeMs += time.work;
+      part.sessions++;
+      if (shared) sharedSessionMs += time.work;
+    }
+    if (own.activeMs === 0 || subagents.activeMs === 0) {
+      // A membership can have no work rows at all. Verify coverage before reporting a zero.
+      for (const { inherited: inheritedTie } of this.all<{ inherited: number }>(
+        `${issuePeriods}, ${verifiedWorkCoverage}, ${transcriptCoverage}
+        SELECT DISTINCT ${inherited} AS inherited
+        ${members}
+        LEFT JOIN verified_work_coverage w ON w.host = p.host AND w.session_id = p.session_id
+        LEFT JOIN session_spans s ON s.host = p.host AND s.session_id = p.session_id
+        LEFT JOIN transcript_coverage h ON h.host = p.host
+        WHERE ${inIssueWindow} AND (${workIncomplete} OR h.transcript_through IS NULL)`,
+        bindings
+      )) {
+        (inheritedTie ? subagents : own).incomplete = true;
+      }
+    }
+    const hours: IssueHours = {
+      own:
+        own.activeMs === 0 && own.incomplete
+          ? null
+          : { activeMs: own.activeMs, sessions: own.sessions },
+      subagents:
+        subagents.activeMs === 0 && subagents.incomplete
+          ? null
+          : { activeMs: subagents.activeMs, sessions: subagents.sessions },
+      sharedSessionMs,
+    };
+    return { work, hours: rows.length > 0 ? hours : undefined };
+  }
+
+  roles(issue: string) {
+    const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
+    const roles = [...this.metrics(this.rolePopulation(issue), true, issueWork?.work)]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([role, measures]) => ({ role, ...measures }));
+    return { roles, issueHours: issueWork?.hours };
   }
 
   sessions(
