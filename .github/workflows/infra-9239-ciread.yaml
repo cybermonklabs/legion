@@ -1,0 +1,102 @@
+name: INFRA-9239 shared-review-kind at H14 and under the 40-digit control on H14
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-tester-ciread-*
+permissions:
+  contents: read
+env:
+  GOPROXY: https://proxy.golang.org|direct
+jobs:
+  proof:
+    name: ${{ matrix.proof }} ${{ matrix.at }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - at: at H14
+          ref: dfd94ddac6cc2d409b80a899ebf20defa37520c0
+          proof: shared-review-kind
+          script: shared-review-kind.sh
+          go_version_file: packages/daemon/go.mod
+          apt: tmux
+          bun: false
+          omp: true
+          jj: false
+          evidence_variable: SHARED_REVIEW_EVIDENCE_DIR
+          timeout_minutes: 90
+        - at: under the 40-digit control on H14
+          ref: 0b3b2aa4c751d58f404f6bff1a5cb76250dc553c
+          proof: shared-review-kind
+          script: shared-review-kind.sh
+          go_version_file: packages/daemon/go.mod
+          apt: tmux
+          bun: false
+          omp: true
+          jj: false
+          evidence_variable: SHARED_REVIEW_EVIDENCE_DIR
+          timeout_minutes: 90
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports:
+        - 5432:5432
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: --shm-size=1g --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ matrix.ref }}
+        persist-credentials: false
+    - name: Install this proof's packages
+      if: matrix.apt != ''
+      env:
+        PACKAGES: ${{ matrix.apt }}
+      run: 'sudo apt-get update
+
+        # shellcheck disable=SC2086
+
+        sudo apt-get install -y --no-install-recommends $PACKAGES
+
+        '
+    - if: matrix.bun
+      uses: ./.github/actions/setup-bun
+    - if: matrix.bun
+      run: bun install --frozen-lockfile --ignore-scripts
+    - name: Install the pinned Oh My Pi
+      if: matrix.omp
+      shell: bash
+      run: "set -euo pipefail\ndockerfile=packages/daemon/docker/worker.Dockerfile\npin=$(<.omp-pin)\npart='[A-Za-z0-9._-]+'\nif ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then\n  echo \"::error file=.omp-pin::install-omp: .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named\" >&2\n  exit 1\nfi\nowner=${BASH_REMATCH[1]}\nrepo=${BASH_REMATCH[2]}\ntag=v${BASH_REMATCH[3]}\ndigest=$(sed -n 's/^ARG OMP_SHA256=//p' \"$dockerfile\")\nif ! [[ $digest =~ ^[0-9a-f]{64}$ ]]; then\n  echo \"::error file=$dockerfile::install-omp: $dockerfile holds no ARG OMP_SHA256=<64 hex>, the sha256 of the archive $pin names (it read '$digest')\" >&2\n  exit 1\nfi\ndir=\"$RUNNER_TEMP/omp-$digest\"\narchive=\"$RUNNER_TEMP/omp.tar.gz\"\nrm -rf \"$dir\" \"$archive\"\nmkdir -p \"$dir\"\nstarted=$(date +%s)\nif ! timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \\\n  -o \"$archive\" \"https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz\"; then\n  echo \"::error::install-omp: the release archive of $pin did not download, so nothing is installed\" >&2\n  rm -f \"$archive\"\n  exit 1\nfi\ngot=$(sha256sum \"$archive\")\ngot=${got%% *}\nif [ \"$got\" != \"$digest\" ]; then\n  echo \"::error file=$dockerfile::install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed\" >&2\n  rm -f \"$archive\"\n  exit 1\nfi\ntar -xzf \"$archive\" -C \"$dir\" --strip-components=1 --no-same-owner\nrm -f \"$archive\"\nomp=\"$dir/bin/omp\"\n\"$omp\" --version\necho \"installed $pin (sha256 $got) in $(( $(date +%s) - started ))s\"\necho \"LEGION_TEST_OMP=$omp\" >> \"$GITHUB_ENV\"\n"
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: ${{ matrix.go_version_file }}
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - name: Read the service's settings back
+      timeout-minutes: 2
+      env:
+        WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+        WORKFLOW_SHA: ${{ job.workflow_sha }}
+      run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+    - name: Run the proof
+      env:
+        SCRIPT: ${{ matrix.script }}
+        EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+      run: "set -o pipefail\nmkdir -p \"$EVIDENCE_DIR\"\nif [ -n \"$EVIDENCE_VARIABLE\" ]; then\n  export \"$EVIDENCE_VARIABLE=$EVIDENCE_DIR\"\nfi\nif [ -n \"${LEGION_TEST_OMP:-}\" ]; then\n  export LEGION_OMP_PATH=\"$LEGION_TEST_OMP\"\nfi\nbash \"scripts/e2e/$SCRIPT\" 2>&1 | tee \"$EVIDENCE_DIR/output.log\"\n"
+    - name: Upload this proof's evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: e2e-${{ matrix.proof }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: e2e-evidence
