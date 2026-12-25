@@ -438,6 +438,9 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, served policy.Secret, 
 			return fmt.Errorf("lock Google service account mint: %w", err)
 		}
 		if !locked {
+			if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
+				return err
+			}
 			return ErrAccountTokenPending
 		}
 		if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {

@@ -265,6 +265,44 @@ func TestOneLiveTokenReleases(t *testing.T) {
 	}
 }
 
+func TestOneLiveTokenEndsARefusedGrantWhileAnotherReleaseHoldsTheLock(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run("lock held "+strconv.FormatBool(held), func(t *testing.T) {
+			f := newSingleTokenFixture(t, true, false, nil)
+			m := f.broker(t)
+			first, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+			grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", first, fixtureOperator, key)
+			if release, err := m.Values(t.Context(), grant, first, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+				t.Fatalf("first Values = %v, %v; want minted-1", release.Values, err)
+			}
+			second, secondKey := newEnrollment(t, m.Store, "session", "second", new(fixtureOperator), nil)
+			secondGrant := approvedSingleTokenGrant(t, m, "GCP_FIRST", second, fixtureOperator, secondKey)
+			if held {
+				holder, err := m.Store.Pool.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := holder.Exec(t.Context(), `select pg_advisory_lock(hashtextextended('broker-google-token:' || $1, 0))`, singleTokenAccount); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					holder.Exec(context.Background(), `select pg_advisory_unlock_all()`)
+					holder.Release()
+				})
+			}
+			release, err := m.Values(t.Context(), secondGrant, second, ReleaseCall{})
+			checkAccountTokenRefusal(t, f, release, err)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update google_account_live_tokens set expires_at = clock_timestamp() - interval '1 second' where account = $1`, singleTokenAccount); err != nil {
+				t.Fatal(err)
+			}
+			if release, err := m.Values(t.Context(), secondGrant, second, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || len(release.Values) != 0 || f.calls.Load() != 1 {
+				t.Fatalf("Values of refused grant after expiry = %v, %v with %d IAM calls; want the grant ended and no mint", release.Values, err, f.calls.Load())
+			}
+		})
+	}
+}
+
 func TestOneLiveTokenSerializesTwoBrokers(t *testing.T) {
 	t.Parallel()
 	minting, finish := make(chan struct{}), make(chan struct{})
