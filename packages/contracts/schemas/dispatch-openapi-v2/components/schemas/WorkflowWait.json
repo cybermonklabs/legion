@@ -1,0 +1,98 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "acknowledged": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "acknowledged_event_id": {
+      "type": "integer"
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answered": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ask_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "ask_revision": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "declared": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "disposition": {
+      "enum": [
+        "received",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "link": {
+      "type": "string"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskResolution"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "ask_id",
+    "ask_revision",
+    "id",
+    "link",
+    "current",
+    "declared",
+    "answered",
+    "answer",
+    "resolution",
+    "acknowledged"
+  ],
+  "type": "object"
+}

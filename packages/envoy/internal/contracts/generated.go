@@ -541,6 +541,8 @@ var DispatchEventTypes = []string{
 	"user_state.updated",
 	"user_thread_state.updated",
 	"workflow.task.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a

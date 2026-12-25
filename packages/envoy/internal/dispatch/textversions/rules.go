@@ -125,6 +125,8 @@ var unchangingTypes = map[string]string{
 	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
 	"priority.updated":                          "a priority is not an issue, comment, message or ask",
 	"github_repository.invalidated":             "repository authority changes no searchable text",
+	"workflow.wait.acknowledged":                "a wait receipt changes no searchable text",
+	"workflow.wait.declared":                    "a wait declaration changes no searchable text",
 }
 
 var errUnreadablePayload = errors.New("the keyword rules cannot read this event's payload")
