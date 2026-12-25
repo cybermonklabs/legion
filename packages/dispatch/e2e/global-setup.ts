@@ -137,9 +137,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   if (count > 1) refuseStackConflicts(count);
   if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
   await refuseMissingBrowsers(config.filteredProjects);
-  const databaseTemplate = prepareLayoutAfterSharding
-    ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
-    : undefined;
+  const databaseTemplate = process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE;
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
