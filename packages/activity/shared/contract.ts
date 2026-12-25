@@ -21,6 +21,8 @@ export const selectionSchema = z.strictObject({
 export const workRemeasurementSource = "work being measured again";
 export const workComparisonSource = "work comparison";
 export const workNotMeasuredSource = "work not measured yet";
+/** The coverage line for the new members that a capped refresh holds back for a later one. */
+export const sessionsBeingAddedSource = "sessions being added";
 
 export const coverageSchema = z.strictObject({
   source: z.string().min(1),

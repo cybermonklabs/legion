@@ -1,4 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
+import { sessionsBeingAddedSource } from "../../shared/contract";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -1017,7 +1018,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             for (const table of ["memberships", "membership_claims", "experiment_memberships"])
               db.run(`DELETE FROM stage_${table} WHERE (host, session_id) IN (${waitingKeys})`);
             coverage.run(
-              "sessions being added",
+              sessionsBeingAddedSource,
               null,
               null,
               "partial",
