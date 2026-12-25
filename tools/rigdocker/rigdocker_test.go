@@ -80,7 +80,9 @@ var (
 // text: the shell's printing builtins, read and unset, the tests, and the message functions note
 // and fail. Every other command, a launcher, a wrapper or an unknown function, is taken to run its
 // arguments. A declaration (local, export …) is no command: the parser reads it as assignments.
-// A name is trusted only while no judged file defines it to run more (beyondPrinting).
+// A function a judged file defines for one of these names is checked (beyondPrinting); an alias,
+// a hash -p with its path joined to the flag, and a function that shadows a lookup are not, and
+// scripts/e2e/docs/lib/rig-services.md names them as limits.
 var neverRuns = map[string]bool{
 	"printf": true, "echo": true, "unset": true, "read": true, "[": true, "test": true, "note": true, "fail": true,
 }
@@ -1154,8 +1156,8 @@ func judgeRows(t *testing.T, rows []fixtureRow) {
 
 // Every command but the choke point, a lookup and the few that never run their arguments is taken
 // to run them, so a docker program among its words is a finding however the command runs it. A
-// never-runs name a rig defines to run more, and hash -p, which makes a name run a path, are
-// findings too.
+// function that gives a never-runs name a body that runs more, and hash -p with docker as its own
+// word, are findings too.
 func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
 	judgeRows(t, []fixtureRow{
 		{name: "start_with_settings", rig: "start_with_settings x A=1 -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_with_settings"}},
