@@ -1,4 +1,4 @@
-import { lazy, type ReactNode, Suspense } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
@@ -12,17 +12,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { GitHubLink } from "./GitHubLink";
 
-const IssueMap = lazy(() =>
-  import("../issue-map/IssueMap").then((it) => ({ default: it.IssueMap }))
-);
-
-export function ChildrenTab({
-  issue,
-  visible,
-}: {
-  issue: IssueDetails;
-  visible: boolean;
-}): ReactNode {
+export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
   if ((issue.children ?? []).length === 0) {
     return (
       <EmptyState
@@ -34,54 +24,47 @@ export function ChildrenTab({
   }
 
   return (
-    <>
-      {visible ? (
-        <Suspense fallback={null}>
-          <IssueMap issueKey={issue.key} />
-        </Suspense>
-      ) : null}
-      <ul className="space-y-2">
-        {(issue.children ?? []).map((child, index) => (
-          <li className={`rounded-lg p-3 ${card}`} key={child.key}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <Link
-                className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-                to={buildIssuePath({ key: child.key, kind: "issue" })}
-                {...referenceTriggerProps({ key: child.key, kind: "issue" })}
-                {...{ elementtiming: index === 0 ? "issue-panel-content" : undefined }}
-              >
-                {child.key} · {child.title}
-              </Link>
-              <span
-                className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
-              >
-                <StatusPill>{statusText(child.status)}</StatusPill>
-                <span>
-                  {child.subtree_done}/{child.subtree_total} done
-                </span>
-              </span>
-            </div>
-            <div
-              className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
+    <ul className="space-y-2">
+      {(issue.children ?? []).map((child, index) => (
+        <li className={`rounded-lg p-3 ${card}`} key={child.key}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Link
+              className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+              to={buildIssuePath({ key: child.key, kind: "issue" })}
+              {...referenceTriggerProps({ key: child.key, kind: "issue" })}
+              {...{ elementtiming: index === 0 ? "issue-panel-content" : undefined }}
             >
-              <Timestamp at={child.active_at} />
-              {(child.external_links ?? []).length === 0 ? null : (
-                <CappedGroup
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
-                  label="links"
-                  name="child-links"
-                >
-                  {(child.external_links ?? []).map((link) => (
-                    <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                      <GitHubLink link={link} />
-                    </span>
-                  ))}
-                </CappedGroup>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </>
+              {child.key} · {child.title}
+            </Link>
+            <span
+              className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
+            >
+              <StatusPill>{statusText(child.status)}</StatusPill>
+              <span>
+                {child.subtree_done}/{child.subtree_total} done
+              </span>
+            </span>
+          </div>
+          <div
+            className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
+          >
+            <Timestamp at={child.active_at} />
+            {(child.external_links ?? []).length === 0 ? null : (
+              <CappedGroup
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
+                label="links"
+                name="child-links"
+              >
+                {(child.external_links ?? []).map((link) => (
+                  <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                    <GitHubLink link={link} />
+                  </span>
+                ))}
+              </CappedGroup>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
