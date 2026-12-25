@@ -117,6 +117,11 @@ func TestParallelInABranch(t *testing.T) { // want `^paralleltest: TestParallelI
 	}
 }
 
+func TestParallelAfterAnotherStatement(t *testing.T) { // want `^paralleltest: TestParallelAfterAnotherStatement calls t\.Parallel\(\) after another statement`
+	_ = mode
+	t.Parallel()
+}
+
 func TestParallelOnlyInASubtest(t *testing.T) { // want `^paralleltest: TestParallelOnlyInASubtest neither calls t\.Parallel\(\)`
 	t.Run("subtest", func(t *testing.T) {
 		t.Parallel()

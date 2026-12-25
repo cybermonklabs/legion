@@ -18,7 +18,7 @@ var Packages = []string{"internal/dispatch/mergebot"}
 var Analyzer = &analysis.Analyzer{
 	Name: "paralleltest",
 	Doc: "reports, in a test file of a package that paralleltest.Packages lists or of its external _test package, each top-level test that neither calls t.Parallel() " +
-		"as a statement of its body nor states why it runs alone, in //nolint:paralleltest // <reason> immediately above its func line or in // Not parallel: <reason> " +
+		"as the first statement of its body nor states why it runs alone, in //nolint:paralleltest // <reason> immediately above its func line or in // Not parallel: <reason> " +
 		"inside a body that calls t.Setenv or t.Chdir as a statement; a //nolint:paralleltest with no reason; and a test with either marker that calls Parallel on its own *testing.T anywhere in its body",
 	Run: run,
 }
@@ -84,18 +84,22 @@ func testingT(info *types.Info, params *ast.FieldList) (t types.Object, ok bool)
 func finding(info *types.Info, file *ast.File, fn *ast.FuncDecl, t types.Object) string {
 	directive, reason := nolint(fn.Doc)
 	note, noteReason := notParallel(file, fn.Body)
+	first := fn.Body.List[:min(1, len(fn.Body.List))]
 	switch {
 	case (directive || note) && callsAnywhere(info, fn.Body, t, "Parallel"):
 		return "says it runs alone and calls t.Parallel() on its own *testing.T, which a guard or a closure does not exempt: drop the call, or drop the marker if the test can run beside the others"
 	case directive && reason == "":
 		return "carries //nolint:paralleltest with no reason: write //nolint:paralleltest // <reason>, naming the call or the bound that makes the test serial"
 	case directive,
-		callsAsStatement(info, fn.Body, t, "Parallel"),
-		note && noteReason != "" && callsAsStatement(info, fn.Body, t, "Setenv", "Chdir"):
+		callsAsStatement(info, first, t, "Parallel"),
+		note && noteReason != "" && callsAsStatement(info, fn.Body.List, t, "Setenv", "Chdir"):
 		return ""
+	case callsAsStatement(info, fn.Body.List, t, "Parallel"):
+		return "calls t.Parallel() after another statement, so what comes before the call runs before every parallel test of the package, one at a time: " +
+			"make t.Parallel() the first statement of its body (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md)"
 	default:
 		return "neither calls t.Parallel() nor states why it runs alone, so go test runs it before every parallel test of the package, one at a time: " +
-			"call t.Parallel() as a statement of its body, or put //nolint:paralleltest // <reason> immediately above its func line, " +
+			"call t.Parallel() as the first statement of its body, or put //nolint:paralleltest // <reason> immediately above its func line, " +
 			"or keep // Not parallel: <reason> inside a body that calls t.Setenv or t.Chdir as a statement (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md)"
 	}
 }
@@ -136,8 +140,8 @@ func notParallel(file *ast.File, body *ast.BlockStmt) (noted bool, reason string
 	return false, ""
 }
 
-func callsAsStatement(info *types.Info, body *ast.BlockStmt, t types.Object, methods ...string) bool {
-	return slices.ContainsFunc(body.List, func(statement ast.Stmt) bool {
+func callsAsStatement(info *types.Info, statements []ast.Stmt, t types.Object, methods ...string) bool {
+	return slices.ContainsFunc(statements, func(statement ast.Stmt) bool {
 		expression, ok := statement.(*ast.ExprStmt)
 		return ok && callOn(info, expression.X, t, methods...)
 	})
