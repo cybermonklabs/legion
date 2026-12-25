@@ -154,14 +154,14 @@ func isRegistration(r *http.Request) bool {
 }
 
 func (c *registrationRefusals) count(r *http.Request, cause registrationRefusal) {
-	if !isRegistration(r) {
+	if c == nil || !isRegistration(r) {
 		return
 	}
 	if answer, wrapped := r.Context().Value(registrationAnswerKey{}).(*registrationAnswer); wrapped {
+		if answer.status != 0 {
+			return
+		}
 		answer.counted = true
-	}
-	if c == nil {
-		return
 	}
 	c.refused.Inc(string(cause))
 }

@@ -130,8 +130,9 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 					m.dropIdentityLocked(record, identity)
 				}
 			case key.seq < firstSeq:
-				m.removedLocked(record, identity)
-				removed++
+				if m.removedLocked(record, identity) {
+					removed++
+				}
 			default:
 				owed = append(owed, key.seq)
 			}
@@ -161,8 +162,7 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 		if unseen == nil && identity.settled && !identity.completed {
 			unseen = m.unseenLocked()
 		}
-		if owedNow(identity, unseen) {
-			m.removedLocked(record, identity)
+		if owedNow(identity, unseen) && m.removedLocked(record, identity) {
 			removed++
 		}
 	}

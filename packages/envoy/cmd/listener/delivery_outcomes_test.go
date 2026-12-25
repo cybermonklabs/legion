@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
@@ -254,6 +255,41 @@ func (r *outcomeRig) awaitRelay(t *testing.T, sessionID, what string, holds func
 func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	t.Helper()
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
+}
+
+// restartedView registers a new delivery epoch of the session and returns the relay's record once
+// the new run has framed a message stored after the run began, so its start has applied the floor
+// it read of the consumer.
+func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessionID, registration string) relayView {
+	t.Helper()
+	before, _ := r.relayOf(sessionID)
+	awaitSessionConsumerStored(t, r.harness.client.Conn, sessionID)
+	r.subscribe(t, registration)
+	r.awaitRelay(t, sessionID, "begin another run", func(view relayView) bool { return view.owner != before.owner })
+	relayPassedTo(t, r.relayRig, standIn, sessionID)
+	view, _ := r.relayOf(sessionID)
+	return view
+}
+
+// streamRemoved hands the relays the presence observer's finding that the stream removed seq.
+func (r *outcomeRig) streamRemoved(t *testing.T, seq uint64) {
+	t.Helper()
+	streamID, err := r.relays.cfg.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	r.relays.presenceRemoved(streamID, seq)
+}
+
+// relayPassedTo stores a message on the session's own subject and answers its frame done, so the
+// relay's pass has handled each message the consumer delivered before that one.
+func relayPassedTo(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessionID string) {
+	t.Helper()
+	item, seq := storeAs(t, rig, sessionID, "passed-")
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	standIn.reply(frame, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, seq)
 }
 
 func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
@@ -2054,7 +2090,7 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	r.relays.framesMu.Lock()
 	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 	r.relays.framesMu.Unlock()
-	r.relays.framePublished(frame, true, false)
+	r.relays.framePublished(frame, true)
 	return frame
 }
 
@@ -2195,6 +2231,108 @@ func TestAFloorOfTheStartsConsumerPrunesOnceAFrameCrossesIt(t *testing.T) {
 			view.identities, view.open, view.pending)
 	}
 	requireCounts(t, rig.met, outcomeCounts{openReceiptsMetric: 2, outcomeSeries(outcomeSent): 11})
+}
+
+// A registration's floor, applied once a frame crosses it (floorPassedLocked), drops a settled
+// message at or below its ack floor only once no client entry of it is open, as a start's floor
+// does: the session's received opens an entry, and the edge's withheld done settles and
+// acknowledges the message. The frame past the floor leaves the message in the record, so the
+// session's done to the entry counts the completion. Control: a floor that drops every settled
+// message at or below it leaves the done counting nothing.
+func TestARegistrationsFloorPastAMessageKeepsItsOpenEntry(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	rig := newFloorRig(created)
+	held := rig.frame(floorStream, 5)
+	rig.reply(held, bus.RelayReplyReceived)
+	rig.relays.framesMu.Lock()
+	rig.relays.replyCountedLocked(held.whole, held.relay, held.identity, bus.RelayReplyDone, true, true, true, withheldProjectNotHeld)
+	rig.relays.acknowledgedLocked(held.relay, held.identity)
+	rig.relays.framesMu.Unlock()
+	rig.offer(relayConsumerFloor{streamID: floorStream, created: created, ackFloor: 5, delivered: 5})
+	rig.frame(floorStream, 6)
+	if view := rig.view(); !slices.Equal(view.kept, []uint64{5}) || !view.pending.created.IsZero() {
+		t.Fatalf("after the frame past the floor the record keeps settled messages %v and holds the floor %+v pending; want 5, whose entry is open, and none",
+			view.kept, view.pending)
+	}
+	rig.reply(held, bus.RelayReplyDone)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1, refusalSeries(withheldProjectNotHeld): 1, openReceiptsMetric: 0,
+	})
+}
+
+// An acknowledgement the relay sends outside a frame's answer ends the after-nak exception as one
+// at an answer does. The edge's withheld done settles a message without acknowledging it, and the
+// session's nak then marks the copy after it to count in nak. The relay withholds the next copy
+// itself and acknowledges it (acknowledgeWithheld, then refuse, which finds the message settled),
+// so a copy a RestartAtFloor replays below the message counts as a redelivery. Control: a refusal
+// that records no acknowledgement of a settled message counts that copy in nak.
+func TestAnAcknowledgementOfAWithheldCopyEndsTheAfterNakException(t *testing.T) {
+	t.Parallel()
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	held := rig.frame(floorStream, 5)
+	rig.reply(held, bus.RelayReplyReceived)
+	rig.relays.framesMu.Lock()
+	rig.relays.replyCountedLocked(held.whole, held.relay, held.identity, bus.RelayReplyDone, true, true, true, withheldProjectNotHeld)
+	rig.relays.framesMu.Unlock()
+	rig.reply(held, bus.RelayReplyNak)
+	rig.relays.refuse(rig.run, floorStream, bus.SessionMessage{StreamSeq: 5, StoredAt: presenceStoredAt(5)}, withheldProjectNotHeld, true)
+	rig.frame(floorStream, 5)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeNak): 1,
+	})
+}
+
+// A registration of a new delivery epoch reaches the relay through its loop (apply), which reads
+// the epoch's receiver from the session registry. The session's received opens the client's entry,
+// and the edge's withheld done settles and acknowledges the message. A new epoch of another
+// receiver is a new client instance, so it closes the session's open entries, and the floor the
+// restarted run reads then drops the message from the record; a new epoch of the same receiver, a
+// reconnect, closes none, so that floor keeps it. Control: a loop that records no receiver closes
+// no entry, and the floor keeps the message after the replacement too.
+func TestANewEpochOfAnotherReceiverClosesTheSessionsOpenEntries(t *testing.T) {
+	t.Parallel()
+	epoch := func(receiver string) string { return bus.FirstHandlingEpochPrefix + receiver + "." + uuid.NewString() }
+	for _, row := range []struct {
+		name, sessionID string
+		replaced        bool
+	}{
+		{"a new receiver", "ses_receiver_replaced", true},
+		{"the same receiver", "ses_receiver_reconnected", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startOutcomeRig(t)
+			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
+			receiver := uuid.NewString()
+			rig.subscribe(t, consumerRegistration(row.sessionID, epoch(receiver)))
+			rig.awaitStarted(t, row.sessionID)
+			item, seq := storeAs(t, rig.relayRig, row.sessionID, "receiver-")
+			frame := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, item)
+			standIn.reply(frame, bus.RelayReplyReceived)
+			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
+			withheld := natsgo.NewMsg(frame.msg.Reply)
+			withheld.Data = []byte(bus.RelayReplyDone)
+			withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+			withheld.Header.Set(relayHeaderAnswerReason, withheldProjectNotHeld)
+			if err := standIn.conn.PublishMsg(withheld); err != nil {
+				t.Fatalf("withhold the frame: %v", err)
+			}
+			awaitAcked(t, rig.consumers, row.sessionID, seq)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, row.sessionID)
+			if row.replaced {
+				receiver = uuid.NewString()
+			}
+			rig.subscribe(t, consumerRegistration(row.sessionID, epoch(receiver)))
+			next, _ := storeAs(t, rig.relayRig, row.sessionID, "receiver-next-")
+			requireFrames(t, standIn.receive(t, 1), next)
+			view, _ := rig.relayOf(row.sessionID)
+			if kept := slices.Contains(view.kept, seq); kept == row.replaced {
+				t.Fatalf("after the new epoch's floor read the record keeps settled messages %v, want %d kept: %t", view.kept, seq, !row.replaced)
+			}
+		})
+	}
 }
 
 // A floor prunes nothing where it does not name the consumer the relay's latest start left

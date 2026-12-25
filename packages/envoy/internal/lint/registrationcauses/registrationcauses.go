@@ -104,7 +104,7 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 				return true
 			case ast.Expr:
-				return causeExpression(pass, node, cause.Type(), values)
+				return causeExpression(pass, node, cause.Type(), listed, values)
 			}
 			return true
 		})
@@ -116,14 +116,16 @@ func test(pass *analysis.Pass, at token.Pos) bool {
 	return strings.HasSuffix(pass.Fset.Position(at).Filename, "_test.go")
 }
 
-func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type, values map[string]bool) bool {
+func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type, listed map[*types.Const]bool, values map[string]bool) bool {
 	typed, ok := pass.TypesInfo.Types[expression]
 	if !ok || !types.Identical(typed.Type, cause) {
 		return true
 	}
 	if typed.Value != nil {
-		if _, isIdentifier := expression.(*ast.Ident); isIdentifier {
-			return false
+		if identifier, isIdentifier := expression.(*ast.Ident); isIdentifier {
+			if object, isConst := pass.TypesInfo.Uses[identifier].(*types.Const); isConst && listed[object] {
+				return false
+			}
 		}
 		if typed.Value.Kind() != constant.String || !values[constant.StringVal(typed.Value)] {
 			report.Reportf(pass, expression.Pos(), "%s, a refusal cause written as %s, is the value of no constant %s names, so envoy_registrations_refused_total has no label for it and the docs list is never held to it: declare it as a constant and add it to %s",

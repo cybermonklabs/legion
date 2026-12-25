@@ -21,12 +21,21 @@ const (
 	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
 )
 
-func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
+// settleOwedReceipt publishes the role receipt a frame's message owes and answers the consumer:
+// an acknowledgement once the receipt is stored or given up, a nak for a failure that can pass.
+// For a message the relay already acknowledged (acked), no copy of it comes again, so it answers
+// nothing and gives up a failure that could pass.
+func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame, acked bool) time.Time {
 	sessionID := frame.run.sessionID
 	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
 	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
 		slog.String("source_session", frame.item.SourceSession), slog.String("holder", sessionID),
 		slog.String("receipt", frame.receipt.ID), slog.Uint64("delivered", frame.delivered)}
+	answer := func() {
+		if !acked {
+			m.ackFrame(frame)
+		}
+	}
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
 		err = deadLetterRefusal(frame.item.SourceSession, receipt)
@@ -40,9 +49,9 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.receiptSettled(frame)
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.ackFrame(frame)
+			answer()
 			return time.Time{}
-		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
+		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries && !acked:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
@@ -51,14 +60,14 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.receiptSettled(frame)
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.ackFrame(frame)
+			answer()
 			return time.Time{}
 		}
 	}
 	m.receiptSettled(frame)
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.ackFrame(frame)
+	answer()
 	return time.Time{}
 }
 

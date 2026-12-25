@@ -26,8 +26,11 @@ func (c *registrationRefusals) writeError(w http.ResponseWriter, r *http.Request
 }
 
 func subscribe(c *registrationRefusals, w http.ResponseWriter, r *http.Request) {
-	const refusedLocal registrationRefusal = "local_only" // want `refusedLocal is a refusal cause that registrationRefusalCauses does not name`
-	c.writeError(w, r, refusedLocal, http.StatusTeapot, "local")
+	const refusedLocal registrationRefusal = "local_only"        // want `refusedLocal is a refusal cause that registrationRefusalCauses does not name`
+	c.writeError(w, r, refusedLocal, http.StatusTeapot, "local") // want `"local_only", a refusal cause written as refusedLocal, is the value of no constant registrationRefusalCauses names`
+
+	const refusedUntyped = "untyped_local"
+	c.writeError(w, r, refusedUntyped, http.StatusTeapot, "untyped") // want `"untyped_local", a refusal cause written as refusedUntyped, is the value of no constant registrationRefusalCauses names`
 
 	c.writeError(w, r, "inline", http.StatusBadRequest, "inline") // want `"inline", a refusal cause written as "inline", is the value of no constant registrationRefusalCauses names`
 

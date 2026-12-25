@@ -96,6 +96,7 @@ type orderRelay struct {
 	flight                         orderFlight
 	receipts, acks, naks, progress atomic.Int32
 	receiptFails                   atomic.Int32
+	receivers                      int
 }
 
 type orderAcker struct{ relay *orderRelay }
@@ -166,7 +167,14 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		start.PriorDelivered = orderSeq
 	}
 	r.relays.relayStarted(r.run, start)
+	r.registered()
 	return r
+}
+
+func (r *orderRelay) registered() {
+	r.relays.framesMu.Lock()
+	r.relays.receiverSeenLocked(r.run.relay, bus.FirstHandlingEpochPrefix+strconv.Itoa(r.receivers))
+	r.relays.framesMu.Unlock()
 }
 
 func (r *orderRelay) newRun() *relayRun {
@@ -256,11 +264,18 @@ func (r *orderRelay) step(e orderEvent) {
 		m.settleProbeBeforeRewind(ended, r.run)
 	case orderRemoved:
 		m.presenceRemoved(orderStream, orderSeq)
+	case orderSwept:
+		m.presenceSweep(orderStream, orderSeq+1)
 	case orderRelayEnd:
 		m.framesMu.Lock()
 		r.run.returned = true
 		m.framesMu.Unlock()
 		m.endRelayOf(r.run, relayCancelNotOurs)
+	case orderClientReplaced:
+		r.receivers++
+		r.registered()
+	case orderClientReconnected:
+		r.registered()
 	}
 	m.lines.Wait()
 }

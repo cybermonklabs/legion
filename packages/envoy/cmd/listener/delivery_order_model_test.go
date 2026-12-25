@@ -191,6 +191,9 @@ const (
 	orderProbeEnded
 	orderRemoved
 	orderRelayEnd
+	orderClientReplaced
+	orderClientReconnected
+	orderSwept
 )
 
 type orderWithheld int
@@ -244,6 +247,12 @@ func (e orderEvent) String() string {
 		return "a removal"
 	case orderRelayEnd:
 		return "the relay's end"
+	case orderClientReplaced:
+		return "a new client instance registers a new epoch with a new receiver"
+	case orderClientReconnected:
+		return "the client registers a new epoch with the same receiver"
+	case orderSwept:
+		return "a presence sweep whose first sequence passed the message"
 	}
 	return fmt.Sprintf("an event of kind %d", e.kind)
 }
@@ -307,13 +316,12 @@ type orderFrame struct {
 }
 
 type orderTokenRecord struct {
-	state            orderTokenState
-	publish          orderTokenPublish
-	answered         bool
-	entry            int
-	naked            bool
-	copies, withheld int
-	pending          bool
+	state    orderTokenState
+	publish  orderTokenPublish
+	answered bool
+	entry    int
+	naked    bool
+	pending  bool
 }
 
 type orderSend struct {
@@ -418,6 +426,15 @@ func (o *orderOracle) step(e orderEvent) error {
 		o.remove()
 	case orderRelayEnd:
 		return o.end()
+	case orderClientReplaced:
+		o.entry = 0
+	case orderClientReconnected:
+	case orderSwept:
+		if !o.owing() && o.settled {
+			o.drop()
+		} else {
+			o.remove()
+		}
 	default:
 		return errors.New("no event of the alphabet")
 	}
@@ -569,16 +586,20 @@ func (o *orderOracle) published(i int, ok bool) error {
 		return nil
 	}
 	o.frames[c.frame].published = true
-	if !send.unproven {
-		record.copies++
-	}
+	proven := send.unproven && record.publish == orderTokenPublished
 	o.proved(c.token(), record)
+	if !proven {
+		o.sent(send)
+	}
+	return nil
+}
+
+func (o *orderOracle) sent(send *orderSend) {
 	o.sentBefore = true
 	o.counts.sent++
 	if send.again {
 		o.counts.redelivered++
 	}
-	return nil
 }
 
 func (o *orderOracle) proved(token orderToken, record *orderTokenRecord) {
@@ -586,7 +607,6 @@ func (o *orderOracle) proved(token orderToken, record *orderTokenRecord) {
 		return
 	}
 	record.publish = orderTokenPublished
-	record.copies++
 	if record.state == orderTokenForgotten {
 		o.forgotten = append(o.forgotten, token)
 		o.bound()
@@ -609,7 +629,7 @@ func (o *orderOracle) owing() bool {
 		return true
 	}
 	for token, record := range o.tokens {
-		if !token.notice && record.publish == orderTokenPublished && !record.answered && record.withheld < record.copies && record.state != orderTokenDropped {
+		if !token.notice && record.publish == orderTokenPublished && !record.answered && record.state != orderTokenDropped {
 			return true
 		}
 	}
@@ -627,6 +647,13 @@ func (o *orderOracle) answered(e orderEvent) error {
 	}
 	if record.state == orderTokenDropped {
 		return nil
+	}
+	if record.publish == orderTokenInFlight {
+		for i := range o.sends {
+			if send := &o.sends[i]; send.framed && !send.resolved && o.message.copies[i].token() == token {
+				o.sent(send)
+			}
+		}
 	}
 	o.proved(token, record)
 	frame := o.frames[token.frame]
@@ -649,7 +676,6 @@ func (o *orderOracle) answered(e orderEvent) error {
 		o.retire(token, frame, edge)
 	}
 	if edge {
-		record.withheld++
 		o.edgeAnswered(e, record, live)
 	} else {
 		o.clientAnswered(token, record, reply, live)
@@ -706,6 +732,9 @@ func (o *orderOracle) clientAnswered(token orderToken, record *orderTokenRecord,
 			o.completed, o.roleOwed = true, o.message.role
 		}
 		o.settle()
+		if !live && o.acked {
+			o.receiptAfterAck()
+		}
 	case bus.RelayReplyNak:
 		o.nak(record, live)
 		if o.entry != 0 && record.entry == o.entry {
@@ -775,6 +804,21 @@ func (o *orderOracle) acknowledge() {
 	if o.completed {
 		o.drop()
 	}
+}
+
+// receiptAfterAck sends the role receipt a completion through a forgotten token owes once the relay
+// acknowledged the message: no copy of it comes again, so a publish that fails is given up.
+func (o *orderOracle) receiptAfterAck() {
+	if !o.roleOwed {
+		return
+	}
+	o.roleOwed = false
+	if o.receiptFails > 0 {
+		o.receiptFails--
+	} else {
+		o.counts.roleReceipts++
+	}
+	o.drop()
 }
 
 func (o *orderOracle) settleProbe(settles bool) error {
@@ -891,7 +935,7 @@ func (o *orderOracle) settle() {
 }
 
 func (o *orderOracle) remove() {
-	if !o.owing() {
+	if !o.owing() || o.acked {
 		return
 	}
 	o.counts.streamRemoved++

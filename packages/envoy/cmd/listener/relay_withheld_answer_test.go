@@ -17,7 +17,8 @@ import (
 // or other for a reason outside the list; no receipt, completion or nak; and no role receipt to the
 // message's sender (owesReceipt). A nak with Envoy-Relay-Withheld: true alone stays a nak: one nak
 // and no refusal, since only a done carries that mark alone. A done settles the message: the
-// consumer acknowledges it, and no receipt is open or awaited. After a nak the server delivers the
+// consumer acknowledges it, and no receipt is open, but the message stays awaited while the relay
+// holds its token, since an edge answer makes no token seen. After a nak the server delivers the
 // message again, and the copy the relay sends shows that it read the nak.
 func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
@@ -71,7 +72,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			}
 			if row.reply == bus.RelayReplyDone {
 				awaitAcked(t, rig.consumers, row.holder, seq)
-				want[openReceiptsMetric], want[awaitingReceiptMetric] = 0, 0
+				want[openReceiptsMetric], want[awaitingReceiptMetric] = 0, 1
 			} else {
 				requireFrames(t, session.receive(t, 1), item)
 			}

@@ -32,22 +32,38 @@ func uncausedWarnings(t *testing.T, logs *bytes.Buffer) []map[string]any {
 
 // An answer of status 400 or above that the registration route writes before any cause of the
 // request is counted counts once under other, with a WARN that names the route and the status: a
-// bare writeJSONError, and one written before a refusal through the writer, which counts its cause
-// too. A refusal through registrationRefusals.writeError, and a write after its cause's count in the
-// same block, count their cause and not other; a cause outside registrationRefusalCauses counts
-// under other through the writer, once and with no WARN; a 2xx or 3xx answer, a body written with
-// no status, an error answer of another route and one of a path an escaped slash splits
-// differently count nothing.
+// bare writeJSONError, and one written before a refusal through the writer, whose cause then counts
+// nothing. Through the real v1API, so does a bare error of the route on the mux its gate opens, and
+// a refusal its closed gate writes with no refusal writer to count its cause. A refusal through
+// registrationRefusals.writeError, and a write after its cause's count in the same block, count
+// their cause and not other; a cause outside registrationRefusalCauses counts under other through
+// the writer, once and with no WARN; a 2xx or 3xx answer, a body written with no status, an error
+// answer of another route and one of a path an escaped slash splits differently count nothing.
+// Controls: v1API without countUncaused fails both rows through it, and countUncaused moved inside
+// apiAuth fails the gate's.
 func TestAnErrorAnswerOfTheRegistrationRouteWithNoCauseCountsOther(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	refusals := newRegistrationRefusals(met)
+	requests := newListenerRequests(met)
 	var logs bytes.Buffer
 	logger := logging.NewWithWriter("test-machine", &logs)
+	api := func(gate *startingGate) http.Handler {
+		return v1API(listenerAPIAuth{logger: logger, requests: requests, route: gate.route, refusals: refusals}, gate)
+	}
+	bareRoute := newStartingGate("v1", logger)
+	bareRoute.refusals = refusals
+	bareRoutes := http.NewServeMux()
+	bareRoutes.HandleFunc(subscribeRoute, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONError(w, http.StatusTeapot, "bare")
+	})
+	bareRoute.open(bareRoutes)
+	uncountedGate := newStartingGate("v1", logger)
 	for _, row := range []struct {
 		name        string
 		path        string
 		answer      http.HandlerFunc
+		through     http.Handler
 		counted     map[registrationRefusal]int64
 		warnsStatus int
 	}{
@@ -57,7 +73,11 @@ func TestAnErrorAnswerOfTheRegistrationRouteWithNoCauseCountsOther(t *testing.T)
 		{name: "a bare writeJSONError before a refusal through the writer", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusTeapot, "bare")
 			refusals.writeError(w, r, refusedInvalidJSON, http.StatusBadRequest, "invalid json")
-		}, counted: map[registrationRefusal]int64{metrics.Other: 1, refusedInvalidJSON: 1}, warnsStatus: http.StatusTeapot},
+		}, counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
+		{name: "a bare error of the route on the mux v1API's gate opens", path: subscribeRoute, through: api(bareRoute),
+			counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
+		{name: "a refusal v1API's closed gate writes with no refusal writer", path: subscribeRoute, through: api(uncountedGate),
+			counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusServiceUnavailable},
 		{name: "a refusal through writeError", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
 			refusals.writeError(w, r, refusedMethod, http.StatusMethodNotAllowed, "method not allowed")
 		}, counted: map[registrationRefusal]int64{refusedMethod: 1}},
@@ -85,7 +105,11 @@ func TestAnErrorAnswerOfTheRegistrationRouteWithNoCauseCountsOther(t *testing.T)
 		}},
 	} {
 		before, warnedBefore := refusalCounts(t, chainMetrics(met)(t)), len(uncausedWarnings(t, &logs))
-		refusals.countUncaused(logger, row.answer).ServeHTTP(httptest.NewRecorder(), registrationRequest(http.MethodPost, row.path, "{}"))
+		serve := row.through
+		if serve == nil {
+			serve = refusals.countUncaused(logger, row.answer)
+		}
+		serve.ServeHTTP(httptest.NewRecorder(), registrationRequest(http.MethodPost, row.path, "{}"))
 		for cause, count := range refusalCounts(t, chainMetrics(met)(t)) {
 			if grew := count - before[cause]; grew != row.counted[cause] {
 				t.Errorf("%s: %s{cause=%q} grew by %d, want %d", row.name, registrationsRefusedMetric, cause, grew, row.counted[cause])
