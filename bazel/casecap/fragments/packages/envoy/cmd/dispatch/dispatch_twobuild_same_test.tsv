@@ -13,8 +13,6 @@
 ["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120
 ["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120
 ["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120
-["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120
-["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120
 ["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120
