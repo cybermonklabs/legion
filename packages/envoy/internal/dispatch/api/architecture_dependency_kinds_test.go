@@ -515,15 +515,11 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
 	var names []string
-	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
-			continue
+	for key, field := range openAPIObjectFields(reflect.TypeOf(value)) {
+		if !openAPIOmitsEmpty(field.Tag.Get("json")) {
+			names = append(names, key.Field)
 		}
-		names = append(names, name)
 	}
 	return names
 }
@@ -647,7 +643,8 @@ var clientOfMainReads = []struct {
 // with no kind and that header, and the v2 references read from one. Its controls drop a field
 // from an answer, as a server that stopped writing it would answer, and must fail naming where:
 // the queried node's made_by, which the CLI reads, and made_by, then parent_version, of the second
-// of two edges' nodes. The rest holds the answers to the data the test seeds: depends_on is still
+// of two edges' nodes. The controls also compare required JSON fields with the encoder, including
+// promoted required fields and optional omission. The rest holds the answers to the data the test seeds: depends_on is still
 // each component's target ids, sorted; each edge keeps its kind, direction and other end; prose,
 // prose_tree and each excerpt's text_tree stay beside dependencies and dependency_kind; and the
 // read of a component with no kind keeps its depends_on edge with its kind and its affects edges
@@ -726,6 +723,33 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 				problems := mainShapeProblems(dropped, mainShape, "edges")
 				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, row.want) }) {
 					t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, row.want)
+				}
+			})
+		}
+		type promoted struct {
+			Required string `json:"required"`
+			Optional string `json:"optional,omitzero"`
+		}
+		for name, zero := range map[string]any{
+			"an edge": graphEdgeRead{},
+			"a node":  model.GraphNode{},
+			"a struct that embeds a required and an optional field": struct {
+				promoted
+				Direct string `json:"direct"`
+			}{},
+		} {
+			t.Run("the fields always written of "+name, func(t *testing.T) {
+				raw, err := json.Marshal(zero)
+				if err != nil {
+					t.Fatalf("encode the zero value: %v", err)
+				}
+				var encoded map[string]any
+				if err := json.Unmarshal(raw, &encoded); err != nil {
+					t.Fatalf("decode the zero value %s: %v", raw, err)
+				}
+				got := slices.Sorted(slices.Values(alwaysWrittenFields(zero)))
+				if want := slices.Sorted(maps.Keys(encoded)); !slices.Equal(got, want) {
+					t.Errorf("alwaysWrittenFields names %q, and the encoder writes %q for the zero value", got, want)
 				}
 			})
 		}
