@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:build_tags envoyfanoutfault
 # gazelle:build_tags natslive
@@ -85,7 +85,7 @@ go_test(
     ],  # keep
     args = [
         "-test.run",
-        "^TestTheHoldGaugesCountAStandingMark$",
+        anchored(["TestTheHoldGaugesCountAStandingMark"]),
     ],  # keep
     deadline = 300,  # keep
     gotags = ["natslive"],  # keep
