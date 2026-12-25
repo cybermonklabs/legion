@@ -62,6 +62,9 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
+	if _, err := database.Pool.Exec(ctx, `alter table events add column if not exists message_id_value uuid`); err != nil {
+		t.Fatalf("add events.message_id_value, which today's event broker writes and a later migration adds, through %d: %v", stop, err)
+	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname
 		from pg_trigger t
