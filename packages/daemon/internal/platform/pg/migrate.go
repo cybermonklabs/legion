@@ -119,8 +119,8 @@ func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *
 }
 
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
-	schema, exists, err := schemaVersionSchema(ctx, tx)
-	if err != nil || !exists {
+	schema, table, exists, err := schemaVersionSchema(ctx, tx)
+	if err != nil || !exists || !table {
 		return err
 	}
 	var dataType string
@@ -153,13 +153,13 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 	return recorded, nil
 }
 
-// SchemaVersionExists answers whether a table named schema_version is in a schema of the search
-// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_tables, which a
+// SchemaVersionExists answers whether a relation named schema_version is in a schema of the search
+// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_class, which a
 // statement at read committed reads afresh, so under the migration lock it sees a schema_version
 // that another process committed while this one waited; to_regclass can answer from this backend's
 // catalog cache, which waiting on an advisory lock does not refresh.
 func SchemaVersionExists(ctx context.Context, q rowQuerier) (bool, error) {
-	_, exists, err := schemaVersionSchema(ctx, q)
+	_, _, exists, err := schemaVersionSchema(ctx, q)
 	return exists, err
 }
 
@@ -167,16 +167,16 @@ type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func schemaVersionSchema(ctx context.Context, q rowQuerier) (string, bool, error) {
-	var schema string
-	err := q.QueryRow(ctx, `select schemaname::text from pg_catalog.pg_tables
-		where tablename = 'schema_version' and schemaname = any (current_schemas(true))
-		order by array_position(current_schemas(true), schemaname) limit 1`).Scan(&schema)
+func schemaVersionSchema(ctx context.Context, q rowQuerier) (schema string, table, exists bool, err error) {
+	err = q.QueryRow(ctx, `select n.nspname::text, c.relkind in ('r', 'p') from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relname = 'schema_version' and n.nspname = any (current_schemas(true))
+		order by array_position(current_schemas(true), n.nspname) limit 1`).Scan(&schema, &table)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("look for schema_version: %w", err)
+		return "", false, false, fmt.Errorf("look for schema_version: %w", err)
 	}
-	return schema, true, nil
+	return schema, table, true, nil
 }

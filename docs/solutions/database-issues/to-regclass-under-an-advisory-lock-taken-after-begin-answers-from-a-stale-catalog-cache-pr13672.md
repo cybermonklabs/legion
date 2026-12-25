@@ -32,11 +32,14 @@ related_issues:
   (here the runner's own read-only start-up read, before the winner committed) cached "no such
   table". The transaction then began, waited on the advisory lock while the winner committed, and
   `to_regclass` answered from that cached entry.
-- Decide existence with a fresh catalog read: `pg_catalog.pg_tables` (or `pg_class` joined to
-  `pg_namespace`). For an unqualified name, read over `schemaname = any (current_schemas(true))`,
-  ordered by `array_position(current_schemas(true), schemaname)`, which is where the name
-  resolves. Let one helper name that schema for every reader that needs it, so an existence check
-  and a column-type read cannot disagree about the search path.
+- Decide existence with a fresh catalog read: `pg_catalog.pg_class` joined to `pg_namespace`,
+  with no filter on the relation's kind. For an unqualified name, read over
+  `nspname = any (current_schemas(true))`, ordered by `array_position(current_schemas(true),
+  nspname)`, which is where the name resolves. An unqualified name resolves to the first relation of
+  any kind, a view included, so `pg_tables`, which lists only tables, can name a different
+  relation than the one reads and inserts reach. Let one helper name that relation, and its kind,
+  for every reader that needs it, so an existence check and a column-type read cannot disagree
+  about the search path, and change the relation only when it is a table.
 - Two designs do not have the cache failure:
   - Take the lock before BEGIN. Dispatch's runner polls a session advisory lock with
     `pg_try_advisory_lock` in autocommit statements, then begins. Its transaction starts after the
@@ -85,16 +88,16 @@ The files below are in the PostgreSQL repository, not this one.
   `LockDatabaseObject` then accepts invalidation messages
   ([lmgr.c:1022](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/lmgr/lmgr.c#L1022)).
   This is why the second `create table` sees the table that `to_regclass` missed.
-- A statement that reads `pg_tables` or `pg_class` scans the catalog with its own snapshot, so in
-  READ COMMITTED it sees every table committed before it started.
+- A statement that reads `pg_class` scans the catalog with its own snapshot, so in READ COMMITTED
+  it sees every relation committed before it started.
 
 ## Evidence
 
 - The daemon's migration runner (`Pool.Migrate`, `packages/daemon/internal/platform/pg/migrate.go`)
   on main a4651cf727f2: 6 rounds of 4 processes on `migrations.All()[:3]` gave 18 errors, 3 in
   each round, all `relation "schema_version" already exists (SQLSTATE 42P07)`
-  (`TestConcurrentMigratesOfAnEmptyDatabaseApplyEachMigrationOnce`). With the check reading
-  `pg_tables`, it gave 0. sjawhar/legion#13672 fixes this.
+  (`TestConcurrentMigratesOfAnEmptyDatabaseApplyEachMigrationOnce`). With the check reading the
+  catalog, it gave 0. sjawhar/legion#13672 fixes this.
 - Control for the mechanism: main's runner with its start-up read removed (`recorded = nil` in
   place of `recordedVersions`) passes the same test with 0 errors. The stale entry therefore comes
   from that earlier read on the same backend.
@@ -107,3 +110,8 @@ The files below are in the PostgreSQL repository, not this one.
   search path, the first migration with a timestamped version did not widen the column, and the
   insert of its version failed with `integer out of range (SQLSTATE 22003)`
   (`TestConcurrentMigratesFindSchemaVersionThroughTheSearchPath`).
+- A fault in an earlier version of that fix: the lookup read `pg_tables`. With a view named
+  `schema_version` over a bigint ledger ahead of an integer `public.schema_version` table, reads
+  and inserts went through the view while the lookup named `public`, and the widening altered the
+  unrelated table to bigint. Reading `pg_class` with no kind filter names the view; the widening
+  then leaves it alone (`TestAViewNamedSchemaVersionAheadOfATableTakesTheVersions`).

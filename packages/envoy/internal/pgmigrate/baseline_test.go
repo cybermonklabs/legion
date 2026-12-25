@@ -409,9 +409,16 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	newest := set[len(set)-1]
-	recorded, err := RecordBaseline(ctx, conn, table, set, newest)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := RecordBaseline(ctx, tx, table, set, newest)
 	if err != nil {
 		t.Fatalf("RecordBaseline: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	rows, err := ReadRecorded(ctx, conn, table)
 	if err != nil {
@@ -479,7 +486,18 @@ func TestALedgerInsertThatRecordsNoRowIsRefused(t *testing.T) {
 	if _, err := conn.Exec(ctx, "delete from "+table); err != nil {
 		t.Fatal(err)
 	}
-	if recorded, err := RecordBaseline(ctx, conn, table, set, set[len(set)-1]); err == nil {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := RecordBaseline(ctx, tx, table, set, set[len(set)-1]); err == nil {
 		t.Errorf("RecordBaseline, whose covered version 2 the trigger turns into no row, answered %v and no error", recorded)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table).Scan(&left); err != nil || left != 0 {
+		t.Errorf("after the caller rolled back, %s holds %d rows (%v), want none of the baseline's", table, left, err)
 	}
 }

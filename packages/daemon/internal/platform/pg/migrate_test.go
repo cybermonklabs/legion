@@ -87,6 +87,52 @@ func TestConcurrentMigratesFindSchemaVersionThroughTheSearchPath(t *testing.T) {
 	}
 }
 
+// A view named schema_version in a schema ahead of a schema_version table is where the migrator reads
+// and records versions, as an unqualified name resolves: a timestamped migration records its
+// version through the view and leaves the later table as it was.
+func TestAViewNamedSchemaVersionAheadOfATableTakesTheVersions(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_pg_migrate")
+	setup := migratorPool(t, dsn, "", "read committed")
+	for _, statement := range []string{
+		"create table public.schema_version (version integer primary key)",
+		"create schema ahead",
+		"create table ahead.ledger (version bigint primary key)",
+		"create view ahead.schema_version as select version from ahead.ledger",
+	} {
+		if _, err := setup.ExecText(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	set := []migrations.Migration{{
+		Version: 29991231235959,
+		Name:    "29991231235959_through_the_view.up.sql",
+		SQL:     "create table through_the_view (id integer)",
+	}}
+	if n, err := migratorPool(t, dsn, "ahead, public", "read committed").Migrate(ctx, set); err != nil || n != 1 {
+		t.Fatalf("migrate through the view: applied %d, %v; want 1 and no error", n, err)
+	}
+	rows, err := setup.QueryText(ctx, "select version from ahead.ledger order by version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil || !slices.Equal(ledger, []int{29991231235959}) {
+		t.Errorf("the view's table records %v (%v), want the migration's version", ledger, err)
+	}
+	var later string
+	var held int
+	if err := setup.QueryRowText(ctx, `select data_type, (select count(*) from public.schema_version)
+		from information_schema.columns
+		where table_schema = 'public' and table_name = 'schema_version' and column_name = 'version'`).Scan(&later, &held); err != nil {
+		t.Fatal(err)
+	}
+	if later != "integer" || held != 0 {
+		t.Errorf("the later table public.schema_version holds %d rows and its version column is %s; want it left empty and integer", held, later)
+	}
+}
+
 func firstMigrations(t *testing.T) []migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()
