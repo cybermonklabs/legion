@@ -1,9 +1,16 @@
 package delivery
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -100,4 +107,91 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 	}
 	requireVerdicts(t, "after a retarget back to main GitHub answers UNKNOWN", windowVerdicts(t, ctx, r.pool),
 		map[string]string{"head-60b": windowFree(60), "head-61": "failure Held by #60"})
+}
+
+// A former holder's late mergeability answer for a head and base leaves the answer its successor's
+// mergeability repair read later for the same head and base, whether the former's pull request read
+// or its own mergeability repair answered late.
+func TestALateMergeabilityReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, repair := range []bool{false, true} {
+		name := "the pull request read"
+		if repair {
+			name = "the mergeability repair"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the first pass: %v", err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			answer := sync.OnceFunc(func() { close(release) })
+			var held atomic.Bool
+			stall := func() {
+				if held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			former := r.Pass
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.direct[7]["mergeable"] = "CONFLICTING"
+			if repair {
+				former = r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute).Refresh
+				fake.beforeDirect = stall
+			} else {
+				fake.pulls[0]["mergeable"] = "MERGEABLE"
+				fake.pulls[0]["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+				fake.beforeReviews = stall
+			}
+			fake.mu.Unlock()
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- former(ctx)
+			}()
+			defer func() {
+				cancel()
+				answer()
+				if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel the former holder's read: %v", err)
+				}
+			}()
+			testwait.Receive(t, "the former holder's read of #7", entered)
+
+			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger).WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := successor.Refresh(ctx); err != nil {
+				t.Fatalf("the successor's refresh: %v", err)
+			}
+			mergeability := func() string {
+				t.Helper()
+				var conflicting, conflictingBase, mergeable *string
+				if err := r.pool.QueryRow(ctx, `select conflicting_head, conflicting_base_ref, mergeable_head from pull_request_window_facts
+					where repo = 'acme/widgets' and number = 7`).Scan(&conflicting, &conflictingBase, &mergeable); err != nil {
+					t.Fatalf("read #7's mergeability: %v", err)
+				}
+				return fmt.Sprintf("conflicting %v on %v, mergeable %v", windowValue(conflicting), windowValue(conflictingBase), windowValue(mergeable))
+			}
+			const want = "conflicting head-7 on main, mergeable none"
+			if got := mergeability(); got != want {
+				t.Fatalf("control: the successor's mergeability repair recorded %s, want %s", got, want)
+			}
+
+			fake.mu.Lock()
+			fake.direct[7]["mergeable"] = "MERGEABLE"
+			fake.mu.Unlock()
+			answer()
+			if err := testwait.Receive(t, "the former holder's read", done); err != nil {
+				t.Fatalf("the former holder's read: %v", err)
+			}
+			if got := mergeability(); got != want {
+				t.Fatalf("after the former holder's late MERGEABLE: %s, want its successor's %s", got, want)
+			}
+		})
+	}
 }

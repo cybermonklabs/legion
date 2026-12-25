@@ -274,9 +274,9 @@ func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, 
 		update pull_request_window_facts
 		set `+unreadSet("$2", "$3", "$5")+`,
 			queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
-		where repo = $1 and (queued or queue_request is not null) and updated_at < $6
+		where repo = $1 and (queued or queue_request is not null)
 		returning number`,
-		repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue), started)
+		repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
 	if err != nil {
 		return err
 	}

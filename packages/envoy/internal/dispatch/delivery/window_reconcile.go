@@ -1266,9 +1266,9 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		}
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, started, err.Error(), numbers[start:]...))...)
+				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start:]...))...)
 			}
-			failed = append(failed, err, r.markReviewsUnread(ctx, repo, cost, started, err.Error(), batch...))
+			failed = append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), batch...))
 			continue
 		}
 		for i, number := range batch {
@@ -1282,7 +1282,7 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 				cause := cmp.Or(data.Repository.refusals[alias], "GitHub answered no pull request")
 				marked, err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
 				if err != nil {
-					return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, started, windowReadStopped(number, err), numbers[start+i:]...))...)
+					return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), numbers[start+i:]...))...)
 				}
 				if marked {
 					cost.leftUnread(repo.full, number, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
@@ -1291,12 +1291,12 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			}
 			if pull.Number != number {
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
-				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, started, err.Error(), numbers[start+i:]...))...)
+				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start+i:]...))...)
 			}
 			if _, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
 				failed = append(failed, err)
 				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-					return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, started, windowReadStopped(number, err), rest...))...)
+					return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), rest...))...)
 				}
 			}
 		}
@@ -1308,7 +1308,7 @@ func windowReadStopped(number int, err error) string {
 	return fmt.Sprintf("the read stopped at #%d: %v", number, err)
 }
 
-func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, numbers ...int) error {
+func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, cause string, numbers ...int) error {
 	if len(numbers) == 0 {
 		return nil
 	}
@@ -1318,12 +1318,11 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts f set `+unreadSet("$3", "$4", "$5")+`
-		where f.repo = $1 and f.number = any($2::integer[])
-			and (f.updated_at < $8 or exists (select from pull_request_reviews r where r.repo = f.repo and r.number = f.number and `+unconfirmedReview+`))
-			and (not (f.unread && $3::text[]) or f.unread_causes->>$6 is distinct from $7)`,
+		update pull_request_window_facts set `+unreadSet("$3", "$4", "$5")+`
+		where repo = $1 and number = any($2::integer[])
+			and (not (unread && $3::text[]) or unread_causes->>$6 is distinct from $7)`,
 		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames(), windowCauses(cause, mergewindow.UnreadReviews),
-		mergewindow.UnreadReviews, windowStoredCause(cause), started)
+		mergewindow.UnreadReviews, windowStoredCause(cause))
 	return err
 }
 
@@ -1377,18 +1376,14 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 	}
-	wrote, written, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
-	factsAt := started
-	if wrote {
-		factsAt = written
-	}
+	wrote, factsAt, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
 	if open && wrote {
 		for fact, cause := range p.Causes {
 			cost.leftUnread(repo.full, p.Number, cause, fact)
 		}
 	}
 	if failed != nil {
-		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, cost, started, p.Causes[mergewindow.UnreadReviews], p.Number)}
+		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, cost, p.Causes[mergewindow.UnreadReviews], p.Number)}
 		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil && ctx.Err() == nil {
 			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, factsAt, cost))
 		}
@@ -1396,7 +1391,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	}
 	if err != nil {
 		if open {
-			err = errors.Join(err, r.markReviewsUnread(ctx, repo, cost, started, err.Error(), p.Number))
+			err = errors.Join(err, r.markReviewsUnread(ctx, repo, cost, err.Error(), p.Number))
 		}
 		return wrote, err
 	}
@@ -1428,7 +1423,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	return data.Repository.Pull, nil
 }
 
-func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, written time.Time, err error) {
+func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, factsAt time.Time, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, time.Time{}, err
@@ -1459,7 +1454,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 				return false, time.Time{}, err
 			}
 		}
-		return false, time.Time{}, tx.Commit(ctx)
+		return false, started, tx.Commit(ctx)
 	}
 	reviewsRead := !open || !p.ReviewsUnread
 	if reviewsRead {
@@ -1560,7 +1555,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		from stamp where repo = $1 and number = $2
 		returning stamp.written_at`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()).Scan(&written); err != nil {
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()).Scan(&factsAt); err != nil {
 		return false, time.Time{}, err
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
@@ -1571,7 +1566,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			return false, time.Time{}, err
 		}
 	}
-	return true, written, tx.Commit(ctx)
+	return true, factsAt, tx.Commit(ctx)
 }
 
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, factsAt time.Time, cost *windowPassCost) error {

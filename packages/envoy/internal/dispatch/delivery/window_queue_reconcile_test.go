@@ -219,85 +219,67 @@ func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *test
 	}
 }
 
-// A former holder's read of a pull request's reviews that fails after its successor's refresh
-// confirmed them leaves them read, whether a later page of the reviews or the direct read failed:
-// the failed read's mark does not pass a facts row written after that read began.
-func TestAFailedReviewReadOfAHolderThatLostItsLeaseLeavesItsSuccessorsReviewsRead(t *testing.T) {
+// A refused queue read that a pull request event without a queue move landed during still marks
+// the queued head's place unread: the event's write of the facts row says nothing of the queue.
+func TestARefusedQueueReadAcrossALabelEventLeavesTheQueuedHeadUnread(t *testing.T) {
 	t.Parallel()
-	for _, page := range []bool{true, false} {
-		name := "a later page of the reviews"
-		if !page {
-			name = "the direct read"
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.queue = []any{queueEntryOf(7, "group-7")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !facts.Queued || slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("control: #7 after the first pass is queued %t, unread %q; want it queued and its place read", facts.Queued, facts.Unread)
+	}
+	fake.mu.Lock()
+	fake.queueRefused = true
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
-			if err := r.Pass(ctx); err != nil {
-				t.Fatalf("the first pass: %v", err)
-			}
-			entered, release := make(chan struct{}), make(chan struct{})
-			answer := sync.OnceFunc(func() { close(release) })
-			var held atomic.Bool
-			stall := func() {
-				if held.CompareAndSwap(false, true) {
-					close(entered)
-					<-release
-				}
-			}
-			former := r.Refresh
-			fake.mu.Lock()
-			fake.direct[7] = windowTestPull(7, "main")
-			if page {
-				former = r.Pass
-				fake.pulls[0]["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
-				fake.beforeReviews = stall
-			} else {
-				fake.beforeDirect = stall
-			}
-			fake.mu.Unlock()
-			if !page {
-				recordWindowApproval(t, r, "alice", 7, 70)
-			}
-			done := make(chan error, 1)
-			go func() {
-				defer close(done)
-				done <- former(ctx)
-			}()
-			defer func() {
-				cancel()
-				answer()
-				<-done
-			}()
-			testwait.Receive(t, "the former holder's read of #7's reviews", entered)
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose queue read GitHub refused answered no failure")
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("#7 after the refused queue read is queued %t, unread %q; want its queue place unread", facts.Queued, facts.Unread)
+	}
+}
 
-			if page {
-				recordWindowApproval(t, r, "alice", 7, 70)
-			}
-			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
-			successor.clock = clocktest.New(windowTestStart)
-			if err := successor.Refresh(ctx); err != nil {
-				t.Fatalf("the successor's refresh: %v", err)
-			}
-			read := func() string {
-				t.Helper()
-				return fmt.Sprintf("reviews unread %t, reviews %q", slices.Contains(windowFactsOf(t, r, 7).Facts.Unread, mergewindow.UnreadReviews), windowReviewLines(t, r))
-			}
-			const want = `reviews unread false, reviews ["#7 alice APPROVED"]`
-			if got := read(); got != want {
-				t.Fatalf("control: the successor's refresh left %s, want %s", got, want)
-			}
-
-			fake.mu.Lock()
-			fake.reviewsRefused, fake.directRefused = true, true
-			fake.mu.Unlock()
-			answer()
-			testwait.Receive(t, "the former holder's failed read", done)
-			if got := read(); got != want {
-				t.Fatalf("after the former holder's late failed read: %s, want its successor's %s", got, want)
-			}
-		})
+// A failed later page of a pull request's reviews, read while a pull request event without a review
+// landed, still marks the reviews unread, though every approval the pull request holds is confirmed.
+func TestAFailedReviewPageAcrossALabelEventLeavesTheReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	var unconfirmed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews r where r.repo = 'acme/widgets' and r.number = 7 and `+unconfirmedReview).Scan(&unconfirmed); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowReviewLines(t, r); !slices.Equal(got, []string{"#7 alice APPROVED"}) || unconfirmed != 0 {
+		t.Fatalf("control: #7's reviews after the first pass = %q with %d unconfirmed, want alice's approval alone, confirmed", got, unconfirmed)
+	}
+	fake.mu.Lock()
+	fake.pulls[0]["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+	fake.reviewsRefused = true
+	fake.beforeReviews = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose second page of #7's reviews GitHub refused answered no failure")
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !slices.Contains(facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after the refused second page of its reviews is unread %q, want its reviews unread", facts.Unread)
 	}
 }
 
@@ -333,7 +315,9 @@ func TestALateHeadRowReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsStateMark(t 
 	defer func() {
 		cancel()
 		answer()
-		<-done
+		if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel the former holder's pass: %v", err)
+		}
 	}()
 	testwait.Receive(t, "the former holder's read of #7's head row", entered)
 
