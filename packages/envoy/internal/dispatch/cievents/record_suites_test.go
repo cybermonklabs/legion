@@ -375,6 +375,45 @@ func TestACompletionInTheSecondTheReRunStartedIsOrderedByTheLane(t *testing.T) {
 	}
 }
 
+func TestAnAttemptOneSuiteRepairCannotCompleteAttemptTwo(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"answer-before-attempt-two", "answer-after-attempt-two"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			pool, _ := testPool(t)
+			var seq sequence
+			sha := strings.Repeat("6", 40)
+			applyEach(t, pool, newTestAttempt(9051, 1, 8051, sha, stamp(10)).delivery(t, seq.take()))
+			fold := func(attempt, updated int) {
+				t.Helper()
+				answer := newTestSuite(8051, sha, 1, stamp(updated)).answer(t, "2", stamp(250), seq.take())
+				answer.Repair.Attempt = attempt
+				applyEach(t, pool, answer)
+			}
+			if order == "answer-before-attempt-two" {
+				fold(1, 200)
+				if suite := mustSuite(t, readHead(t, pool, testRepo, sha), 8051); !suite.Current {
+					t.Fatalf("the suite answer did not complete attempt one: %+v", suite)
+				}
+			}
+			second := newTestAttempt(9051, 2, 8051, sha, stamp(100))
+			applyEach(t, pool, second.delivery(t, seq.take()))
+			if order == "answer-after-attempt-two" {
+				fold(1, 200)
+			}
+			for _, suite := range readHead(t, pool, testRepo, sha).Suites {
+				if suite.ID == 8051 && suite.Current {
+					t.Errorf("the attempt-one answer made attempt two current: %+v", suite)
+				}
+			}
+			fold(2, 210)
+			if suite := mustSuite(t, readHead(t, pool, testRepo, sha), 8051); !suite.Current || suite.CompletedAttempt != 2 {
+				t.Errorf("the attempt-two answer did not complete attempt two: %+v", suite)
+			}
+		})
+	}
+}
+
 // A null run start is ordered by the lane (V7-5 (b)): attempt 1's completion (count 45) stored, then
 // attempt 2 with no run_started_at, 45 of its 46 jobs placed and completed: the suite reads as
 // running, never whole against 45; attempt 2's completion (count 46) stored after: short until the

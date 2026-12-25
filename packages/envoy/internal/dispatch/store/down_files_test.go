@@ -18,6 +18,83 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+func TestSuiteRepairMigrationRequiresASuspendedLaneAndDrainedReads(t *testing.T) {
+	const version = 20261225044021
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if index < 0 {
+		t.Fatalf("missing suite repair migration %d", version)
+	}
+	migration := migrations[index]
+	applyControl := func(t *testing.T, db *Store, generation int, op string, serving bool) {
+		t.Helper()
+		id := fmt.Sprintf("roll-suite-repair-%d", generation)
+		_, err := db.Pool.Exec(t.Context(), `insert into ci_lane_controls
+			(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+			values ($1, $2, $3, $3, clock_timestamp(), 1, $1, $3, '{}', $4, clock_timestamp())`,
+			generation, op, id, serving)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	down := func(t *testing.T, db *Store) error {
+		return pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), migration.Down)
+			return err
+		})
+	}
+	t.Run("upgrade needs a suspension", func(t *testing.T) {
+		db := openMigratedTestStore(t, version-1)
+		applyControl(t, db, 1, "activate", true)
+		if err := db.applyMigration(t.Context(), migrations, migration); err == nil || !strings.Contains(err.Error(), "suspend the CI lane") {
+			t.Fatalf("upgrading while stored CI is serving returned %v, want refusal until the lane is suspended", err)
+		}
+		if _, err := db.Pool.Exec(t.Context(), `update ci_lane_controls set serving = false where generation = 1`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.applyMigration(t.Context(), migrations, migration); err == nil || !strings.Contains(err.Error(), "suspend the CI lane") {
+			t.Fatalf("upgrading with a reusable activation returned %v, want refusal until the lane is suspended", err)
+		}
+		applyControl(t, db, 2, "suspend", false)
+		if err := db.applyMigration(t.Context(), migrations, migration); err != nil {
+			t.Fatalf("upgrade with a suspended CI lane: %v", err)
+		}
+	})
+	t.Run("rollback needs a suspension", func(t *testing.T) {
+		db := openMigratedTestStore(t, version)
+		applyControl(t, db, 1, "activate", true)
+		if err := down(t, db); err == nil || !strings.Contains(err.Error(), "suspend the CI lane") {
+			t.Fatalf("rolling back while stored CI is serving returned %v, want refusal until the lane is suspended", err)
+		}
+		applyControl(t, db, 2, "suspend", false)
+		if err := down(t, db); err != nil {
+			t.Fatalf("rollback with a suspended and drained CI lane: %v", err)
+		}
+	})
+	t.Run("rollback needs the pending read to drain", func(t *testing.T) {
+		db := openMigratedTestStore(t, version)
+		applyControl(t, db, 1, "activate", false)
+		applyControl(t, db, 2, "suspend", false)
+		const held = "fixture-held-suite-copy"
+		if _, err := db.Pool.Exec(t.Context(), `insert into ci_event_held (delivery_id, effect)
+			values ($1, 'ci_read_check_suite')`, held); err != nil {
+			t.Fatal(err)
+		}
+		if err := down(t, db); err == nil || !strings.Contains(err.Error(), "drain the pending targeted check suite reads") {
+			t.Fatalf("rolling back while a targeted read is held returned %v, want refusal until the read drains", err)
+		}
+		if _, err := db.Pool.Exec(t.Context(), `delete from ci_event_held where delivery_id = $1`, held); err != nil {
+			t.Fatal(err)
+		}
+		if err := down(t, db); err != nil {
+			t.Fatalf("rollback after the targeted read drained: %v", err)
+		}
+	})
+}
+
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {

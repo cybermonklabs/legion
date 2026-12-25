@@ -116,10 +116,11 @@ type bootReadsGitHub struct {
 	nextRun       int64
 }
 
-func newBootReadsGitHub(t *testing.T) *bootReadsGitHub {
+func newBootReadsGitHub(t *testing.T, record func(*http.Request)) *bootReadsGitHub {
+	t.Helper()
 	g := &bootReadsGitHub{t: t, held: make(chan bootReadsAnswer, 1), answers: map[string]bootReadsAnswer{}, created: map[int64]map[string]any{},
 		nextRun: 990_000_001}
-	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: g.serve})
+	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: g.serve, Record: record})
 	return g
 }
 

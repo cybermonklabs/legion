@@ -161,16 +161,42 @@ Gather the record this way:
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
 
+## Rolling the targeted check suite repair
+
+Older listeners can fold a targeted Actions answer without checking its attempt or whether the pull request holds the suite.
+An older Dispatch intake can acknowledge a check-run or workflow copy without doing the targeted read.
+Keep the lane suspended and use legacy serving while the images move.
+
+1. Run `envoy-dispatch ci-lane legacy` and check `envoy-dispatch ci-lane status`.
+   If the lane is active, run `ci-lane suspend --generation <N> --id <id>` and wait for it to exit 0.
+   The suite-repair migration requires a suspended or uninitialized lane, so an older activation cannot be used to select stored serving during the roll.
+2. Before starting an older image, wait for `select count(*) from ci_event_held where effect = 'ci_read_check_suite'` to return zero.
+   Then use the deployment's NATS context to check that both repair consumers have zero messages awaiting delivery or acknowledgement.
+
+   ```sh
+   for consumer in dispatch-ci-notifications listener-ci-repairs; do
+     nats consumer info --json ENVOY_NOTIFICATIONS "$consumer" |
+       jq -e --arg consumer "$consumer" '
+         .name == $consumer and .stream_name == "ENVOY_NOTIFICATIONS" and
+         .num_pending == 0 and .num_ack_pending == 0
+       ' || exit 1
+   done
+   ```
+
+   The down migration also requires a suspended or uninitialized lane and no pending targeted reads.
+3. Once all Dispatch replicas and listener repair consumers run compatible builds, follow [Recovery](#recovery) to activate, backfill, and select stored serving again.
+
 ## A planned shutdown of the copies
 
-Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
+Follow these steps before turning the copies off or starting an older listener:
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
 
-2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+2. Run `ci-lane suspend --generation <N> --id <id>` with the next control generation, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
+3. Wait for held suite reads and both JetStream repair consumers to drain as described in step 2 of [Rolling the targeted check suite repair](#rolling-the-targeted-check-suite-repair).
+   Then turn the copies off or start the older listener.
 
 ## Recovery
 

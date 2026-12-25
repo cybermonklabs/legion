@@ -151,6 +151,7 @@ type Suite struct {
 	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
 	LatestRuns       int    `json:"latest_runs,omitempty"`
 	CompletedAttempt int    `json:"completed_attempt,omitempty"`
+	RepairAttempt    int    `json:"repair_attempt,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
@@ -1907,6 +1908,14 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
+	if observation.RunAttempt > 0 {
+		if !contracts.GithubSuiteCanHold(observation.AppID) {
+			return s.applyNonActionsSuiteApp(st, observation)
+		}
+		if !holdsActionsSuite(*st, observation.SuiteID) {
+			return false
+		}
+	}
 	if st.Suites == nil {
 		st.Suites = map[string]Suite{}
 	}
@@ -1922,7 +1931,9 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
 	}
-	attemptOfSuite(st, &next)
+	if !attemptOfSuite(st, &next, observation.RunAttempt) {
+		return false
+	}
 	if current, ok := st.Suites[observation.SuiteID]; ok {
 		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
 			return false
@@ -1933,6 +1944,7 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		}
 		relisted := current
 		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
+		relisted.RepairAttempt = next.RepairAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
 			return true
@@ -2343,7 +2355,8 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.AppID, b.AppID),
 		boolOrder(a.NoPullRequest, b.NoPullRequest),
 		cmp.Compare(a.LatestRuns, b.LatestRuns),
-		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt),
+		cmp.Compare(a.RepairAttempt, b.RepairAttempt))
 }
 
 func statusOrder(a, b Status) int {
