@@ -120,7 +120,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
 		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
 		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
-		"usage: envoy-infra fanout marks check-read <project>/<location>/<cluster>/<namespace>/<deployment>\n",
+		"usage: envoy-infra fanout marks check-read --owner-serves-label <key> <project>/<location>/<cluster>/<namespace>/<deployment>\n",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())

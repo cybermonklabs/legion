@@ -6,12 +6,16 @@
 It reaches one owner's Deployment by the path the turn-on read takes, before an owner-serves file names that owner, so an operator learns that the credential reaches that owner, and is refused another Deployment beside it, before the read depends on it.
 
 ```sh
-envoy-infra fanout marks check-read <project>/<location>/<cluster>/<namespace>/<deployment>
+envoy-infra fanout marks check-read --owner-serves-label <key> <project>/<location>/<cluster>/<namespace>/<deployment>
 ```
 
-The one argument is the target: the GKE cluster's project, location and name, then the namespace and name of the owner's Deployment, joined by `/`.
+`--owner-serves-label` names the key of the Deployment's label that lists the owner-serves rules, such as `example.com/owner-serves`.
+It is required and has no default.
+The key is a Kubernetes label key: an optional prefix, a DNS subdomain of at most 253 characters, and `/`, then a name of 1 to 63 characters that starts and ends with a letter or digit and holds only those, `-`, `_` and `.` between.
+
+The one argument after the flag is the target: the GKE cluster's project, location and name, then the namespace and name of the owner's Deployment, joined by `/`.
 A target that does not split into exactly five parts, none of them empty, is malformed.
-Any other number of arguments is a usage error, which prints the usage on stderr, nothing on stdout, and exits 2.
+No `--owner-serves-label`, a key that is not a label key, or any other number of arguments is a usage error, which prints the usage on stderr, nothing on stdout, and exits 2.
 `--help` prints the usage and exits 0.
 
 ## The steps
@@ -22,7 +26,7 @@ The command runs four steps, in this order:
 | --- | --- | --- |
 | `get_cluster` | GKE's `projects.locations.clusters.get` of `projects/<project>/locations/<location>/clusters/<cluster>`. | 200 with an `endpoint` and a `masterAuth.clusterCaCertificate` that holds a PEM certificate. |
 | `get_deployment` | `GET https://<endpoint>/apis/apps/v1/namespaces/<namespace>/deployments/<deployment>`, trusting that CA alone. | 200. |
-| `label` | Reads the label `dev.theorem.envoy.owner-serves` of the Deployment `get_deployment` read, split on `.`, and makes no request. | The label holds all three of `restore-last-intent`, `lane-reader` and `owner-lane`. |
+| `label` | Reads the label under the `--owner-serves-label` key of the Deployment `get_deployment` read, split on `.`, and makes no request. | The label holds all three of `restore-last-intent`, `lane-reader` and `owner-lane`. |
 | `other_refused` | `GET` of the Deployment `envoy-turn-on-check-absent` in the same namespace. | 403 with a Kubernetes `Status` of reason `Forbidden` that names `envoy-turn-on-check-absent`, in `details.name`, or in its message where `details` names nothing. |
 
 `get_cluster` takes the cluster's `endpoint`, never the DNS-based endpoint in `controlPlaneEndpointsConfig.dnsEndpointConfig`, and the command never uses the in-cluster configuration of the pod it runs in.
@@ -142,7 +146,12 @@ The cases without a vector check the report's fields:
 
 - A Deployment whose label names two of the three rules, and one with no such label, fails `label` with no `http_status`, while the other three steps pass, and exits 1.
 
+- A Deployment that holds the three rules under another key than the one passed fails `label` the same way, among such keys a name of 63 characters with no prefix and with a prefix of 253 characters.
+  One that holds them under `example.org/owner-serves` and under no other key, in its labels and its `managedFields`, run with that key, passes every step and exits 0.
+
 - Three more malformed targets, and a credential that gives no access token, exit 2 with no request.
+
+- No `--owner-serves-label`, the flag with no value, a key that is not a label key (empty, an empty prefix or name, an upper-case prefix, two `/`, a name that starts with `-`, a name of 64 characters, a prefix of 254 characters), no target, two targets, and the target before the flag each exit 2 with nothing on stdout, the usage on stderr and no request.
 
 `TestCheckReadDoneRefusesARunStepAfterAFailedOne` checks the two constructors the report is built through.
 `checkReadDone` derives each step's `ok` from its outcome and its rule, gives `label` and a skipped step no `http_status`, computes the top-level `ok`, and refuses a step that ran after its prerequisite failed and a step skipped after its prerequisite passed.
