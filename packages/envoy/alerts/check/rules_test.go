@@ -43,6 +43,8 @@ const (
 
 var targetLabels = []string{"pod", "instance"}
 
+var labelsTheScrapeAdds = []string{"project_id", "location", "cluster", "namespace", "job", "instance", "pod"}
+
 const prometheusModule = "github.com/prometheus/prometheus"
 
 var promql = parser.NewParser(parser.Options{})
@@ -150,7 +152,7 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *servedBy) []string {
 	var problems []string
 	for _, m := range vs.LabelMatchers {
-		if m.Name == labels.MetricName {
+		if m.Name == labels.MetricName || slices.Contains(labelsTheScrapeAdds, m.Name) {
 			continue
 		}
 		values := []string{m.Value}
@@ -173,10 +175,14 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 // equality, is one the listener or the probe serves, each value a label matcher of it selects or
 // excludes is that label's value on a sample the program's list holds for the series, from its
 // scrape, where a sample without the label reads "", and each rule's thresholds are its
-// parameters, each compared at its production value. A regular expression's values are the
-// strings labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
-// Control: the selector of a served series by its __name__ equality passes, and the same selector
-// with a second __name__ matcher, __name__=~".+", fails.
+// parameters, each compared at its production value. A matcher on a label the scrape adds, not
+// the process (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the
+// list, which holds the process's own labels only. A regular expression's values are the strings
+// labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
+// Control: the selector of a served series by its __name__ equality passes, and so does it with
+// namespace="${namespace}"; the same selector with a second __name__ matcher, __name__=~".+",
+// fails, and so does a selector of a served series with a value of one of its own labels that no
+// sample carries.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -184,12 +190,15 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	t.Run("control", func(t *testing.T) {
 		t.Parallel()
 		name := slices.Min(slices.Collect(maps.Keys(served)))
+		labelled, label := servedLabel(t, served)
 		for _, control := range []struct {
 			selector string
 			fails    bool
 		}{
 			{selector: fmt.Sprintf("{__name__=%q}", name)},
+			{selector: fmt.Sprintf("{__name__=%q,namespace=\"${namespace}\"}", name)},
 			{selector: fmt.Sprintf("{__name__=%q,__name__=~\".+\"}", name), fails: true},
+			{selector: fmt.Sprintf("{__name__=%q,%s=\"no-sample-carries-this\"}", labelled, label), fails: true},
 		} {
 			expr, err := promql.ParseExpr(control.selector)
 			if err != nil {
@@ -200,7 +209,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 				t.Fatalf("the control selector %s parses as a %T", control.selector, expr)
 			}
 			if problems := selectorProblems("control", vs, served); (len(problems) > 0) != control.fails {
-				t.Errorf("the selector %s of the served series %s finds the problems %q; want it failing: %t", control.selector, name, problems, control.fails)
+				t.Errorf("the selector %s finds the problems %q; want it failing: %t", control.selector, problems, control.fails)
 			}
 		}
 	})
@@ -218,6 +227,25 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	if len(problems) > 0 {
 		t.Fatalf("the rules of %s:\n%s", rulesFile, strings.Join(problems, "\n"))
 	}
+}
+
+func servedLabel(t *testing.T, served map[string]*servedBy) (string, string) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(served)) {
+		for _, sample := range served[name].samples {
+			label := ""
+			sample.Range(func(l labels.Label) {
+				if label == "" && l.Name != labels.MetricName {
+					label = l.Name
+				}
+			})
+			if label != "" {
+				return name, label
+			}
+		}
+	}
+	t.Fatal("no served series carries a label of its own")
+	return "", ""
 }
 
 // Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
