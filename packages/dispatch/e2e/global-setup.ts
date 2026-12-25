@@ -158,6 +158,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  console.error(`SPLIT_PHASE global_setup_enter ${Date.now() / 1000}`);
   buildChromiumNetlinkLibrary();
   const stub = stubSelection({
     argv: process.argv,
@@ -167,5 +168,6 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   });
   if (stub.onlyStub) return;
   if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
+  console.error(`SPLIT_PHASE global_setup_exit ${Date.now() / 1000}`);
   return openCliTranspilerCache();
 }

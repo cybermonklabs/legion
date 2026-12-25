@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+printf 'SPLIT_PHASE launcher_enter %s\n' "$EPOCHREALTIME" >&2
 unset GITHUB_WORKSPACE
 if [[ -n "${RUNNER_TEMP:-}" ]]; then
   export RUNNER_TEMP=${TMPDIR:?the Bun runner must supply a private temporary directory}

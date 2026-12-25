@@ -32,6 +32,8 @@ if [ -z "${DISPATCH_BROWSER_SHARD_BODY:-}" ]; then
   exit "${signal_status:-$body_status}"
 fi
 unset DISPATCH_BROWSER_SHARD_BODY
+phase() { printf 'SPLIT_PHASE %s %s\n' "$1" "$EPOCHREALTIME" >&2; }
+phase suite_enter
 
 usage() {
   echo "::error::usage: --target <n> <stub|real>" \
@@ -202,6 +204,7 @@ finish() {
     echo "::error::target cleanup failed; remaining diagnostics are in $RUNNER_TEMP"
   fi
   [ "$status" -ne 0 ] || status=$cleanup_status
+  phase suite_exit
   exit "$status"
 }
 on_signal() {
@@ -234,7 +237,9 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
+phase port_allocation_start
 python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$RUNNER_TEMP/ports"
+phase port_allocation_end
 IFS= read -r ports < "$RUNNER_TEMP/ports" || :
 read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
 for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
@@ -263,6 +268,7 @@ done
 export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
 store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
 mkdir -p "$RUNNER_TEMP/weed"
+phase store_launch
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
   -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
@@ -294,6 +300,7 @@ if [ "$ready_status" -ne 0 ]; then
   cat "$RUNNER_TEMP/weed.log"
   exit "$ready_status"
 fi
+phase store_ready
 fi
 mkfifo "$RUNNER_TEMP/playwright.pipe"
 tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
@@ -305,6 +312,7 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   reporters+=,junit
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
+phase playwright_launch
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
@@ -312,6 +320,7 @@ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-t
 browser=$!
 status=0
 wait "$browser" || status=$?
+phase playwright_exit
 stop_browser
 stop_owned_group "$sampler" TERM 5 sampler
 sampler=
