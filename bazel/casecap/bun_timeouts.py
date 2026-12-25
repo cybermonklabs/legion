@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
-from functools import cache, partial
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from casecap.graph import EXCEPTIONS, read_rows
@@ -27,6 +27,7 @@ MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
 MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
 BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
+LOAD_SYNTAX = re.compile(r"\b(?:require|createRequire|eval|Function|constructor)\b|\bimport\s*[.(]|\b(?:import|from)\s*/[/*]|\\[ux\r\n]")
 REGISTRATION = re.compile(
     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
     r"|(?<![\w$.])(?:test|it|describe|beforeAll|beforeEach|afterAll|afterEach)\s*(?:\.|\()"
@@ -451,9 +452,12 @@ def load_target(tree, source, specifier):
     if specifier is None:
         return None
     specifier = re.split(r"[?#]", specifier, maxsplit=1)[0]
-    if specifier.startswith(("node:", "bun:")):
-        return specifier
-    return tree.resolve(source, specifier)
+    found = tree.candidates(source, specifier)
+    if specifier.startswith(("node:", "bun:")) or (
+        found is None and re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w./-]*", specifier)
+    ):
+        return ""
+    return found[0] if found and len(found) == 1 and not found[0].endswith("/package.json") else None
 
 
 def modeled_wrappers(tree, scanned, ids, given, revision):
@@ -461,62 +465,53 @@ def modeled_wrappers(tree, scanned, ids, given, revision):
     for (rev, path), wrappers in given.items():
         if rev != revision:
             continue
-        scan = scanned[ids[path]]
-        unread = scan["unmodeledImports"]
-        if "*" not in unread:
-            blocked = {candidate for specifier in unread
-                       for candidate in tree.candidates(path, specifier) or ()}
-            blocked.update(load_target(tree, path, specifier) for specifier, _ in scan["dynamicLoads"])
-            models = result[path] = defaultdict(set)
-            for specifier, names in wrappers.items():
-                if (module := tree.resolve(path, specifier)) is not None and module not in blocked:
-                    models[module].update(names)
+        unread = scanned[ids[path]]["unmodeledImports"]
+        result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
+            candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
+        }
     return result
 
 
-def wrapper_imports(trees, scanned, ids):
-    @cache
-    def imports(source, module):
-        names = set()
-        for rev, tree in trees.items():
-            if source not in tree.paths:
-                continue
-            direct = tree.imports({source})[source]
-            scan = scanned.get(ids[rev].get(source))
-            if scan is None or "*" in scan["unmodeledImports"]:
-                return None
-            loaded_names = set()
-            for specifier, members in scan["dynamicLoads"]:
-                target = load_target(tree, source, specifier)
-                if target is None or (target == module and members is None):
-                    return None
-                if target == module:
-                    loaded_names.update(members)
-            names.update(loaded_names)
-            unread = {path for specifier in scan["unmodeledImports"]
-                      for path in tree.candidates(source, re.split(r"[?#]", specifier, maxsplit=1)[0]) or ()}
-            if module in tree.closure((direct - {module}) | unread):
-                return None
-            if module in direct:
-                bindings = {name for specifier, name in scan["namedImports"]
-                            if tree.resolve(source, specifier) == module}
-                if not bindings and not loaded_names:
-                    return None
-                names.update(bindings)
-        return names
-
-    return imports
-
-
-
-def callers_of(trees, changed):
-    """Each module that a changed source imports, directly or not, with those sources."""
-    callers = defaultdict(set)
+def callers_of(trees, changed, compiler, parsed):
+    edges, indirect, unknown = defaultdict(set), defaultdict(set), set()
     for tree in trees:
-        for source in sorted(path for path in changed & tree.paths if SOURCE.search(path)):
-            for module in tree.closure({source}) - {source}:
-                callers[module].add(source)
-    return callers
+        sources = {path for path in changed & tree.paths if SOURCE.search(path)}
+        loads, seen, todo = {}, set(), tree.closure(sources)
+        while todo:
+            seen.update(todo)
+            inputs = {(path, text): [path, text]
+                      for path, text in tree.texts({path for path in todo if SOURCE.search(path)}).items()
+                      if LOAD_SYNTAX.search(text)}
+            pending = [key for key in inputs if key not in parsed]
+            if pending:
+                fresh = parse_sources({str(i): inputs[key] for i, key in enumerate(pending)}, compiler())
+                parsed.update((key, fresh[str(i)]) for i, key in enumerate(pending))
+            for path, text in inputs:
+                scan = parsed[path, text]
+                targets = {load_target(tree, path, specifier) for specifier in scan["dynamicLoads"]}
+                literal = tree.imports({path})[path]
+                targets.update(target for specifier in scan["staticImports"] if specifier is not None
+                               for target in tree.candidates(path, specifier) or () if target not in literal)
+                loads[path] = {target for target in targets if target is None or target in tree.paths}
+            todo = tree.closure(set().union(*(loads.get(path, ()) for path in todo)) - {None}) - seen
+        for source in sources:
+            seen, todo = set(), {source}
+            while todo:
+                seen.update(todo)
+                next_paths = set()
+                for path, imports in tree.imports(todo).items():
+                    targets = loads.get(path, set())
+                    if None in targets:
+                        unknown.add(source)
+                    indirect[source].update(targets - {None})
+                    if path != source:
+                        indirect[source].update(imports)
+                    next_paths.update(imports)
+                    next_paths.update(targets - {None})
+                todo = next_paths - seen
+            for path in seen - {source}:
+                edges[path].add(source)
+    return edges, indirect, unknown
 
 
 def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virtual):
@@ -602,7 +597,7 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virt
     return scanned
 
 
-def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imports_for, independent, mock_changes=()):
+def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, unknown_loads=(), mock_changes=()):
     """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
     if call["passthrough"]:
         for mocker, (replaced, virtual) in sorted(mock_changes):
@@ -610,14 +605,10 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imp
                 tree.exports.get(name) == path for tree in trees for name in virtual
             ):
                 return f"a file that mocks a module of its command changed: {mocker}"
-        exports = set(call["wrapperExports"])
-        for source in sorted(callers.get(path, ())):
-            imported = imports_for(source, path)
-            accounted = independent | (exports & modeled.get(source, {}).get(path, set()))
-            if imported is not None and imported <= accounted:
-                continue
-            return f"a file that calls it changed: {source}"
-        return None
+        if unknown_loads:
+            return f"a file that changed may load it: {min(unknown_loads)}"
+        unmodeled = sorted(source for source in callers.get(path, ()) if path not in modeled.get(source, ()))
+        return f"a file that calls it changed: {unmodeled[0]}" if unmodeled else None
     if path in changed:
         return "its file changed"
     if call["escapes"] and (found := sorted(callers.get(path, ()))):
@@ -1134,26 +1125,22 @@ def check(graph, scratch, base):
                 **git_files(base, set(paths) & old_paths, objects),
             }, base_texts,
         )
-        callers = callers_of((head_tree, base_tree), changed)
         candidates = source_candidates(head_tree)
-        load_paths = {path for path in changed if SOURCE.search(path) and any(
-            re.search(r"\brequire\b|\bcreateRequire\b|\bimport\s*\(|\\u", text)
-            for text in (base_texts.get(path, ""), head_texts.get(path, ""))
-        )}
-        load_inputs, load_before, load_after = syntax_inputs(
-            old_files, base_tree.texts(load_paths & old_files), head_tree.texts(load_paths & head_files), load_paths,
-        )
-        compiler = timeout_compiler() if load_inputs else None
-        parsed = parse_sources(load_inputs, compiler)
-        for tree, ids in ((base_tree, load_before), (head_tree, load_after)):
-            for source, key in ids.items():
-                targets = {target for specifier, _ in parsed[key]["dynamicLoads"]
-                           if (target := load_target(tree, source, specifier)) in tree.paths}
-                for target in tree.closure(targets) - {source}:
-                    callers[target].add(source)
+        compiler = None
+
+        def get_compiler():
+            nonlocal compiler
+            if compiler is None:
+                compiler = timeout_compiler()
+            return compiler
+
+        load_scans = {}
+        callers, indirect, unknown_loads = callers_of((base_tree, head_tree), changed, get_compiler, load_scans)
         if scope is not None:
             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
             scope |= callers.keys() & candidates
+            if unknown_loads:
+                scope |= candidates
         if scope is None:
             relevant = candidates | {path for path in changed if SOURCE.search(path)}
         else:
@@ -1219,10 +1206,12 @@ def check(graph, scratch, base):
         if inputs and compiler is None:
             compiler = timeout_compiler()
         ids = {"base": before_ids, "head": after_ids}
+        parsed = {key: load_scans[path, text] for key, (path, text) in inputs.items() if (path, text) in load_scans}
         parsed.update(parse_sources({key: value for key, value in inputs.items() if key not in parsed}, compiler))
         given = wrap_imports(parsed, inputs, ids, trees, compiler)
         modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
-        imports_for = wrapper_imports(trees, parsed, ids)
+        for path, modules in modeled.items():
+            modules.difference_update(indirect.get(path, ()))
         preloads = {rev: defaultdict(set) for rev in ids}
         for *_, members, old_preloads, new_preloads in file_commands:
             for path in members:
@@ -1276,8 +1265,7 @@ def check(graph, scratch, base):
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
-                               imports_for=imports_for,
-                               independent=set(current["independentExports"]) & set(prior.get("independentExports", ())),
+                               unknown_loads=unknown_loads,
                                mock_changes=mock_changes[path].items()),
                 table_bounds=old_tables.get(path),
             )

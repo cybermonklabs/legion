@@ -52,12 +52,11 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const references = new Map();
   const written = new Set();
   let directEval = false;
-  const namedImports = [];
   const unmodeledImports = new Set();
+  const staticImports = new Set();
   const callNodes = [];
-  const loaderMembers = [];
+  const loaderUses = [];
   const dynamicLoads = [];
-  const loadNodes = new Set();
   const mocks = [];
   const virtualModules = [];
   let transformsModules = false;
@@ -129,12 +128,9 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
       if (!clause?.isTypeOnly) {
+        staticImports.add(name);
         if (!clause || clause.name || (bindings && ts.isNamespaceImport(bindings)))
           unmodeledImports.add(name);
-        if (bindings && ts.isNamedImports(bindings)) {
-          for (const item of bindings.elements)
-            if (!item.isTypeOnly) namedImports.push([name, (item.propertyName ?? item.name).text]);
-        }
       }
       if (
         name &&
@@ -197,15 +193,30 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         }
       }
     }
-    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier)
-      unmodeledImports.add(simple(node.moduleSpecifier));
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) {
+      const name = simple(node.moduleSpecifier);
+      staticImports.add(name);
+      unmodeledImports.add(name);
+    }
+    if (
+      ts.isImportEqualsDeclaration(node) &&
+      !node.isTypeOnly &&
+      ts.isExternalModuleReference(node.moduleReference)
+    )
+      dynamicLoads.push(literalText(node.moduleReference.expression));
     if (ts.isCallExpression(node)) {
       const target = node.expression;
       callNodes.push(node);
       if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
     }
-    if (propertyAccess(node) && ["require", "createRequire"].includes(memberName(node)))
-      loaderMembers.push(node);
+    if (
+      importMeta(node) ||
+      (ts.isIdentifier(node) &&
+        ["require", "createRequire", "eval", "Function"].includes(node.text)) ||
+      (propertyAccess(node) &&
+        ["require", "createRequire", "constructor", "eval", "Function"].includes(memberName(node)))
+    )
+      loaderUses.push(node);
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (
       ts.isBinaryExpression(node) &&
@@ -220,6 +231,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (ts.isIdentifier(node)) index(references, symbol(node), node);
     ts.forEachChild(node, collect);
   }
+  const importMeta = (expr) =>
+    ts.isMetaProperty(expr) && expr.keywordToken === ts.SyntaxKind.ImportKeyword;
   collect(source);
   function createRequire(expr) {
     if (ts.isIdentifier(expr)) {
@@ -231,14 +244,19 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     const [module] = importOf(symbol(receiver)) ?? [];
     return ["node:module", "module"].includes(module ?? directModule(receiver));
   }
-  const importMeta = (expr) =>
-    ts.isMetaProperty(expr) && expr.keywordToken === ts.SyntaxKind.ImportKeyword;
   function loader(expr, seen) {
     expr = ts.skipOuterExpressions(expr);
-    if (expr.kind === ts.SyntaxKind.ImportKeyword || simple(expr) === "require") return "local";
+    if (expr.kind === ts.SyntaxKind.ImportKeyword) return "local";
+    if (ts.isIdentifier(expr) && expr.text === "require" && !symbol(expr)?.declarations?.length)
+      return "local";
     if (propertyAccess(expr) && memberName(expr) === "require") {
       const receiver = ts.skipOuterExpressions(expr.expression);
-      return importMeta(receiver) || simple(receiver) === "module" ? "local" : "unknown";
+      return importMeta(receiver) ||
+        (ts.isIdentifier(receiver) &&
+          receiver.text === "module" &&
+          !symbol(receiver)?.declarations?.length)
+        ? "local"
+        : "unknown";
     }
     if (ts.isCallExpression(expr) && createRequire(ts.skipOuterExpressions(expr.expression))) {
       const [anchor] = expr.arguments;
@@ -273,38 +291,39 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       !written.has(symbol(parent.name))
     )
       return;
-    dynamicLoads.push([null, null]);
-    loadNodes.add(node);
+    dynamicLoads.push(null);
   }
-  for (const member of loaderMembers)
-    if (loader(member) || createRequire(member)) recordLoaderUse(member, !createRequire(member));
+  for (const node of loaderUses) {
+    if (importMeta(node)) {
+      const use = outerUse(node);
+      const parent = use.parent;
+      if (!propertyAccess(parent) || parent.expression !== use || memberName(parent) === null)
+        dynamicLoads.push(null);
+    } else if (propertyAccess(node)) {
+      const member = memberName(node);
+      if (member === "require" || createRequire(node)) recordLoaderUse(node, member === "require");
+      else dynamicLoads.push(null);
+    } else if (
+      ts.isExpressionNode(node) &&
+      !ts.isDeclarationName(node) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !symbol(node)?.declarations?.length
+    ) {
+      if (node.text === "require") recordLoaderUse(node, true);
+      else dynamicLoads.push(null);
+    }
+  }
   for (const call of callNodes) {
     const target = ts.skipOuterExpressions(call.expression);
     const kind = loader(target);
-    if (createRequire(target)) {
-      loadNodes.add(call);
-      recordLoaderUse(call, true);
-    }
+    if (createRequire(target)) recordLoaderUse(call, true);
     if (!kind) continue;
-    loadNodes.add(call);
     const [argument] = call.arguments;
     const fixed =
       argument && ts.isIdentifier(argument) && !written.has(symbol(argument))
         ? initializer(argument)
         : undefined;
-    const specifier = kind === "local" ? (literalText(argument) ?? literalText(fixed)) : null;
-    let outer = outerUse(call);
-    if (outer.parent && ts.isAwaitExpression(outer.parent)) outer = outerUse(outer.parent);
-    const binding =
-      ts.isVariableDeclaration(outer.parent) &&
-      outer.parent.initializer === outer &&
-      ts.isObjectBindingPattern(outer.parent.name)
-        ? outer.parent.name
-        : null;
-    const names = binding?.elements.map((item) =>
-      item.dotDotDotToken || item.initializer ? null : simple(item.propertyName ?? item.name)
-    );
-    dynamicLoads.push([specifier, names?.every((name) => name !== null) ? names : null]);
+    dynamicLoads.push(kind === "local" ? (literalText(argument) ?? literalText(fixed)) : null);
   }
   for (const uses of references.values()) {
     const [use] = uses;
@@ -960,13 +979,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     const result = new Map();
     for (const [name, [root]] of named) result.set(name, root);
     for (const [maker, valid] of factories) if (valid && !result.has(maker)) result.set(maker, "*");
-    const exempt = new Map();
-    for (const [name, [, fn]] of named) exempt.set(fn, name);
+    const exempt = new Set();
+    for (const [, fn] of named.values()) exempt.add(fn);
     for (const fn of owners.keys()) {
       const factory = factoryOf(fn);
-      if (factory && result.get(factory[0]) === "*") exempt.set(fn, factory[0]);
+      if (factory && result.get(factory[0]) === "*") exempt.add(fn);
     }
-    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.set(fn, name);
+    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.add(fn);
     return { result, exempt };
   }
   let { result: localWrappers, exempt } = wrapperAliases();
@@ -975,6 +994,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     runInspect();
     ({ result: localWrappers, exempt } = wrapperAliases());
   }
+  for (const site of sites)
+    if (site.through && exempt.has(site.through)) site.record.passthrough = true;
   function safeBunReceiver(use, receiver) {
     if (!ts.isCallExpression(use)) return false;
     if (callee(use.expression) === "spyOn" && use.arguments[0] === receiver) {
@@ -1093,139 +1114,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       .filter((ref) => ts.isExportSpecifier(ref.parent))
       .map((ref) => ref.parent.name.text),
   ];
-  for (const site of sites) {
-    const name = exempt.get(site.through);
-    if (name) {
-      site.record.passthrough = true;
-      site.record.wrapperExports = exportNames(name);
-    }
-  }
-  const primitiveType = (type) =>
-    !!type &&
-    ((ts.isUnionTypeNode(type) && type.types.every(primitiveType)) ||
-      (ts.isLiteralTypeNode(type) && type.literal.kind === ts.SyntaxKind.NullKeyword) ||
-      [
-        ts.SyntaxKind.BooleanKeyword,
-        ts.SyntaxKind.NumberKeyword,
-        ts.SyntaxKind.StringKeyword,
-        ts.SyntaxKind.UndefinedKeyword,
-        ts.SyntaxKind.VoidKeyword,
-      ].includes(type.kind));
-  const primitiveParameter = ({ type }) =>
-    primitiveType(type) || (type && ts.isArrayTypeNode(type) && primitiveType(type.elementType));
-  const literalConstant = (node) =>
-    !!node &&
-    (literalText(node) !== null ||
-      ts.isNumericLiteral(node) ||
-      [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(
-        node.kind
-      ));
-  const trustedImport = (name) => ["node:fs", "node:path"].includes(importOf(name)?.[0]);
-  const independent = new Map();
-  function independentFunction(fn) {
-    if (independent.has(fn)) return independent.get(fn);
-    independent.set(fn, false);
-    if (
-      !fn.body ||
-      !primitiveType(fn.type) ||
-      !fn.parameters.every(primitiveParameter) ||
-      (fn.name && written.has(symbol(fn.name)))
-    )
-      return false;
-    function safe(node) {
-      if (loadNodes.has(node)) return false;
-      if (ts.isTypeNode(node)) return true;
-      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-        const target = ts.skipOuterExpressions(node.expression);
-        if (ts.isIdentifier(target)) {
-          const name = symbol(target);
-          const decl = name?.valueDeclaration;
-          if (
-            !(target.text === "Error" && !name?.declarations?.length && ts.isNewExpression(node)) &&
-            !(
-              trustedImport(name) ||
-              (decl && ts.isFunctionDeclaration(decl) && independentFunction(decl))
-            )
-          )
-            return false;
-        } else if (
-          !propertyAccess(target) ||
-          !memberName(target) ||
-          ["constructor", "prototype", "call", "apply", "bind"].includes(memberName(target))
-        ) {
-          return false;
-        }
-      }
-      if (
-        ts.isIdentifier(node) &&
-        ts.isExpressionNode(node) &&
-        !ts.isDeclarationName(node) &&
-        !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-        !ts.isMetaProperty(node.parent)
-      ) {
-        const name = symbol(node);
-        const decl = name?.valueDeclaration;
-        const api = aliases.get(name);
-        if (localWrappers.has(name) || (api && !/^bun\.spawnSync(?:\.|$)/.test(api))) return false;
-        if (!name?.declarations?.length) {
-          const use = node.parent;
-          const member = propertyAccess(use) && use.expression === node && memberName(use);
-          if (
-            !(
-              node.text === "undefined" ||
-              (node.text === "Bun" && member === "spawnSync") ||
-              (node.text === "process" && member === "env") ||
-              (node.text === "console" && member === "warn") ||
-              (node.text === "Error" && ts.isNewExpression(use) && use.expression === node)
-            )
-          )
-            return false;
-        } else if (
-          !trustedImport(name) &&
-          !(
-            decl &&
-            (ts.isParameter(decl) ||
-              (ts.isFunctionDeclaration(decl) && independentFunction(decl)) ||
-              (ts.isVariableDeclaration(decl) &&
-                (ts.findAncestor(decl, ts.isFunctionLike) ||
-                  (decl.parent.flags & ts.NodeFlags.Const &&
-                    !written.has(name) &&
-                    literalConstant(decl.initializer)))))
-          )
-        ) {
-          return false;
-        }
-      }
-      return !ts.forEachChild(node, (child) => !safe(child));
-    }
-    const proven =
-      fn.parameters.every((param) => !param.initializer || safe(param.initializer)) &&
-      safe(fn.body);
-    independent.set(fn, proven);
-    return proven;
-  }
-  const independentExports = [];
-  if (localWrappers.size) {
-    for (const statement of source.statements) {
-      if (ts.isFunctionDeclaration(statement) && statement.name) {
-        const name = symbol(statement.name);
-        const names = name ? exportNames(name) : [];
-        if (
-          names.length &&
-          name.declarations?.length === 1 &&
-          !written.has(name) &&
-          (references.get(name) ?? []).every((use) => {
-            if (use === statement.name || ts.isExportSpecifier(use.parent)) return true;
-            const outer = outerUse(use);
-            return ts.isCallExpression(outer.parent) && outer.parent.expression === outer;
-          }) &&
-          independentFunction(statement)
-        )
-          independentExports.push(...names);
-      }
-    }
-  }
-
   const wrappersOut = {};
   for (const [name, alias] of localWrappers)
     for (const exportName of exportNames(name))
@@ -1292,10 +1180,9 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     virtualModules,
     transformsModules,
     wrappers: wrappersOut,
-    independentExports,
     importedCallees,
-    namedImports,
     unmodeledImports: [...unmodeledImports],
+    staticImports: [...staticImports],
     dynamicLoads,
     staticRows: computedNames
       ? null

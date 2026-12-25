@@ -67,17 +67,18 @@ def tree_of(files):
                 {path: text for path, text in files.items() if path.rsplit("/", 1)[-1] == "package.json"})
 
 
-def compare_all(pairs, sources):
+def compare_all(pairs, sources, control=FILE):
     """The problems of each (base, head[, measured[, table_bounds[, preloads]]]) pair, and the plain
     scans of `sources`. A side is the control file's text, or a {path: text} revision that holds it;
     `preloads` names files of both sides that the command preloads. Each test file of a side is
     scanned too, so that its calls of a wrapper are read, but only the control file is compared."""
     pairs = [(*pair, *(None, None, ())[len(pair) - 2:]) for pair in pairs]
     sides = {
-        f"{rev}{index}": {FILE: side} if isinstance(side, str) else side
+        f"{rev}{index}": {control: side} if isinstance(side, str) else side
         for index, pair in enumerate(pairs) for rev, side in zip(("base", "head"), pair[:2])
     }
-    ids = {rev: {path: f"{rev}|{path}" for path in files if DISCOVERY.search(path)} for rev, files in sides.items()}
+    ids = {rev: {path: f"{rev}|{path}" for path in files if path == control or DISCOVERY.search(path)}
+           for rev, files in sides.items()}
     inputs = {key: [path, sides[rev][path]] for rev, table in ids.items() for path, key in table.items()}
     preloaded = {
         f"{rev}@{path}": [path, sides[rev][path]]
@@ -90,28 +91,29 @@ def compare_all(pairs, sources):
     mocked = {
         (rev, path): mocked_modules(trees[rev], {
             path: parsed[key],
-            **{name.split("@", 1)[1]: parsed[name] for name in preloaded if path == FILE and name.startswith(f"{rev}@")},
+            **{name.split("@", 1)[1]: parsed[name] for name in preloaded if path == control and name.startswith(f"{rev}@")},
         })
         for rev, table in ids.items() for path, key in table.items()
     }
     scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given, {})
+    loads = {(path, text): parsed[key] for key, (path, text) in inputs.items()}
     results = []
     for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
         base, head = sides[f"base{index}"], sides[f"head{index}"]
-        prior, current = scanned[ids[f"base{index}"][FILE]], scanned[ids[f"head{index}"][FILE]]
-        apply_bootstrap_bounds(FILE, prior["calls"], measured or {})
+        prior, current = scanned[ids[f"base{index}"][control]], scanned[ids[f"head{index}"][control]]
+        apply_bootstrap_bounds(control, prior["calls"], measured or {})
         changed = {path for path in base.keys() | head.keys() if base.get(path) != head.get(path)}
         heads = (trees[f"head{index}"], trees[f"base{index}"])
         rev = f"head{index}"
         modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
-        pair_trees = {revision: trees[revision] for revision in (rev, f"base{index}")}
-        imports_for = bun_timeouts.wrapper_imports(pair_trees, scanned, ids)
-        problems = bun_timeouts.source_problems(FILE, prior["problems"], current["problems"], changed)
+        callers, indirect, unknown = callers_of(heads, changed, compiler, loads)
+        for path, modules in modeled.items():
+            modules.difference_update(indirect.get(path, ()))
+        problems = bun_timeouts.source_problems(control, prior["problems"], current["problems"], changed)
         compare_sources(
-            FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
-            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE,
-                           imports_for=imports_for,
-                           independent=set(current["independentExports"]) & set(prior["independentExports"])),
+            control, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
+            opaque=partial(opaque_reason, heads, changed, set(preloads), callers, modeled, control,
+                           unknown_loads=unknown),
             table_bounds=table_bounds,
         )
         results.append(problems)
@@ -450,7 +452,7 @@ def a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes():
 
 
 @pairs
-def wrapper_scope_follows_the_imported_binding():
+def wrapper_scope_has_no_independent_import_exemption():
     gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
     caller = 'import { skipWithout } from "./control.test";\nconst skip = skipWithout("jj");\n'
     gated = 'import { hostGate } from "./control.test";\nconst gate = hostGate();\ngate.test("slow", () => {}, 30_000);\n'
@@ -845,19 +847,117 @@ class BunTimeoutTest(TestCase):
                        '  import.meta.require("./host-tools").hostGate().test(name, () => {}, ms);\n}\n',
                 'import { sneaky } from "./host-tools";\nsneaky("a", 30_000);\n',
             ),
+            "comma require without static import": (gate, '(0, require)("./host-tools")' + row),
+            "unknown dynamic import without static import": (gate, '(await import(getPath()))' + row),
+            "comment before import operands": (gate, 'const spec = "./host-tools";\n(await import /* c */ (spec))' + row),
         }
+        route_cases = {
+            "comma require": '(0, require)("./host-tools")',
+            "require.call": 'require.call(null, "./host-tools")',
+            "require fallback": 'const r = require || undefined;\nr("./host-tools")',
+            "Reflect.apply": 'Reflect.apply(require, null, ["./host-tools"])',
+            "require array": 'const loaders = [require];\nloaders[0]("./host-tools")',
+            "computed import.meta": 'import.meta["req" + "uire"]("./host-tools")',
+            "destructured import.meta": 'const { require: r } = import.meta;\nr("./host-tools")',
+            "Reflect.get": 'Reflect.get(import.meta, "require")("./host-tools")',
+            "dynamic createRequire": 'const { createRequire: cr } = await import("node:module");\ncr(import.meta.url)("./host-tools")',
+            "required createRequire": 'const { createRequire } = require("node:module");\ncreateRequire(import.meta.url)("./host-tools")',
+            "import equals": 'import ht = require("./host-tools");\nht',
+            "eval": '''const m = await eval('import("./host-tools")');\nm''',
+            "constructor": '''const m = await (() => {}).constructor("return import('./host-tools')")();\nm''',
+            "direct require": 'require("./host-tools")',
+            "aliased require": 'const r = require;\nr("./host-tools")',
+            "dynamic import": '(await import("./host-tools"))',
+        }
+        cases.update((name, (gate, caller + route + row)) for name, route in route_cases.items())
+        relay = {"test/relay.ts": 'export { hostGate } from "./host-tools";'}
+        relay_cases = {
+            "constant relay import": 'const spec = "./relay"; const { hostGate } = await import(spec);\n({hostGate})',
+            "template relay import": '(await import(`./relay`))',
+            "template relay require": 'require(`./relay`)',
+            "escaped require": r"requir\u0065('./relay')",
+            "escaped relay specifier": r"require('./rela\u0079')",
+            "createRequire relay": require_import + 'createRequire(import.meta.url)("./relay")',
+            "import.meta alias relay": 'const req = import.meta.require;\nreq("./relay")',
+            "require alias relay": 'const r = require;\nr("./relay")',
+            "literal relay": '(await import("./relay"))',
+        }
+        extra = {name: relay for name in relay_cases}
+        cases.update((name, (gate, caller + route + row)) for name, route in relay_cases.items())
+        for name in ("constant relay import", "createRequire relay"):
+            only = name + " without static import"
+            cases[only] = (gate, relay_cases[name] + row)
+            extra[only] = relay
+        name = "constant import of star relay"
+        cases[name] = cases["constant relay import"]
+        extra[name] = {"test/relay.ts": 'export * from "./host-tools";'}
+        for name, load in (
+            ("helper dynamic import", 'export const load = () => import(`./host-tools`);'),
+            ("helper createRequire", require_import + 'export const load = () => createRequire(import.meta.url)("./host-tools");'),
+        ):
+            cases[name] = (gate, caller + 'import { load } from "./helper";\n(await load())' + row)
+            extra[name] = {"test/helper.ts": load}
+        name = "createRequire changes the resolution directory"
+        cases[name] = (gate, caller + require_import +
+                       'const require = createRequire(import.meta.dir + "/sub/a.js");\nrequire("./x")' + row)
+        extra[name] = {"test/x.ts": "export {};", "test/sub/x.ts": 'export { hostGate } from "../host-tools";'}
+        global_row = '(globalThis as any).gate().test("a", () => {}, 30_000);\n'
+        cases["global assignment"] = (gate + '\n(globalThis as any).gate = hostGate;', caller + global_row)
+        cases["prototype assignment"] = (
+            gate + '\n(Function.prototype as any).gate = hostGate;',
+            caller + '(skipWithout as any).gate().test("a", () => {}, 30_000);\n',
+        )
+        cases["dependency assignment"] = ('import "./side";\n' + gate, caller + global_row)
+        extra["dependency assignment"] = {
+            "test/side.ts": 'import { hostGate } from "./host-tools";\n(globalThis as any).gate = hostGate;',
+        }
+        cases["defineProperty"] = (
+            gate + '\nObject.defineProperty(skipWithout, "gate", { value: hostGate });',
+            caller + '(skipWithout as any).gate().test("a", () => {}, 30_000);\n',
+        )
+        code = "return import(d + '/host-tools.ts').then(m => { globalThis.gate = m.hostGate; })"
+        for name, body in (
+            ("constructor via object", f'const o = {{ f: ({{}}).constructor.constructor }};\n'
+             f'const p = {{ g: o.f("d", "{code}") }};\np.g(dir);'),
+            ("constructor via map", f'const [build] = ["{code}"].map(body => ({{}}).constructor.constructor("d", body));\nbuild(dir);'),
+        ):
+            cases[name] = (gate + f'\nexport function warm(dir: string): void {{ {body} }}',
+                           'import { warm } from "./host-tools";\nwarm(import.meta.dir);\n' + global_row)
+        cases["new global assignment"] = (
+            gate, caller + '(globalThis as any).gate?.().test("a", () => {}, 30_000);\n',
+        )
+        edits = {"new global assignment": {provider: gate + '\n(globalThis as any).gate = () => hostGate();'}}
+        cases["escaped static import"] = (gate + '\n(globalThis as any).gate = hostGate;',
+                                          r'import "./host\u002dtools";' + "\n" + global_row)
+        cases["commented static import"] = (gate + '\n(globalThis as any).gate = hostGate;',
+                                            'import /* c */ "./host-tools";\n' + global_row)
+        cases["unresolved relative load"] = (gate, '(await import("./missing"))' + row)
+        pairs, labels = [], []
         for name, (text, source) in cases.items():
-            with self.subTest(name=name):
-                before = {FILE: source, provider: text}
-                err, _, _ = self.check_change(before, {FILE: source.replace("30_000", "900_000")}, [(FILE, provider)])
-                self.assertIn("timeout is UNKNOWN", err)
+            setup, _, register = source.rstrip("\n").rpartition("\n")
+            raised = register.replace("30_000", "900_000")
+            added = register + "\n" + raised.replace('"a"', '"b"')
+            before = {FILE: source, provider: text, **extra.get(name, {})}
+            for mutation, registration in (("raise", raised), ("add", added)):
+                after = {FILE: setup + "\n" + registration + "\n", **edits.get(name, {})}
+                self.assertNotEqual(raised, register, name)
+                pairs.append((before, {**before, **after}))
+                labels.append((name, mutation))
+                if name in ("only a bound createRequire", "unknown dynamic import without static import",
+                            "constant relay import without static import", "helper dynamic import"):
+                    with self.subTest(name=name, mutation=mutation, check="command"):
+                        err, _, _ = self.check_change(before, after, [tuple(before)])
+                        self.assertIn(f"{provider}:", err)
+                        self.assertIn("timeout is UNKNOWN", err)
+        findings, _ = compare_all(pairs, {}, provider)
+        for (name, mutation), problems in zip(labels, findings, strict=True):
+            with self.subTest(name=name, mutation=mutation):
+                self.assert_unknown(problems, 1)
 
-        ordinary = caller + 'const entry = "./other";\nawait import(entry);\nskipWithout("jj");\n'
-        destructured = 'const { skipWithout } = await import("./host-tools");\nskipWithout("jj");\n'
-        for source in (ordinary, destructured):
-            before = {FILE: source, provider: gate, "test/other.ts": "export const other = 1;"}
-            err, _, _ = self.check_change(before, {FILE: source + "\n"}, [(FILE, provider)])
-            self.assertEqual(err, "")
+        unrelated = 'const entry = "./other";\nawait import(entry);\n'
+        before = {FILE: unrelated, provider: gate, "test/other.ts": "export const other = 1;"}
+        err, _, _ = self.check_change(before, {FILE: unrelated + "\n"}, [(FILE, provider)])
+        self.assertEqual(err, "")
 
     def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
         provider = "test/host-tools.ts"
@@ -869,16 +969,15 @@ class BunTimeoutTest(TestCase):
         self.assertIn(f"{provider}:", err)
         self.assertIn(f"a file that mocks a module of its command changed: {FILE}", err)
         err, _, _ = self.check_change(base, {FILE: mocking.format("@oh-my-pi/pi-coding-agent") + caller}, [(FILE, provider)])
-        self.assertEqual(err, "")
+        self.assertIn(f"a file that calls it changed: {FILE}", err)
 
-    def test_wrapper_scope_follows_the_imported_binding(self):
-        skip, gate, unrelated, mocked, raised, flag, constant = self.results["wrapper_scope_follows_the_imported_binding"]
-        for name, problems in (("skipWithout", skip), ("hostGate", gate), ("unrelated", unrelated), ("skipWithout and mock", mocked)):
-            with self.subTest(name=name):
-                self.assertEqual(problems, [])
+    def test_wrapper_scope_has_no_independent_import_exemption(self):
+        skip, gate, unrelated, mocked, raised, flag, constant = self.results["wrapper_scope_has_no_independent_import_exemption"]
+        self.assertEqual(gate, [])
+        self.assertEqual(unrelated, [])
         self.assertIn("timeout rose from 30000 to 600000 ms", raised[0])
-        self.assert_unknown(flag, 1, "a file that calls it changed: test/caller.test.ts")
-        self.assert_unknown(constant, 1, "a file that calls it changed: test/caller.test.ts")
+        for problems in (skip, mocked, flag, constant):
+            self.assert_unknown(problems, 1, "a file that calls it changed: test/caller.test.ts")
 
     def test_every_registration_form_is_read_or_unknown(self):
         escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
