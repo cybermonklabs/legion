@@ -195,6 +195,7 @@ type namedPersonRoute struct {
 func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
 	t.Parallel()
 	f := newNamedPersonFixture(t)
+	comparison := newNamedPersonFixture(t)
 
 	closed := createdIssue(t, "seed an issue to close", f.send(t, http.MethodPost, "/api/v1/issues",
 		map[string]string{"project": namedPersonProject, "title": "Finished work", "spec": "# Finished work"}, accessOwner))
@@ -282,12 +283,12 @@ func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
 			{name: "mention in issue message", method: http.MethodPost, path: "/issues/{id}/messages", id: f.issue, input: mentionBody,
 				ok: http.StatusCreated, mentionEvent: "message.created"},
 		} {
-			t.Run(version[5:]+"/"+route.name, func(t *testing.T) { f.checkNamedPersonRoute(t, version, route) })
+			t.Run(version[5:]+"/"+route.name, func(t *testing.T) { f.checkNamedPersonRoute(t, version, route, &comparison) })
 		}
 	}
 }
 
-func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, route namedPersonRoute) {
+func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, route namedPersonRoute, comparison *namedPersonFixture) {
 	t.Helper()
 	send := func(id, by, named string) *httptest.ResponseRecorder {
 		return f.send(t, route.method, version+strings.Replace(route.path, "{id}", id, 1), route.input(named), by)
@@ -350,7 +351,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessOwner, namedPersonOwnerUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {
-			comparison := newNamedPersonFixture(t)
 			unknown := comparison.markdownMentionResponse(t, version, route, namedPersonUnknown)
 			for _, named := range outside {
 				accept(accessRestricted, named, false)

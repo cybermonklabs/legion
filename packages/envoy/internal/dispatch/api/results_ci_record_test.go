@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +168,10 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 	twoWorkflowRuns := append(workflowRunsFixture(t, "workflow-runs-two-workflows.jsonl", 3),
 		workflowRunsFixture(t, "workflow-run-attempts-rerun.jsonl", 2)...)
 	partial := checkRunsFixture(t, "check-runs-partial-rerun.jsonl", 314)
+	skippedTasks := skippedRunRuns(t)
+	if later := ciFixtureRun(t, skippedTasks, ciSkippedTasksLater); later["conclusion"] != "skipped" || ciSkippedTasksLater < ciSkippedTasksPass {
+		t.Errorf("the fixture's run %d concluded %v, want a skipped run newer than the pass %d", ciSkippedTasksLater, later["conclusion"], ciSkippedTasksPass)
+	}
 	for index, row := range []struct {
 		name          string
 		repo          string
@@ -178,13 +181,14 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 		alone         bool
 		state, ciCase string
 		result        string
+		run           map[string]any
 	}{
 		{name: "LINUX-3358 with no workflows entry", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
 			state: model.CIStatePass, ciCase: "success", result: "ci-run:149587544943"},
 		{name: "LINUX-3358 with run-required-jobs.yaml named", repo: "acme/entries", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
 			state: model.CIStatePass, ciCase: "success", result: "ci-run:149586833002"},
-		{name: "BET-2252", repo: "acme/widgets", job: ciSkippedTasksJob, runs: skippedRunRuns(t), workflows: skippedRunWorkflows(t),
-			state: model.CIStatePass, ciCase: "success", result: fmt.Sprintf("ci-run:%d", ciSkippedTasksPass)},
+		{name: "BET-2252", repo: "acme/widgets", job: ciSkippedTasksJob, runs: skippedTasks, workflows: skippedRunWorkflows(t),
+			run: ciFixtureRun(t, skippedTasks, ciSkippedTasksPass), state: model.CIStatePass},
 		{name: "INFRA-6274 with no workflows entry", repo: "acme/widgets", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
 			state: model.CIStateNoResult, ciCase: "skipped"},
 		{name: "INFRA-6274 with ci.yaml named", repo: "acme/entries", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
@@ -199,10 +203,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			serving := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
-			record := newCIRecordRig(t)
-			serving.ciRecord = record
-			handler, database, _, _ := newRegisteredTestServer(t, serving)
+			handler, database, record, github := resultsGitHubCIOf(t, repos)
 			project := "RESOA"
 			if row.repo == "acme/entries" {
 				project = "RESOE"
@@ -223,7 +224,10 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			}
 
 			check := checkOf(t, readResults(t, handler, issue.Key), "c1")
-			if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
+			if row.run != nil {
+				assertFixtureDerived(t, check, row.state, head, row.run)
+				requireNoCIReadOfGitHub(t, github, "the read of "+row.name)
+			} else if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
 				t.Fatalf("the results read answers c1's ci %+v, want %s for %s from %q", check.CI, row.state, row.ciCase, row.result)
 			}
 			maps, err := cichecks.ReadHeads(t.Context(), database.Pool, []string{row.repo})

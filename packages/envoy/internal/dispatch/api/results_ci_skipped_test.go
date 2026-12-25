@@ -152,17 +152,11 @@ func skippedCheck(job string) string {
 	return ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+job+`"`)
 }
 
-// TestASkippedRunNeverReplacesARunOfItsName: at 6a8e1cf1 of acme/bench, test-tasks-root-and-lint
-// passes from run 149628693495 of the pull request's run beside the later skipped 149633837049 of
-// a hand-dispatched one. A run that has not completed beside a later skipped run reads
-// not_completed, and a pass delivered before a later skipped run passes as the fixture's pass does.
+// The skipped run has the same name as the run it must not replace.
 func TestASkippedRunNeverReplacesARunOfItsName(t *testing.T) {
 	t.Parallel()
-	tasks := skippedRunRuns(t)
 	pass := completedRun(45, ciCheckRun, "success")
 	readSkippedRows(t, "RESKN", nil, []skippedRow{
-		{name: "a pass beside a later skipped run of another workflow", check: skippedCheck(ciSkippedTasksJob), runs: tasks,
-			workflows: skippedRunWorkflows(t), run: ciFixtureRun(t, tasks, ciSkippedTasksPass), state: model.CIStatePass},
 		{name: "a run not completed beside a later skipped run", check: skippedCheck(ciCheckRun),
 			runs:  []map[string]any{pendingRun(43, ciCheckRun, "in_progress"), completedRun(44, ciCheckRun, "skipped")},
 			state: model.CIStateNoResult, ciCase: ciCaseNotCompleted},
@@ -170,9 +164,6 @@ func TestASkippedRunNeverReplacesARunOfItsName(t *testing.T) {
 			runs: []map[string]any{pass, completedRun(46, ciCheckRun, "skipped")},
 			run:  pass, state: model.CIStatePass},
 	})
-	if run := ciFixtureRun(t, tasks, ciSkippedTasksLater); run["conclusion"] != "skipped" || ciSkippedTasksLater < ciSkippedTasksPass {
-		t.Errorf("the fixture's run %d concluded %v, want a skipped run newer than the pass %d", ciSkippedTasksLater, run["conclusion"], ciSkippedTasksPass)
-	}
 }
 
 // TestAHandDispatchedRunDecidesOnlyThroughAWorkflowsEntry: at c2e092aa of cybermonklabs/legion, the

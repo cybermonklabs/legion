@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2931,45 +2933,14 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
-	var reading pgx.Tx
-	var applied []string
-	endReads := func() {
-		if reading != nil {
-			if err := reading.Rollback(ctx); err != nil {
-				t.Errorf("finish the oracle reads: %v", err)
-			}
-			reading = nil
-		}
-	}
-	defer endReads()
-	read := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
-		t.Helper()
-		if reading == nil || !slices.Equal(applied, settings) {
-			endReads()
-			var err error
-			reading, err = w.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the oracle reads: %v", err)
-			}
-			for _, setting := range settings {
-				if _, err := reading.Exec(ctx, setting); err != nil {
-					t.Fatalf("set up the oracle reads: %v", err)
-				}
-			}
-			applied = settings
-		}
-		answer := statementAnswer{rows: []string{}}
-		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
-		return answer
-	}
-
 	type cutCase struct {
-		name       string
-		unfiltered bool
-		live       string
-		arguments  []any
-		settings   []string
-		main       statementAnswer
+		name                     string
+		unfiltered               bool
+		live, oracle, oracleFull string
+		arguments                []any
+		settings                 []string
+		main                     statementAnswer
+		oracleErr                error
 	}
 	var cases []cutCase
 	for _, statement := range statements {
@@ -2978,55 +2949,144 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				filter.scopedOnly && !statement.scoped {
 				continue
 			}
+			parameters := searchParameters{text: word, viewer: everyProjectViewer}
+			if filter.narrow != nil {
+				filter.narrow(&parameters)
+			}
+			if statement.scoped && parameters.project == "" {
+				continue
+			}
+			settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+			live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
+			if statement.meaning {
+				settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+				live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+			}
+			if statement.scoped {
+				live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
+			}
+			set := uint8(parameters.kinds)
+			text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
+			base := text
+			if statement.meaning {
+				base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
+			}
+			oracle := mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set)
 			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
-				if filter.narrow != nil {
-					filter.narrow(&parameters)
-				}
-				if statement.scoped && parameters.project == "" {
-					continue
-				}
-				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
+				parameters.limit, parameters.offset = page.limit, page.offset
+				arguments := searchQueryArguments(ctx, parameters)
 				if statement.meaning {
 					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
-					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
-				if statement.scoped {
-					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
-				}
-				set := uint8(parameters.kinds)
-				text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
-				base := text
-				if statement.meaning {
-					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
-				}
-				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
-				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
-					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
-						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
-				}
+				var oracleFull string
 				if statement.meaning && unfiltered {
-					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
-					if slices.Equal(both.rows, mainAnswer.rows) {
-						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
-							statement.name, strings.Join(mainAnswer.rows, "\n"))
-					}
+					oracleFull = mainAt8853AsOfStatement(text, true, cut.Time(), set)
 				}
 				cases = append(cases, cutCase{
 					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
 					unfiltered: unfiltered,
 					live:       live,
+					oracle:     oracle,
+					oracleFull: oracleFull,
 					arguments:  arguments,
 					settings:   settings,
-					main:       mainAnswer,
 				})
 			}
 		}
 	}
-	endReads()
+
+	const readerLimit = 4
+	workers := min(readerLimit, runtime.GOMAXPROCS(0), int(w.database.Pool.Stat().MaxConns()))
+	type readCutAnswer func(string, []any, []string) (statementAnswer, error)
+	readCases := func(check func(*cutCase, readCutAnswer) bool) {
+		var running sync.WaitGroup
+		for first := range workers {
+			running.Go(func() {
+				var reading pgx.Tx
+				var applied []string
+				endReads := func() {
+					if reading != nil {
+						if err := reading.Rollback(ctx); err != nil {
+							t.Errorf("finish the oracle reads: %v", err)
+						}
+						reading = nil
+					}
+				}
+				defer endReads()
+				read := func(statement string, arguments []any, settings []string) (statementAnswer, error) {
+					if reading == nil || !slices.Equal(applied, settings) {
+						endReads()
+						var err error
+						reading, err = w.database.Pool.Begin(ctx)
+						if err != nil {
+							return statementAnswer{}, fmt.Errorf("begin the oracle reads: %w", err)
+						}
+						for _, setting := range settings {
+							if _, err := reading.Exec(ctx, setting); err != nil {
+								return statementAnswer{}, fmt.Errorf("set up the oracle reads: %w", err)
+							}
+						}
+						applied = settings
+					}
+					rows, err := reading.Query(ctx, statement, arguments...)
+					if err != nil {
+						return statementAnswer{}, fmt.Errorf("run the statement: %w", err)
+					}
+					defer rows.Close()
+					answer := statementAnswer{rows: []string{}}
+					for rows.Next() {
+						if err := answer.read(rows); err != nil {
+							return statementAnswer{}, fmt.Errorf("read a row: %w", err)
+						}
+					}
+					if err := rows.Err(); err != nil {
+						return statementAnswer{}, fmt.Errorf("read the statement's rows: %w", err)
+					}
+					return answer, nil
+				}
+				for start := first * len(pages); start < len(cases); start += workers * len(pages) {
+					for at := start; at < start+len(pages); at++ {
+						if !check(&cases[at], read) {
+							endReads()
+						}
+					}
+				}
+			})
+		}
+		running.Wait()
+	}
+
+	readCases(func(c *cutCase, read readCutAnswer) bool {
+		c.main, c.oracleErr = read(c.oracle, c.arguments, c.settings)
+		if c.oracleErr != nil {
+			return false
+		}
+		if c.oracleFull == "" {
+			return true
+		}
+		if !slices.Contains(c.main.items, "message/"+otherMessage) {
+			c.oracleErr = fmt.Errorf("main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
+				otherMessage, otherProject, strings.Join(c.main.rows, "\n"))
+			return false
+		}
+		both, err := read(c.oracleFull, c.arguments, c.settings)
+		if err != nil {
+			c.oracleErr = err
+			return false
+		}
+		if slices.Equal(both.rows, c.main.rows) {
+			c.oracleErr = fmt.Errorf("main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
+				strings.Join(c.main.rows, "\n"))
+			return false
+		}
+		return true
+	})
+	for i := range cases {
+		if c := &cases[i]; c.oracleErr != nil {
+			t.Fatalf("%s: %v", c.name, c.oracleErr)
+		}
+	}
 
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
@@ -3047,9 +3107,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
-	for _, c := range cases {
-		if passed := t.Run(c.name, func(t *testing.T) {
-			got := read(t, c.live, c.arguments, c.settings)
+	readCases(func(c *cutCase, read readCutAnswer) bool {
+		return t.Run(c.name, func(t *testing.T) {
+			got, err := read(c.live, c.arguments, c.settings)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3062,8 +3125,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
 					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
-		}); !passed {
-			endReads()
-		}
-	}
+		})
+	})
 }
