@@ -38,7 +38,8 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 // keptRoleSweep is one listener's kept-role sweep. Each pass reads only the kept messages the
-// stream stored since the last completed pass read through (through), and carries in held, by
+// stream stored since the last completed pass read through (through), or, when through lies below
+// the read floor, lists the kept lanes as a pass with no record does, and carries in held, by
 // exact sequence, every copy at or below through whose lane's cursor had not passed it. No read
 // of a pass starts at the oldest copy a lane holds, so a copy no drain ends holds no pass's reads
 // back: a filtered read of the stream walks every block from its start to its next match under
@@ -106,13 +107,19 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return
 	}
 	floor, floorRead := keptPassFloor(ctx, cfg, sweep.stream)
+	// A walk from below the floor reads back to back every kept message the stream stored since
+	// through, which after an adopted record can be hours of the stream. The lanes listed instead
+	// load no block, and a held copy lies at or below through, so below the floor, where no stretch
+	// read starts: none is named twice.
+	listBelowFloor := floorRead && sweep.through != 0 && sweep.through+1 < floor.seq
 	cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep pass started",
 		slog.Uint64("through", sweep.through),
 		slog.Uint64("end", end),
-		slog.Uint64("floor", floor.seq))
+		slog.Uint64("floor", floor.seq),
+		slog.Bool("skipped_walk_below_floor", listBelowFloor))
 	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
-	if sweep.through == 0 {
+	if sweep.through == 0 || listBelowFloor {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
 		fresh, err = walkKeptCopies(ctx, cfg, sweep.through+1, end)
