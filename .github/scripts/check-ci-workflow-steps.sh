@@ -12,6 +12,16 @@ CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
 SAVE = "Save Bazel repository cache on main"
+DOCKER_SETUP = "Start isolated test Docker"
+# PR #14064 lets four wrapped Docker fixtures enter their network-restricted test cgroup
+# under Bazel's read-only /sys. Only CI appends this exact writable-mount block.
+CI_ONLY_DOCKER_MOUNT = (
+    "\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n"
+    "# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\n"
+    """net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")\n"""
+    'echo "build --sandbox_writable_path=/sys/fs/cgroup'
+    '${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"\n'
+)
 
 
 def job_settings(path, job):
@@ -40,15 +50,28 @@ def shared(path, job, own):
     return timeout, [step for step in listed if step.get("name") not in own]
 
 
+def permits_ci_docker_mount(ci_step, cache_step):
+    if ci_step is None or ci_step.get("name") != DOCKER_SETUP:
+        return False
+    run = ci_step.get("run")
+    if not isinstance(run, str) or not run.endswith(CI_ONLY_DOCKER_MOUNT):
+        return False
+    shared_run = run.removesuffix(CI_ONLY_DOCKER_MOUNT) + "\n"
+    return CI_ONLY_DOCKER_MOUNT not in shared_run and {**ci_step, "run": shared_run} == cache_step
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
+unique_docker_steps = all(
+    sum(step.get("name") == DOCKER_SETUP for step in steps) == 1 for steps in (ci, main_cache)
+)
 problems = []
 if ci_timeout != cache_timeout:
     problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({cache_timeout})")
 for index in range(max(len(ci), len(main_cache))):
     left = ci[index] if index < len(ci) else None
     right = main_cache[index] if index < len(main_cache) else None
-    if left != right:
+    if left != right and not (unique_docker_steps and permits_ci_docker_mount(left, right)):
         names = [label(step) if step else "no step" for step in (left, right)]
         if names[0] == names[1]:
             problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")
