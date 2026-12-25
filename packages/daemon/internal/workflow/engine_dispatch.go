@@ -222,13 +222,20 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
+		stored, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return false, err
+		}
+		if stored == nil {
+			return false, fmt.Errorf("resume the verification of %s: the issue is not recorded", issue.Key)
+		}
 		at := e.now()
-		id, err := e.store.OpenFlowRunID(ctx, tx, issue, at, "resume", false)
+		id, err := e.store.OpenFlowRunID(ctx, tx, *stored, at, "resume", false)
 		if err != nil {
 			return false, err
 		}
 		if id != 0 && e.flowResume != nil {
-			if err := e.flowResume(ctx, tx, issue, id, at); err != nil {
+			if err := e.flowResume(ctx, tx, *stored, id, at); err != nil {
 				return false, err
 			}
 		}
