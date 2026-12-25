@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 )
 
@@ -64,12 +66,13 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if err != nil {
 		return fmt.Errorf("restore %s: request: %w", stream, err)
 	}
-	var started struct {
-		DeliverSubject string           `json:"deliver_subject"`
-		Error          *natsgo.APIError `json:"error"`
-	}
+	var started natsserver.JSApiStreamRestoreResponse
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
+	}
+	attempt, matches := strings.CutPrefix(started.DeliverSubject, "$JS.SNAPSHOT.RESTORE."+stream+".")
+	if started.Type != natsserver.JSApiStreamRestoreResponseType || !matches || attempt == "" || strings.ContainsAny(attempt, ".*> \t\r\n") {
+		return fmt.Errorf("restore %s: the initial response does not identify a restore attempt for this stream: %s", stream, answer.Data)
 	}
 	defer func() {
 		if err != nil {
@@ -98,9 +101,6 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 }
 
 func abortRestore(conn *natsgo.Conn, subject string) {
-	if subject == "" {
-		return
-	}
 	if err := conn.Publish(subject, nil); err != nil {
 		return
 	}

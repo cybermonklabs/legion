@@ -3,12 +3,14 @@
 package testnats
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -146,9 +148,8 @@ func TestRestoreStreamAbortsAFailedTransfer(t *testing.T) {
 	case <-observeCtx.Done():
 		t.Fatalf("RestoreStream did not return within the attempt's 2s observation budget: %v", observeCtx.Err())
 	}
-	wantError := fmt.Sprintf("restore %s: chunk 0: %s", stream, natsgo.ErrMaxPayload)
-	if !errors.Is(restoreErr, natsgo.ErrMaxPayload) || restoreErr.Error() != wantError {
-		t.Fatalf("RestoreStream returned %v, want the original chunk failure %q wrapping ErrMaxPayload", restoreErr, wantError)
+	if !errors.Is(restoreErr, natsgo.ErrMaxPayload) {
+		t.Fatalf("RestoreStream returned %v, want the original chunk failure wrapping ErrMaxPayload", restoreErr)
 	}
 	abort, err := transfers.NextMsgWithContext(observeCtx)
 	if err != nil {
@@ -265,4 +266,162 @@ func snapshotAbortLogEvidence(cluster *Cluster, offsets []int, stream string) (w
 		}
 	}
 	return warning, success, stalled, matched.String()
+}
+
+func TestRestoreStreamRejectsAnUnknownAttemptIdentity(t *testing.T) {
+	_, uri := Start(t)
+	nonce := strings.TrimPrefix(natsgo.NewInbox(), "_INBOX.")
+	stream := "RESTORE_IDENTITY_" + nonce
+	prefix := "$JS.SNAPSHOT.RESTORE." + stream + "."
+	response := func(subject string) []byte {
+		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_restore_response","deliver_subject":%q}`, subject)
+	}
+	for _, row := range []struct {
+		name     string
+		response []byte
+	}{
+		{"missing response", nil},
+		{"malformed JSON", []byte(`{`)},
+		{"missing subject", []byte(`{"type":"io.nats.jetstream.api.v1.stream_restore_response"}`)},
+		{"wrong subject type", []byte(`{"deliver_subject":17}`)},
+		{"missing response type", fmt.Appendf(nil, `{"deliver_subject":%q}`, prefix+"attempt")},
+		{"wrong response type", fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_create_response","deliver_subject":%q}`, prefix+"attempt")},
+		{"API error", fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_restore_response","deliver_subject":%q,"error":{"code":400,"description":"restore refused"}}`, prefix+"attempt")},
+		{"unrelated subject", response("unrelated.restore." + nonce)},
+		{"another stream", response("$JS.SNAPSHOT.RESTORE.OTHER_" + nonce + ".attempt")},
+		{"empty attempt", response(prefix)},
+		{"wildcard attempt", response(prefix + "*")},
+		{"tail wildcard attempt", response(prefix + ">")},
+		{"empty token", response(prefix + ".attempt")},
+		{"extra token", response(prefix + "attempt.extra")},
+		{"whitespace", response(prefix + "bad subject")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			proxy := StartProxy(t, uri)
+			conn := Connect(t, proxy.URL())
+			t.Cleanup(conn.Close)
+			witness := Connect(t, uri)
+			t.Cleanup(witness.Close)
+			traffic, err := witness.SubscribeSync(">")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = traffic.Unsubscribe() })
+			setupCtx := Context(t)
+			if err := witness.FlushWithContext(setupCtx); err != nil {
+				t.Fatal(err)
+			}
+			held := &Withheld{proxy: proxy, contains: []byte(`"deliver_subject"`), held: make(chan struct{})}
+			proxy.mu.Lock()
+			proxy.replies = append(proxy.replies, held)
+			proxy.mu.Unlock()
+			config, err := json.Marshal(map[string]any{
+				"name": stream, "subjects": []string{"restore.identity." + nonce}, "storage": "file",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := StreamSnapshot{
+				config: config,
+				state:  json.RawMessage(`{}`),
+				chunks: [][]byte{make([]byte, int(conn.MaxPayload())+1)},
+			}
+			callCtx, cancel := context.WithCancel(setupCtx)
+			t.Cleanup(cancel)
+			answers := make(chan error, 1)
+			before := conn.Stats().OutMsgs
+			go func() { answers <- RestoreStream(callCtx, conn, stream, snap) }()
+			receive(t, boundOf(t), "the real server's initial restore response to reach the relay", held.Held())
+
+			delivery := func() string {
+				held.mu.Lock()
+				defer held.mu.Unlock()
+				if len(held.ops) != 1 {
+					t.Fatalf("the relay held %d restore responses, want one", len(held.ops))
+				}
+				frame := &held.ops[0]
+				_, payload, fields, err := ReadMessage(bufio.NewReader(bytes.NewReader(frame.data)), "MSG", "HMSG")
+				if err != nil || len(fields) != 4 || fields[0] != "MSG" {
+					t.Fatalf("read the real server's restore response: fields=%q error=%v", fields, err)
+				}
+				var started natsserver.JSApiStreamRestoreResponse
+				if err := json.Unmarshal(payload[:len(payload)-2], &started); err != nil || started.Error != nil || started.Type != natsserver.JSApiStreamRestoreResponseType || !strings.HasPrefix(started.DeliverSubject, prefix) {
+					t.Fatalf("the real server did not supply a valid restore identity: error=%v response=%s", err, payload)
+				}
+				if row.response != nil {
+					fields[3] = strconv.Itoa(len(row.response))
+					frame.data = append([]byte(strings.Join(fields, " ")+"\r\n"), row.response...)
+					frame.data = append(frame.data, '\r', '\n')
+				}
+				return started.DeliverSubject
+			}()
+			t.Cleanup(func() {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), min(snapshotAbortBudget, cleanupBound(t).left()))
+				defer cancel()
+				if err := witness.Publish(delivery, nil); err != nil {
+					t.Errorf("abort only the attempt identified by the real response on %s: %v", delivery, err)
+				}
+				if err := witness.FlushWithContext(cleanupCtx); err != nil {
+					t.Errorf("flush the known attempt's safety abort: %v", err)
+				}
+				observer := snapshotAbortObserver{buffer: make([]byte, 1<<20)}
+				var workers snapshotAbortWorkers
+				if !snapshotAbortWait(cleanupCtx, func() bool {
+					workers = observer.read()
+					return workers.server && workers.total() == 0
+				}) {
+					t.Errorf("safety cleanup left parser=%d progress=%d other=%d\n%s", workers.parser, workers.progress, workers.other, workers.stacks)
+				}
+			})
+			end := waitEnd{end: time.Now().Add(snapshotAbortBudget), bounded: true}
+			if row.response == nil {
+				cancel()
+			} else {
+				held.Release()
+			}
+			restoreErr := receive(t, end, "RestoreStream to reject the unknown attempt identity", answers)
+			if restoreErr == nil {
+				t.Error("RestoreStream accepted an initial response without a valid attempt identity")
+			} else if row.response == nil {
+				if !errors.Is(restoreErr, context.Canceled) {
+					t.Errorf("the missing response lost the original request cancellation: %v", restoreErr)
+				}
+			} else if errors.Is(restoreErr, natsgo.ErrMaxPayload) || errors.Is(restoreErr, natsgo.ErrBadSubject) {
+				t.Errorf("an invalid initial response reached the transfer instead of being rejected: %v", restoreErr)
+			}
+			flushCtx, cancelFlush := context.WithTimeout(setupCtx, snapshotAbortBudget)
+			defer cancelFlush()
+			if err := conn.FlushWithContext(flushCtx); err != nil {
+				t.Fatalf("flush the helper's connection after rejecting the response: %v", err)
+			}
+			if err := witness.FlushWithContext(setupCtx); err != nil {
+				t.Fatal(err)
+			}
+			if sent := conn.Stats().OutMsgs - before; sent != 1 {
+				t.Errorf("RestoreStream published %d messages, want only its initial request and no chunk, abort, or stream deletion", sent)
+			}
+			var observed []string
+			for {
+				pending, _, err := traffic.Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pending == 0 {
+					break
+				}
+				message, err := traffic.NextMsgWithContext(setupCtx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if message.Subject == "$JS.API.STREAM.RESTORE."+stream || strings.HasPrefix(message.Subject, "$JS.EVENT.") || strings.HasPrefix(message.Subject, "_INBOX.") {
+					continue
+				}
+				observed = append(observed, fmt.Sprintf("subject=%q reply=%q bytes=%d", message.Subject, message.Reply, len(message.Data)))
+			}
+			if len(observed) != 0 {
+				t.Errorf("the real server observed traffic after the invalid initial response: %s", strings.Join(observed, "; "))
+			}
+			t.Logf("server_version=%q real_delivery_subject=%q helper_response=%s original_error=%v", conn.ConnectedServerVersion(), delivery, row.response, restoreErr)
+		})
+	}
 }

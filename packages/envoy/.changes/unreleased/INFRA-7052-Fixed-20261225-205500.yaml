@@ -3,8 +3,8 @@ body: |-
   The snapshot restore test helper aborts a failed transfer on the exact delivery subject
   returned by the server, using a bounded flush independent of the transfer's context.
   It preserves the original error and sends no end-of-data request that could complete
-  the failed transfer. An unanswered initial request leaves the attempt unknown and
-  sends no abort or stream deletion.
+  the failed transfer. A missing or invalid initial response sends no transfer chunk,
+  abort or stream deletion.
 time: 2026-12-25T20:55:00Z
 custom:
     Issue: INFRA-7052
