@@ -21,18 +21,12 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
-// retryAfter is how long the loop waits before it makes a renew or a claim again after one failed
-// for any reason but its context ending: the server may be starting or stopping.
 const retryAfter = time.Second
 
-// stuckLimit is how many stuck goroutines make the process exit for replacement.
 const stuckLimit = 3
 
-// claimGate is the share of the agent's memory limit (GOMEMLIMIT) above which it takes no new
-// claim.
 const claimGate = 0.7
 
-// exitWait is how long Run, once its context ends, waits for its runs' goroutines to return.
 const exitWait = 500 * time.Millisecond
 
 // Config names the prose model and process limits. Hooks and Watchdog are only
@@ -45,21 +39,16 @@ type Config struct {
 	Watchdog        time.Duration
 }
 
-// errStuck is Run's end once the watchdog counted stuckLimit goroutines stuck.
 var errStuck = fmt.Errorf("%d goroutines of the agent's runs are stuck past their watchdog; the worker exits", stuckLimit)
 
-// agent is one instance of the agent process: its client of the server, its configuration and
-// pacer, the runs it works, and the goroutines its watchdog counts stuck.
 type agent struct {
 	client   agentwire.Client
 	config   Config
 	pacer    *going.Pacer
 	instance string
 
-	mu   sync.Mutex
-	held map[string]*worker
-	// claimed wakes the renewer when a run is claimed, so the renew that waits names its lease
-	// and a stop of it is answered at once.
+	mu      sync.Mutex
+	held    map[string]*worker
 	claimed chan struct{}
 
 	stuck    atomic.Int64
@@ -98,7 +87,6 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	cancel()
 	renewErr := <-renewed
 	if err != nil {
-		// The stuck goroutines never return, so the process exits beside them.
 		return err
 	}
 	ran := make(chan struct{})
@@ -116,14 +104,7 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	return nil
 }
 
-// claim claims ready runs, one at a time, while a slot is free and the agent's memory is under its
-// claim gate, and works each on a goroutine of its own, until ctx ends, when it returns nil, or the
-// watchdog's count ends the agent, when it returns errStuck. A closed exit wins over a free slot
-// and ends the claim the server holds and the pause between claims; a run that claim took is
-// worked on no goroutine: its slot is freed and its lease lapses, so another agent takes it, like
-// each run the agent works as it exits.
 func (a *agent) claim(ctx context.Context) error {
-	// claims is ctx, ended too once the exit is closed.
 	claims, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -186,7 +167,6 @@ func (a *agent) claim(ctx context.Context) error {
 	}
 }
 
-// exiting reports whether the exit is closed: the watchdog counted stuckLimit goroutines stuck.
 func (a *agent) exiting() bool {
 	select {
 	case <-a.exit:
@@ -196,13 +176,10 @@ func (a *agent) exiting() bool {
 	}
 }
 
-// work works w's run, under a recover: a panic of the run's own goroutine fails the run with its
-// reason and stops nothing else. The run's slot is free and its lease no longer renewed once it
-// returns.
 func (a *agent) work(w *worker) {
 	defer w.release()
 	defer a.drop(w)
-	defer w.cancel() // Recovery still needs the live run context to record a failure.
+	defer w.cancel()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("agent: a run's goroutine panicked; the run fails and the agent goes on", "run", w.run.ID, "panic", recovered,
@@ -213,8 +190,6 @@ func (a *agent) work(w *worker) {
 	w.work()
 }
 
-// hold adds w to the runs the agent works, whose leases each renew names, and wakes the renewer,
-// so the renew that waits names w's lease too.
 func (a *agent) hold(w *worker) {
 	a.mu.Lock()
 	a.held[w.run.ID] = w
@@ -225,7 +200,6 @@ func (a *agent) hold(w *worker) {
 	}
 }
 
-// drop takes w from the runs the agent works: its lease is renewed no more.
 func (a *agent) drop(w *worker) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -234,7 +208,6 @@ func (a *agent) drop(w *worker) {
 	}
 }
 
-// leases is the lease of each run the agent works.
 func (a *agent) leases() []agentwire.Lease {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -245,17 +218,12 @@ func (a *agent) leases() []agentwire.Lease {
 	return leases
 }
 
-// worker is the worker of run, nil for none.
 func (a *agent) worker(run string) *worker {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.held[run]
 }
 
-// renew keeps one renew of the agent's leases waiting at the server until ctx ends, each carrying
-// the process's health. A run the person stops is answered at once, and its worker's context
-// cancelled, its model stream in flight with it; a run whose lease was lost is given up. A run
-// claimed while a renew waits ends that renew and starts the next, which names its lease.
 func (a *agent) renew(ctx context.Context) error {
 	for ctx.Err() == nil {
 		leases := a.leases()
@@ -310,12 +278,6 @@ func (a *agent) renew(ctx context.Context) error {
 	return nil
 }
 
-// watch starts the watchdog of one step of w, which gives w's run up once the step runs within
-// past its start, and answers what the step calls once it returns: it stops the watchdog and
-// reports whether the step returned before the watchdog gave it up. The watchdog gives up a run
-// whose goroutine ignores its context: it renews the run's lease no more, so its lease runs out
-// and the next claim takes it, frees its slot, and counts the goroutine stuck; at stuckLimit the
-// agent exits. A goroutine that returns after all is no longer counted.
 func (a *agent) watch(w *worker, within time.Duration) func() bool {
 	gaveUp := make(chan struct{})
 	timer := time.AfterFunc(within, func() {
@@ -340,9 +302,6 @@ func (a *agent) watch(w *worker, within time.Duration) func() bool {
 	}
 }
 
-// overMemory reports whether the process's memory, as the runtime counts it against its limit -
-// all it has mapped less what it released - is above claimGate of its limit (GOMEMLIMIT), with
-// both; false with no limit set.
 func overMemory() (bool, uint64, uint64) {
 	limit := debug.SetMemoryLimit(-1)
 	if limit <= 0 || limit == math.MaxInt64 {
@@ -357,7 +316,6 @@ func overMemory() (bool, uint64, uint64) {
 	return float64(used) > claimGate*float64(limit), used, uint64(limit)
 }
 
-// pause waits retryAfter, or until ctx ends.
 func pause(ctx context.Context) {
 	timer := time.NewTimer(retryAfter)
 	defer timer.Stop()

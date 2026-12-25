@@ -98,7 +98,6 @@ func (w *worker) work() {
 		case ctx.Err() == context.DeadlineExceeded:
 			w.end(agentwire.StateStopped, ReasonTimeBudget, []string{agentwire.OfferContinue})
 		case errors.Is(err, agentwire.ErrPrivateTransport):
-			// Leave the saved steps for the next lease; the call may have reached Dispatch.
 			return
 		default:
 			slog.Warn("agent: leased run could not complete", "run", w.run.ID)
@@ -121,8 +120,6 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 	step := 1
 	for _, saved := range w.run.History {
 		step = max(step, saved.Step+1)
-		// The reply and its frame were committed together. A takeover can
-		// finish that run without repeating the provider call or its reply.
 		if saved.Kind == agentwire.StepModel && len(saved.Body) != 0 {
 			var reply savedProse
 			if json.Unmarshal(saved.Body, &reply) == nil && reply.Used.Calls > 0 {
@@ -178,8 +175,6 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 			authorityError = err
 			return "", err
 		}
-		// The listener rechecks the current grant and saved evidence on this
-		// existing frame call, after quota wait and credential read, including retries.
 		err = w.frames(ctx, "call", map[string]any{"step": step, "tool": "", "kind": "model", "label": "Draft answer"})
 		if err != nil {
 			authorityError = err
@@ -210,8 +205,6 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 	if err != nil {
 		return "", "", nil, err
 	}
-	// By construction there is no function to dispatch an unsolicited tool. Even
-	// if a provider mixes prose and a tool call, publish none of that response.
 	for _, step := range result.Steps {
 		for _, block := range step.Blocks {
 			if block.Kind == agentloop.ToolCallBlock {

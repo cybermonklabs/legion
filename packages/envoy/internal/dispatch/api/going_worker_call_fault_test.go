@@ -57,8 +57,6 @@ func TestS7PrivateWorkerTLSIsolatedCallFault(t *testing.T) {
 						return true
 					}
 					if !hit.CompareAndSwap(false, true) {
-						// A retry is allowed. Hold it at the wire so a successful
-						// reply cannot race the readback of the first attempt.
 						continueSeen()
 						var b [1]byte
 						_, _ = conn.Read(b[:])
@@ -71,8 +69,6 @@ func TestS7PrivateWorkerTLSIsolatedCallFault(t *testing.T) {
 						case <-ctx.Done():
 						}
 					} else {
-						// The relay writes nothing and does not close the socket.
-						// The private client's own deadline ends this connection.
 						var b [1]byte
 						_, _ = conn.Read(b[:])
 						disconnected <- time.Now()
@@ -151,8 +147,6 @@ func TestS7PrivateWorkerTLSWorkingBudget(t *testing.T) {
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, mux, "DEMO", "Elapsed private run budget fixture", "").Key
 	id, _ := s7SignedInQueue(t, mux, db, served, "What is the title of "+issue+"?")
-	// Start with a partly spent run, with less working time left than the
-	// private Chat transport timeout. Keep the network healthy throughout.
 	used := (agent.Levels["fast"].Time - 4*time.Second).Milliseconds()
 	s7Exec(t, db, `update going_runs set level = 'fast',
 		budget_used = budget_used || jsonb_build_object('working_ms', $2::bigint) where id = $1`, id, used)
@@ -169,8 +163,6 @@ func TestS7PrivateWorkerTLSWorkingBudget(t *testing.T) {
 	}
 }
 
-// The relay selects the fault by the decoded name and lease, not by connection
-// order. All nonfaulted requests still reach the real TLS listener unchanged.
 func workerTLSRelay(t *testing.T, target net.Listener, roots *x509.CertPool, tokenFile string,
 	forward func(net.Conn, agentwire.Request) bool, answered func(string, []byte),
 ) agentwire.Client {

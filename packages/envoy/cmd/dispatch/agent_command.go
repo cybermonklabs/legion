@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// runAgent normally runs as its own workload and stops on its own termination signal.
-// The supervised Unix worker is available only to the local process fixtures.
 func runAgent(ctx context.Context, env settingValues, stdin io.Reader, stderr io.Writer) int {
 	applyGoLimit(workerGoLimit)
 	if env.get("DISPATCH_TEST_HOOKS") == "1" && env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
@@ -43,7 +41,6 @@ func runAgent(ctx context.Context, env settingValues, stdin io.Reader, stderr io
 	return runAgentLoop(ctx, client, config, stderr)
 }
 
-// The fixture stops when its supervisor closes stdin, after the HTTP drain.
 func runAgentFixture(ctx context.Context, env settingValues, stdin io.Reader, stderr io.Writer, socket string) int {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
@@ -106,8 +103,6 @@ func agentFixtureHooks(env settingValues) agentTestHooks {
 	return agentTestHooks{Loop: true, Watchdog: watchdog}
 }
 
-// The Unix process fixture shares a model and quota with its server. Production
-// workers use a separately configured gateway caller.
 func (state *startupState) panelServerShare() map[modelpace.Deployment]int {
 	if state.boot.WorkerListener.address != "" || !state.boot.TestHooksEnabled || state.env.get("DISPATCH_TEST_AGENT_HOOKS") != "1" {
 		return nil
@@ -121,8 +116,6 @@ func (state *startupState) panelServerShare() map[modelpace.Deployment]int {
 		return nil
 	}
 	quota := cfg.TokensPerMinute
-	// The child gets the same quota from cfg. A smaller by-name quota cannot
-	// safely be shared with the child until the settings agree.
 	if named := state.boot.Writing.DeploymentQuotas[chat.Deployment.Name]; named > 0 && named < quota {
 		return nil
 	}

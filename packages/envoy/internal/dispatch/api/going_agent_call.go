@@ -201,8 +201,6 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	return answer, nil
 }
 
-// agentReadRoute keeps the target that needs a project-visibility check with
-// the HTTP route that will actually read it.
 type agentReadRoute struct {
 	path    string
 	issue   string
@@ -309,7 +307,6 @@ func (a *AgentListener) readableProject(ctx context.Context, caller resolvedCall
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, route agentReadRoute) agentwire.CallAnswer {
 	caller = goingReadCaller(caller)
-	// Success from an ordinary GET does not establish visibility for these targets.
 	project, status := a.readableProject(ctx, caller, route)
 	if status != http.StatusOK {
 		return agentwire.CallAnswer{Status: status}
