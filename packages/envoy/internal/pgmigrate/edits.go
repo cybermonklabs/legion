@@ -48,8 +48,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration, deferred ..
 		if ok && migration.Checksum != file.Checksum {
 			if rule == StatementRule {
 				landed, changed = landedDifference(file, migration)
-			} else {
-				landed, changed = supersedesDifference(file, migration)
 			}
 		}
 		switch {
