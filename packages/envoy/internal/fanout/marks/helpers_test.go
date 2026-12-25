@@ -54,6 +54,7 @@ func standing(o string, binding, n, version uint64) native.MarkRecord {
 }
 
 func endedBy(rec native.MarkRecord, endCase string, n uint64, at time.Time) native.MarkRecord {
+	rec.N = n
 	rec.Ended = &native.MarkEnded{Case: endCase, N: n, Applied: native.MarkPosition{StreamID: "ENDS1", Seq: 10 + n}, At: at, Snapshot: native.MarkPosition{StreamID: "CONTEXTS1", Seq: 300 + n}}
 	return rec
 }

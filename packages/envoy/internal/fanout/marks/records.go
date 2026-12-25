@@ -57,10 +57,10 @@ func withEntry(ends []native.MarkPriorEnd, entry native.MarkPriorEnd) []native.M
 	return kept
 }
 
-// ended is rec ended by endCase at n, applied at position and at, with the context records'
-// snapshot, its superseded entries gone.
+// The record codec requires the current end and outer record to carry the same N.
 func ended(rec native.MarkRecord, endCase string, n uint64, position native.MarkPosition, at time.Time, snapshot native.MarkPosition) native.MarkRecord {
 	rec.PriorEnds = prune(rec.PriorEnds, rec.Owner, rec.BindingGeneration, endCase)
+	rec.N = n
 	rec.Ended = &native.MarkEnded{Case: endCase, N: n, Applied: position, At: at, Snapshot: snapshot}
 	return rec
 }

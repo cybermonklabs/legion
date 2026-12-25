@@ -74,8 +74,8 @@ func staleAt(n uint64) func(*native.EndAnswer) {
 	return func(a *native.EndAnswer) { a.Stale = &native.MarkStale{StandingN: n} }
 }
 
-// endedNow is rec ended by endCase at n by an end applied now, written by this owner.
 func endedNow(rec native.MarkRecord, endCase string, n uint64) native.MarkRecord {
+	rec.N = n
 	rec.Ended = &native.MarkEnded{Case: endCase, N: n, Applied: endAt, At: endAppliedAt, Snapshot: headsAt}
 	rec.Version++
 	rec.Term = thisTerm
@@ -145,8 +145,8 @@ func TestApplyEndTouchesOnlyItsBinding(t *testing.T) {
 			want: marks.EndAct{Write: new(endedNow(std, native.MarkEndCaseA, 5)), Answer: reply(ownerKeyName, native.MarkEndCaseA, 2, 5, endedAs(native.MarkEndCaseA, 5))}},
 		{name: "an end above the record's N ends it at the end's N", cur: stdRec, in: endIn(ownerKey(native.MarkEndCaseA, 2, 7), heads...),
 			want: marks.EndAct{Write: new(endedNow(std, native.MarkEndCaseA, 7)), Answer: reply(ownerKeyName, native.MarkEndCaseA, 2, 7, endedAs(native.MarkEndCaseA, 7))}},
-		{name: "an operator's end (b) ends it and echoes the .op key", cur: stdRec, in: endIn(opKey(native.MarkEndCaseB, 2, 5), heads...),
-			want: marks.EndAct{Write: new(endedNow(std, native.MarkEndCaseB, 5)), Answer: reply(opKeyName, native.MarkEndCaseB, 2, 5, endedAs(native.MarkEndCaseB, 5)), Requests: []marks.Retirement{retire(b2)}}},
+		{name: "an operator's end (b) above the record's N ends it and echoes the .op key", cur: stdRec, in: endIn(opKey(native.MarkEndCaseB, 2, 7), heads...),
+			want: marks.EndAct{Write: new(endedNow(std, native.MarkEndCaseB, 7)), Answer: reply(opKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 7)), Requests: []marks.Retirement{retire(b2)}}},
 		{name: "an end (a) of a newer binding touches nothing", cur: stdRec, in: endIn(ownerKey(native.MarkEndCaseA, 3, 5), heads...),
 			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseA, 3, 5, staleAt(5))}},
 		{name: "an end (b) of a newer binding requests only that binding's contexts and answers standing", cur: stdRec, in: endIn(ownerKey(native.MarkEndCaseB, 3, 5), b2, b3, other2),
@@ -334,24 +334,24 @@ func TestAnOlderBindingsEndBAppliesBesideATakeWithNoContextOfItsBinding(t *testi
 
 func TestAReplayRetiresOnlyTheSnapshot(t *testing.T) {
 	t.Parallel()
-	endedB := endedBy(standing(owner, 2, 5, 4), native.MarkEndCaseB, 5, endedTime)
+	endedB := endedBy(standing(owner, 2, 5, 4), native.MarkEndCaseB, 7, endedTime)
 	early := registered("ctx-early", endedB.Ended.Snapshot.Seq-5, decoded(owner, 2))
 	late := registered("ctx-late", endedB.Ended.Snapshot.Seq+5, decoded(owner, 2))
-	newerMark := withPriorEnds(standing(owner, 3, 1, 6), priorEnd(owner, 2, native.MarkEndCaseB, 5, endedTime))
-	restored := endIn(ownerKey(native.MarkEndCaseB, 2, 5), early, late)
+	newerMark := withPriorEnds(standing(owner, 3, 1, 6), priorEnd(owner, 2, native.MarkEndCaseB, 7, endedTime))
+	restored := endIn(ownerKey(native.MarkEndCaseB, 2, 7), early, late)
 	restored.HeadsAt = native.MarkPosition{StreamID: "CONTEXTS2", Seq: headsAt.Seq}
 
 	runEndRows(t, []endRow{
-		{name: "the first application requests every context of the binding", cur: marks.Record{MarkRecord: standing(owner, 2, 5, 4)}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 5), early, late),
-			want: marks.EndAct{Write: new(endedNow(standing(owner, 2, 5, 4), native.MarkEndCaseB, 5)), Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 5, endedAs(native.MarkEndCaseB, 5)), Requests: []marks.Retirement{retire(early), retire(late)}}},
-		{name: "a replay leaves out a context of the ended binding registered after the end first applied", cur: marks.Record{MarkRecord: endedB}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 5), early, late),
-			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 5, endedAs(native.MarkEndCaseB, 5)), Requests: []marks.Retirement{retire(early)}}},
-		{name: "a replay of an entry beside a newer mark requests only its snapshot's contexts", cur: marks.Record{MarkRecord: newerMark}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 5), early, late, registered("ctx-b3", 300, decoded(owner, 3))),
-			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 5, endedAs(native.MarkEndCaseB, 5)), Requests: []marks.Retirement{retire(early)}}},
+		{name: "the first application above the record's N requests every context of the binding", cur: marks.Record{MarkRecord: standing(owner, 2, 5, 4)}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 7), early, late),
+			want: marks.EndAct{Write: new(endedNow(standing(owner, 2, 5, 4), native.MarkEndCaseB, 7)), Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 7)), Requests: []marks.Retirement{retire(early), retire(late)}}},
+		{name: "a replay leaves out a context of the ended binding registered after the end first applied", cur: marks.Record{MarkRecord: endedB}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 7), early, late),
+			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 7)), Requests: []marks.Retirement{retire(early)}}},
+		{name: "a replay of an entry beside a newer mark requests only its snapshot's contexts", cur: marks.Record{MarkRecord: newerMark}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 7), early, late, registered("ctx-b3", 300, decoded(owner, 3))),
+			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 7)), Requests: []marks.Retirement{retire(early)}}},
 		{name: "a replay under a new identity of the context records requests nothing", cur: marks.Record{MarkRecord: endedB}, in: restored,
-			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 5, endedAs(native.MarkEndCaseB, 5))}},
-		{name: "a later end (b) of the ended binding is no replay and requests nothing", cur: marks.Record{MarkRecord: endedB}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 7), early, late),
-			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 5))}},
+			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 7, endedAs(native.MarkEndCaseB, 7))}},
+		{name: "a later end (b) of the ended binding is no replay and requests nothing", cur: marks.Record{MarkRecord: endedB}, in: endIn(ownerKey(native.MarkEndCaseB, 2, 9), early, late),
+			want: marks.EndAct{Answer: reply(ownerKeyName, native.MarkEndCaseB, 2, 9, endedAs(native.MarkEndCaseB, 7))}},
 	})
 }
 

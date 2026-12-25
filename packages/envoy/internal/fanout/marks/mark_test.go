@@ -226,12 +226,12 @@ func TestApplyMarkTable(t *testing.T) {
 func TestApplyMarkKeepsEarlierEndsBesideANewMark(t *testing.T) {
 	t.Parallel()
 	first := priorEnd(owner, 1, native.MarkEndCaseA, 2, t0)
-	endedB := withPriorEnds(endedBy(standing(owner, 2, 5, 4), native.MarkEndCaseB, 5, endedTime), first)
+	endedB := withPriorEnds(endedBy(standing(owner, 2, 5, 4), native.MarkEndCaseB, 7, endedTime), first)
 	for _, row := range []struct {
 		name string
 		src  native.MarkSource
 	}{
-		{"a later N of the ended binding", source(owner, 2, 6)},
+		{"a later N of the ended binding", source(owner, 2, 8)},
 		{"a newer binding", source(owner, 3, 1)},
 	} {
 		got := marks.ApplyMark(marks.Record{MarkRecord: endedB}, mark(row.src, authorities(decoded(owner, row.src.BindingGeneration, "INFRA")), marks.NoEndKey{}))
@@ -240,7 +240,7 @@ func TestApplyMarkKeepsEarlierEndsBesideANewMark(t *testing.T) {
 			t.Errorf("%s: ApplyMark = %#v, want a Retake", row.name, got)
 			continue
 		}
-		want := []native.MarkPriorEnd{first, {Owner: owner, BindingGeneration: 2, Case: native.MarkEndCaseB, N: 5, Snapshot: endedB.Ended.Snapshot, At: endedTime}}
+		want := []native.MarkPriorEnd{first, {Owner: owner, BindingGeneration: 2, Case: native.MarkEndCaseB, N: 7, Snapshot: endedB.Ended.Snapshot, At: endedTime}}
 		same(t, row.name+": prior_ends", retake.Write.PriorEnds, want)
 		if retake.Write.Ended != nil {
 			t.Errorf("%s: the new mark is written ended %#v, want standing", row.name, retake.Write.Ended)
