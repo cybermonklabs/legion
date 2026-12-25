@@ -20,8 +20,9 @@ body: |-
   document; an edit an earlier build saved names none and shows to whoever signs in, once that
   person may read the document or the document is gone.
   Reload does not send a saved document Delete. Retry of an older permanent Delete checks that
-  the document can still only be removed permanently. Canceling a queued Retry keeps the
-  previous refusal in **Pending changes**.
+  the document can still only be removed permanently. If Dispatch refused a sent Delete,
+  canceling a queued Retry keeps that refusal in **Pending changes**. If an uncanceled
+  Retry fails its first check, the page reports the new check failure instead.
 time: 2026-12-15T06:48:25.000000000Z
 custom:
     Issue: INFRA-9171

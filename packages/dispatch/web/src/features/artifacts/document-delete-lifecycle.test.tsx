@@ -1892,6 +1892,60 @@ test("canceling a held same-key Retry preserves the first DELETE's coded 409 acr
     }
   }));
 
+test.each(["api", "route"])(
+  "a new Retry that times out before sending does not present its earlier %s reply as current",
+  (kind) =>
+    onFakeClock(async () => {
+      const h = harness();
+      try {
+        if (kind === "api") await prepare(h, "refused");
+        else {
+          await prepare(h, "sending");
+          await h.answer(noRoute());
+          await h.close();
+        }
+        const key = h.row()?.key;
+        const original = savedRecord(key);
+        const wires = h.deletes();
+        expect(wires).toHaveLength(1);
+        expect(original).toMatchObject({ phase: "R", outcome: { kind }, wireRevision: 1 });
+
+        const reads = h.requestCount();
+        h.holdCheck();
+        if (kind === "api") await h.confirm();
+        else await h.retry();
+        expect(h.hasHeldCheck()).toBe(true);
+        expect(h.fetchEntries().slice(reads)).toMatchObject([
+          { method: "GET", path: text, cache: "no-store" },
+        ]);
+        expect(savedRecord(key)).toMatchObject({
+          phase: "N",
+          attempts: 0,
+          turn: 2,
+          outcome: original.outcome,
+        });
+        expect(h.deletes()).toEqual(wires);
+
+        await jump(KEYED_SEND_ATTEMPT_MS);
+        expect(h.fetchEntries()[reads]?.signal?.aborted).toBe(true);
+        h.releaseCheck(mode());
+        if (kind === "api") h.show(false);
+        await h.drain();
+        expect(h.deletes()).toEqual(wires);
+        expectNotified(h, "R", key);
+        expectRefusal(h, "R", "indicator", /\b(?:check|verify)\b.*\bdelet\w*/iu);
+        const notice = pendingRow(h.row()?.id);
+        expect(notice).toBeVisible();
+        expect(notice).not.toHaveTextContent(refused);
+        expect(notice).not.toHaveTextContent(/release.*try again/i);
+        expect(savedRecord(key)).toMatchObject({ key, phase: "R", wireRevision: 1, attempts: 0 });
+        expect(savedRecord(key)).not.toHaveProperty("outcome");
+      } finally {
+        await h.dispose();
+      }
+    })
+);
+
 test.each([7, 8])("Confirm again saves count 7 but compares against live count %s", (liveCount) =>
   onFakeClock(async () => {
     const h = harness();
@@ -2153,6 +2207,10 @@ test.each([...changedBackoff])(
         } else {
           expectNotified(h, phase, key);
           expectRefusal(h, phase, "view", phase === "U" ? (doc.issue_key ?? "") : undefined, true);
+          if (nextRead === "deadline") {
+            expectRouteReceipt(h, key, 1, earlier ? 2 : 1, phase);
+            expectRefusal(h, phase, "view", /release.*try again/i, true);
+          }
         }
       } finally {
         await h.dispose();

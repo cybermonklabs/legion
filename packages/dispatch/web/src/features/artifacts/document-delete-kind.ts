@@ -105,7 +105,7 @@ export function migrateDocumentDelete(saved: KeptWrite): DurableDeleteRecord | n
   const stopped =
     (saved.state.status === "late" && saved.state.stopping) ||
     (saved.state.status === "refused" && saved.state.refusal.kind === "stopped");
-  // Generic legacy approval was permanent. An old stored count may come from an automatic read.
+  // The permanent-only flow saved a raw Delete. A count in old detail may come from a check.
   const permanent = saved.kind === "write" || detail?.recoverable === false;
   const earlier = saved.sent;
   const refused = saved.state.status === "refused" ? saved.state.refusal : undefined;
@@ -304,11 +304,13 @@ export function transitionDelete(
         priorPossible: priorPossible || event.verdict === "unknown",
         outcome: event.outcome,
       });
-    case "check":
+    case "check": {
       if (!preWire || revoked !== undefined) return undefined;
-      return event.confirmed
-        ? save({ phase: "C", priorPossible: false, outcome: undefined })
-        : save({ phase: refusal, outcome: event.outcome ?? record.outcome });
+      if (event.confirmed) return save({ phase: "C", priorPossible: false, outcome: undefined });
+      const routeRefusal =
+        record.attempts > 0 && record.outcome?.kind === "route" ? record.outcome : undefined;
+      return save({ phase: refusal, outcome: event.outcome ?? routeRefusal });
+    }
     case "revoke": {
       if (
         !deleteActive(record) ||

@@ -1356,10 +1356,8 @@ export class Writes {
     } else {
       this.#endDelete(entry, managed);
       if (deleteIsPrunableCancel(next) && this.#kept.removeManaged(saved)) this.#remove(entry);
-      const { outcome } = next;
+      const outcome = event.type === "check" || event.type === "reply" ? event.outcome : undefined;
       if (
-        (event.type === "check" || event.type === "reply") &&
-        event.outcome === outcome &&
         outcome?.kind === "api" &&
         (outcome.status === 401 || outcome.code === DISPATCH_LOGIN_CHANGED)
       ) {
