@@ -21,14 +21,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -428,7 +427,8 @@ func failedRoleComment(t *testing.T, database *store.Store, broker *events.Broke
 
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
+	fixture := listenerservertest.StartFixture(t)
+	rig := newRoleRigOnFixture(t, fixture)
 	const (
 		role   = "kept-for-two-mentioned-sessions"
 		first  = "ses_a_mentioned_first"
@@ -448,16 +448,18 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	if kept.DedupeKey != firstKey {
 		t.Fatalf("the kept copy carries %q, want the first mentioned session's failed mention's key %q", kept.DedupeKey, firstKey)
 	}
-	if stored, err := rig.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(second), 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Fatalf("%s's agent subject holds %s (%v), want nothing: the outbox sends a session the comment only mentions no copy, so its host is handed the comment by the drain's forward under %q alone",
-			second, stored.Data, err, secondKey)
+	if stored, err := fixture.NextSessionCopy(testwait.Context(t), second, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("%s's agent subject holds %+v (%v), want nothing: the outbox sends a session the comment only mentions no copy, so its host is handed the comment by the drain's forward under %q alone",
+			second, stored, err, secondKey)
 	}
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"first": firstKey, "second": secondKey}})
 }
 
 func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
+	fixture := listenerservertest.StartFixture(t)
+	rig := newRoleRigOnFixture(t, fixture)
+	registrations := fixture.Registrations(t, roleRigNow)
 	const (
 		role   = "kept-past-the-drains-cursor"
 		holder = "ses_past_the_drains_cursor"
@@ -481,8 +483,12 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 
 	deps := rig.deps()
 	deps.Publisher = claimedUnderTheKeep(rig.client, func() {}, func() {
-		if err := rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().UnixMilli()}); err != nil {
+		if err := registrations.Claim(holder, role); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
+			return
+		}
+		if err := registrations.Register(holder); err != nil {
+			t.Errorf("register %s under the keep: %v", holder, err)
 		}
 	})
 	route := "role:" + role
@@ -493,19 +499,15 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	firstKey := fmt.Sprintf("dispatch-%d", first.ID)
 	firstKept := rig.keptCopyNamed(t, role, firstKey)
 
-	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+	stored, err := fixture.FirstKeptCopy(ctx, role)
 	if err != nil || stored.Sequence == 0 {
 		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)
 	}
-	body, err := json.Marshal(bus.KeptRoleCursor{Kept: stored.Sequence})
-	if err != nil {
-		t.Fatalf("encode the drain's cursor: %v", err)
-	}
-	if _, err := rig.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, 0); err != nil {
+	if err := fixture.WriteDrainedThrough(ctx, role, stored.Sequence); err != nil {
 		t.Fatalf("write role %s's drain cursor: %v", role, err)
 	}
-	drained, err := rig.client.ReadKeptRoleCursor(ctx, role)
-	if err != nil || drained.Cursor.Kept != stored.Sequence || drained.Cursor.Claiming != 0 {
+	drained, err := fixture.ReadDrainCursor(ctx, role)
+	if err != nil || drained.Kept != stored.Sequence || drained.Claiming != 0 {
 		t.Fatalf("role %s's drain cursor reads %+v (%v), want the first copy's sequence %d and no claim", role, drained, err, stored.Sequence)
 	}
 
@@ -522,7 +524,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	if handed.KeptAt == nil {
 		t.Fatal("the copy reached the holder with no kept_at, want the time the outbox kept it")
 	}
-	after, err := rig.client.ReadKeptRoleCursor(ctx, role)
+	after, err := fixture.ReadDrainCursor(ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor after the handover: %v", role, err)
 	}

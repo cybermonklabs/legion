@@ -4,6 +4,11 @@
 // test drives the real listener as a process, on a NATS server and an OIDC issuer of its own that
 // the test controls. A package whose tests start one runs them through Main.
 //
+// Stream-only fixtures keep registration, role-claim watches, stored envelopes, drain cursors and
+// direct-Send receipts behind typed operations when a client's test must control those listener
+// actions separately. Their implementations call Envoy's registries and bus operations; the
+// client's routing, retry decisions and delivery assertions stay with that client's tests.
+//
 // Under go test the binary is built with the host go from cmd/listener's directory, once per test
 // process (cmdtest.BuildCommand). Under Bazel the test target names //packages/envoy/cmd/listener in
 // its data and in ENVOY_TEST_BINARIES as the command envoy-listener, and the server runs that

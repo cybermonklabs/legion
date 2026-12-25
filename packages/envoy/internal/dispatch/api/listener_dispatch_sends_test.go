@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -33,12 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -162,7 +158,7 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 		EnvoyURL: rig.url, Docs: documents, Events: broker,
 	}
 	if rig.server != nil {
-		input.AgentPublisher = bustest.Client(t, rig.server.NATSURL())
+		input.AgentPublisher = rig.server.Publisher(t)
 	}
 	if clk != nil {
 		input.Clock = clk
@@ -548,7 +544,6 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchSendRig(t, clocktest.New(time.Now()), nil)
-	reader := bustest.Client(t, rig.server.NATSURL())
 	for _, session := range []string{"ses_unknown", "ses_released"} {
 		subject := contracts.LegacyAgentSubject(session)
 		response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
@@ -564,14 +559,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session {
 			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, session)
 		}
-		stored, err := reader.JS().GetLastMsg(bus.Stream, subject)
-		if err != nil {
-			t.Fatalf("read the copy stored on %s: %v", subject, err)
-		}
-		var queued contracts.Envelope
-		if err := json.Unmarshal(stored.Data, &queued); err != nil {
-			t.Fatalf("decode the stored copy %s: %v", stored.Data, err)
-		}
+		queued := rig.server.LastSessionCopy(t, session)
 		if queued.Topic != subject || queued.Source != "dispatch" ||
 			queued.DedupeKey != contracts.AgentSendDedupeKey(session, message.ID+":"+rigDeliveryMode) ||
 			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
@@ -1130,17 +1118,16 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	const body = "Take this as my next turn."
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	ctx := testwait.Context(t)
-	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.Client(t, uri)
+	fixture := listenerservertest.StartFixture(t)
+	client := fixture.Publisher(t)
 	streamID, err := client.StreamID(ctx)
 	if err != nil {
 		t.Fatalf("read the stream's id: %v", err)
 	}
 	var enrolled struct {
 		sync.Mutex
-		attempt     bus.DirectSendAttempt
-		publication bus.DirectSendPublication
+		attempt     listenerservertest.DirectSendAttempt
+		publication listenerservertest.DirectSendPublication
 	}
 	live := true
 	reads := sessionListenerHandler(t, &live, &[]map[string]any{})
@@ -1166,8 +1153,8 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		attempt := bus.DirectSendAttempt{Session: sessionID, Message: send.DirectSend.MessageID, Attempt: send.DirectSend.Attempt}
-		stored := bus.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}
+		attempt := listenerservertest.DirectSendAttempt{Session: sessionID, Message: send.DirectSend.MessageID, Attempt: send.DirectSend.Attempt}
+		stored := listenerservertest.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}
 		if err := client.RecordDirectSendOrigin(r.Context(), attempt, stored); err != nil {
 			t.Errorf("record the Send origin: %v", err)
 			w.WriteHeader(http.StatusServiceUnavailable)

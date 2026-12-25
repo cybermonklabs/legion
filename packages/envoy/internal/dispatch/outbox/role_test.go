@@ -34,6 +34,7 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -147,6 +148,42 @@ func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Con
 	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
 		database: storetest.Open(t), broker: events.NewBroker()}
+}
+
+func newRoleRigOnFixture(t *testing.T, fixture *listenerservertest.Fixture) *roleRig {
+	t.Helper()
+	address, seed := fixture.WriterCredentials()
+	client, err := bus.Connect([]string{address}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the outbox's fixture writer: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	conn := testnats.Connect(t, fixture.Address())
+	t.Cleanup(conn.Close)
+	return newRoleRigOn(t, fixture.Address(), client, conn)
+}
+
+func (r *roleRig) depsWithoutClaimWake() Deps {
+	deps := r.deps()
+	deps.RoleClaims = struct{ roles.ClaimStore }{deps.RoleClaims}
+	return deps
+}
+
+type watchedControllerClaims struct {
+	roles.ClaimStore
+	watch *listenerservertest.ControllerClaimWatch
+	real  func(context.Context, func(string)) error
+}
+
+func (claims watchedControllerClaims) WatchControllerClaims(ctx context.Context, wake func(string)) error {
+	return claims.watch.Watch(ctx, claims.real, wake)
+}
+
+func (r *roleRig) depsWatchingClaims(watch *listenerservertest.ControllerClaimWatch) Deps {
+	deps := r.deps()
+	deps.RoleClaims = watchedControllerClaims{ClaimStore: deps.RoleClaims, watch: watch,
+		real: deps.RoleClaims.(*roles.Buckets).WatchControllerClaims}
+	return deps
 }
 
 // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
