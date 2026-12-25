@@ -1,6 +1,7 @@
 /** @stack real types into the live document over the plain-HTTP origin */
 import { createComment, createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { httpsTarget, plainHttpHost, plainHttpSkipReason } from "./plain-http-origin";
 import { expect, type Page, test } from "./test";
 import { asPlainHttpUser } from "./users";
@@ -54,15 +55,15 @@ test("a document opens and takes a new paragraph with no page error", async ({ b
 test("a comment body renders formatted rather than as literal Markdown", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Plain-HTTP comment" });
-  await createComment(issue.key, { body: "A **formatted** comment." }, agent);
+  const comment = await createComment(issue.key, { body: "A **formatted** comment." }, agent);
   const alice = await asPlainHttpUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await page.goto(threadsPath(issue.key, comment.id));
     await expectPlainHttpOrigin(page);
-    const turns = page.getByRole("list", { name: "Conversation turns" });
-    await expect(turns.locator("strong", { hasText: "formatted" })).toBeVisible();
-    await expect(turns.locator("[data-markdown-fallback]")).toHaveCount(0);
+    const entry = recordEntry(page, comment.id);
+    await expect(entry.locator("strong", { hasText: "formatted" })).toBeVisible();
+    await expect(entry.locator("[data-markdown-fallback]")).toHaveCount(0);
   } finally {
     await alice.close();
   }

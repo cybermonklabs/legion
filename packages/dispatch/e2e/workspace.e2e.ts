@@ -2,6 +2,7 @@
 import { shownAgentRows } from "./agents";
 import { expectTimeout } from "./expect-timeout";
 import { askCard, inboxRow } from "./inbox-pane";
+import { openedRecord, threadRows, threadsPath } from "./issue-page-threads";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -64,16 +65,19 @@ test("the seeded workspace fills every surface the person scope opens", async ({
     await expect(broadcast.getByText("1 of 3 answered")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("workspace-broadcast.png"), fullPage: true });
 
-    await navigateInApp(page, `/issues/${seeded.issues.broadcastOrder}/conversation`);
-    const turns = page.getByRole("list", { name: "Conversation turns" });
-    await expect(turns.getByText("Ship the recipient-order fix?")).toBeVisible();
-    const mention = turns
-      .locator('[data-turn^="comment:"]')
-      .filter({ hasText: "@Tester please re-run the broadcast spec" });
-    await mention.getByRole("button", { name: "Expand thread" }).click();
-    await expect(mention.getByText("Re-ran: 2 passed.")).toBeVisible();
+    const issueKey = seeded.issues.broadcastOrder;
+    await navigateInApp(page, threadsPath(issueKey, seeded.asks.answered));
+    await expect(openedRecord(page).getByText("Ship the recipient-order fix?")).toBeVisible();
+    await navigateInApp(page, threadsPath(issueKey));
+    const mention = threadRows(page).filter({
+      hasText: "@Tester please re-run the broadcast spec",
+    });
+    await expect(mention).toHaveCount(1);
+    await mention.getByRole("link").click();
+    await expect(openedRecord(page)).toContainText("@Tester please re-run the broadcast spec");
+    await expect(openedRecord(page).getByText("Re-ran: 2 passed.")).toBeVisible();
     await page.screenshot({
-      path: testInfo.outputPath("workspace-conversation.png"),
+      path: testInfo.outputPath("workspace-threads.png"),
       fullPage: true,
     });
   } finally {

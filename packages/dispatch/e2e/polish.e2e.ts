@@ -2,6 +2,7 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { openAskRecipients } from "./ask-card";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -35,7 +36,7 @@ test("the project board's columns stay inside the screen @phone @phone-only", as
   }
 });
 
-test("an untitled session reads the same on the Agents page, the ask card, its followers, and the Conversation", async ({
+test("an untitled session reads the same on the Agents page, the ask card, its followers, and Threads", async ({
   browser,
 }) => {
   const sessionId = "e2e-label-session";
@@ -62,9 +63,8 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await expect(recipients).toContainText("Reaches 1");
     await expect(recipients.getByText(label, { exact: true })).toHaveCount(1);
 
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.getByRole("region", { name: "Conversation" });
-    await expect(conversation.getByTestId(`ask-${ask.id}`)).toContainText(label);
+    await page.goto(threadsPath(issue.key, ask.id));
+    await expect(recordEntry(page, ask.id).getByText(label, { exact: true })).toBeVisible();
   } finally {
     await context.close();
   }
