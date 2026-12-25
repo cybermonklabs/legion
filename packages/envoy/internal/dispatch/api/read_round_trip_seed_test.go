@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +24,7 @@ type threadCorpus struct {
 	samples                       []roundTripSample
 }
 
-func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store, n int) threadCorpus {
+func seedThreadCorpus(t *testing.T, handler http.Handler, served *server, database *store.Store, n int) threadCorpus {
 	t.Helper()
 	prefix := uuid.NewString()
 	body := func(kind string, index int) string {
@@ -68,11 +67,7 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 	handled := min(n, roundTripHandlerItems)
 	for i := range handled {
 		askReply := sessionComment(t, handler, heavyComments, map[string]any{"body": body("ask reply", i), "ask_id": ask.ID})
-		edited := sessionRequest(t, handler, http.MethodPatch, askPath, map[string]any{
-			"question": body("wording", i), "actor": sessionActor(),
-		})
-		requireRoundTripSeedResponse(t, edited, http.StatusOK, "reword the long ask")
-		ask = decodeBody[model.Ask](t, edited)
+		rewordRoundTripAsk(t, handler, ask.ID, body("wording", i))
 		backlink := createThreadComment(t, handler, heavy, map[string]any{
 			"body": body("backlink", i) + " dispatch://" + heavy + "/ask/" + ask.ID,
 		}, "bob")
@@ -99,6 +94,7 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 			items[k].written = append(items[k].written, ids)
 		}
 	}
+	awaitBackgroundWrites(t, served)
 	copies := map[string][]roundTripUnit{}
 	for _, kind := range items {
 		source := roundTripUnit{ids: kind.written[handled-1], tokens: kind.tokens(handled - 1)}
@@ -131,23 +127,11 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 		dismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
 		agentCount = n
 	}
-	reworded := roundTripSeedRead[askRead](t, handler, askPath).Ask.EditedAt
-	var previous *string
-	for i := range handled {
-		// The large read has 1,000 reply bodies, 1,000 previous wordings and 100 answer
-		// bodies. The 1,000 answers are distinct events even where their words recur.
-		answered := dispatchRequest(t, handler, http.MethodPost, askPath+"/answer", map[string]any{
-			"selected": []string{"Yes"}, "text": body("answer", i%100),
-			"expected_edited_at": reworded, "expected_answer_at": previous,
-		}, "alice")
-		requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer the long ask's current wording")
-		answer := decodeBody[model.Ask](t, answered).Answer
-		if answer == nil {
-			t.Fatal("answer write returned no answer")
-		}
-		previous = new(timestampValue(answer.At))
-	}
-	copyRoundTripAnswers(t, database, ask.ID, handled, n, func(i int) string { return body("answer", i%100) })
+	// The large read has 1,000 reply bodies, 1,000 previous wordings and 100 answer
+	// bodies. The 1,000 answers are distinct events even where their words recur.
+	answerText := func(i int) string { return body("answer", i%100) }
+	answerRoundTripAsk(t, handler, ask.ID, 0, handled, answerText)
+	copyRoundTripAnswers(t, database, ask.ID, handled, n, answerText)
 	if n > 1 {
 		personal := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+heavy+"/asks", map[string]any{"question": body("personal ask", 0)}, "alice")
 		requireRoundTripSeedResponse(t, personal, http.StatusCreated, "open Alice's ask")
@@ -165,16 +149,18 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 		}
 		for _, kind := range items {
 			for at, reads := range kind.reads {
-				name := kind.name
+				label := kind.name
 				if at > 0 {
-					name += fmt.Sprintf(" (its item %d)", at+1)
+					label += fmt.Sprintf(" (its item %d)", at+1)
 				}
-				c.samples = append(c.samples, roundTripSample{kind: name, handler: kind.written[1][at], bulk: copies[kind.name][len(copies[kind.name])-1].ids[at], reads: reads})
+				c.samples = append(c.samples, roundTripSample{label: label, handler: kind.written[roundTripHandlerSample][at], bulk: copies[kind.name][len(copies[kind.name])-1].ids[at], reads: reads})
 			}
 		}
 		c.samples = append(c.samples,
-			roundTripSample{kind: "rewording", handler: roundTripEventOf(t, database, "ask.edited", ask.ID, 1), bulk: roundTripEventOf(t, database, "ask.edited", ask.ID, n-2)},
-			roundTripSample{kind: "answer", handler: roundTripEventOf(t, database, "ask.answered", ask.ID, 1), bulk: roundTripEventOf(t, database, "ask.answered", ask.ID, n-2)})
+			roundTripSample{label: "rewording", kind: roundTripRewording,
+				handler: roundTripEventOf(t, database, "ask.edited", ask.ID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.edited", ask.ID, n-2)},
+			roundTripSample{label: "answer", kind: roundTripAnswer,
+				handler: roundTripEventOf(t, database, "ask.answered", ask.ID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.answered", ask.ID, n-2)})
 	}
 
 	read := roundTripSeedRead[askRead](t, handler, askPath)
@@ -326,6 +312,32 @@ func requireSeedCount(t *testing.T, name string, got, want int) {
 	}
 }
 
+func rewordRoundTripAsk(t *testing.T, handler http.Handler, askID, question string) {
+	t.Helper()
+	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{"question": question, "actor": sessionActor()})
+	requireRoundTripSeedResponse(t, edited, http.StatusOK, "reword ask "+askID)
+}
+
+func answerRoundTripAsk(t *testing.T, handler http.Handler, askID string, from, to int, text func(i int) string) {
+	t.Helper()
+	read := roundTripSeedRead[askRead](t, handler, "/api/v1/asks/"+askID)
+	var previous *string
+	if read.Ask.Answer != nil {
+		previous = new(timestampValue(read.Ask.Answer.At))
+	}
+	for i := from; i < to; i++ {
+		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+			"selected": []string{"Yes"}, "text": text(i), "expected_edited_at": read.Ask.EditedAt, "expected_answer_at": previous,
+		}, "alice")
+		requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer ask "+askID)
+		answer := decodeBody[model.Ask](t, answered).Answer
+		if answer == nil {
+			t.Fatal("answer write returned no answer")
+		}
+		previous = new(timestampValue(answer.At))
+	}
+}
+
 func seedRoundTripBlockKinds(t *testing.T, handler http.Handler, issue, question string, both bool) string {
 	t.Helper()
 	ask := createPartAsk(t, handler, issue, question, map[string]string{"label": "First"}, map[string]string{"label": "Second"})
@@ -348,88 +360,56 @@ func seedRoundTripBlockKinds(t *testing.T, handler http.Handler, issue, question
 	return ask.ID
 }
 
-func testExtraRoundTripRows(t *testing.T, rig readWireRig, corpus threadCorpus, cut asof.Cut, n int, trees func(roundTripRoute) bool, extras []string,
+func testRoundTripReplyBlockKinds(t *testing.T, rig readWireRig, corpus threadCorpus, targetAt func(*testing.T, string) string, n int, when string,
 	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
-	atCut := !cut.Time().IsZero()
-	when := "present"
-	if atCut {
-		when = "cut"
-	}
-	targetAt := func(target string) string {
-		if atCut {
-			return withAsOf(t, target, cut)
-		}
-		return target
-	}
-	run := func(name string, test func(t *testing.T)) {
-		if slices.Contains(extras, name) {
-			t.Run(name, test)
-		}
-	}
 	ask := roundTripRoutes[0]
-	run("reply-block-kinds", func(t *testing.T) {
-		for _, fixture := range []struct{ label, id string }{{"one kind", corpus.oneKind}, {"both kinds", corpus.bothKinds}} {
-			t.Run(fixture.label, func(t *testing.T) {
-				row := ask
-				row.query = "" // Both forms read the same route, against different stored replies.
-				target := targetAt("/api/v1/asks/" + fixture.id)
-				stages, status, code := row.expected(when)
-				var first readCounts
-				for i := range 2 {
-					response, trips := rig.request(t, target, false)
-					measurement := measureRead(t, names, descriptions, trips)
-					label := row.label() + " (reply blocks: " + fixture.label + ")"
-					reportReadResponse(t, table, label, n, when, fmt.Sprint(i+1), response, measurement, status, code)
-					row.requireStages(t, measurement, when, status, stages)
-					if i == 1 {
-						compareRoundTripSizes(t, counts, label, n, measurement)
-						first = measurement.counts()
-					}
+	for _, fixture := range []struct{ label, id string }{{"one kind", corpus.oneKind}, {"both kinds", corpus.bothKinds}} {
+		t.Run(fixture.label, func(t *testing.T) {
+			row := ask
+			row.query = "" // Both forms read the same route, against different stored replies.
+			target := targetAt(t, "/api/v1/asks/"+fixture.id)
+			stages, status, code := row.expected(when)
+			var first readCounts
+			for i := range 2 {
+				response, trips := rig.request(t, target, false)
+				measurement := measureRead(t, names, descriptions, trips)
+				label := row.label() + " (reply blocks: " + fixture.label + ")"
+				reportReadResponse(t, table, label, n, when, fmt.Sprint(i+1), response, measurement, status, code)
+				row.requireStages(t, measurement, when, status, stages)
+				if i == 1 {
+					compareRoundTripSizes(t, counts, label, n, measurement)
+					first = measurement.counts()
 				}
-				if fixture.id == corpus.oneKind {
-					counts["one kind at same size"] = first
-				} else if first != counts["one kind at same size"] {
-					t.Errorf("both reply-block kinds sent %v, one kind sent %v", first, counts["one kind at same size"])
-				}
-			})
-		}
-	})
-	if trees != nil {
-		t.Run("display-trees", func(t *testing.T) {
-			for _, row := range roundTripRoutes {
-				if !trees(row) {
-					continue
-				}
-				t.Run(row.label(), func(t *testing.T) {
-					runDisplayTreeRow(t, rig, table, row, targetAt(row.target(corpus)), n, when, names, descriptions, counts)
-				})
+			}
+			if fixture.id == corpus.oneKind {
+				counts["one kind at same size"] = first
+			} else if first != counts["one kind at same size"] {
+				t.Errorf("both reply-block kinds sent %v, one kind sent %v", first, counts["one kind at same size"])
 			}
 		})
 	}
-	run("missing-roots", func(t *testing.T) {
-		for _, fixture := range []struct{ pattern, target string }{
-			{singleAskRoute, "/api/v1/asks/" + missingReadID}, {v2AskRoute, "/api/v2/asks/" + missingReadID},
-			{v1CommentRoute, "/api/v1/comments/" + missingReadID}, {v2CommentRoute, "/api/v2/comments/" + missingReadID},
-			{v2IssueAsksRoute, "/api/v2/issues/RINB-999999/asks"},
-		} {
-			for _, row := range roundTripRoutes {
-				if row.pattern != fixture.pattern || row.query != "" {
-					continue
-				}
-				t.Run(row.pattern, func(t *testing.T) {
-					response, trips := rig.request(t, fixture.target, false)
-					measurement := measureRead(t, names, descriptions, trips)
-					reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-					requireReadStages(t, measurement, slices.Concat(sightGateStages, row.stages[:1]))
-				})
+}
+
+func testRoundTripMissingRoots(t *testing.T, rig readWireRig, n int, when string, table *strings.Builder, names map[string]string, descriptions map[string]bool) {
+	t.Helper()
+	for _, fixture := range []struct{ pattern, target string }{
+		{singleAskRoute, "/api/v1/asks/" + missingReadID}, {v2AskRoute, "/api/v2/asks/" + missingReadID},
+		{v1CommentRoute, "/api/v1/comments/" + missingReadID}, {v2CommentRoute, "/api/v2/comments/" + missingReadID},
+		{v2IssueAsksRoute, "/api/v2/issues/RINB-999999/asks"},
+	} {
+		for _, row := range roundTripRoutes {
+			if row.pattern != fixture.pattern || row.query != "" {
+				continue
 			}
+			t.Run(row.pattern, func(t *testing.T) {
+				response, trips := rig.request(t, fixture.target, false)
+				measurement := measureRead(t, names, descriptions, trips)
+				reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
+				requireReadStages(t, measurement, slices.Concat(sightGateStages, row.stages[:1]))
+			})
 		}
-	})
-	run("stored-roster", func(t *testing.T) {
-		seed, _, _ := newTestServer(t, testServerOptions{store: rig.database, settle: time.Hour})
-		testRoundTripRoster(t, rig.database, seed, rig.handler, n, table, names, descriptions, counts)
-	})
+	}
 }
 
 func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener http.Handler, n int, table *strings.Builder,
@@ -534,6 +514,7 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 		measurement := measureRead(t, names, descriptions, trips)
 		label := row.label() + " (Dispatch-Trees: 1, " + cache + ")"
 		reportReadResponse(t, table, label, n, when, cache, response, measurement, status, code)
+		requireRoundTripListed(t, row, n, response)
 		row.requireStages(t, measurement, when, status, want)
 		compareRoundTripSizes(t, counts, label, n, measurement)
 		if response.Code != http.StatusOK {

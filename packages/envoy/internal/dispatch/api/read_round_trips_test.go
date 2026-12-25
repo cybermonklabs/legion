@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -124,8 +125,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, myThreadsRoute, "kind=reply,agent", true, myRepliesStages(true, true)},
 	{http.MethodGet, openAsksRoute, "project=RINB", true, []readStage{{"openAsksStatement"}}},
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", true, []readStage{{"openAsksStatement"}}},
-	{http.MethodGet, v2AsksRoute, "state=open&include=thread", true, v2InboxStages("all")},
-	{http.MethodGet, v2AsksRoute, "state=open&include=thread&waiting_on=me", true, v2InboxStages("me")},
+	{http.MethodGet, v2AsksRoute, "project=RINB&state=open&include=thread", true, v2InboxStages("all")},
+	{http.MethodGet, v2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", true, v2InboxStages("me")},
 	{http.MethodGet, inboxRoute, "", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
@@ -165,7 +166,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		issueAsksRoute: {"", "thread=1", activityForm}, v2IssueAsksRoute: {"", "include=thread"},
 		myRepliesRoute: {"", "limit=50", "kind=reply,agent&limit=50"}, myThreadsRoute: {"", "kind=reply,agent"},
 		openAsksRoute: {"project=RINB", "author_session=session-0123456789abcdef"},
-		v2AsksRoute:   {"state=open&include=thread", "state=open&include=thread&waiting_on=me"},
+		v2AsksRoute:   {"project=RINB&state=open&include=thread", "project=RINB&state=open&include=thread&waiting_on=me"},
 		inboxRoute:    {"", "assignee=me", "project=RINB", "project=RDOC"}, v1CommentRoute: {""}, v2CommentRoute: {"", "include=blocks"},
 	}
 	declared := map[string]bool{}
@@ -345,6 +346,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for _, filter := range []string{"all", "me"} {
 		read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
+		read.where(inboxsql.AskOwnerProject + " = any(" + read.argument([]string{"RINB"}) + "::text[])")
 		if filter == "me" {
 			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
 		}
@@ -737,143 +739,6 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
 }
 
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAskReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, roundTripAskRow, nil, "reply-block-kinds")
-}
-
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheDisplayTreeReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, nil, func(row roundTripRoute) bool { return row.pattern != inboxRoute })
-}
-
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheInboxDisplayTreeReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, nil, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheReplyThreadAndCommentReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, roundTripThreadRow, nil, "missing-roots", "stored-roster")
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, func(row roundTripRoute) bool { return row.pattern == inboxRoute }, nil)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAskReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripAskRow, nil)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheReplyThreadAndCommentReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripThreadRow, nil)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripInbox(""), nil)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAssignedInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripInbox("assignee=me"), nil)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, func(row roundTripRoute) bool {
-		return row.pattern == inboxRoute && strings.HasPrefix(row.query, "project=")
-	}, nil)
-}
-
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, nil, func(row roundTripRoute) bool { return row.pattern != inboxRoute }, "reply-block-kinds")
-}
-
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheInboxDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, nil, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
-}
-
-func roundTripThreadRow(row roundTripRoute) bool {
-	return !roundTripAskRow(row) && row.pattern != inboxRoute
-}
-
-func roundTripInbox(query string) func(roundTripRoute) bool {
-	return func(row roundTripRoute) bool { return row.pattern == inboxRoute && row.query == query }
-}
-
-func roundTripAskRow(row roundTripRoute) bool {
-	switch row.pattern {
-	case singleAskRoute, v2AskRoute, issueAsksRoute, v2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
-		return true
-	}
-	return false
-}
-
-var roundTripCorpora = map[int]threadCorpus{}
-
-func openRoundTripCorpus(t *testing.T, n int) (*store.Store, threadCorpus) {
-	t.Helper()
-	database := storetest.OpenFilled(t, storetest.Filled{
-		Key: fmt.Sprintf("the round-trip thread corpus of %d items of each kind (seedThreadCorpus)", n),
-		Fill: func(_ context.Context, database *store.Store) error {
-			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, settle: time.Hour})
-			defer stop()
-			served.suggestionTimeout = spentRelatedAllowance
-			roundTripCorpora[n] = seedThreadCorpus(t, handler, database, n)
-			return nil
-		},
-	})
-	corpus, seeded := roundTripCorpora[n]
-	if !seeded {
-		t.Fatalf("the round-trip corpus of %d items has a template and no corpus", n)
-	}
-	return database, corpus
-}
-
-func testRoundTripReads(t *testing.T, atCut bool, rows, trees func(roundTripRoute) bool, extras ...string) {
-	t.Helper()
-	table := roundTripTable(t, atCut)
-	when := "present"
-	if atCut {
-		when = "cut"
-	}
-	counts := map[string]readCounts{}
-	for _, n := range []int{1, 1000} {
-		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
-			database, corpus := openRoundTripCorpus(t, n)
-			var cut asof.Cut
-			if atCut {
-				cut = databaseCut(t, database)
-			}
-			names, descriptions := roundTripStatementNames(t, cut)
-			rig := newReadWireRig(t, database, 2, testServerOptions{})
-			// Start both connections before taking any readings; each has its own pgx cache.
-			first, second := rig.acquire(t), rig.acquire(t)
-			first.Release()
-			second.Release()
-			for _, row := range roundTripRoutes {
-				if rows == nil || !rows(row) {
-					continue
-				}
-				t.Run(row.label(), func(t *testing.T) {
-					target := row.target(corpus)
-					if atCut {
-						target = withAsOf(t, target, cut)
-					}
-					runRoundTripRow(t, rig, table, row, target, n, when, names, descriptions, counts)
-				})
-			}
-			testExtraRoundTripRows(t, rig, corpus, cut, n, trees, extras, table, names, descriptions, counts)
-		})
-	}
-}
-
 func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
@@ -888,6 +753,7 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 			response, trips := rig.request(t, target, false)
 			m := measureRead(t, names, descriptions, trips)
 			gotCode := reportReadResponse(t, table, row.label(), n, when, fmt.Sprintf("%d.%d", lap+1, lane+1), response, m, status, code)
+			requireRoundTripListed(t, row, n, response)
 			if len(trips) != 0 {
 				seen[trips[0].Connection] = true
 			}
@@ -910,6 +776,19 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 	if len(seen) != 2 && (status == http.StatusOK || len(stages) != 0) {
 		t.Errorf("read used %d request connections, want both", len(seen))
 	}
+}
+
+func requireRoundTripListed(t *testing.T, row roundTripRoute, n int, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if row.pattern != v2AsksRoute || response.Code != http.StatusOK {
+		return
+	}
+	listed := decodeBody[page[json.RawMessage]](t, response)
+	if listed.Total != n || listed.Limit < 1 || len(listed.Items) != min(n, listed.Limit) {
+		t.Errorf("%s listed %d of %d asks under the limit %d, want all %d eligible asks, as many of them as the limit holds", row.label(), len(listed.Items), listed.Total, listed.Limit, n)
+		return
+	}
+	t.Logf("%s listed %d of %d asks under the limit %d", row.label(), len(listed.Items), listed.Total, listed.Limit)
 }
 
 func reportReadResponse(t *testing.T, table *strings.Builder, label string, n int, when, pass string,
