@@ -659,12 +659,18 @@ Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox in
 Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
 Exclude a container only with positive evidence that it cannot read the index.
 Tie that evidence to its image digest and the command and arguments it runs.
-Use the pod's `command` and `args` where set, and the image's entrypoint and default arguments otherwise.
+If the pod sets `command`, use that command with the pod's `args`, if any. Ignore the image's entrypoint and default arguments.
+If the pod sets only `args`, use the image's entrypoint with those arguments.
+If the pod sets neither, use the image's entrypoint and default arguments.
 
 The evidence must show one of these:
 
 - The command cannot run a Dispatch database reader.
   For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
+  Include every program it starts, even from the same image.
+  Check any script or command text it gets from a mounted file, an environment variable, or a download.
+  For a past pod, check the contents it actually used. For a future pod, check what its template or rollback target would supply.
+  If any of this is unknown, the command does not justify an exclusion.
 - The pod cannot reach the Dispatch database.
 
 A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
