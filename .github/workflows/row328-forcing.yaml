@@ -1,0 +1,299 @@
+name: row328 forcing
+
+# Row 328's control kit. At KIT_REF it runs KIT_TARGETS with Bazel's output base on an ext4 that
+# sits on a dm-delay device over a loop file, with a KIT_JOURNAL_MIB journal and the runner root's
+# own mount options. Both arms take one device, built the same way in each job, and a fresh sandbox
+# per run. The base arm keeps the sandbox on that ext4; the head arm adds only KIT_HEAD_FLAGS.
+# Outputs: the artifact row328-forcing-<write delay>ms-<load>, holding device.txt, summary.txt and,
+# for each arm, bep.json, shm-host.log and testlogs/; summary.txt is also the job's step summary.
+#
+# Parameters: the env block and the matrix below. The build runs at KIT_BUILD_DELAY_MS; the tests
+# run at the matrix's write delay. With load "shapes", KIT_LOAD_BUSY busy loops, KIT_LOAD_COPIES
+# loops of cp -RL of //:check_private_names's runfiles main tree and one loop of dd KIT_LOAD_DD_GIB
+# GiB with fsync run on the same ext4 during each arm's bazel test.
+on:
+  push:
+    branches: [infra-8091/scratch-row328-forcing]
+
+permissions:
+  contents: read
+
+env:
+  KIT_REF: 3f670058875b23225304324b64a540573f77a738
+  KIT_TARGETS: //:gazelle_test //:check_private_names
+  KIT_RUNS: "3"
+  KIT_IMAGE_GIB: "40"
+  KIT_JOURNAL_MIB: "4"
+  KIT_MOUNT_OPTIONS: rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback
+  KIT_READ_DELAY_MS: "0"
+  KIT_BUILD_DELAY_MS: "0"
+  KIT_HEAD_FLAGS: --sandbox_base=/dev/shm
+  KIT_COMMON_TEST_FLAGS: --config=ci --local_test_jobs=1 --noreuse_sandbox_directories --nocache_test_results --test_output=summary
+  KIT_LOAD_BUSY: "4"
+  KIT_LOAD_COPIES: "2"
+  KIT_LOAD_DD_GIB: "1"
+
+jobs:
+  forcing:
+    strategy:
+      fail-fast: false
+      matrix:
+        write_delay_ms: [0, 20, 50]
+        load: [none, shapes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      KIT_WRITE_DELAY_MS: ${{ matrix.write_delay_ms }}
+      KIT_LOAD: ${{ matrix.load }}
+      KIT_OUT: /home/runner/row328-forcing-out
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.KIT_REF }}
+          persist-credentials: false
+
+      - name: Allow linux-sandbox's user namespaces and write CI's sandbox options, as setup-bazel does
+        run: |
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user true
+          bash .github/actions/setup-bazel/sandbox-rc.sh >> "$HOME/.bazelrc"
+          cat "$HOME/.bazelrc"
+
+      - name: Make the delayed ext4
+        run: |
+          set -x
+          mkdir -p "$KIT_OUT"
+          sudo modprobe dm-delay || { sudo apt-get update -qq && sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe dm-delay; }
+          sudo truncate -s "${KIT_IMAGE_GIB}G" /row328.img
+          loop=$(sudo losetup --find --show /row328.img)
+          sectors=$(sudo blockdev --getsz "$loop")
+          echo "KIT_LOOP=$loop" >> "$GITHUB_ENV"
+          echo "KIT_SECTORS=$sectors" >> "$GITHUB_ENV"
+          echo "0 $sectors delay $loop 0 $KIT_READ_DELAY_MS $loop 0 $KIT_BUILD_DELAY_MS $loop 0 $KIT_BUILD_DELAY_MS" | sudo dmsetup create row328
+          sudo mkfs.ext4 -q -F -J size="$KIT_JOURNAL_MIB" /dev/mapper/row328
+          sudo mkdir -p /row328
+          sudo mount -o "$KIT_MOUNT_OPTIONS" /dev/mapper/row328 /row328
+          sudo chown "$(id -u):$(id -g)" /row328
+          {
+            echo "kernel $(uname -r); runner image ${ImageOS:-?} ${ImageVersion:-?}; nproc $(nproc)"
+            free -m
+            findmnt -T /row328
+            findmnt -T "$GITHUB_WORKSPACE"
+            findmnt -T /dev/shm
+            df -h /row328 /dev/shm /
+            sudo dumpe2fs -h /dev/mapper/row328 2> /dev/null | grep -E '^(Block size|Inode size|Journal size|Journal length|Filesystem features)'
+            echo "loop $loop: $(sudo losetup -l -n -O NAME,BACK-FILE,DIO,LOG-SEC "$loop")"
+          } | tee "$KIT_OUT/device.txt"
+
+      - name: Build the targets on the device
+        run: |
+          bazel --output_user_root=/row328/bazel build --config=ci $KIT_TARGETS //:check_private_names
+          echo "KIT_BIN=$(bazel --output_user_root=/row328/bazel info --config=ci bazel-bin)" >> "$GITHUB_ENV"
+          echo "KIT_TESTLOGS=$(bazel --output_user_root=/row328/bazel info --config=ci bazel-testlogs)" >> "$GITHUB_ENV"
+
+      - name: Set the test delay
+        run: |
+          sudo dmsetup suspend row328
+          echo "0 $KIT_SECTORS delay $KIT_LOOP 0 $KIT_READ_DELAY_MS $KIT_LOOP 0 $KIT_WRITE_DELAY_MS $KIT_LOOP 0 $KIT_WRITE_DELAY_MS" | sudo dmsetup reload row328
+          sudo dmsetup resume row328
+          echo "test-time table: $(sudo dmsetup table row328); load $KIT_LOAD" | tee -a "$KIT_OUT/device.txt"
+
+      - name: Write the sampler
+        run: |
+          mkdir -p "$RUNNER_TEMP/kit"
+          cat > "$RUNNER_TEMP/kit/sample.py" <<'EOF'
+          """Runs a test command, samples its process tree every 20 ms, and prints where it waited.
+
+          For each task under the command it reads /proc state, wchan and the syscall in progress, so a
+          sampled share stands in for strace -c. On SIGTERM, as at Bazel's timeout, it prints its report
+          before it exits, so a run that times out keeps its waits in test.log.
+          """
+          import collections
+          import os
+          import signal
+          import subprocess
+          import sys
+          import time
+
+          SYSCALLS = {0: "read", 1: "write", 4: "stat", 6: "lstat", 59: "execve", 61: "wait4", 78: "getdents",
+                      89: "readlink", 202: "futex", 217: "getdents64", 257: "openat", 262: "newfstatat",
+                      267: "readlinkat", 332: "statx", 437: "openat2"}
+          INTERVAL = 0.02
+
+
+          def read(path):
+              try:
+                  with open(path) as handle:
+                      return handle.read()
+              except OSError:
+                  return None
+
+
+          def tree(root):
+              found, stack = [], [root]
+              while stack:
+                  pid = stack.pop()
+                  found.append(pid)
+                  try:
+                      tasks = os.listdir(f"/proc/{pid}/task")
+                  except OSError:
+                      continue
+                  for task in tasks:
+                      stack.extend(int(child) for child in (read(f"/proc/{pid}/task/{task}/children") or "").split())
+              return found
+
+
+          def classify(state, wchan, syscall):
+              if state == "R":
+                  return "R"
+              words = (syscall or "").split()
+              name = "?" if not words else words[0] if words[0] in ("running", "-1") else SYSCALLS.get(int(words[0]), "syscall " + words[0])
+              return f"{state} {name} [{(wchan or '?').strip() or '?'}]"
+
+
+          def main():
+              stopped = []
+              signal.signal(signal.SIGTERM, lambda *_: stopped.append(time.monotonic()))
+              start = time.monotonic()
+              child = subprocess.Popen(sys.argv[1:])
+              classes = collections.defaultdict(collections.Counter)
+              window = collections.Counter()
+              samples = shm_peak = 0
+              while child.poll() is None and not stopped:
+                  samples += 1
+                  for pid in tree(child.pid):
+                      comm = (read(f"/proc/{pid}/comm") or "?").strip()
+                      try:
+                          tasks = os.listdir(f"/proc/{pid}/task")
+                      except OSError:
+                          continue
+                      for task in tasks:
+                          base = f"/proc/{pid}/task/{task}"
+                          stat = read(base + "/stat")
+                          if stat:
+                              kind = classify(stat[stat.rindex(")") + 2], read(base + "/wchan"), read(base + "/syscall"))
+                              classes[comm][kind] += 1
+                              window[kind[0]] += 1
+                  try:
+                      shm = os.statvfs("/dev/shm")
+                      shm_peak = max(shm_peak, (shm.f_blocks - shm.f_bfree) * shm.f_frsize)
+                  except OSError:
+                      pass
+                  if samples % 250 == 0:
+                      print(f"sample: at {time.monotonic() - start:.0f} s: last 5 s R {window['R']}, D {window['D']}, S {window['S']}", flush=True)
+                      window.clear()
+                  time.sleep(INTERVAL)
+              wall = time.monotonic() - start
+              ending = "SIGTERM before the command ended" if stopped else f"command exited {child.returncode}"
+              print(f"sample: {ending} after {wall * 1000:.0f} ms; {samples} samples of {INTERVAL * 1000:.0f} ms")
+              print(f"sample: /dev/shm peak use {shm_peak / 2**20:.0f} MiB")
+              totals = collections.Counter()
+              for comm in sorted(classes, key=lambda name: -sum(classes[name].values())):
+                  counter = classes[comm]
+                  blocked = sum(count for kind, count in counter.items() if kind.startswith("D"))
+                  totals["R"] += counter["R"]
+                  totals["D"] += blocked
+                  print(f"sample: {comm}: thread samples {sum(counter.values())}: R {counter['R']}, D {blocked}")
+                  for kind, count in counter.most_common():
+                      if kind.startswith("D"):
+                          print(f"sample:   D {count:6d}  {kind[2:]}")
+              print(f"sample: all processes: thread samples R {totals['R']}, D {totals['D']}"
+                    f" (D x {INTERVAL * 1000:.0f} ms = {totals['D'] * INTERVAL:.2f} thread-seconds)", flush=True)
+              if stopped:
+                  child.send_signal(signal.SIGTERM)
+                  sys.exit(143)
+              sys.exit(child.returncode)
+
+
+          main()
+          EOF
+          python3 "$RUNNER_TEMP/kit/sample.py" ls -d /
+
+      - name: Run the base arm, then the head arm
+        run: |
+          set +e -uo pipefail
+          bazel=(bazel --output_user_root=/row328/bazel)
+          load_pids=()
+          load_start() {
+            [ "$KIT_LOAD" = shapes ] || return 0
+            mkdir -p /row328/load
+            set -m
+            for _ in $(seq "$KIT_LOAD_BUSY"); do (while :; do :; done) & load_pids+=($!); done
+            for k in $(seq "$KIT_LOAD_COPIES"); do
+              (while :; do
+                rm -rf "/row328/load/copy.$k"
+                mkdir -p "/row328/load/copy.$k"
+                cp -RL "$KIT_BIN/check_private_names.runfiles/_main/." "/row328/load/copy.$k/"
+              done) &
+              load_pids+=($!)
+            done
+            (while :; do
+              dd if=/dev/zero of=/row328/load/big.dd bs=1M count=$((KIT_LOAD_DD_GIB * 1024)) conv=fsync status=none
+            done) &
+            load_pids+=($!)
+            set +m
+          }
+          load_stop() {
+            for pid in "${load_pids[@]}"; do kill -- "-$pid" 2> /dev/null; done
+            [ "${#load_pids[@]}" -eq 0 ] || wait "${load_pids[@]}" 2> /dev/null
+            load_pids=()
+            rm -rf /row328/load
+          }
+          arm() {
+            local name=$1
+            shift
+            local out="$KIT_OUT/$name"
+            mkdir -p "$out"
+            (while :; do echo "$(date +%s.%N) $(df -B1M --output=used /dev/shm | tail -1)"; sleep 0.2; done) > "$out/shm-host.log" &
+            local watcher=$!
+            load_start
+            "${bazel[@]}" test $KIT_COMMON_TEST_FLAGS --runs_per_test="$KIT_RUNS" --run_under="/usr/bin/python3 $RUNNER_TEMP/kit/sample.py" \
+              --build_event_json_file="$out/bep.json" "$@" $KIT_TARGETS
+            echo "$name: bazel test exited $?"
+            load_stop
+            kill "$watcher"
+            mkdir -p "$out/testlogs"
+            cp -RL "$KIT_TESTLOGS/." "$out/testlogs/"
+          }
+          arm base
+          arm head $KIT_HEAD_FLAGS
+          "${bazel[@]}" shutdown
+
+      - name: Summarize
+        if: always()
+        run: |
+          python3 - "$KIT_OUT" <<'EOF' | tee "$KIT_OUT/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          out = sys.argv[1]
+          print("```")
+          print(open(os.path.join(out, "device.txt")).read().rstrip())
+          for arm in ("base", "head"):
+              bep = os.path.join(out, arm, "bep.json")
+              if not os.path.exists(bep):
+                  print(f"{arm}: no bep.json")
+                  continue
+              shm = [int(line.split()[1]) for line in open(os.path.join(out, arm, "shm-host.log")) if len(line.split()) == 2 and line.split()[1].isdigit()]
+              print(f"== {arm}: /dev/shm peak seen from the host {max(shm, default=0)} MiB")
+              for line in open(bep):
+                  event = json.loads(line)
+                  result = event.get("id", {}).get("testResult")
+                  if not result:
+                      continue
+                  label, run = result["label"], result["run"]
+                  body = event["testResult"]
+                  log = os.path.join(out, arm, "testlogs", label.lstrip("/").replace(":", "/").lstrip("/"), f"run_{run}_of_{os.environ['KIT_RUNS']}", "test.log")
+                  lines = open(log, errors="replace").read().splitlines() if os.path.exists(log) else []
+                  picked = [l for l in lines if l.startswith(("sample: SIGTERM", "sample: command exited", "sample: /dev/shm", "sample: all processes"))]
+                  waits = [l for l in lines if l.startswith("sample:   D ")][:4]
+                  print(f"{label} run {run}: {body.get('status')} {int(body.get('testAttemptDurationMillis', 0)) / 1000:.1f} s")
+                  for l in picked + waits:
+                      print("   " + l)
+          print("```")
+          EOF
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: row328-forcing-${{ matrix.write_delay_ms }}ms-${{ matrix.load }}
+          path: ${{ env.KIT_OUT }}
+          retention-days: 30
